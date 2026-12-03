@@ -35,14 +35,14 @@ func watchDesktopStdinFile(stdin *os.File, onClose func()) (stop func(), err err
 	if err != nil {
 		return nil, err
 	}
-	wakeFD := int32(wake.Fd())
+	wakeFD := int32(wake.Fd()) //nolint:gosec // G115: Unix file descriptors are small non-negative ints; poll(2) takes int32.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer wake.Close()
 		err := raw.Control(func(fd uintptr) {
 			var buf [4096]byte
-			fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}, {Fd: wakeFD, Events: unix.POLLIN}}
+			fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}, {Fd: wakeFD, Events: unix.POLLIN}} //nolint:gosec // G115: as above.
 			for {
 				_, err := unix.Poll(fds, -1)
 				if err == unix.EINTR {
