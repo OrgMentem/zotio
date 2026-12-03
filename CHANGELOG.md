@@ -4,7 +4,32 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+## [0.33.0] — 2026-12-03
+
+### Changed — breaking
+
+- **`tail` exits with an error on endpoints without a library version.** The
+  default Zotero desktop items endpoint sends no `Last-Modified-Version`, so
+  `tail` re-sent its whole baseline on every poll and never delivered a change.
+  It now stops on the first such page, keeps its cursor, and names the fix: set
+  `base_url` or `ZOTERO_BASE_URL` to a Web API library URL and supply an API key.
+
+- **Zotio refuses to write any output or config file whose name ends in
+  `.lock`.** That suffix is the writer-lock namespace; writing there could
+  replace another writer's live lock. `auth set-token` and `auth logout` refuse
+  such a config path before touching credentials and say what to rename.
+
+- **Workflow steps inherit the outer `--group`.** Before, a step without its own
+  `--group` wrote to the personal library. `workflow run --resume` now requires
+  the same outer group as the original run, and refuses an unfinished
+  checkpoint written by an older zotio (reconcile its writes, then delete it).
+  A completed older checkpoint is acknowledged without rerunning steps.
+
 ### Fixed
+
+- **`vault push` writes only notes that passed planning and the change cap.**
+  A note whose planning read failed could be PATCHed on apply, even with
+  `--max-changes=0`.
 
 - **Write previews no longer fail on a missing version.** `items update`,
   `items delete` and `collections delete` show a plan with an unresolved
@@ -21,16 +46,10 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   longer overwrites a confirmed local edit. Pending-write bookkeeping honors
   cancellation.
 
-- **Workflows keep their library and their effects.** Steps inherit the outer
-  `--group`, and resume requires the same group. Resume does not replay a step
-  that already created items (including `import pdf`), and a resumed tail/watch
-  run writes its completion record. `desktop wait --watch-stdin` stops its
-  stdin reader before it returns.
-
-- **`tail` refuses endpoints without a library version.** The default desktop
-  items endpoint sends no `Last-Modified-Version`, so `tail` repeated its
-  baseline forever; it now stops with setup steps for the Web API.
-  `vault push` writes only notes that passed planning and the change cap.
+- **Workflows keep their effects.** Resume does not replay a step that already
+  created items (including `import pdf`), and a resumed tail/watch run writes
+  its completion record. `desktop wait --watch-stdin` stops its stdin reader
+  before it returns.
 
 - **MCP binds one library at startup.** A `ZOTERO_PROFILE` group no longer
   leaks into concurrent native reads, `demo` no longer switches the process to
@@ -40,9 +59,9 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 - **Output and lock safety.** Snapshot and bundle commands lock every file they
   publish, `--deliver` refuses their member paths, and symlinks are resolved
-  before `..`. Zotio refuses to write any output or config file named `*.lock`.
-  After an API-key rotation, Web requests ignore a cached account ID from the
-  old key. Cancelling a rate-limited request no longer frees an issued slot.
+  before `..`. After an API-key rotation, Web requests ignore a cached account
+  ID from the old key. Cancelling a rate-limited request no longer frees an
+  issued slot.
 
 - **MCP mirror refuses a non-boolean value for a boolean flag.** A string such
   as `"true --deliver …"` became extra argv tokens, so an agent could inject
@@ -4992,7 +5011,8 @@ First tagged release: the trust-and-automation layer for Zotero.
 - **Onboarding** — `zotio init` guided setup (Zotero detection, local API, key, first sync, health check).
 - Release engineering: goreleaser builds for 6 platforms, cosign-signed checksums, SBOMs, Homebrew tap.
 
-[Unreleased]: https://github.com/OrgMentem/zotio/compare/v0.32.0...HEAD
+[Unreleased]: https://github.com/OrgMentem/zotio/compare/v0.33.0...HEAD
+[0.33.0]: https://github.com/OrgMentem/zotio/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/OrgMentem/zotio/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/OrgMentem/zotio/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/OrgMentem/zotio/compare/v0.29.0...v0.30.0
