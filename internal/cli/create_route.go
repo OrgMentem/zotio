@@ -27,16 +27,16 @@ type itemPoster interface {
 }
 
 // isCommittedCreateConflict reports a create whose outcome cannot be safely
-// replayed. A lost response, a 5xx (which may follow a committed write), or
-// a rejected write-token replay leaves the created keys unknown. The caller
-// must report the conflict instead of encouraging a blind retry.
+// replayed. A lost response or 5xx can leave the outcome unknown. A rejected
+// write-token replay can establish a prior commit, but not the created keys.
 func isCommittedCreateConflict(err error) bool {
-	if err == nil {
-		return false
+	// The HTTP status may describe only the last attempt, not the earlier
+	// attempt that may have committed.
+	if client.IsAmbiguousWriteError(err) {
+		return true
 	}
 	status := apiStatus(err)
-	return status == http.StatusPreconditionFailed || status >= 500 ||
-		(client.IsAmbiguousWriteError(err) && status == 0)
+	return status == http.StatusPreconditionFailed || status >= 500
 }
 
 // ambiguousCreateRefusal refuses an automatic retry of a create whose outcome

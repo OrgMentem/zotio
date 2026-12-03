@@ -78,16 +78,16 @@ run keeps the previous snapshot. A JSONL run keeps its in-progress data in
 				return previewExportSnapshot(cmd, flags, outputFile, path, params, scopeLabel, pageSize, limit, resume, format)
 			}
 
-			lockPath, _, err := outputWriterLockPath(outputFile)
+			output, err := canonicalOutputFilePath(outputFile)
+			if err != nil {
+				return usageErr(err)
+			}
+			lockPaths, err := outputLockPathsForCanonicalTargets(snapshotOutputTargets(output))
 			if err != nil {
 				return fmt.Errorf("resolving output path: %w", err)
 			}
-			// The lock file is deliberately left behind. Plain exports and
-			// --deliver=file now share this key, and unlinking it could drop an
-			// inode a concurrent acquirer has already flocked, letting a third
-			// writer lock a fresh inode under the same name. See ADR-0005.
-			return withPathWriterLock(cmd, lockPath, "export snapshot", func() error {
-				return exportSnapshot(cmd, flags, outputFile, path, params, scopeLabel, pageSize, limit, resume, format)
+			return withPathWriterLocks(cmd, lockPaths, "export snapshot", func() error {
+				return exportSnapshot(cmd, flags, output, outputFile, path, params, scopeLabel, pageSize, limit, resume, format)
 			})
 		},
 	}
@@ -98,6 +98,28 @@ run keeps the previous snapshot. A JSONL run keeps its in-progress data in
 	cmd.Flags().BoolVar(&resume, "resume", false, "Resume an interrupted snapshot from its checkpoint sidecar")
 	cmd.AddCommand(newExportSnapshotVerifyCmd(flags))
 	return cmd
+}
+
+// snapshotOutputTargets includes files that recovery may rename or remove,
+// even when the current format would not create them.
+func snapshotOutputTargets(outputFile string) []string {
+	checkpoint := snapshotCheckpointPath(outputFile)
+	return []string{
+		outputFile,
+		snapshotManifestPath(outputFile),
+		snapshotPartialPath(outputFile),
+		snapshotManifestPartialPath(outputFile),
+		checkpoint,
+		checkpoint + ".items.jsonl",
+	}
+}
+
+func snapshotManifestPath(outputFile string) string {
+	return outputFile + ".manifest.json"
+}
+
+func snapshotCheckpointPath(outputFile string) string {
+	return outputFile + ".checkpoint.json"
 }
 
 // snapshotPartialPath is where a JSONL snapshot keeps its in-progress data. It
@@ -161,7 +183,7 @@ func publishStagedFile(staged, target string) error {
 
 // snapshotManifestPartialPath is where a finished manifest waits for commit.
 func snapshotManifestPartialPath(outputFile string) string {
-	return outputFile + ".manifest.json.partial"
+	return snapshotManifestPath(outputFile) + ".partial"
 }
 
 // checkSnapshotStagingFile refuses a staging path that exists as anything but a
@@ -247,14 +269,14 @@ func commitSnapshot(outputFile string) error {
 			return err
 		}
 	}
-	return publishStagedFile(snapshotManifestPartialPath(outputFile), outputFile+".manifest.json")
+	return publishStagedFile(snapshotManifestPartialPath(outputFile), snapshotManifestPath(outputFile))
 }
 
 // recoverPendingSnapshot handles a manifest .partial left by a run that died
 // after staging a generation. With --resume it finishes publishing that
 // generation without fetching anything. Without --resume it refuses: a fresh
 // run could leave newly published data beside an older manifest.
-func recoverPendingSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, checkpointFile, scopeLabel, format string, resume bool) (bool, error) {
+func recoverPendingSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, displayOutput, checkpointFile, scopeLabel, format string, resume bool) (bool, error) {
 	manifestPartial := snapshotManifestPartialPath(outputFile)
 	if _, err := os.Lstat(manifestPartial); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -279,8 +301,8 @@ func recoverPendingSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, ch
 	_ = os.Remove(checkpointFile + ".items.jsonl")
 	report, _ := json.Marshal(map[string]any{
 		"scope":          scopeLabel,
-		"output":         outputFile,
-		"manifest":       outputFile + ".manifest.json",
+		"output":         displayOutput,
+		"manifest":       snapshotManifestPath(displayOutput),
 		"count":          lf.Count,
 		"content_sha256": lf.ContentSHA256,
 		"recovered":      true,
@@ -288,9 +310,9 @@ func recoverPendingSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, ch
 	return true, printOutputWithFlags(cmd.OutOrStdout(), json.RawMessage(report), flags)
 }
 
-func exportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, path string, params map[string]string, scopeLabel string, pageSize, limit int, resume bool, format string) error {
-	checkpointFile := outputFile + ".checkpoint.json"
-	manifestPath := outputFile + ".manifest.json"
+func exportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, displayOutput, path string, params map[string]string, scopeLabel string, pageSize, limit int, resume bool, format string) error {
+	checkpointFile := snapshotCheckpointPath(outputFile)
+	manifestPath := snapshotManifestPath(outputFile)
 	replaced, err := snapshotReplacedPaths(outputFile, manifestPath)
 	if err != nil {
 		return err
@@ -300,15 +322,18 @@ func exportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, path strin
 			return err
 		}
 	}
-	if handled, err := recoverPendingSnapshot(cmd, flags, outputFile, checkpointFile, scopeLabel, format, resume); handled || err != nil {
+	if handled, err := recoverPendingSnapshot(cmd, flags, outputFile, displayOutput, checkpointFile, scopeLabel, format, resume); handled || err != nil {
 		return err
 	}
 	c, resumable, resumeCheckpoint, err := resolveSnapshotResume(flags, checkpointFile, path, params, pageSize, limit, resume, format)
 	if err != nil {
 		return err
 	}
+	for i, p := range replaced {
+		replaced[i] = displayOutput + strings.TrimPrefix(p, outputFile)
+	}
 	if format != "jsonl" {
-		return exportTranslatorSnapshot(cmd, flags, c, outputFile, path, params, scopeLabel, pageSize, limit, checkpointFile, resumable, format, replaced)
+		return exportTranslatorSnapshot(cmd, flags, c, outputFile, displayOutput, path, params, scopeLabel, pageSize, limit, checkpointFile, resumable, format, replaced)
 	}
 	partialFile := snapshotPartialPath(outputFile)
 	var committedOffset int64
@@ -395,8 +420,8 @@ func exportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, path strin
 
 	report, _ := json.Marshal(map[string]any{
 		"scope":          scopeLabel,
-		"output":         outputFile,
-		"manifest":       manifestPath,
+		"output":         displayOutput,
+		"manifest":       snapshotManifestPath(displayOutput),
 		"fetched":        fetched,
 		"count":          lf.Count,
 		"content_sha256": lf.ContentSHA256,
@@ -445,8 +470,8 @@ func resolveSnapshotResume(flags *rootFlags, checkpointFile, path string, params
 // run would write, replace, and delete, and whether --resume would continue,
 // without taking the output lock, fetching, or touching any file.
 func previewExportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, path string, params map[string]string, scopeLabel string, pageSize, limit int, resume bool, format string) error {
-	checkpointFile := outputFile + ".checkpoint.json"
-	manifestPath := outputFile + ".manifest.json"
+	checkpointFile := snapshotCheckpointPath(outputFile)
+	manifestPath := snapshotManifestPath(outputFile)
 	_, resumable, _, err := resolveSnapshotResume(flags, checkpointFile, path, params, pageSize, limit, resume, format)
 	if err != nil {
 		return err
@@ -509,48 +534,95 @@ func existingSnapshotPaths(paths ...string) ([]string, error) {
 // canonicalOutputPath provides one lock identity for equivalent output paths.
 // It resolves symlink components even when their final target does not exist.
 func canonicalOutputPath(path string) (string, error) {
-	abs, err := filepath.Abs(path)
+	path = filepath.FromSlash(path)
+	if !filepath.IsAbs(path) {
+		// Abs cleans its argument. Resolve only the drive or working
+		// directory here, before walking the uncleaned path.
+		volume := filepath.VolumeName(path)
+		dir, err := filepath.Abs(volume + ".")
+		if err != nil {
+			return "", err
+		}
+		path = outputPathFromDir(dir, strings.TrimPrefix(path, volume))
+	}
+	return resolveOutputSymlinks(path, 0)
+}
+
+// canonicalOutputFilePath resolves the parent but leaves the final directory
+// entry alone. File publication replaces that entry, not a symlink's referent.
+func canonicalOutputFilePath(path string) (string, error) {
+	dir, base := filepath.Split(filepath.FromSlash(path))
+	if base == "" || base == "." || base == ".." {
+		return "", fmt.Errorf("output path %q must name a file", path)
+	}
+	parent, err := canonicalOutputPath(dir)
 	if err != nil {
 		return "", err
 	}
-	return resolveOutputSymlinks(filepath.Clean(abs), 0)
+	return filepath.Join(parent, base), nil
+}
+
+func outputPathFromDir(dir, path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	sep := string(filepath.Separator)
+	if strings.HasPrefix(path, sep) {
+		return filepath.VolumeName(dir) + path
+	}
+	return strings.TrimSuffix(dir, sep) + sep + path
 }
 
 func resolveOutputSymlinks(path string, depth int) (string, error) {
 	if depth >= 40 {
 		return "", fmt.Errorf("resolving output path symlinks: too many links (possible cycle)")
 	}
+	sep := string(filepath.Separator)
 	volume := filepath.VolumeName(path)
+	current := volume + sep
 	remaining := strings.TrimPrefix(path, volume)
-	remaining = strings.TrimPrefix(remaining, string(filepath.Separator))
-	current := volume + string(filepath.Separator)
-	parts := strings.Split(remaining, string(filepath.Separator))
-	for i, part := range parts {
-		if part == "" || part == "." {
+	missing := 0
+	for remaining != "" {
+		var part string
+		part, remaining, _ = strings.Cut(remaining, sep)
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			current = filepath.Dir(current)
+			if missing > 0 {
+				missing--
+			}
 			continue
 		}
-		current = filepath.Join(current, part)
+		parent := current
+		current = filepath.Join(parent, part)
+		if missing > 0 {
+			missing++
+			continue
+		}
 		info, err := os.Lstat(current)
+		if errors.Is(err, fs.ErrNotExist) {
+			missing++
+			continue
+		}
 		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return filepath.Join(append([]string{current}, parts[i+1:]...)...), nil
-			}
 			return "", fmt.Errorf("resolving output path %q: %w", current, err)
 		}
 		if info.Mode()&os.ModeSymlink == 0 {
+			if remaining != "" && !info.IsDir() {
+				return "", fmt.Errorf("resolving output path %q: not a directory", current)
+			}
 			continue
 		}
 		target, err := os.Readlink(current)
 		if err != nil {
 			return "", fmt.Errorf("reading output symlink %q: %w", current, err)
 		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(current), target)
-		}
-		target = filepath.Join(append([]string{target}, parts[i+1:]...)...)
-		return resolveOutputSymlinks(filepath.Clean(target), depth+1)
+		target = outputPathFromDir(parent, filepath.FromSlash(target))
+		return resolveOutputSymlinks(target+sep+remaining, depth+1)
 	}
-	return filepath.Clean(current), nil
+	return current, nil
 }
 
 // snapshotScopePath maps a snapshot scope to a Web API path + query params.

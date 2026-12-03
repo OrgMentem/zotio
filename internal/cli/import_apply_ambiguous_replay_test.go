@@ -86,6 +86,52 @@ func TestImportApplyLostCreateResponseReportsCommittedConflict(t *testing.T) {
 	}
 }
 
+func TestImportApplyRetryForbiddenRetainsUnknownOutcome(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	withJournal(t)
+	fastRetryBackoff(t)
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/items/new":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"itemType":"book","title":""}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/users/0/items":
+			if r.Header.Get("Zotero-Write-Token") == "" {
+				t.Error("create request has no write token")
+			}
+			if posts.Add(1) == 1 {
+				http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			http.Error(w, "write forbidden", http.StatusForbidden)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+
+	manifestPath := writeImportApplyTestManifest(t, importManifest{
+		SchemaVersion: importManifestSchemaVersion,
+		Dir:           t.TempDir(),
+		Entries: []importManifestEntry{{
+			Action: "create",
+			Status: "resolved",
+			Title:  "Example",
+			Item:   map[string]any{"itemType": "book", "title": "Example"},
+		}},
+	})
+	flags := &rootFlags{asJSON: true, via: "web", yes: true, maxChanges: -1}
+	env, _, err := runImportApplyTestCmdWithFlags(t, flags, []string{manifestPath})
+	if err == nil || posts.Load() != 2 {
+		t.Fatalf("import apply error = %v, attempts = %d; want a refusal after two attempts", err, posts.Load())
+	}
+	assertCreateRouteUnknown(t, env)
+	requireJournaledUnknownOutcome(t, env)
+}
+
 // A manifest create answered 412 on its replayed write token proves the first
 // attempt already committed, so the retry must refuse instead of posting again.
 func TestImportApplyReplayedWriteTokenRefusesDuplicate(t *testing.T) {

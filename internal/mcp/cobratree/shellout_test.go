@@ -68,18 +68,75 @@ func TestRunMirroredInProcessRespectsCancelledContextWhileLocked(t *testing.T) {
 	}
 }
 
-func TestOrchestrationRootWithContextRespectsCancellation(t *testing.T) {
+func TestOrchestrationRootRespectsCancellation(t *testing.T) {
 	holdMirroredSlot(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	root, err := orchestrationRootWithContext(ctx, func() *cobra.Command { return &cobra.Command{Use: "zotio"} })
+	root, err := orchestrationRoot(ctx, func() *cobra.Command { return &cobra.Command{Use: "zotio"} })
 	if err == nil {
-		t.Fatalf("orchestrationRootWithContext with cancelled context should return error")
+		t.Fatalf("orchestrationRoot with cancelled context should return error")
 	}
 	if root != nil {
-		t.Fatalf("orchestrationRootWithContext should return nil root on cancel, got %v", root)
+		t.Fatalf("orchestrationRoot should return nil root on cancel, got %v", root)
+	}
+}
+
+// Signal when the handler enters the slot select, before cancelling its request.
+type slotWaitContext struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (ctx slotWaitContext) Done() <-chan struct{} {
+	close(ctx.waiting)
+	return ctx.Context.Done()
+}
+
+func TestMCPPreflightCancelsWhileCommandSlotIsHeld(t *testing.T) {
+	holdMirroredSlot(t)
+	for _, tc := range []struct {
+		name    string
+		handler func(context.Context, mcplib.CallToolRequest) (*mcplib.CallToolResult, error)
+		args    map[string]any
+	}{
+		{"mirror", safeInProcessHandler(workflowSubmitTestRoot, []string{"inspect"}, nil),
+			map[string]any{"args": "POSITIONAL"}},
+		{"workflow", workflowSubmitHandler(workflowSubmitTestRoot),
+			map[string]any{"steps": []any{map[string]any{"command": "inspect", "args": "POSITIONAL"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			waiting := make(chan struct{})
+			done := make(chan string, 1)
+			go func() {
+				res, err := tc.handler(slotWaitContext{ctx, waiting}, workflowSubmitRequest(tc.args))
+				switch {
+				case err != nil:
+					done <- err.Error()
+				case res != nil && res.IsError:
+					done <- workflowSubmitResText(res)
+				default:
+					done <- ""
+				}
+			}()
+			select {
+			case <-waiting:
+			case <-time.After(time.Second):
+				t.Fatal("handler did not wait for the command slot with the request context")
+			}
+			cancel()
+			select {
+			case got := <-done:
+				if got != context.Canceled.Error() {
+					t.Fatalf("handler error = %q, want cancellation", got)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("cancelled handler did not return while the command slot was held")
+			}
+		})
 	}
 }
 

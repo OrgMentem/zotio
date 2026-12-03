@@ -95,7 +95,7 @@ func TestItemsRelatedJSONReportsOutgoingExternalAndIncomingEdges(t *testing.T) {
 		t.Fatalf("incoming source summary = title %q type %q, want Source Paper/journalArticle", incoming.Title, incoming.ItemType)
 	}
 
-	mcpJSON, err := ItemRelatedJSON(context.Background(), "K1")
+	mcpJSON, err := mustResolveMCPLibrary(t).ItemRelatedJSON(context.Background(), "K1")
 	if err != nil {
 		t.Fatalf("ItemRelatedJSON: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestItemsRelatedNotFoundExitsThree(t *testing.T) {
 		t.Fatalf("items related missing printed %q on stdout, want nothing", out.String())
 	}
 
-	if _, err := ItemRelatedJSON(context.Background(), "MISSING"); ExitCode(err) != 3 {
+	if _, err := mustResolveMCPLibrary(t).ItemRelatedJSON(context.Background(), "MISSING"); ExitCode(err) != 3 {
 		t.Fatalf("ItemRelatedJSON missing exit = %d (err=%v), want 3", ExitCode(err), err)
 	}
 }

@@ -11,8 +11,8 @@ import (
 
 // HealthJSON runs the local library-health report for scopeExpr and returns its
 // indented JSON form for MCP callers.
-func HealthJSON(ctx context.Context, scopeExpr string) ([]byte, error) {
-	db, err := openStoreForRead(ctx, "zotio")
+func (l MCPLibrary) HealthJSON(ctx context.Context, scopeExpr string) ([]byte, error) {
+	db, err := l.openStoreForRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -24,6 +24,7 @@ func HealthJSON(ctx context.Context, scopeExpr string) ([]byte, error) {
 	}
 	defer db.Close()
 	qs := localQueryStore{db}
+	flags := l.scopeFlags(ctx)
 
 	trimmed := strings.TrimSpace(scopeExpr)
 	scope := scopeResult{All: true, Expr: "library"}
@@ -32,10 +33,7 @@ func HealthJSON(ctx context.Context, scopeExpr string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		// No rootFlags reach an MCP resource: nil means the default config,
-		// the same one `zotio` would load without --config, bound to this
-		// request's ctx and the default --timeout.
-		scope, err = resolveScopeLive(ctx, nil, qs, spec)
+		scope, err = resolveScopeLive(ctx, flags, qs, spec)
 		if err != nil {
 			return nil, err
 		}
@@ -48,16 +46,24 @@ func HealthJSON(ctx context.Context, scopeExpr string) ([]byte, error) {
 			}, "", "  ")
 		}
 	}
+	if err := validateHealthItemScope(ctx, qs, scope); err != nil {
+		return nil, err
+	}
 
 	var syncedAt *time.Time
-	if _, lastSynced, _, e := db.GetSyncState("items"); e == nil && !lastSynced.IsZero() {
+	if _, lastSynced, _, e := db.GetSyncStateContext(ctx, "items"); e == nil && !lastSynced.IsZero() {
 		v := lastSynced
 		syncedAt = &v
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	healthCtx := &healthContext{
 		src:    FindingSource{Kind: "local", SyncedAt: syncedAt},
 		preset: "all",
 		limit:  0,
+		flags:  flags,
+		cmdCtx: ctx,
 	}
 
 	report, err := assembleHealthReport(qs, healthCtx, "all", healthPresets["all"], "", scope)

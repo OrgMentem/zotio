@@ -88,7 +88,7 @@ func workflowSubmitHandler(rootFactory func() *cobra.Command) server.ToolHandler
 		if err != nil {
 			return mcplib.NewToolResultError(err.Error()), nil
 		}
-		steps, err := workflowSubmitSteps(rootFactory, args["steps"])
+		steps, err := workflowSubmitSteps(ctx, rootFactory, args["steps"])
 		if err != nil {
 			return mcplib.NewToolResultError(err.Error()), nil
 		}
@@ -129,13 +129,20 @@ func workflowSubmitHandler(rootFactory func() *cobra.Command) server.ToolHandler
 	}
 }
 
-func workflowSubmitSteps(rootFactory func() *cobra.Command, raw any) ([]workflowSubmitStep, error) {
+func workflowSubmitSteps(ctx context.Context, rootFactory func() *cobra.Command, raw any) ([]workflowSubmitStep, error) {
 	rawSteps, ok := raw.([]any)
 	if !ok || len(rawSteps) == 0 {
 		return nil, fmt.Errorf("workflow_submit requires a non-empty steps array")
 	}
+	root, err := orchestrationRoot(ctx, rootFactory)
+	if err != nil {
+		return nil, err
+	}
 	steps := make([]workflowSubmitStep, 0, len(rawSteps))
 	for index, rawStep := range rawSteps {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		stepArgs, ok := rawStep.(map[string]any)
 		if !ok {
 			return nil, workflowSubmitStepError(index, "must be an object")
@@ -144,7 +151,7 @@ func workflowSubmitSteps(rootFactory func() *cobra.Command, raw any) ([]workflow
 		if !ok || command == "" {
 			return nil, workflowSubmitStepError(index, "requires command")
 		}
-		cmd, path, ok := findMirrorableCommand(rootFactory, command)
+		cmd, path, ok := findMirrorableCommand(root, command)
 		if !ok {
 			return nil, workflowSubmitStepError(index, "mirrorable command not found: "+command)
 		}
@@ -199,7 +206,7 @@ func workflowSubmitSteps(rootFactory func() *cobra.Command, raw any) ([]workflow
 			positionalPath = append(positionalPath, positionals...)
 			argv = append(argv, positionals...)
 		}
-		if err := positionalBindingError(rootFactory, path, positionalPath); err != nil {
+		if err := positionalBindingError(root, path, positionalPath); err != nil {
 			return nil, workflowSubmitStepError(index, err.Error())
 		}
 
@@ -214,49 +221,24 @@ func workflowSubmitSteps(rootFactory func() *cobra.Command, raw any) ([]workflow
 	return steps, nil
 }
 
-// workflowSubmitBindsCommand prevents positional arguments from descending
-// into a different command than the mirrorable command initially validated.
-func workflowSubmitBindsCommand(rootFactory func() *cobra.Command, expectedPath, positionalPath []string) bool {
-	if rootFactory == nil {
-		return false
-	}
-	root := orchestrationRoot(rootFactory)
-	if root == nil {
-		return false
-	}
-	resolved, _, err := root.Find(positionalPath)
-	if err != nil || !isMirrorableCommand(resolved) {
-		return false
-	}
-	expected, _, ok := findMirrorableCommand(func() *cobra.Command { return root }, strings.Join(expectedPath, " "))
-	return ok && resolved == expected
-}
-
-// positionalBindingError reuses workflowSubmitBindsCommand so the mirror, the
-// facade, and workflow_submit stay identical per ADR-0001. It names the
-// command the positionals actually selected.
-func positionalBindingError(rootFactory func() *cobra.Command, expectedPath, positionalPath []string) error {
+// positionalBindingError prevents positionals from selecting a different
+// command than the one whose flags were validated.
+func positionalBindingError(root *cobra.Command, expectedPath, positionalPath []string) error {
 	if len(positionalPath) <= len(expectedPath) {
 		return nil
 	}
-	if workflowSubmitBindsCommand(rootFactory, expectedPath, positionalPath) {
-		return nil
-	}
-	selected := ""
-	if rootFactory != nil {
-		if root := orchestrationRoot(rootFactory); root != nil {
-			if resolved, _, err := root.Find(positionalPath); err == nil && resolved != nil {
-				selected = strings.TrimPrefix(resolved.CommandPath(), root.Name()+" ")
-				if selected == "" {
-					selected = resolved.CommandPath()
-				}
+	expectedName := strings.Join(expectedPath, " ")
+	selected := strings.Join(positionalPath, " ")
+	if root != nil {
+		if resolved, _, err := root.Find(positionalPath); err == nil && resolved != nil {
+			expected, _, ok := findMirrorableCommand(root, expectedName)
+			if ok && resolved == expected {
+				return nil
 			}
+			selected = strings.TrimPrefix(resolved.CommandPath(), root.Name()+" ")
 		}
 	}
-	if selected == "" {
-		selected = strings.Join(positionalPath, " ")
-	}
-	return fmt.Errorf("positional args select command %q, not %q: positional args resolve to a different or hidden command", selected, strings.Join(expectedPath, " "))
+	return fmt.Errorf("positional args select command %q, not %q: positional args resolve to a different or hidden command", selected, expectedName)
 }
 
 // positionalPathForArgs appends the split positional args to the validated

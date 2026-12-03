@@ -33,6 +33,8 @@ const importPDFKeyLookupLimit = 50
 // absorbs the API's second-level granularity and any rounding at the boundary.
 const importPDFClockSkew = 2 * time.Minute
 
+const importPDFCreateKind = "import_pdf"
+
 type importPDFResult struct {
 	File          string `json:"file"`
 	Session       string `json:"session,omitempty"`
@@ -258,7 +260,7 @@ func importPDFOp(cmd *cobra.Command, flags *rootFlags, conn *connector.Client, p
 }
 
 func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connector.Client, path, label string, index int, opts importPDFOptions) mutation.Op {
-	kind := "import_pdf"
+	kind := importPDFCreateKind
 	changes := []mutation.Change{{Field: "pdf", Add: label}}
 	if isImportPDFDuplicate(opts.Duplicate) {
 		changes = append(changes, mutation.Change{Field: "duplicate", Add: map[string]any{
@@ -366,7 +368,7 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 					// The desktop may have saved the PDF before losing its
 					// reply. Keep the guard and journal the unknown outcome.
 					result := importPDFResult{File: path, Session: sessionID, Status: "recognition_unknown", ImportedAfter: importedAfter.Format(time.RFC3339)}
-					return importPDFCommittedConflict(flags, result, filepath.Base(path), importedAfter, opts, err)
+					return importPDFCommittedConflict(flags, result, filepath.Base(path), importedAfter, opts, err, errors.Is(err, connector.ErrCommitted))
 				}
 				_ = os.Remove(pendingPath)
 				return "failed", nil, err
@@ -380,7 +382,7 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 					// error, timeout or Ctrl-C cannot un-save it, so report the
 					// committed session instead of a clean failure.
 					result.Status = "recognition_unknown"
-					return importPDFCommittedConflict(flags, result, filepath.Base(path), importedAfter, opts, err)
+					return importPDFCommittedConflict(flags, result, filepath.Base(path), importedAfter, opts, err, true)
 				}
 				if recognized {
 					result.Status = "recognized"
@@ -426,7 +428,7 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 			result.CollectionKey = collectionKey
 			result.CollectionNote = note
 			if status != "applied" && status != "no_op" {
-				return status, result, nil
+				return "conflict", importPDFCommittedDetail(result, errors.New(note)), nil
 			}
 			return "applied", result, nil
 		},
@@ -442,12 +444,16 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 // importPDFCommittedConflict reports a PDF that Zotero saved or may have saved
 // before a failure. It resolves keys where possible and returns a conflict with
 // committed evidence, so the journal retains the session for reconciliation.
-func importPDFCommittedConflict(flags *rootFlags, result importPDFResult, filename string, importedAfter time.Time, opts importPDFOptions, cause error) (string, any, error) {
+func importPDFCommittedConflict(flags *rootFlags, result importPDFResult, filename string, importedAfter time.Time, opts importPDFOptions, cause error, confirmed bool) (string, any, error) {
 	if opts.Collection != "" || opts.SessionCollection != "" {
 		result.CollectionNote = "not filed: the PDF save or a later step could not be confirmed"
 	}
 	resolveImportPDFKeys(flags, &result, filename, importedAfter)
-	return "conflict", importPDFCommittedDetail(result, cause), cause
+	detail := importPDFCommittedDetail(result, cause)
+	if !confirmed {
+		detail["outcome"] = "unknown"
+	}
+	return "conflict", detail, cause
 }
 
 // importPDFCommittedDetail wraps result as a committed-write reason: the

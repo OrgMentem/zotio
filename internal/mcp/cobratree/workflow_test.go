@@ -167,7 +167,7 @@ func TestWorkflowSubmitRejectsHiddenSubcommandViaArgs(t *testing.T) {
 	})
 	root.AddCommand(capabilities)
 
-	_, err := workflowSubmitSteps(func() *cobra.Command { return root }, []any{map[string]any{
+	_, err := workflowSubmitSteps(t.Context(), func() *cobra.Command { return root }, []any{map[string]any{
 		"command": "capabilities",
 		"args":    "drift",
 	}})

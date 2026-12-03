@@ -379,6 +379,10 @@ Exit codes & warnings:
 				}
 			}
 
+			if err := prepareSyncItemVersions(cmd.Context(), db, c.Plane(), full, resources...); err != nil {
+				return err
+			}
+
 			// --latest-only narrows to the first page of each resource
 			// ignoring the historical resume cursor. We cap maxPages at 1
 			// here rather than re-interpreting it downstream so the rest
@@ -437,7 +441,7 @@ Exit codes & warnings:
 				go func() {
 					defer wg.Done()
 					runSyncWorker(ctx, work, results, func(resource string) syncResult {
-						return syncResource(ctx, c, db, resource, sinceVersion, full, maxPages, concurrency == 1)
+						return syncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, concurrency == 1)
 					})
 				}()
 			}
@@ -704,6 +708,9 @@ func syncFulltext(ctx context.Context, c *client.Client, db *store.Store, full b
 	if changed == nil {
 		return fmt.Errorf("parsing fulltext index: expected a JSON object, got null")
 	}
+	if err := omitDeletedFulltextKeys(ctx, db, changed); err != nil {
+		return fmt.Errorf("reading deletion markers for fulltext: %w", err)
+	}
 	if len(changed) > 0 {
 		// Read only resume metadata, not PDF text. Versions belong to the
 		// read plane; a matching number from another source proves nothing.
@@ -807,6 +814,28 @@ func syncFulltext(ctx context.Context, c *client.Client, db *store.Store, full b
 		return fmt.Errorf("persisting fulltext completion: %w", err)
 	}
 	return nil
+}
+
+// Skip fetches even if the stale index lists an attachment whose document
+// endpoint no longer serves it. Publication checks again inside its transaction.
+func omitDeletedFulltextKeys(ctx context.Context, db *store.Store, changed map[string]int) error {
+	if len(changed) == 0 {
+		return nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id FROM pending_writes
+		WHERE resource_type IN ('items', 'items-trash') AND deleted = 1`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return err
+		}
+		delete(changed, key)
+	}
+	return rows.Err()
 }
 
 // schema sync resources use Zotero's global schema API,
@@ -1302,9 +1331,39 @@ func syncRequestObservesEveryObject(params map[string]string, limitParam, cursor
 	return true
 }
 
-// syncResource handles one complete or resumable paginated resource pass.
-// Resumption requires exact plane, mode, and since-filter provenance.
+// prepareSyncItemVersions invalidates both sides of item lifecycle arbitration
+// before either side can publish. An unscheduled side can still supply the
+// opposite row, so its versions must also belong to the current plane.
+func prepareSyncItemVersions(ctx context.Context, db *store.Store, plane string, full bool, resources ...string) error {
+	var live, trash bool
+	for _, resource := range resources {
+		switch canonicalStoreResource(resource) {
+		case "items":
+			live = true
+		case "items-trash":
+			trash = true
+		}
+	}
+	if live || trash {
+		if err := db.PrepareItemSyncVersionsContext(ctx, plane, full && live, full && trash); err != nil {
+			return fmt.Errorf("preparing item sync versions: %w", err)
+		}
+	}
+	return nil
+}
+
+// syncResource runs a standalone pass. The command prepares its item passes
+// together instead, before any of its workers start.
 func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resource string, sinceVersion int, full bool, maxPages int, inlineProgress bool) syncResult {
+	if err := prepareSyncItemVersions(ctx, db, c.Plane(), full, resource); err != nil {
+		return syncResult{Resource: resource, Err: err}
+	}
+	return syncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, inlineProgress)
+}
+
+// syncResourcePass handles one complete or resumable paginated resource pass.
+// Resumption requires exact plane, mode, and since-filter provenance.
+func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, resource string, sinceVersion int, full bool, maxPages int, inlineProgress bool) syncResult {
 	started := time.Now()
 
 	if !humanFriendly {
@@ -1347,24 +1406,23 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 			effectiveSince = v
 		}
 	}
-	// Row upserts are version-monotonic, which is correct only when both versions
-	// come from the same plane. A row holding a web-API version (11973) rejects
-	// every local-plane row (version 65) as "older" and never refreshes, so the
-	// mirror stays frozen. Strip the stored versions when they cannot be trusted:
-	//   - the plane changed, making them incomparable; or
-	//   - --full was requested, which means "re-fetch authoritatively" and must
-	//     not be silently downgraded to "keep whatever has the bigger number".
-	clearVersions := full
-	if !clearVersions {
-		planeChanged, planeErr := db.PlaneChanged(resource, c.Plane())
-		if planeErr != nil {
-			return syncResult{Resource: resource, Err: fmt.Errorf("checking cursor plane for %s: %w", resource, planeErr), Duration: time.Since(started)}
+	storeResource := canonicalStoreResource(resource)
+	itemResource := isCriticalSyncResource(storeResource)
+	// The item pair already invalidated versions together. Resetting here
+	// would leave the first worker free to arbitrate against stale versions.
+	if !itemResource {
+		clearVersions := full
+		if !clearVersions {
+			planeChanged, planeErr := db.PlaneChanged(resource, c.Plane())
+			if planeErr != nil {
+				return syncResult{Resource: resource, Err: fmt.Errorf("checking cursor plane for %s: %w", resource, planeErr), Duration: time.Since(started)}
+			}
+			clearVersions = planeChanged
 		}
-		clearVersions = planeChanged
-	}
-	if clearVersions {
-		if clearErr := db.ClearResourceVersionsContext(ctx, canonicalStoreResource(resource)); clearErr != nil {
-			return syncResult{Resource: resource, Err: fmt.Errorf("clearing stale-plane versions for %s: %w", resource, clearErr), Duration: time.Since(started)}
+		if clearVersions {
+			if clearErr := db.ClearResourceVersionsContext(ctx, storeResource); clearErr != nil {
+				return syncResult{Resource: resource, Err: fmt.Errorf("clearing stale-plane versions for %s: %w", resource, clearErr), Duration: time.Since(started)}
+			}
 		}
 	}
 	// versionFixed pins libraryVersion to a resumed pass's original
@@ -1374,6 +1432,8 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 	var resumeTotal *int
 	listingVersion := 0
 	listingVersionFixed := false
+	listingVersionStable := true
+	pagesObserved := 0
 	if !full {
 		savedCursor, savedScope, _, _, stateErr := db.GetSyncResumeState(resource)
 		if stateErr != nil {
@@ -1441,7 +1501,10 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 	// It never confirms. Absence from a pass is not evidence the write landed,
 	// so confirmation stays with the SweepMissing call below and its
 	// total-observation precondition.
-	checkPendingWriteAges(db, canonicalStoreResource(resource))
+	checkPendingWriteAges(ctx, db, storeResource)
+	if err := ctx.Err(); err != nil {
+		return syncResult{Resource: resource, Err: err, Duration: time.Since(started)}
+	}
 
 	// Keys the plane reported during a full pass; drives the sweep below.
 	seenKeys := map[string]bool{}
@@ -1458,7 +1521,7 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 	// Item edits change dateModified/version but not dateAdded. Both Zotero
 	// planes support this ordering; other resources need a one-page snapshot
 	// before their walk can justify a sweep.
-	stableOrder := full && (canonicalStoreResource(resource) == "items" || resource == "items-trash")
+	stableOrder := full && itemResource
 	stableOrderSupported := true
 	failPass := func(err error) syncResult {
 		// Any rejected count leaves an unfinished pass. Discard the offset
@@ -1593,6 +1656,8 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 		if !listingVersionFixed {
 			listingVersion = respVersion
 			listingVersionFixed = true
+		} else if respVersion <= 0 || respVersion != listingVersion {
+			listingVersionStable = false
 		}
 
 		// Decode pages before deciding whether a response is a singleton record.
@@ -1618,6 +1683,7 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 		// checkpointing instead of reading a partial array as complete.
 		pageStart, _ := strconv.Atoi(params[pageSize.cursorParam])
 		if isPage {
+			pagesObserved++
 			if terr := totals.observe(totalHeader, pageStart, len(items)); terr != nil {
 				return failPass(fmt.Errorf("fetching %s: %w", resource, terr))
 			}
@@ -1654,7 +1720,14 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 			// A restored desktop can reuse the same URL with lower versions.
 			// Full sync also clears row versions, so old rows cannot reject
 			// the restored plane's authoritative values.
-			return syncResource(ctx, c, db, resource, 0, true, maxPages, inlineProgress)
+			// Only reset this feed here: the sibling may have published rows
+			// since the shared preflight.
+			if itemResource {
+				if err := db.ClearResourceVersionsContext(ctx, storeResource); err != nil {
+					return failPass(fmt.Errorf("clearing regressed versions for %s: %w", resource, err))
+				}
+			}
+			return syncResourcePass(ctx, c, db, resource, 0, true, maxPages, inlineProgress)
 		}
 		if !versionFixed && libraryVersion == 0 && pageVersion > 0 {
 			libraryVersion = pageVersion
@@ -1935,7 +2008,7 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 		// deletion markers this pass confirmed (store.SweepMissing does both).
 		// The whole rule, in one predicate, because it is one rule: absence is
 		// evidence of deletion only when presence was possible. The pass must
-		// be complete, unfiltered, count-verified, and safe from edit reordering.
+		// be complete, unfiltered, count-verified, and read from one snapshot.
 		//
 		//   completedNaturally  — pagination reached the end. Truncation is not
 		//     a request param, so the param check below cannot see it:
@@ -1971,15 +2044,32 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 		// Total-Results, so they are exempt.
 		countsVerified := isSchemaSyncResource(resource) || totals.verified()
 		shouldSweep := full || resource == "schema"
-		orderVerified := stableOrderSupported && (stableOrder || pagesFetched <= 1 || isSchemaSyncResource(resource))
-		if shouldSweep && observedEverything && countsVerified && orderVerified && canonicalStoreResource(resource) == resource {
-			// SweepMissing requires a complete pass over the swept resource
-			// type. A top-level alias fetches a strict subset, so the storage
-			// alias is correct for upserts but wrong for reaps. A sweep failure
-			// is a resource error, not a warning (finding zotio-a7e373e8cbd6a1aa):
-			// the stale rows and markers are still in the mirror, and reporting
-			// success would checkpoint past them.
-			storeResource := canonicalStoreResource(resource)
+		orderVerified := stableOrderSupported && (stableOrder || pagesObserved <= 1 || isSchemaSyncResource(resource))
+		// A stable order prevents edits from moving keys, but a delete plus
+		// an insert can shift offsets without changing Total-Results. Require
+		// an unchanged library version across pages, not object versions.
+		snapshotVerified := (pagesObserved == 1 || (listingVersion > 0 && listingVersionStable)) &&
+			(isSchemaSyncResource(resource) || len(seenKeys) == totals.total)
+		sweepVerified := countsVerified && orderVerified && snapshotVerified
+		var keyListingErr error
+		if full && observedEverything && itemResource && storeResource == resource && !sweepVerified {
+			// A single key response needs no offset or version proof. Use
+			// its keys instead of the walk's, not their union: a key listed
+			// on an earlier page can be gone by the time the key read runs.
+			if headerClient, ok := requestClient.(syncHeaderHTTPClient); ok {
+				var keys map[string]bool
+				keys, keyListingErr = readPlaneKeySet(ctx, headerClient, path)
+				if err := ctx.Err(); err != nil {
+					return syncResult{Resource: resource, Count: totalCount, Err: err, Duration: time.Since(started)}
+				}
+				if keyListingErr == nil {
+					seenKeys, sweepVerified = keys, true
+				}
+			}
+		}
+		if shouldSweep && observedEverything && sweepVerified && storeResource == resource {
+			// A top-level alias fetches a strict subset, so only the canonical
+			// resource can sweep. A sweep failure must not advance its checkpoint.
 			reaped, rerr := db.SweepMissingContext(ctx, storeResource, seenKeys)
 			if rerr != nil {
 				return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("reaping deleted %s rows: %w", storeResource, rerr), Duration: time.Since(started)}
@@ -1988,7 +2078,7 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 			if reaped > 0 && humanFriendly {
 				fmt.Fprintf(os.Stderr, "  reaped %d %s row(s) for objects that no longer exist\n", reaped, storeResource)
 			}
-		} else if full && !observedEverything && canonicalStoreResource(resource) == resource {
+		} else if full && !observedEverything && storeResource == resource {
 			// The user asked for --full and is not getting the sweep. Say so:
 			// silence here is what let a filtered pass masquerade as a complete
 			// one. Everything else --full means (cursor reset, stored-version
@@ -2014,7 +2104,7 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 					Message:  "--full combined with a narrowing filter (--since-version): absent objects are unchanged, not deleted, so no rows were reaped and no deletion markers were confirmed",
 				})
 			}
-		} else if full && !countsVerified && canonicalStoreResource(resource) == resource {
+		} else if full && !countsVerified && storeResource == resource {
 			// Unfiltered and complete by the page walk, but the API did not
 			// report Total-Results on every page, so completeness cannot be
 			// confirmed. Skip the sweep and say so, like the filtered case.
@@ -2035,7 +2125,7 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 					Message:  "the API did not report Total-Results on every page, so the listing cannot be confirmed complete: no rows were reaped and no deletion markers were confirmed",
 				})
 			}
-		} else if full && !orderVerified && canonicalStoreResource(resource) == resource {
+		} else if full && !orderVerified && storeResource == resource {
 			if humanFriendly {
 				fmt.Fprintf(os.Stderr, "warning: skipped reaping deleted %s rows because this API listing has no edit-stable order; use an API with sort=dateAdded support or a complete one-page listing\n", resource)
 			} else {
@@ -2050,6 +2140,21 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 					Reason:   "sweep_skipped_unstable_order",
 					Message:  "the API listing has no edit-stable order: no rows were reaped and no deletion markers were confirmed",
 				})
+			}
+		} else if full && !snapshotVerified && storeResource == resource {
+			message := "could not verify one complete key listing: no rows were reaped and no deletion markers were confirmed"
+			if keyListingErr != nil {
+				message += fmt.Sprintf(" (%v)", keyListingErr)
+			}
+			if humanFriendly {
+				fmt.Fprintf(os.Stderr, "warning: skipped reaping deleted %s rows: %s; rerun `zotio sync --full` against an API that reports a stable library version across pages\n", resource, message)
+			} else {
+				emitSyncEvent(ctx, struct {
+					Event    string `json:"event"`
+					Resource string `json:"resource"`
+					Reason   string `json:"reason"`
+					Message  string `json:"message"`
+				}{"sync_anomaly", resource, "sweep_skipped_unverified_snapshot", message})
 			}
 		}
 		// Clear the resume cursor before advancing the version. If the version
@@ -2431,7 +2536,7 @@ func upsertResourceBatch(ctx context.Context, db *store.Store, resource string, 
 	// A marker lookup failure is fatal to the page (finding
 	// zotio-331e9da9181eaed3): storing the raw page without suppression would
 	// resurrect a purged item the later passes never remove.
-	reconciled, _, rerr := reconcilePendingWrites(db, storeResource, items)
+	reconciled, _, rerr := reconcilePendingWrites(ctx, db, storeResource, items)
 	if rerr != nil {
 		return 0, 0, rerr
 	}

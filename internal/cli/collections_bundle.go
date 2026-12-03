@@ -24,6 +24,22 @@ import (
 // present only while every listed file belongs to one generation.
 const collectionBundleCommitName = "zotio-bundle.json"
 
+const (
+	collectionBundleSynthesisName    = "synthesis.md"
+	collectionBundleAnnotationsName  = "annotations.md"
+	collectionBundleBibliographyName = "bibliography.json"
+)
+
+func collectionBundleOutputTargets(outDir string) []string {
+	return []string{
+		outDir,
+		filepath.Join(outDir, collectionBundleSynthesisName),
+		filepath.Join(outDir, collectionBundleAnnotationsName),
+		filepath.Join(outDir, collectionBundleBibliographyName),
+		filepath.Join(outDir, collectionBundleCommitName),
+	}
+}
+
 // collectionBundleManifest is the command result. Replaced names the content
 // files that already existed and were (or, under --dry-run, would be)
 // replaced; it is never null.
@@ -100,16 +116,30 @@ files that would be written and replaced.`,
 			}
 			_ = precheck.Close()
 
-			// --dry-run creates nothing, not even the <output-dir>.lock sibling.
-			if flags.dryRun {
-				return runCollectionsBundle(cmd, flags, args[0], outDir)
-			}
-			lockPath, _, err := outputWriterLockPath(outDir)
+			resolvedDir, err := canonicalOutputPath(outDir)
 			if err != nil {
 				return fmt.Errorf("resolving output path: %w", err)
 			}
-			return withPathWriterLock(cmd, lockPath, "collections bundle", func() error {
-				return runCollectionsBundle(cmd, flags, args[0], outDir)
+			// --dry-run creates nothing, not even the <output-dir>.lock sibling.
+			if flags.dryRun {
+				return runCollectionsBundle(cmd, flags, args[0], resolvedDir, outDir)
+			}
+			if err := validateOutputLockNamespace(outDir); err != nil {
+				return err
+			}
+			lockPaths, err := outputLockPathsForCanonicalTargets(collectionBundleOutputTargets(resolvedDir))
+			if err != nil {
+				return fmt.Errorf("resolving bundle output locks: %w", err)
+			}
+			return withPathWriterLock(cmd, lockPaths[0], "collections bundle", func() error {
+				// Preserve the package directory's mode instead of letting
+				// member lock creation set the mode for a lock directory.
+				if err := os.MkdirAll(resolvedDir, 0o755); err != nil {
+					return fmt.Errorf("creating output directory: %w", err)
+				}
+				return withPathWriterLocks(cmd, lockPaths[1:], "collections bundle", func() error {
+					return runCollectionsBundle(cmd, flags, args[0], resolvedDir, outDir)
+				})
 			})
 		},
 	}
@@ -144,7 +174,7 @@ func openCollectionBundleStore(cmd *cobra.Command, flags *rootFlags, collectionK
 	return db, nil
 }
 
-func runCollectionsBundle(cmd *cobra.Command, flags *rootFlags, collectionKey, outDir string) error {
+func runCollectionsBundle(cmd *cobra.Command, flags *rootFlags, collectionKey, outDir, displayDir string) error {
 	db, err := openCollectionBundleStore(cmd, flags, collectionKey)
 	if err != nil {
 		return err
@@ -155,6 +185,7 @@ func runCollectionsBundle(cmd *cobra.Command, flags *rootFlags, collectionKey, o
 	if err != nil {
 		return err
 	}
+	manifest.Out = displayDir
 	if !wantsHumanTable(cmd.OutOrStdout(), flags) {
 		return printJSONFiltered(cmd.OutOrStdout(), manifest, flags)
 	}
@@ -228,9 +259,9 @@ func writeCollectionBundle(ctx context.Context, db *store.Store, collKey, outDir
 	bibliography = append(bibliography, '\n')
 
 	files := []collectionBundleFile{
-		collectionBundleBytes("synthesis.md", []byte(ensureTrailingNewline(renderCollectionMarkdown(bundle)))),
-		collectionBundleBytes("annotations.md", []byte(annotationsMarkdown)),
-		collectionBundleBytes("bibliography.json", bibliography),
+		collectionBundleBytes(collectionBundleSynthesisName, []byte(ensureTrailingNewline(renderCollectionMarkdown(bundle)))),
+		collectionBundleBytes(collectionBundleAnnotationsName, []byte(annotationsMarkdown)),
+		collectionBundleBytes(collectionBundleBibliographyName, bibliography),
 	}
 	result := collectionBundleManifest{
 		Collection: collKey,
@@ -251,9 +282,6 @@ func writeCollectionBundle(ctx context.Context, db *store.Store, collKey, outDir
 			return collectionBundleManifest{}, err
 		}
 		return result, nil
-	}
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return collectionBundleManifest{}, fmt.Errorf("creating output directory: %w", err)
 	}
 	if result.Replaced, err = publishCollectionBundle(outDir, collectionBundleCommit{Collection: collKey, ItemCount: len(items)}, files); err != nil {
 		return collectionBundleManifest{}, err

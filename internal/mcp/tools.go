@@ -22,14 +22,12 @@ import (
 
 const mcpSearchMaxResults = 100
 
+type nativeLibrary struct{ cli.MCPLibrary }
+
 // RegisterTools registers the MCP framework tools plus the selected Cobra command surface.
-func RegisterTools(s *server.MCPServer) {
+func RegisterTools(s *server.MCPServer, library cli.MCPLibrary) {
+	native := nativeLibrary{library}
 	cobratree.StateGuard = cli.SnapshotGlobals
-	// The native tools below (search, sql, resources) read the CLI's
-	// process-global library scope on concurrent requests without taking the
-	// mirrored-run slot, so a command iterating libraries in-process would
-	// hand them a scope no caller asked for. This tells the CLI that its
-	// --group all fan-out must refuse on this surface.
 	cli.MarkMCPSurfaceActive()
 	s.AddTool(
 		mcplib.NewTool("search",
@@ -41,7 +39,7 @@ func RegisterTools(s *server.MCPServer) {
 			mcplib.WithReadOnlyHintAnnotation(true),
 			mcplib.WithDestructiveHintAnnotation(false),
 		),
-		handleSearch,
+		native.handleSearch,
 	)
 	// SQL tool — ad-hoc analysis on synced data without API calls
 	s.AddTool(
@@ -51,7 +49,7 @@ func RegisterTools(s *server.MCPServer) {
 			mcplib.WithReadOnlyHintAnnotation(true),
 			mcplib.WithDestructiveHintAnnotation(false),
 		),
-		handleSQL,
+		native.handleSQL,
 	)
 
 	// Context tool — front-loaded domain knowledge for agents.
@@ -81,19 +79,7 @@ func RegisterTools(s *server.MCPServer) {
 	cobratree.RegisterWorkflowSubmit(s, cli.RootCmd)
 }
 
-// dbPath delegates to cli.DefaultDBPath so MCP resolves the identical
-// group-scoped and demo-scoped path as the CLI's native sql/search/archive
-// commands (see cli.ApplyGroupScopeFromEnv, called at server startup to
-// apply the ZOTERO_GROUP fallback that cobra's PersistentPreRunE would
-// otherwise apply). There is deliberately no fallback of its own: a second
-// resolver drifts from the CLI's (in demo mode it opened the real data.db
-// instead of demo.db), and a persistent mirror must never land in a shared
-// temp directory. A resolution failure is returned to the caller.
-func dbPath() (string, error) {
-	return cli.DefaultDBPath("zotio")
-}
-
-func handleSearch(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+func (l nativeLibrary) handleSearch(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
 	args := req.GetArguments()
 	query, ok := args["query"].(string)
 	if !ok || strings.TrimSpace(query) == "" {
@@ -123,11 +109,7 @@ func handleSearch(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.Call
 		return mcplib.NewToolResultError("scope requires fulltext: only full-text search resolves every hit to an item"), nil
 	}
 
-	path, err := dbPath()
-	if err != nil {
-		return mcplib.NewToolResultError(fmt.Sprintf("opening database: %v", err)), nil
-	}
-	db, err := store.OpenReadOnlyContext(ctx, path)
+	db, err := store.OpenReadOnlyContext(ctx, l.DBPath())
 	if err != nil {
 		return mcplib.NewToolResultError(fmt.Sprintf("opening database: %v", err)), nil
 	}
@@ -135,7 +117,7 @@ func handleSearch(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.Call
 
 	var results []json.RawMessage
 	if fulltext {
-		parentKeys, scopeErr := cli.ResolveFulltextSearchScope(ctx, db, scope)
+		parentKeys, scopeErr := l.ResolveFulltextSearchScope(ctx, db, scope)
 		if scopeErr != nil {
 			return mcplib.NewToolResultError(fmt.Sprintf("resolving search scope: %v", scopeErr)), nil
 		}
@@ -308,7 +290,7 @@ type sqlResultEnvelope struct {
 	RowLimit  int              `json:"row_limit"`
 }
 
-func handleSQL(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+func (l nativeLibrary) handleSQL(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
 	args := req.GetArguments()
 	query, ok := args["query"].(string)
 	if !ok || query == "" {
@@ -319,11 +301,7 @@ func handleSQL(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToo
 		return mcplib.NewToolResultError(err.Error()), nil
 	}
 
-	path, err := dbPath()
-	if err != nil {
-		return mcplib.NewToolResultError(fmt.Sprintf("opening database: %v", err)), nil
-	}
-	db, err := store.OpenReadOnlyContext(ctx, path)
+	db, err := store.OpenReadOnlyContext(ctx, l.DBPath())
 	if err != nil {
 		return mcplib.NewToolResultError(fmt.Sprintf("opening database: %v", err)), nil
 	}

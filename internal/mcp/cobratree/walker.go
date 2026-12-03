@@ -229,8 +229,15 @@ func safeInProcessHandler(rootFactory func() *cobra.Command, commandPath []strin
 		if err := validateMirrorArguments(callArgs, allowedFlags); err != nil {
 			return mcplib.NewToolResultError(err.Error()), nil
 		}
-		if err := positionalBindingError(rootFactory, commandPath, positionalPathForArgs(commandPath, callArgs)); err != nil {
-			return mcplib.NewToolResultError(err.Error()), nil
+		positionalPath := positionalPathForArgs(commandPath, callArgs)
+		if len(positionalPath) > len(commandPath) {
+			root, err := orchestrationRoot(ctx, rootFactory)
+			if err != nil {
+				return mcplib.NewToolResultError(err.Error()), nil
+			}
+			if err := positionalBindingError(root, commandPath, positionalPath); err != nil {
+				return mcplib.NewToolResultError(err.Error()), nil
+			}
 		}
 		return inner(ctx, req)
 	}

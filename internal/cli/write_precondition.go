@@ -123,8 +123,9 @@ func deleteWithVersionGuard(c *client.Client, path string, version int) (json.Ra
 		combined := fmt.Errorf("delete outcome for %s is ambiguous and reconciliation failed: %w", path, errors.Join(err, readErr))
 		return nil, statusCode, "failed", unknownWriteOutcome(combined.Error(), nil), combined
 	}
-	status, detail, classified := classifyWriteError(err)
-	return nil, statusCode, status, detail, classified
+	// The GET can see the target before an in-flight DELETE takes effect.
+	unresolved := fmt.Errorf("delete outcome for %s is ambiguous and the target is still present: %w", path, err)
+	return nil, statusCode, "failed", unknownWriteOutcome(unresolved.Error(), nil), unresolved
 }
 
 // Reconciliation must outlive cancellation of the write, but remains bounded.

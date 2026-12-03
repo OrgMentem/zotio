@@ -152,16 +152,8 @@ func thRecvDone(t *testing.T, name string, done <-chan time.Time) time.Time {
 // Cancelling a waiter in the middle of the queue must compact only the
 // reservations queued behind it: earlier waiters keep their slot, later
 // waiters move forward exactly one interval in their original order, and the
-// followers are woken so they sleep to the compacted slot instead of the one
-// they held before the cancellation.
-//
-// The interval is one hour, so no reservation comes due while the test runs:
-// the queue snapshot cannot race a waiter returning on its own, and scheduler
-// delay cannot change which deadline a waiter observes. Compaction is checked
-// by slot values. Waking is checked by moving the followers' slots to one
-// interval from now behind the limiter's back, without waking them, and then
-// cancelling the front waiter: only a woken follower re-reads its slot and
-// returns now; one left asleep holds its hours-away timer.
+// followers keep their spacing. The interval is one hour so no queued slot
+// comes due while the test runs.
 func TestAdaptiveLimiterWaitContextCancellationCompactsQueuedFollowers(t *testing.T) {
 	const rate = 1.0 / 3600
 	delay := time.Duration(float64(time.Second) / rate)
@@ -203,22 +195,58 @@ func TestAdaptiveLimiterWaitContextCancellationCompactsQueuedFollowers(t *testin
 		t.Errorf("slot d = %v after c's original slot, want c's original slot", slots[2].Sub(c.slot))
 	}
 
-	// Followers re-read their slot only when woken. Cancelling a compacts c
-	// and d by one interval, to now, and must wake both.
-	l.mu.Lock()
-	soon := time.Now().Add(delay)
-	c.waiter.at = soon
-	d.waiter.at = soon
-	l.mu.Unlock()
-	a.cancel()
-	thRecvDone(t, "a", a.done)
-	thRecvDone(t, "c", c.done)
-	thRecvDone(t, "d", d.done)
+	for _, waiter := range []thQueuedWaiter{a, c, d} {
+		waiter.cancel()
+		thRecvDone(t, "remaining", waiter.done)
+	}
 
 	l.mu.Lock()
 	leaked := len(l.waiters)
 	l.mu.Unlock()
 	if leaked != 0 {
 		t.Errorf("%d reservations remain queued after every waiter returned", leaked)
+	}
+}
+
+func TestAdaptiveLimiterOverdueCancellationKeepsIssuedSlot(t *testing.T) {
+	const interval = time.Hour
+	l := NewAdaptiveLimiter(1.0 / 3600)
+	// Leave an overdue reservation in the queue to model a waiter that has
+	// not run since its timer fired. The next real Wait can claim its slot.
+	overdue := &adaptiveLimiterWaiter{at: time.Now().Add(-2 * interval), interval: interval}
+	l.waiters = []*adaptiveLimiterWaiter{overdue}
+	l.Wait()
+	issued := l.lastRequest
+	if !issued.After(overdue.at) {
+		t.Fatal("successor did not claim a slot after the overdue reservation")
+	}
+
+	var followers [3]*adaptiveLimiterWaiter
+	for i := range followers {
+		followers[i] = &adaptiveLimiterWaiter{
+			at:       issued.Add(time.Duration(i+1) * interval),
+			interval: interval,
+			wake:     make(chan struct{}, 1),
+		}
+		l.waiters = append(l.waiters, followers[i])
+	}
+
+	l.refundWaiter(overdue)
+	for i, follower := range followers {
+		if got, want := follower.at.Sub(issued), time.Duration(i+1)*interval; got != want {
+			t.Errorf("follower %d after overdue refund = %v after issue, want %v", i, got, want)
+		}
+	}
+
+	l.refundWaiter(followers[0])
+	for i, follower := range followers[1:] {
+		if got, want := follower.at.Sub(issued), time.Duration(i+1)*interval; got != want {
+			t.Errorf("follower %d after future refund = %v after issue, want %v", i, got, want)
+		}
+		select {
+		case <-follower.wake:
+		default:
+			t.Errorf("compaction did not wake follower %d", i)
+		}
 	}
 }

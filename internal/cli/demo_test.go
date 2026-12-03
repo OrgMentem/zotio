@@ -22,14 +22,16 @@ import (
 	"zotio/internal/store"
 )
 
-// isolateDemoEnv gives the test an isolated HOME, pins ZOTIO_DEMO (so the demo
-// command's own process-level os.Setenv("ZOTIO_DEMO","1") is reverted at
-// cleanup and never poisons sibling tests' defaultDBPath), neutralizes the
-// group scope, and points config + base URL at inert values. Returns the home.
+// isolateDemoEnv gives the test an isolated HOME, selects demo or real store
+// routing, neutralizes the group scope, and points config and base URL at inert
+// values. Returns the home.
 func isolateDemoEnv(t *testing.T, demoVal string) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("ZOTERO_DATA_DIR", filepath.Join(home, ".local", "share", "zotio"))
+	t.Setenv("ZOTERO_PROFILE", "")
+	t.Setenv("ZOTERO_GROUP", "")
 	t.Setenv("ZOTIO_DEMO", demoVal)
 	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
 	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1/api/users/0") // unused in local mode
@@ -44,13 +46,14 @@ func isolateDemoEnv(t *testing.T, demoVal string) string {
 // decoded machine-readable report, failing the test on any command error.
 func runDemoCmd(t *testing.T, args ...string) demoReport {
 	t.Helper()
-	cmd := newDemoCmd(&rootFlags{asJSON: true})
+	defer SnapshotGlobals()()
+	cmd := RootCmd()
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	var out, errOut bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
-	cmd.SetArgs(args)
-	if err := cmd.Execute(); err != nil {
+	cmd.SetArgs(append([]string{"demo", "--json"}, args...))
+	if err := ExecuteRootInProcess(t.Context(), cmd); err != nil {
 		t.Fatalf("demo %v: %v; stderr=%s", args, err, errOut.String())
 	}
 	var report demoReport
@@ -150,7 +153,7 @@ func TestDefaultDBPathRejectsRelativeHome(t *testing.T) {
 		t.Setenv(name, "")
 	}
 
-	path, err := DefaultDBPath("zotio")
+	path, err := defaultDBPath("zotio")
 	if err == nil || !strings.Contains(err.Error(), `home directory "rel" is not absolute`) {
 		t.Fatalf("DefaultDBPath = %q, %v; want invalid home error", path, err)
 	}
@@ -167,13 +170,16 @@ func TestDefaultDBPathRejectsRelativeHome(t *testing.T) {
 // does not re-seed; --reset wipes and re-seeds; and seeding never creates the
 // real data.db in the same HOME.
 func TestDemoSeedCreatesSandboxWithFixtureCountsAndIsIdempotent(t *testing.T) {
-	home := isolateDemoEnv(t, "0") // pin for restore; the command sets it to 1 during its run
+	home := isolateDemoEnv(t, "0")
 
 	demoDB := filepath.Join(home, ".local", "share", "zotio", "demo.db")
 	dataDB := filepath.Join(home, ".local", "share", "zotio", "data.db")
 
 	// First run seeds an empty sandbox.
 	r1 := runDemoCmd(t)
+	if got := helpersTestDefaultDBPath(t, "zotio"); got != dataDB {
+		t.Fatalf("after seeding, default database = %q, want %q", got, dataDB)
+	}
 	if !r1.Seeded {
 		t.Errorf("first run Seeded = false, want true (empty sandbox must seed)")
 	}
@@ -344,10 +350,11 @@ func TestDemoFixtureContainsRequiredResearchIntegrityData(t *testing.T) {
 // TestDemoCommandsReadSeededSandboxEndToEnd proves the hero read commands,
 // under ZOTIO_DEMO=1, route to and surface findings from the seeded sandbox.
 func TestDemoCommandsReadSeededSandboxEndToEnd(t *testing.T) {
-	isolateDemoEnv(t, "1")
+	isolateDemoEnv(t, "0")
 	if r := runDemoCmd(t); !r.Seeded || r.Items != 34 {
 		t.Fatalf("seed precondition failed: %+v", r)
 	}
+	t.Setenv("ZOTIO_DEMO", "1")
 
 	t.Run("items_citekey_conflicts", func(t *testing.T) {
 		out := runReadCmd(t, newItemsCitekeyConflictsCmd(&rootFlags{asJSON: true}), []string{"--conflicts"})

@@ -216,17 +216,48 @@ func normalizedWriterLockPath(path string) (string, error) {
 	return filepath.Abs(filepath.Clean(path))
 }
 
+func validateOutputLockNamespace(target string) error {
+	if err := cliutil.ValidateWriterLockOutputPath(target); err != nil {
+		return usageErr(err)
+	}
+	return nil
+}
+
 // outputWriterLockPath derives the collision-namespace writer-lock key for a
 // user-named output target: the transient sibling <canonical target>.lock.
 // Every command that publishes to a user-named path must key its lock through
 // this helper — same named data target implies same lock identity, including
 // through symlinked ancestors, which canonicalOutputPath resolves.
 func outputWriterLockPath(target string) (lockPath, canonicalTarget string, err error) {
+	if err := validateOutputLockNamespace(target); err != nil {
+		return "", "", err
+	}
 	canonicalTarget, err = canonicalOutputPath(target)
 	if err != nil {
 		return "", "", err
 	}
-	return canonicalTarget + ".lock", canonicalTarget, nil
+	if canonicalTarget != target {
+		if err := validateOutputLockNamespace(canonicalTarget); err != nil {
+			return "", "", err
+		}
+	}
+	return outputLockPathForCanonicalTarget(canonicalTarget), canonicalTarget, nil
+}
+
+func outputLockPathForCanonicalTarget(target string) string {
+	return target + cliutil.WriterLockSuffix
+}
+
+// outputLockPathsForCanonicalTargets consumes publication paths whose parents
+// are already resolved. A file publisher locks the directory entry it replaces.
+func outputLockPathsForCanonicalTargets(targets []string) ([]string, error) {
+	for i, target := range targets {
+		if err := validateOutputLockNamespace(target); err != nil {
+			return nil, err
+		}
+		targets[i] = outputLockPathForCanonicalTarget(target)
+	}
+	return targets, nil
 }
 
 type writerLockMode uint8

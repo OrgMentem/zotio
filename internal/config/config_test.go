@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"zotio/internal/cliutil"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 func TestLegacyConfigPathRejectsRelativeHome(t *testing.T) {
@@ -68,8 +70,12 @@ func TestSaveCredentialPersistsAPIKeyWhereAuthHeaderReadsAndScrubsConfigFile(t *
 	if err != nil {
 		t.Fatalf("read credentials: %v", err)
 	}
-	if !strings.Contains(string(credRaw), "api_key = 'secret-token'") {
-		t.Fatalf("credentials file lacks api_key = 'secret-token':\n%s", credRaw)
+	var creds cliutil.Credentials
+	if err := toml.Unmarshal(credRaw, &creds); err != nil {
+		t.Fatalf("decode credentials: %v", err)
+	}
+	if got := creds.ZoteroApiKey; got != "secret-token" {
+		t.Fatalf("credentials API key = %q, want saved API key", got)
 	}
 
 	reloaded, err := Load(cfgPath)
@@ -90,11 +96,7 @@ func TestSaveCredentialPersistsAPIKeyWhereAuthHeaderReadsAndScrubsConfigFile(t *
 }
 
 func TestSaveUserIDKeepsInlineAPIKey(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	for _, k := range []string{"ZOTERO_API_KEY", "ZOTERO_USER_ID", "ZOTERO_CONFIG"} {
-		t.Setenv(k, "")
-	}
+	home := authConfigHome(t)
 	cfgPath := filepath.Join(home, "config.toml")
 	body := "base_url = \"http://localhost:23119/api/users/0\"\napi_key = \"inline-secret\"\n"
 	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {

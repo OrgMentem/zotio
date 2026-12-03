@@ -54,7 +54,8 @@ type graphContextTestPayload struct {
 func TestMCPGraphExports(t *testing.T) {
 	seedMCPGraphStore(t)
 
-	treeJSON, err := CollectionTreeJSON(context.Background(), "COLL1")
+	library := mustResolveMCPLibrary(t)
+	treeJSON, err := library.CollectionTreeJSON(context.Background(), "COLL1")
 	if err != nil {
 		t.Fatalf("CollectionTreeJSON: %v", err)
 	}
@@ -69,7 +70,7 @@ func TestMCPGraphExports(t *testing.T) {
 		t.Fatalf("collection children = %#v, want nested COLL2", tree.Subcollections)
 	}
 
-	childrenJSON, err := ItemChildrenJSON(context.Background(), "P1")
+	childrenJSON, err := library.ItemChildrenJSON(context.Background(), "P1")
 	if err != nil {
 		t.Fatalf("ItemChildrenJSON: %v", err)
 	}
@@ -81,7 +82,7 @@ func TestMCPGraphExports(t *testing.T) {
 		t.Fatalf("item children = %#v, want A1 attachment", children.Children)
 	}
 
-	attachmentsJSON, err := ItemAttachmentsJSON(context.Background(), "P1")
+	attachmentsJSON, err := library.ItemAttachmentsJSON(context.Background(), "P1")
 	if err != nil {
 		t.Fatalf("ItemAttachmentsJSON: %v", err)
 	}
@@ -93,7 +94,7 @@ func TestMCPGraphExports(t *testing.T) {
 		t.Fatalf("item attachments = %#v, want A1 application/pdf", attachments.Attachments)
 	}
 
-	contextJSON, err := ItemContextJSON(context.Background(), "P1")
+	contextJSON, err := library.ItemContextJSON(context.Background(), "P1")
 	if err != nil {
 		t.Fatalf("ItemContextJSON: %v", err)
 	}
@@ -114,7 +115,7 @@ func TestMCPGraphExportHonorsCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := CollectionTreeJSON(ctx, "COLL1")
+	_, err := mustResolveMCPLibrary(t).CollectionTreeJSON(ctx, "COLL1")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("CollectionTreeJSON error = %v, want context.Canceled", err)
 	}

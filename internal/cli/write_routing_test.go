@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"zotio/internal/cliutil"
 	"zotio/internal/config"
 	"zotio/internal/connector"
 )
@@ -35,6 +36,7 @@ func TestResolveWebWriteBase(t *testing.T) {
 }
 
 func TestResolveWebWriteBaseResolvesAndCachesUserID(t *testing.T) {
+	isolateAuthHome(t)
 	oldAllowPrivateOutbound := allowPrivateOutboundForTests.Load()
 	allowPrivateOutboundForTests.Store(true)
 	t.Cleanup(func() { allowPrivateOutboundForTests.Store(oldAllowPrivateOutbound) })
@@ -66,6 +68,132 @@ func TestResolveWebWriteBaseResolvesAndCachesUserID(t *testing.T) {
 	if cfg.UserID != "99" {
 		t.Errorf("user id not cached on config: %q", cfg.UserID)
 	}
+}
+
+func TestWebReadRoutesWithEffectiveCredential(t *testing.T) {
+	const webBase = "https://api.zotero.org"
+
+	for _, scenario := range []string{"partial rotation", "failed config publish", "key override", "legacy cache"} {
+		t.Run(scenario, func(t *testing.T) {
+			home := isolateAuthHome(t)
+			t.Setenv("ZOTERO_USER_ID", "")
+			oldKey, newKey := "old-read-key", "new-read-key-"+scenario
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				key := r.Header.Get("Zotero-API-Key")
+				switch r.URL.Path {
+				case "/keys/current":
+					if key == newKey {
+						_, _ = w.Write([]byte(`{"userID":222}`))
+						return
+					}
+				case "/users/111/items":
+					if key == oldKey {
+						_, _ = w.Write([]byte(`[]`))
+						return
+					}
+				case "/users/222/items", "/users/333/items":
+					if key == newKey {
+						_, _ = w.Write([]byte(`[]`))
+						return
+					}
+				}
+				t.Errorf("unexpected Web request with key %q: %s", key, r.URL.Path)
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(srv.Close)
+			interceptZoteroAPIs(t, srv)
+
+			cfgPath := filepath.Join(home, "config.toml")
+			writer, err := config.Load(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.SaveCredential(oldKey); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.SaveUserID("111"); err != nil {
+				t.Fatal(err)
+			}
+			flags := rootFlags{configPath: cfgPath, timeout: time.Second, noCache: true}
+			readItems := func(wantID string) {
+				t.Helper()
+				c, err := flags.newWebReadClient(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := webBase + "/users/" + wantID; c.BaseURL != want {
+					t.Fatalf("Web read base = %q, want %q", c.BaseURL, want)
+				}
+				if _, err := c.Get("/items", nil); err != nil {
+					t.Fatalf("Web read: %v", err)
+				}
+			}
+			readItems("111") // The matching persisted account needs no lookup.
+
+			switch scenario {
+			case "partial rotation":
+				// Split the same two publications that SaveCredential makes.
+				// Hold the config publication until the racing read has finished.
+				published := make(chan error, 1)
+				resume := make(chan struct{})
+				finished := make(chan error, 1)
+				go func() {
+					published <- cliutil.SaveCredentials(&cliutil.Credentials{ZoteroApiKey: newKey})
+					<-resume
+					finished <- writer.SaveCredential(newKey)
+				}()
+				defer func() {
+					close(resume)
+					if err := <-finished; err != nil {
+						t.Errorf("finish rotation: %v", err)
+					}
+				}()
+				if err := <-published; err != nil {
+					t.Fatal(err)
+				}
+			case "failed config publish":
+				writer.Path = t.TempDir() // Atomic rename cannot replace a directory.
+				if err := writer.SaveCredential(newKey); err == nil {
+					t.Fatal("SaveCredential succeeded despite a blocked config destination")
+				}
+			case "key override":
+				t.Setenv("ZOTERO_API_KEY", newKey)
+			case "legacy cache":
+				if err := os.WriteFile(cfgPath, []byte("user_id = '111'\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("ZOTERO_API_KEY", newKey)
+			}
+			readItems("222")
+
+			t.Setenv("ZOTERO_USER_ID", "333")
+			readItems("333")
+		})
+	}
+}
+
+// Intercept at the transport, after the client has applied its normal rules
+// for attaching credentials to Zotero Web and desktop requests.
+func interceptZoteroAPIs(t *testing.T, srv *httptest.Server) {
+	t.Helper()
+	oldBase, oldTransport := zoteroWebAPIBase, http.DefaultTransport
+	zoteroWebAPIBase = "https://api.zotero.org"
+	fixtureHost := srv.Listener.Addr().String()
+	http.DefaultTransport = authConfigRoundTripper(func(req *http.Request) (*http.Response, error) {
+		origin := req.URL.Scheme + "://" + req.URL.Host
+		switch origin {
+		case "https://api.zotero.org", "http://localhost:23119":
+		default:
+			return nil, fmt.Errorf("unexpected request origin: %s", origin)
+		}
+		clone := req.Clone(req.Context())
+		clone.URL.Scheme = "http"
+		clone.URL.Host = fixtureHost
+		return srv.Client().Transport.RoundTrip(clone)
+	})
+	t.Cleanup(func() {
+		zoteroWebAPIBase, http.DefaultTransport = oldBase, oldTransport
+	})
 }
 
 func TestFetchZoteroUserIDHonorsCanceledContext(t *testing.T) {

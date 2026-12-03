@@ -599,9 +599,8 @@ func (s *Store) holdsWriteLease(ctx context.Context) bool {
 // held by enclosing calls. A write method that takes NO context cannot see the lease and must
 // not be called inside fn: it waits for the lock fn holds. That covers the
 // context-less wrappers (Upsert, UpsertBatch, UpsertMirroredWrite, ...) and
-// the methods that lock writeMu directly (RecordPendingWrite,
-// ExpirePendingWrites, ClearPendingWrite, ReapResource, ReapMirroredItem,
-// RestoreMirroredItem).
+// the methods that lock writeMu directly (RecordPendingWrite, ReapResource,
+// ReapMirroredItem, RestoreMirroredItem).
 //
 // fn must write on its own goroutine. A goroutine fn starts, or one that
 // outlives it, inherits the lease without the lock's protection and must not
@@ -1622,10 +1621,10 @@ func (s *Store) upsertGenericResourceTx(ctx context.Context, tx *sql.Tx, resourc
 }
 
 // reconcileItemLifecycleTx enforces the single canonical item state after an
-// items or items-trash row has been written. Zotero versions are compared with
-// the top-level field taking precedence over the nested data.version fallback;
-// absent and non-numeric versions compare as zero. Trash wins equal versions so
-// a late live page cannot resurrect a deletion.
+// items or items-trash row has been written. Item sync invalidates foreign
+// versions on both sides before publishing. A versionless row cannot outrank
+// a versioned observation. Trash wins equal versions (including when neither
+// has a version) so a late live page cannot resurrect a deletion.
 //
 // written is upsertGenericResourceTx's result. When the version-monotonic guard
 // rejected the offered payload, the stored row is the one that must be
@@ -1677,8 +1676,13 @@ func reconcileItemLifecycleTx(ctx context.Context, tx *sql.Tx, resourceType, id 
 	incomingVersion := zoteroObjectVersion(incoming)
 	oppositeVersion := zoteroObjectVersion(opposite)
 	loserType := resourceType
-	if incomingVersion > oppositeVersion ||
-		(incomingVersion == oppositeVersion && resourceType == "items-trash") {
+	switch {
+	case oppositeVersion <= 0:
+		if incomingVersion > 0 || resourceType == "items-trash" {
+			loserType = oppositeType
+		}
+	case incomingVersion > 0 && (incomingVersion > oppositeVersion ||
+		(incomingVersion == oppositeVersion && resourceType == "items-trash")):
 		loserType = oppositeType
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -1860,7 +1864,8 @@ func (s *Store) UpsertKeyedContext(ctx context.Context, resourceType string, ids
 }
 
 // UpsertFulltextContext stores public fulltext payloads and private resume
-// metadata atomically. Metadata rows never enter the public search index.
+// metadata atomically, skipping permanently deleted attachments. Metadata rows
+// never enter the public search index.
 func (s *Store) UpsertFulltextContext(ctx context.Context, ids []string, data []json.RawMessage, source string, versions map[string]int) (int, error) {
 	metadata := make([]json.RawMessage, len(ids))
 	for i, id := range ids {
@@ -1903,6 +1908,20 @@ func (s *Store) upsertKeyedContext(ctx context.Context, resourceType string, ids
 	for i, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return 0, err
+		}
+		if resourceType == "fulltext" {
+			// The attachment may have been reaped after the fetch started.
+			// Check in the same transaction that publishes its text and metadata.
+			var deleted bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+				SELECT 1 FROM pending_writes WHERE id = ?
+				AND resource_type IN ('items', 'items-trash') AND deleted = 1
+			)`, id).Scan(&deleted); err != nil {
+				return 0, fmt.Errorf("reading deletion marker for fulltext/%s: %w", id, err)
+			}
+			if deleted {
+				continue
+			}
 		}
 		written, err := s.upsertGenericResourceTx(ctx, tx, resourceType, id, data[i], nil)
 		if err != nil {
@@ -2199,12 +2218,16 @@ func (s *Store) AnnotationsForItems(topItemKeys []string) (map[string][]json.Raw
 	return out, nil
 }
 
-// Fulltext returns the stored full-text payload for an attachment key, if any.
-// backs local-first PDF full-text reads.
+// Fulltext returns the stored full-text payload unless the attachment carries
+// a deletion marker. Older mirrors can still have text for a reaped item.
 func (s *Store) Fulltext(attachmentKey string) (json.RawMessage, bool, error) {
 	var data string
 	err := s.db.QueryRow(
-		`SELECT data FROM resources WHERE resource_type = 'fulltext' AND id = ?`,
+		`SELECT ft.data FROM resources ft WHERE ft.resource_type = 'fulltext' AND ft.id = ?
+		 AND NOT EXISTS (
+			SELECT 1 FROM pending_writes WHERE id = ft.id
+			AND resource_type IN ('items', 'items-trash') AND deleted = 1
+		 )`,
 		attachmentKey,
 	).Scan(&data)
 	if err == sql.ErrNoRows {
@@ -2968,7 +2991,12 @@ type PendingWrite struct {
 // PendingWrites returns every unconfirmed write of a resource type, keyed by row
 // id. An empty map means the mirror agrees with the read plane.
 func (s *Store) PendingWrites(resourceType string) (map[string]PendingWrite, error) {
-	rows, err := s.db.Query(`SELECT id, changes, written_at, deleted FROM pending_writes WHERE resource_type = ?`, resourceType)
+	return s.PendingWritesContext(context.Background(), resourceType)
+}
+
+// PendingWritesContext reads the markers using the caller's context.
+func (s *Store) PendingWritesContext(ctx context.Context, resourceType string) (map[string]PendingWrite, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, changes, written_at, deleted FROM pending_writes WHERE resource_type = ?`, resourceType)
 	if err != nil {
 		return nil, err
 	}
@@ -3033,15 +3061,18 @@ func (s *Store) PendingDeletion(resourceType, id string) (bool, error) {
 //
 // A NULL written_at never expires. It cannot be aged, so treating it as
 // infinitely old would retire a marker whose clock was simply never recorded.
-func (s *Store) ExpirePendingWrites(resourceType string, cutoff time.Time) ([]string, error) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	tx, err := s.db.Begin()
+func (s *Store) ExpirePendingWrites(ctx context.Context, resourceType string, cutoff time.Time) ([]string, error) {
+	release, err := s.acquireWrite(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	expired, err := pendingWriteIDsLocked(tx,
+	expired, err := pendingWriteIDsLockedContext(ctx, tx,
 		`SELECT id FROM pending_writes
 		 WHERE resource_type = ? AND deleted = 0 AND written_at IS NOT NULL AND written_at < ?`,
 		resourceType, cutoff)
@@ -3053,7 +3084,7 @@ func (s *Store) ExpirePendingWrites(resourceType string, cutoff time.Time) ([]st
 	}
 	// Same predicate as the SELECT, in the same transaction: what the caller is
 	// told was retired is exactly what was deleted.
-	if _, err := tx.Exec(
+	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM pending_writes
 		 WHERE resource_type = ? AND deleted = 0 AND written_at IS NOT NULL AND written_at < ?`,
 		resourceType, cutoff,
@@ -3073,30 +3104,11 @@ func (s *Store) ExpirePendingWrites(resourceType string, cutoff time.Time) ([]st
 // write plane confirmed the delete but the read plane has never stopped listing
 // the key, which in practice means the Zotero desktop is not syncing. The
 // caller says so; nothing here changes state.
-func (s *Store) UnconfirmedDeletions(resourceType string, cutoff time.Time) ([]string, error) {
-	return pendingWriteIDsLocked(s.db,
+func (s *Store) UnconfirmedDeletions(ctx context.Context, resourceType string, cutoff time.Time) ([]string, error) {
+	return pendingWriteIDsLockedContext(ctx, s.db,
 		`SELECT id FROM pending_writes
 		 WHERE resource_type = ? AND deleted = 1 AND written_at IS NOT NULL AND written_at < ?`,
 		resourceType, cutoff)
-}
-
-// pendingWriteIDsLocked runs an id-selecting pending_writes query on the
-// caller's handle, so the same scan serves a transaction and a plain read.
-func pendingWriteIDsLocked(queryer resourceIDQueryer, query string, args ...any) ([]string, error) {
-	rows, err := queryer.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }
 
 // pendingWriteIDsLockedContext runs an id-selecting pending_writes query
@@ -3123,10 +3135,8 @@ func pendingWriteIDsLockedContext(ctx context.Context, queryer resourceIDQueryer
 
 // ClearPendingWrite drops the marker once the read plane reports the written
 // state, so a row is never pinned to a local copy indefinitely.
-func (s *Store) ClearPendingWrite(resourceType, id string) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err := s.db.Exec(`DELETE FROM pending_writes WHERE resource_type = ? AND id = ?`, resourceType, id)
+func (s *Store) ClearPendingWrite(ctx context.Context, resourceType, id string) error {
+	_, err := s.ExecWrite(ctx, `DELETE FROM pending_writes WHERE resource_type = ? AND id = ?`, resourceType, id)
 	return err
 }
 
@@ -3274,19 +3284,48 @@ func (s *Store) PlaneChanged(resourceType, source string) (bool, error) {
 // guard's null branch accept the fresh data — the same reasoning by which
 // write-through drops the version from rows it replays.
 func (s *Store) ClearResourceVersionsContext(ctx context.Context, resourceType string) error {
+	_, err := s.ExecWrite(ctx, clearStoredVersionsSQL+` AND resource_type = ?`, resourceType)
+	return err
+}
+
+const clearStoredVersionsSQL = `UPDATE resources
+	SET data = json_remove(data, '$.version', '$.data.version')
+	WHERE COALESCE(json_extract(data, '$.version'), json_extract(data, '$.data.version')) IS NOT NULL`
+
+// PrepareItemSyncVersionsContext clears unbound or foreign versions from both
+// item states. A full pass also clears versions for its selected resources.
+// Either feed can remove the other's rows through lifecycle arbitration, and
+// a scheduled feed can still fail before it replaces its checkpoint. So every
+// foreign item checkpoint is invalidated in the same transaction: returning to
+// that plane must refetch rows the other feed removed, even if they have not
+// changed there. Do not stamp freshness.
+func (s *Store) PrepareItemSyncVersionsContext(ctx context.Context, source string, resetLive, resetTrash bool) error {
 	release, err := s.acquireWrite(ctx)
 	if err != nil {
 		return err
 	}
 	defer release()
-	_, err = s.db.ExecContext(ctx,
-		`UPDATE resources
-		 SET data = json_remove(data, '$.version', '$.data.version')
-		 WHERE resource_type = ?
-		   AND COALESCE(json_extract(data, '$.version'), json_extract(data, '$.data.version')) IS NOT NULL`,
-		resourceType,
-	)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, clearStoredVersionsSQL+` AND resource_type IN (
+		SELECT item_types.resource_type
+		FROM (SELECT 'items' AS resource_type UNION ALL SELECT 'items-trash') AS item_types
+		LEFT JOIN sync_state USING (resource_type)
+		WHERE COALESCE(cursor_source, '') != ?
+		   OR (item_types.resource_type = 'items' AND ?)
+		   OR (item_types.resource_type = 'items-trash' AND ?)
+	)`, source, resetLive, resetTrash); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE sync_state
+		SET library_version = NULL, cursor_source = NULL, last_cursor = '0', cursor_scope = NULL
+		WHERE resource_type IN ('items', 'items-trash') AND COALESCE(cursor_source, '') != ?`, source); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // (ExecWrite lives next to DB above so the whole guarded write surface reads
@@ -3430,14 +3469,10 @@ func (s *Store) ReapResource(resourceType, id string) error {
 }
 
 // ReapMirroredItem removes every trace of one permanently deleted item in a
-// single transaction: the live row, the trash row, both FTS documents, and — in
-// place of the field-change markers it clears — a deletion marker per canonical
-// resource. It is the atomic replacement for the former
-// ReapResource("items", key) + ReapResource("items-trash", key) pair, which
-// committed twice and released writeMu in between. That split carried two
-// defects: a reader could observe the item gone from items while it was still
-// present in items-trash, and a failure on the first call left the trash row
-// behind with no further attempt to remove it.
+// single transaction: the live row, trash row, fulltext and its resume metadata,
+// their FTS documents, and — in place of the field-change markers it clears —
+// a deletion marker per canonical item resource. Readers must never observe
+// the item gone from one resource while it is still present in another.
 //
 // A reap needs no lifecycle arbitration, unlike RestoreMirroredItem. A
 // permanent delete removes the object from Zotero altogether, so neither
@@ -3481,9 +3516,24 @@ func (s *Store) ReapMirroredItem(key string) error {
 					return err
 				}
 			}
+			if err := reapFulltextLocked(ctx, tx, id); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
+}
+
+func reapFulltextLocked(ctx context.Context, tx *sql.Tx, id string) error {
+	if err := reapResourceLocked(ctx, tx, "fulltext", id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM resources WHERE resource_type = 'fulltext-versions' AND id = ?`, id,
+	); err != nil {
+		return fmt.Errorf("reaping fulltext resume metadata for %s: %w", id, err)
+	}
+	return nil
 }
 
 // mirroredItemDescendantsLocked lists the keys of every mirrored item below
@@ -3729,18 +3779,6 @@ func (s *Store) SweepMissingContext(ctx context.Context, resourceType string, se
 		return 0, err
 	}
 	reaped := 0
-	for id := range existing {
-		if err := ctx.Err(); err != nil {
-			return reaped, err
-		}
-		if seen[id] {
-			continue
-		}
-		if err := reapResourceLocked(ctx, tx, resourceType, id); err != nil {
-			return reaped, err
-		}
-		reaped++
-	}
 	marked, err := pendingWriteIDsLockedContext(ctx, tx,
 		`SELECT id FROM pending_writes WHERE resource_type = ? AND deleted = 1`, resourceType)
 	if err != nil {
@@ -3753,12 +3791,35 @@ func (s *Store) SweepMissingContext(ctx context.Context, resourceType string, se
 		if seen[id] {
 			continue // the read plane still lists it; keep suppressing
 		}
+		// Older binaries could leave text behind when they first marked a
+		// delete. Remove it before the marker can stop hiding it.
+		if resourceType == "items" || resourceType == "items-trash" {
+			if err := reapFulltextLocked(ctx, tx, id); err != nil {
+				return reaped, err
+			}
+		}
+		// The row reap below also clears its marker when a legacy row remains.
+		if existing[id] {
+			continue
+		}
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM pending_writes WHERE resource_type = ? AND id = ? AND deleted = 1`,
 			resourceType, id,
 		); err != nil {
 			return reaped, fmt.Errorf("retiring deletion marker for %s/%s: %w", resourceType, id, err)
 		}
+	}
+	for id := range existing {
+		if err := ctx.Err(); err != nil {
+			return reaped, err
+		}
+		if seen[id] {
+			continue
+		}
+		if err := reapResourceLocked(ctx, tx, resourceType, id); err != nil {
+			return reaped, err
+		}
+		reaped++
 	}
 	if err := ctx.Err(); err != nil {
 		return reaped, err

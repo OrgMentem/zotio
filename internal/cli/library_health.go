@@ -186,6 +186,11 @@ func healthBadgeForReport(report healthReport, label string) healthBadge {
 		badge.Color = "lightgrey"
 		return badge
 	}
+	if report.Gate != nil && report.Gate.Status == "failed" {
+		badge.Message = healthBadgeSeverityMessage(report.Summary)
+		badge.Color = "red"
+		return badge
+	}
 	if report.Gate != nil && report.Gate.Status == "indeterminate" || healthSkippedGate(report, report.baselineGate) {
 		badge.Message = "setup required"
 		badge.Color = "orange"
@@ -206,18 +211,6 @@ func healthBadgeForReport(report healthReport, label string) healthBadge {
 			badge.Color = "yellow"
 		}
 		return badge
-	}
-	if report.Gate != nil {
-		switch report.Gate.Status {
-		case "failed":
-			badge.Message = healthBadgeSeverityMessage(report.Summary)
-			badge.Color = "red"
-			return badge
-		case "indeterminate":
-			badge.Message = "setup required"
-			badge.Color = "orange"
-			return badge
-		}
 	}
 	if report.Summary.Total > 0 {
 		badge.Message = fmt.Sprintf("%d findings", report.Summary.Total)
@@ -578,19 +571,14 @@ its precondition is unmet, the command refuses loudly (exit 9) rather than passi
 					return scopePreconditionErr(cmd.Context(), cmd.OutOrStdout(), flags, commandRegistryPath(cmd), scope)
 				}
 			}
+			if err := validateHealthItemScope(cmd.Context(), db, scope); err != nil {
+				return err
+			}
 			if !scope.All {
 				// A cohort that resolves to nothing inspects nothing: a mistyped
 				// key, a collection deleted upstream, or one created since the
 				// last sync would otherwise pass a gate and light a green badge.
 				// Same stance as the never-synced refusal above.
-				if scope.Type == "item" && len(scope.Keys) == 1 {
-					if _, gerr := db.GetContext(cmd.Context(), "items", scope.Keys[0]); gerr != nil {
-						if errors.Is(gerr, store.ErrNotFound) {
-							return notFoundErr(fmt.Errorf("library health: item %s is not in the local mirror; check the key or run 'zotio sync'", scope.Keys[0]))
-						}
-						return gerr
-					}
-				}
 				if len(scope.Keys) == 0 && (flagBadge || failOn != "" || failOnNew != "") {
 					detail := fmt.Sprintf("scope %q resolves no items in the local mirror (wrong key or name, or created since the last sync), so there is nothing to inspect", scope.Expr)
 					if flagBadge {
@@ -722,6 +710,20 @@ its precondition is unmet, the command refuses loudly (exit 9) rather than passi
 	cmd.Flags().StringVar(&flagFailOnNew, "fail-on-new", "", "Exit 11 if new baseline-diff findings reach this severity: critical, high, info/any; none disables (requires --baseline, which must exist: a missing baseline exits 9)")
 	cmd.Flags().StringVar(&flagReport, "report", "", "Write the full JSON health report to this file in addition to stdout/badge output")
 	return cmd
+}
+
+func validateHealthItemScope(ctx context.Context, db localQueryStore, scope scopeResult) error {
+	if scope.Type != "item" {
+		return nil
+	}
+	key := scope.Keys[0]
+	if _, err := db.GetContext(ctx, "items", key); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return notFoundErr(fmt.Errorf("library health: item %s is not in the local mirror; check the key or run 'zotio sync'", key))
+		}
+		return err
+	}
+	return nil
 }
 
 // assembleHealthReport runs the selected checks against db, ranks the findings,

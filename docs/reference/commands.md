@@ -3569,12 +3569,13 @@ It is skipped, with a notice, on the first poll (no stored cursor), which lists
 the current records rather than changes, and on a cycle with more than 500
 events.
 
-Deletions are reported only when the configured API serves /deleted. The Zotero
-desktop local API does not, so against the default local base this feed emits
-upserts only, and says so once on the first poll that checks; point base_url
-(or ZOTERO_BASE_URL) at the Web API if you need delete events. If a poll cannot
-read deletions for any other reason, the cursor is held and that window is
-retried, so upserts may repeat.
+Each page must report a positive Last-Modified-Version. Endpoints without this
+header, such as the default Zotero desktop items endpoint, cannot supply this feed.
+Set base_url or ZOTERO_BASE_URL to your Web API library URL, for example https://api.zotero.org/users/&lt;id&gt;. A Zotero Web API key is required (ZOTERO_API_KEY or zotio auth set-token --stdin).
+
+Tail reports deletions only if the configured API serves /deleted. If the API
+serves /deleted but the poll cannot read it, tail holds the cursor and retries
+that window on the next poll. Upserts can repeat.
 
 Note: For APIs with WebSocket or SSE support, a future version will use
 native streaming instead of polling.
@@ -3952,6 +3953,8 @@ ${trigger.json:PATH} and "stdin_trigger": "PATH" select from
 Pass --yes once to apply the whole workflow. A step may declare
 --allow-destructive, but apply also requires --allow-destructive on workflow run.
 The preview marks destructive steps and shows their plans.
+Steps inherit --group unless they set their own. Resume requires the same outer
+group as the original run.
 Each mutation gets its own journal run_id. All mutations share a workflow_run_id
 (zotio journal list --workflow &lt;workflow-run-id&gt;); undo each entry by its run_id.
 Steps apply in order. There is no rollback: if a step fails, earlier writes stay

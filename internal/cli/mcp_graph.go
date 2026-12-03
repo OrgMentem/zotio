@@ -80,8 +80,8 @@ func graphNotFound(key string) error {
 // subcollections for MCP graph resources.
 // cap recursion by both depth and
 // node count so malformed collection graphs cannot exhaust MCP hosts.
-func CollectionTreeJSON(ctx context.Context, key string) ([]byte, error) {
-	db, err := openStoreForRead(ctx, "zotio")
+func (l MCPLibrary) CollectionTreeJSON(ctx context.Context, key string) ([]byte, error) {
+	db, err := l.openStoreForRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -178,8 +178,8 @@ LIMIT ?`, parentKey, remaining+1)
 // ItemChildrenJSON returns bounded child items for a parent item key.
 // read children through indexed
 // parent_key with an explicit cap for MCP callers.
-func ItemChildrenJSON(ctx context.Context, key string) ([]byte, error) {
-	db, err := openStoreForRead(ctx, "zotio")
+func (l MCPLibrary) ItemChildrenJSON(ctx context.Context, key string) ([]byte, error) {
+	db, err := l.openStoreForRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -224,8 +224,8 @@ LIMIT ?`, key, graphNodeCap+1)
 
 // ItemAttachmentsJSON returns bounded attachment metadata for a parent item key,
 // keeping traversal local and capped.
-func ItemAttachmentsJSON(ctx context.Context, key string) ([]byte, error) {
-	db, err := openStoreForRead(ctx, "zotio")
+func (l MCPLibrary) ItemAttachmentsJSON(ctx context.Context, key string) ([]byte, error) {
+	db, err := l.openStoreForRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -275,8 +275,8 @@ LIMIT ?`, key, graphNodeCap+1)
 // ItemContextJSON returns bounded local graph context for an item key.
 // summarize parent, membership, tags,
 // and dependent counts with capped JSON-list expansion.
-func ItemContextJSON(ctx context.Context, key string) ([]byte, error) {
-	db, err := openStoreForRead(ctx, "zotio")
+func (l MCPLibrary) ItemContextJSON(ctx context.Context, key string) ([]byte, error) {
+	db, err := l.openStoreForRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -346,13 +346,18 @@ WHERE resource_type='items' AND parent_key=? AND item_type='attachment'`, key)
 }
 
 // ItemRelatedJSON returns outgoing and incoming related-item edges for MCP graph resources.
-func ItemRelatedJSON(ctx context.Context, key string) ([]byte, error) {
-	report, found, synced, err := itemRelatedReportFromLocalStore(ctx, key)
+func (l MCPLibrary) ItemRelatedJSON(ctx context.Context, key string) ([]byte, error) {
+	db, err := l.openStoreForRead(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if !synced {
+	if db == nil {
 		return graphUnsyncedJSON()
+	}
+	defer db.Close()
+	report, found, err := buildItemRelatedReport(localQueryStore{db}, key, graphNodeCap)
+	if err != nil {
+		return nil, err
 	}
 	if !found {
 		return nil, graphNotFound(key)

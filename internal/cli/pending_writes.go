@@ -29,6 +29,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -76,9 +77,12 @@ const pendingWriteTTL = 7 * 24 * time.Hour
 // This retires; it never confirms. Absence from a pass is not evidence that the
 // write landed, so store.SweepMissing keeps sole ownership of confirmation
 // behind its complete-pass precondition.
-func checkPendingWriteAges(db *store.Store, resource string) {
+func checkPendingWriteAges(ctx context.Context, db *store.Store, resource string) {
 	cutoff := time.Now().Add(-pendingWriteTTL)
-	expired, err := db.ExpirePendingWrites(resource, cutoff)
+	expired, err := db.ExpirePendingWrites(ctx, resource, cutoff)
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: could not retire expired pending writes for %s: %v\n", resource, err)
 	}
@@ -87,7 +91,7 @@ func checkPendingWriteAges(db *store.Store, resource string) {
 			"warning: %s/%s still unconfirmed after %s; accepting the read plane's copy. Check that Zotero sync is enabled.\n",
 			resource, id, pendingWriteTTL)
 	}
-	stale, err := db.UnconfirmedDeletions(resource, cutoff)
+	stale, err := db.UnconfirmedDeletions(ctx, resource, cutoff)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: could not check unconfirmed deletions for %s: %v\n", resource, err)
 		return
@@ -110,8 +114,8 @@ func checkPendingWriteAges(db *store.Store, resource string) {
 // confirmed field write; accepting the raw read-plane page without checking
 // suppression stores a ghost the next passes never remove. Callers propagate
 // the error so the checkpoint stays retryable.
-func reconcilePendingWrites(db *store.Store, resource string, items []json.RawMessage) ([]json.RawMessage, int, error) {
-	pending, err := db.PendingWrites(resource)
+func reconcilePendingWrites(ctx context.Context, db *store.Store, resource string, items []json.RawMessage) ([]json.RawMessage, int, error) {
+	pending, err := db.PendingWritesContext(ctx, resource)
 	if err != nil {
 		return nil, 0, fmt.Errorf("reading pending writes for %s: %w", resource, err)
 	}
@@ -159,16 +163,15 @@ func reconcilePendingWrites(db *store.Store, resource string, items []json.RawMe
 			continue
 		}
 		replayed, changed, ok := replayPendingChanges(raw, mark.Changes)
-		if !ok {
-			// Nothing safe to merge. Accept the read plane's copy and drop the
-			// marker rather than pinning the row to a local copy forever.
-			clearPendingWrite(db, resource, id)
-			continue
-		}
-		if !changed {
-			// Re-applying changed nothing: the read plane already carries the
-			// write, so the local copy is confirmed.
-			clearPendingWrite(db, resource, id)
+		if !ok || !changed {
+			// The plane confirms the change, or there is nothing safe to
+			// replay. Do not pin the row to a local copy in either case.
+			if err := db.ClearPendingWrite(ctx, resource, id); err != nil {
+				if ctx.Err() != nil {
+					return nil, 0, err
+				}
+				fmt.Fprintf(os.Stderr, "warning: could not clear pending write for %s: %v\n", id, err)
+			}
 			continue
 		}
 		ensureCopy()
@@ -244,12 +247,6 @@ func pendingScalarMovedOn(data map[string]any, change pendingChange) bool {
 	}
 	live := stringFromMap(data, change.Field)
 	return live != written && !slices.Contains(change.Was, live)
-}
-
-func clearPendingWrite(db *store.Store, resource, id string) {
-	if err := db.ClearPendingWrite(resource, id); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not clear pending write for %s: %v\n", id, err)
-	}
 }
 
 // pendingWriteID resolves the row key the same way the store does, so a marker

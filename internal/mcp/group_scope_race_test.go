@@ -3,170 +3,192 @@
 package mcp
 
 import (
-	"context"
-	"io"
+	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
+	"time"
+
+	"github.com/mark3labs/mcp-go/server"
+	"github.com/spf13/cobra"
 
 	"zotio/internal/cli"
+	"zotio/internal/mcp/cobratree"
+	"zotio/internal/store"
 )
 
-// TestDBPathIsRaceFreeAgainstConcurrentGroupScopeWrites is the regression
-// proof for zotio-eb8144a. The guarded global is activeGroupIDValue in
-// internal/cli (helpers.go): the WRITER is cobra's PersistentPreRunE at
-// internal/cli/root.go:322 which calls setActiveGroupID(flags.group) on
-// every in-process command execution, and the READER is mcp.dbPath() (which
-// delegates to cli.DefaultDBPath) and cli.DefaultDBPath itself. The MCP
-// server's native handlers (handleSearch, handleSQL, archive/collection/item
-// handlers) call dbPath() from MCP dispatch goroutines; under --transport http
-// those dispatch concurrently, while a concurrent command_run (or any
-// mirrored command via runMirroredInProcess) retargets the group scope.
-// runMirroredInProcess serializes only MIRRORED runs, under the
-// mirrored-command slot with StateGuard — it does not cover native handlers —
-// so the only correct synchronization is the RWMutex around
-// activeGroupIDValue (activeGroupMu).
-//
-// Without that mutex, concurrent setActiveGroupID writes from ExecuteContext
-// and activeGroupIDLocked reads from DefaultDBPath/dbPath race on the string
-// header; -race must report that. With the mutex the test must pass and every
-// observed path must be one of the legitimately expected group-scoped values
-// (never torn or hybrid).
-func TestDBPathIsRaceFreeAgainstConcurrentGroupScopeWrites(t *testing.T) {
-	restore := cli.SnapshotGlobals()
-	defer restore()
-
-	dataDir := t.TempDir()
+func TestMCPNativeReadsKeepStartupProfileLibraryWhileCommandRuns(t *testing.T) {
+	defer cli.SnapshotGlobals()()
+	home, dataDir := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
 	t.Setenv("ZOTERO_DATA_DIR", dataDir)
-	t.Setenv("ZOTERO_GROUP", "")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(home, "missing.toml"))
 	t.Setenv("ZOTIO_DEMO", "")
-	t.Setenv("HOME", t.TempDir())
-
-	// Writers now cycle through "" as well so torn values like
-	// data-group-.db are structurally observable.
-	allowed := map[string]bool{
-		filepath.Join(dataDir, "data.db"):             true,
-		filepath.Join(dataDir, "data-group-11111.db"): true,
-		filepath.Join(dataDir, "data-group-22222.db"): true,
+	t.Setenv("ZOTERO_GROUP", "")
+	t.Setenv("ZOTERO_PROFILE", "service")
+	t.Setenv("ZOTIO_MCP_SURFACE", "facade")
+	if err := os.Mkdir(filepath.Join(home, ".zotio"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".zotio", "profiles.json"), []byte(`{"profiles":{"service":{"name":"service","values":{"group":"11111"}},"command":{"name":"command","values":{"group":"22222"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []struct{ file, marker string }{
+		{"data.db", "Personal"},
+		{"data-group-11111.db", "Service"},
+		{"data-group-22222.db", "Command"},
+	} {
+		db, err := store.OpenWithContext(t.Context(), filepath.Join(dataDir, fixture.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := fmt.Sprintf(`{"key":"ITEM2345","version":1,"data":{"key":"ITEM2345","itemType":"book","title":"%s scopeprobe"}}`, fixture.marker)
+		col := fmt.Sprintf(`{"key":"COLL2345","version":1,"data":{"key":"COLL2345","name":"%s scopeprobe"}}`, fixture.marker)
+		if err := db.Upsert("items", "ITEM2345", json.RawMessage(item)); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+		if err := db.Upsert("collections", "COLL2345", json.RawMessage(col)); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	const iterations = 50
-
-	var wg sync.WaitGroup
-	errCh := make(chan string, 128)
-	done := make(chan struct{})
-
-	// Writer: drives the real writer path — cobra's PersistentPreRunE via
-	// cli.RootCmd(). Now cycles through "" as well to expose the double-read
-	// torn edge that the original test deliberately avoided.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		defer close(done)
-		groupIDs := []string{"", "11111", "22222"}
-		for range iterations {
-			for _, gid := range groupIDs {
-				cmd := cli.RootCmd()
-				cmd.SilenceErrors = true
-				cmd.SilenceUsage = true
-				cmd.SetOut(io.Discard)
-				cmd.SetErr(io.Discard)
-				if gid == "" {
-					cmd.SetArgs([]string{"version"})
-				} else {
-					cmd.SetArgs([]string{"--group", gid, "version"})
-				}
-				_ = cmd.ExecuteContext(context.Background())
+	library := mustLibrary(t).MCPLibrary
+	s := server.NewMCPServer("Zotero", "test", server.WithToolCapabilities(false), server.WithResourceCapabilities(false, true))
+	RegisterTools(s, library)
+	RegisterResources(s, library)
+	started, release := make(chan string, 1), make(chan struct{})
+	cobratree.RegisterOrchestration(s, func() *cobra.Command {
+		root := cli.RootCmd()
+		root.AddCommand(&cobra.Command{Use: "scope-probe", RunE: func(cmd *cobra.Command, _ []string) error {
+			group, err := cmd.Flags().GetString("group")
+			if err != nil {
+				return err
 			}
+			started <- group
+			<-release
+			return nil
+		}})
+		return root
+	})
+	assertNativeReads := func(phase string) {
+		t.Helper()
+		result := rpc(t, s, "tools/call", map[string]any{"name": "search", "arguments": map[string]string{"query": "scopeprobe"}})
+		if text := rpcToolResultText(t, result); !strings.Contains(text, "Service scopeprobe") {
+			t.Errorf("%s: search = %s, want the service library item", phase, text)
+		}
+		result = rpc(t, s, "resources/read", map[string]string{"uri": "zotero://collections/COLL2345/tree"})
+		if text := firstResourceText(t, result); !strings.Contains(text, "Service scopeprobe") {
+			t.Errorf("%s: collection tree = %s, want the service library collection", phase, text)
+		}
+	}
+	assertNativeReads("before")
+
+	// A command reloads its profile on invocation. Native reads keep the one
+	// selected when the service started, even if the command uses another one.
+	t.Setenv("ZOTERO_PROFILE", "command")
+	done := make(chan []byte, 1)
+	go func() {
+		resp := s.HandleMessage(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"command_run","arguments":{"name":"scope-probe"}}}`))
+		raw, _ := json.Marshal(resp)
+		done <- raw
+	}()
+	released, finished := false, false
+	defer func() {
+		if !released {
+			close(release)
+		}
+		if !finished {
+			<-done
 		}
 	}()
-
-	isTorn := func(s string) bool {
-		if s == "data-group-.db" || strings.Contains(s, "data-group-.db") {
-			return true
+	select {
+	case group := <-started:
+		if group != "22222" {
+			t.Fatalf("mirrored command group = %q, want 22222", group)
 		}
-		return false
+	case raw := <-done:
+		finished = true
+		t.Fatalf("mirrored command exited before its run hook: %s", raw)
+	case <-time.After(time.Second):
+		t.Fatal("mirrored command did not reach its run hook")
+	}
+	assertNativeReads("during")
+	close(release)
+	released = true
+	if raw := <-done; strings.Contains(string(raw), `"error"`) || strings.Contains(string(raw), `"isError":true`) {
+		finished = true
+		t.Fatalf("mirrored command failed: %s", raw)
+	}
+	finished = true
+	assertNativeReads("after")
+}
+
+func TestMCPDemoDryRunKeepsNativeAndMirroredReadsOnServiceLibrary(t *testing.T) {
+	defer cli.SnapshotGlobals()()
+	home, dataDir := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ZOTERO_DATA_DIR", dataDir)
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(home, "missing.toml"))
+	t.Setenv("ZOTIO_DEMO", "")
+	t.Setenv("ZOTERO_GROUP", "11111")
+	t.Setenv("ZOTERO_PROFILE", "")
+	t.Setenv("ZOTIO_MCP_SURFACE", "facade")
+
+	library := mustLibrary(t).MCPLibrary
+	demoPath := filepath.Join(dataDir, "demo.db")
+	for _, fixture := range []struct{ path, venue string }{
+		{library.DBPath(), "Service journal"},
+		{demoPath, "Demo journal"},
+	} {
+		db, err := store.OpenWithContext(t.Context(), fixture.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := fmt.Sprintf(`{"key":"ITEM2345","version":1,"data":{"key":"ITEM2345","itemType":"journalArticle","publicationTitle":%q}}`, fixture.venue)
+		if err := db.Upsert("items", "ITEM2345", json.RawMessage(item)); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SaveSyncState("items", "", 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	const readers = 4
-	for range readers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-done:
-					return
-				default:
-				}
-				p, pathErr := dbPath()
-				if pathErr != nil {
-					select {
-					case errCh <- "dbPath error: " + pathErr.Error():
-					default:
-					}
-					continue
-				}
-				if p == "" {
-					select {
-					case errCh <- "dbPath() returned empty string":
-					default:
-					}
-				} else if isTorn(p) {
-					select {
-					case errCh <- "dbPath()=" + p + " is torn value (data-group-.db)":
-					default:
-					}
-				} else if !allowed[p] {
-					select {
-					case errCh <- "dbPath()=" + p + " not in allowed set":
-					default:
-					}
-				}
-				p2, err := cli.DefaultDBPath("zotio")
-				if err != nil {
-					select {
-					case errCh <- "cli.DefaultDBPath error: " + err.Error():
-					default:
-					}
-					continue
-				}
-				if p2 == "" {
-					select {
-					case errCh <- "cli.DefaultDBPath returned empty string":
-					default:
-					}
-				} else if isTorn(p2) {
-					select {
-					case errCh <- "cli.DefaultDBPath=" + p2 + " is torn value (data-group-.db)":
-					default:
-					}
-				} else if !allowed[p2] {
-					select {
-					case errCh <- "cli.DefaultDBPath=" + p2 + " not in allowed set":
-					default:
-					}
-				}
-			}
-		}()
+	s := server.NewMCPServer("Zotero", "test", server.WithToolCapabilities(false))
+	RegisterTools(s, library)
+	call := func(tool string, args map[string]any) string {
+		t.Helper()
+		return rpcToolResultText(t, rpc(t, s, "tools/call", map[string]any{"name": tool, "arguments": args}))
 	}
 
-	wg.Wait()
-	close(errCh)
-	for msg := range errCh {
-		t.Fatalf("race invariant violated: %s", msg)
+	text := call("command_run", map[string]any{"name": "demo", "flags": map[string]any{"dry-run": true}})
+	var preview struct {
+		DryRun    bool   `json:"dry_run"`
+		DBPath    string `json:"db_path"`
+		WouldSeed bool   `json:"would_seed"`
+	}
+	if err := json.Unmarshal([]byte(text), &preview); err != nil || !preview.DryRun || preview.DBPath != demoPath || preview.WouldSeed {
+		t.Fatalf("demo preview = %s (%v), want a dry run for the seeded sandbox at %s", text, err, demoPath)
 	}
 
-	if cur, err := cli.DefaultDBPath("zotio"); err == nil {
-		if cur == "" {
-			t.Fatalf("final cli.DefaultDBPath empty after concurrent run")
-		}
-		if !allowed[cur] {
-			t.Fatalf("final cli.DefaultDBPath=%q not in allowed set %v", cur, allowed)
-		}
-		if isTorn(cur) {
-			t.Fatalf("final cli.DefaultDBPath=%q is torn value", cur)
-		}
+	assertSQLLibraryFrame(t, call("sql", map[string]any{
+		"query": `SELECT json_extract(data, '$.data.publicationTitle') AS payload FROM resources WHERE resource_type = 'items'`,
+	}), "Service journal")
+	text = call("command_run", map[string]any{"name": "library stats"})
+	var stats struct {
+		TopVenues []struct{ Venue string } `json:"top_venues"`
+	}
+	if err := json.Unmarshal([]byte(text), &stats); err != nil ||
+		len(stats.TopVenues) != 1 || stats.TopVenues[0].Venue != "Service journal" {
+		t.Fatalf("mirrored library stats = %s (%v), want the same service journal as native SQL", text, err)
 	}
 }

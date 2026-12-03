@@ -26,12 +26,12 @@ import (
 
 func qfuqServer(t *testing.T) *server.MCPServer {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir()) // isolate dbPath() from the real store
+	t.Setenv("HOME", t.TempDir()) // isolate the mirror path from the real store
 	s := server.NewMCPServer("Zotero", "1.0.0",
 		server.WithResourceCapabilities(false, true),
 		server.WithPromptCapabilities(true),
 	)
-	RegisterResources(s)
+	RegisterResources(s, mustLibrary(t).MCPLibrary)
 	RegisterPrompts(s)
 	return s
 }
@@ -144,7 +144,7 @@ func TestDomainContextToolCountMatchesFacade(t *testing.T) {
 		server.WithResourceCapabilities(false, true),
 		server.WithPromptCapabilities(true),
 	)
-	RegisterTools(s)
+	RegisterTools(s, mustLibrary(t).MCPLibrary)
 	tools := collectSurfaceTools(t, s)
 	assertFacadeSurface(t, tools)
 	got, ok := domainContext()["tool_count"].(int)
@@ -211,8 +211,7 @@ func firstResourceText(t *testing.T, result map[string]any) string {
 	return text
 }
 
-// seedStore writes a small library into the canonical dbPath under the current
-// (test-isolated) HOME so the template resource handlers have data to read.
+// seedStore writes a small library into the test mirror for resource reads.
 func seedStore(t *testing.T) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(mustDBPath(t)), 0o755); err != nil {
@@ -351,7 +350,7 @@ func TestLibraryJSONContentsPropagatesEncodingErrors(t *testing.T) {
 func TestArchiveStatusClassifiesOnlyAbsentStoreAsUninitialized(t *testing.T) {
 	t.Run("absent", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
-		status, err := archiveStatus(context.Background())
+		status, err := mustLibrary(t).archiveStatus(context.Background())
 		if err != nil {
 			t.Fatalf("archiveStatus for absent store: %v", err)
 		}
@@ -368,7 +367,7 @@ func TestArchiveStatusClassifiesOnlyAbsentStoreAsUninitialized(t *testing.T) {
 		if err := os.WriteFile(mustDBPath(t), []byte("not a sqlite database"), 0o600); err != nil {
 			t.Fatalf("write invalid store: %v", err)
 		}
-		status, err := archiveStatus(context.Background())
+		status, err := mustLibrary(t).archiveStatus(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "opening local archive") {
 			t.Fatalf("archiveStatus error = %v, want classified open failure", err)
 		}
@@ -382,7 +381,7 @@ func TestArchiveStatusClassifiesOnlyAbsentStoreAsUninitialized(t *testing.T) {
 // surface the per-resource read error instead of silently reporting empty
 // state (which would hide DB corruption or permission problems).
 func TestArchiveStatusSurfacesReadErrors(t *testing.T) {
-	t.Setenv("HOME", t.TempDir()) // isolate dbPath() from the real store
+	t.Setenv("HOME", t.TempDir())
 	if err := os.MkdirAll(filepath.Dir(mustDBPath(t)), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
@@ -400,7 +399,7 @@ func TestArchiveStatusSurfacesReadErrors(t *testing.T) {
 	}
 	db.Close()
 
-	status, err := archiveStatus(context.Background())
+	status, err := mustLibrary(t).archiveStatus(context.Background())
 	if err != nil {
 		t.Fatalf("archiveStatus: %v", err)
 	}
@@ -438,7 +437,7 @@ func TestArchiveStatusCancellationStopsBeforeStateReads(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	status, err := archiveStatus(ctx)
+	status, err := mustLibrary(t).archiveStatus(ctx)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("archiveStatus error = %v, want context cancellation", err)
 	}
@@ -514,7 +513,7 @@ func TestDiagnosticResourcesReadPartialSchemaButStrictReadsDoNot(t *testing.T) {
 		t.Fatalf("close store: %v", err)
 	}
 
-	status, err := archiveStatus(context.Background())
+	status, err := mustLibrary(t).archiveStatus(context.Background())
 	if err != nil {
 		t.Fatalf("archiveStatus on partial schema: %v", err)
 	}
@@ -529,7 +528,7 @@ func TestDiagnosticResourcesReadPartialSchemaButStrictReadsDoNot(t *testing.T) {
 	if !ok || items["count"] != 1 {
 		t.Fatalf("items diagnostic = %#v, want count 1", items)
 	}
-	ddl, err := localSchemaDDL(context.Background())
+	ddl, err := mustLibrary(t).localSchemaDDL(context.Background())
 	if err != nil {
 		t.Fatalf("localSchemaDDL on partial schema: %v", err)
 	}
@@ -538,7 +537,7 @@ func TestDiagnosticResourcesReadPartialSchemaButStrictReadsDoNot(t *testing.T) {
 	}
 	search := mcplib.CallToolRequest{}
 	search.Params.Arguments = map[string]any{"query": "X"}
-	result, err := handleSearch(context.Background(), search)
+	result, err := mustLibrary(t).handleSearch(context.Background(), search)
 	if err != nil {
 		t.Fatalf("handleSearch protocol error: %v", err)
 	}
@@ -563,7 +562,7 @@ func TestCollectionManifestPropagatesStorageError(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
-	_, err = collectionManifest(context.Background(), "FAKEKEY")
+	_, err = mustLibrary(t).collectionManifest(context.Background(), "FAKEKEY")
 	if err == nil {
 		t.Fatalf("collectionManifest should return error when storage fails, got nil")
 	}
@@ -860,8 +859,13 @@ func TestPrepareCitationExportPromptFormatHandling(t *testing.T) {
 // test when the call unexpectedly succeeds.
 func rpcError(t *testing.T, s *server.MCPServer, uri string) map[string]any {
 	t.Helper()
+	return rpcErrorContext(t, t.Context(), s, uri)
+}
+
+func rpcErrorContext(t *testing.T, ctx context.Context, s *server.MCPServer, uri string) map[string]any {
+	t.Helper()
 	raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": map[string]any{"uri": uri}})
-	out, _ := json.Marshal(s.HandleMessage(context.Background(), raw))
+	out, _ := json.Marshal(s.HandleMessage(ctx, raw))
 	var parsed map[string]any
 	if err := json.Unmarshal(out, &parsed); err != nil {
 		t.Fatalf("decode response: %v", err)
@@ -911,5 +915,74 @@ func TestMCPItemBundleMissingItem(t *testing.T) {
 	msg, _ := e["message"].(string)
 	if !strings.Contains(msg, "MISSING") || !strings.Contains(msg, "run sync") {
 		t.Errorf("error message = %q, want the key and the sync remediation", msg)
+	}
+}
+
+func TestMCPItemHealthRejectsMissingItem(t *testing.T) {
+	s := qfuqServer(t)
+	seedStore(t)
+	for _, uri := range []string{"zotero://health/item:MISS2345", "zotero://health/item%3AMISS2345"} {
+		e := rpcError(t, s, uri)
+		msg, _ := e["message"].(string)
+		if !strings.Contains(msg, "MISS2345 is not in the local mirror") {
+			t.Errorf("%s error = %q, want the missing item and mirror diagnostic", uri, msg)
+		}
+	}
+}
+
+func TestMCPHealthTagScopePreservesTrailingSlash(t *testing.T) {
+	t.Setenv("ZOTERO_DATA_DIR", t.TempDir())
+	t.Setenv("ZOTIO_DEMO", "")
+	t.Setenv("ZOTERO_GROUP", "")
+	t.Setenv("ZOTERO_PROFILE", "")
+	s := qfuqServer(t)
+	db, err := store.OpenWithContext(t.Context(), mustDBPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []json.RawMessage{
+		json.RawMessage(`{"key":"SLASH123","version":1,"data":{"key":"SLASH123","itemType":"book","tags":[{"tag":"review/"},{"tag":"review"}]}}`),
+		json.RawMessage(`{"key":"PLAIN123","version":1,"data":{"key":"PLAIN123","itemType":"book","tags":[{"tag":"review"}]}}`),
+	}
+	_, _, err = db.UpsertBatch("items", items)
+	closeErr := db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+
+	for _, uri := range []string{"zotero://health/tag:review/", "zotero://health/tag:review%2F"} {
+		result := rpc(t, s, "resources/read", map[string]string{"uri": uri})
+		var report struct {
+			Scope struct {
+				Expr  string `json:"expr"`
+				Items int    `json:"items"`
+			} `json:"scope"`
+		}
+		if err := json.Unmarshal([]byte(firstResourceText(t, result)), &report); err != nil {
+			t.Fatalf("%s: decode health report: %v", uri, err)
+		}
+		if report.Scope.Expr != "tag:review/" || report.Scope.Items != 1 {
+			t.Errorf("%s: scope = %+v, want tag:review/ with one item", uri, report.Scope)
+		}
+	}
+}
+
+func TestMCPResourceRequestsForwardCancellation(t *testing.T) {
+	s := qfuqServer(t)
+	seedStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, uri := range []string{
+		"zotero://freshness",
+		"zotero://health/library",
+		"zotero://collections/COL1/tree",
+	} {
+		e := rpcErrorContext(t, ctx, s, uri)
+		if msg, _ := e["message"].(string); !strings.Contains(msg, context.Canceled.Error()) {
+			t.Errorf("%s error = %q, want cancellation", uri, msg)
+		}
 	}
 }

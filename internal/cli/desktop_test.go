@@ -3,10 +3,12 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -289,5 +291,93 @@ func TestDesktopProberHonoursTheStallPingDeadline(t *testing.T) {
 	}
 	if timeout < desktop.DefaultStallPingTimeout {
 		t.Fatalf("connector client timeout = %v, want at least the stall ping timeout %v", timeout, desktop.DefaultStallPingTimeout)
+	}
+}
+
+func TestDesktopWaitDetectsRedirectedStdinEOF(t *testing.T) {
+	flags, _ := desktopTestEnv(t, true, false)
+	path := filepath.Join(t.TempDir(), "stdin")
+	if err := os.WriteFile(path, []byte("discard this input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+
+	oldWait := desktopWait
+	t.Cleanup(func() { desktopWait = oldWait })
+	desktopWait = func(ctx context.Context, _ desktop.WaitOptions) (desktop.Status, error) {
+		<-ctx.Done()
+		return desktop.Status{}, context.Cause(ctx)
+	}
+	cmd := newDesktopCmd(flags)
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	var out bytes.Buffer
+	cmd.SetIn(in)
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"wait", "--watch-stdin", "--timeout", "2s"})
+	err = cmd.ExecuteContext(t.Context())
+	if !errors.Is(err, errDesktopWaitStdinClosed) || out.Len() != 0 {
+		t.Fatalf("wait with redirected stdin = %v, stdout = %q; want EOF cancellation and no output", err, out.String())
+	}
+}
+
+func TestDesktopWaitJoinsStdinWatcherBeforeReturning(t *testing.T) {
+	flags, _ := desktopTestEnv(t, true, true)
+	in, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	defer writer.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stopDeadline := context.AfterFunc(ctx, func() { _ = writer.Close() })
+	defer stopDeadline()
+
+	oldWait := desktopWait
+	t.Cleanup(func() { desktopWait = oldWait })
+	desktopWait = func(ctx context.Context, opts desktop.WaitOptions) (desktop.Status, error) {
+		// More than the pipe can hold. The watcher must read before the
+		// connector can report ready, so the test does not race its startup.
+		if _, err := writer.Write(make([]byte, 128<<10)); err != nil {
+			return desktop.Status{}, err
+		}
+		return oldWait(ctx, opts)
+	}
+	cmd := newDesktopCmd(flags)
+	cmd.SetIn(in)
+	cmd.SetOut(io.Discard)
+	cmd.SetArgs([]string{"wait", "--watch-stdin"})
+	if err := cmd.ExecuteContext(ctx); err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+
+	const marker = "next reader owns this"
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := writer.WriteString(marker)
+		wrote <- err
+	}()
+	// Discard any bytes from the initial write that remain in the pipe.
+	next := bufio.NewReader(in)
+	buf := make([]byte, len(marker))
+	for {
+		b, err := next.ReadByte()
+		if err != nil {
+			t.Fatalf("next reader did not receive the marker: %v", err)
+		}
+		if b != 0 {
+			buf[0] = b
+			break
+		}
+	}
+	if _, err := io.ReadFull(next, buf[1:]); err != nil || string(buf) != marker {
+		t.Fatalf("next reader read %q, %v; want %q with the pipe still open", buf, err, marker)
+	}
+	if err := <-wrote; err != nil {
+		t.Fatal(err)
 	}
 }

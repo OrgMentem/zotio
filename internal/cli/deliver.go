@@ -120,11 +120,8 @@ func Deliver(ctx context.Context, sink DeliverSink, spool *deliverSpool, compact
 			}
 			return commitErr
 		}
-		lockPath, canonicalTarget, err := outputWriterLockPath(sink.Target)
-		if err != nil {
-			return fmt.Errorf("resolving deliver target: %w", err)
-		}
-		lock, err := cliutil.AcquireWriterLock(lockPath, fmt.Sprintf("delivering to %q", canonicalTarget))
+		lockPath := outputLockPathForCanonicalTarget(spool.target)
+		lock, err := cliutil.AcquireWriterLock(lockPath, fmt.Sprintf("delivering to %q", spool.target))
 		if err != nil {
 			return err
 		}

@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 
 	"zotio/internal/client"
@@ -253,49 +252,48 @@ func reapConfirmedCollections(ctx context.Context, db *store.Store, plan collect
 	}
 }
 
-// fetchPlaneKeySet fetches one complete `format=keys` listing in a single
-// unpaginated request. complete is false on any request, decode, or
-// completeness failure, and the caller must not sweep then: a partial key
-// set cannot tell "deleted" from "not fetched". The listing carries no
-// narrowing filter (no since), so a completed fetch observed every object
-// and its absences mean "gone from the listing" (trashed or erased for
-// collections — see classifyAbsentCollections).
 func fetchPlaneKeySet(ctx context.Context, c syncHTTPClient, path, resource string, out *incrementalReapOutcome) (seen map[string]bool, complete bool) {
-	params := map[string]string{"format": "keys"}
-	// Both planes mandate Total-Results on multi-object reads, and the
-	// local plane sends it on every response including keys listings, so a
-	// missing or non-numeric header is missing evidence rather than an
-	// empty set: a 200 with a swallowed body must never read as zero keys
-	// and reap the whole mirror. A client without header reads cannot
-	// establish completeness at all. Every client in the sync path is a
-	// *client.Client (in both planes — the plane is only a base URL), so
-	// this skips only test doubles.
 	headerClient, ok := c.(syncHeaderHTTPClient)
 	if !ok {
 		out.warn(ctx, resource, fmt.Sprintf("could not list %s keys: header reads unsupported; kept mirror rows (run `zotio sync --full` to reap)", resource))
 		return nil, false
 	}
-	data, totalHeader, err := headerClient.GetWithHeaderContext(ctx, path, params, "Total-Results")
 	out.requests++
+	seen, err := readPlaneKeySet(ctx, headerClient, path)
 	if err != nil {
 		out.warn(ctx, resource, fmt.Sprintf("could not list %s keys: %v; kept mirror rows (run `zotio sync --full` to reap)", resource, err))
 		return nil, false
 	}
+	return seen, true
+}
+
+// readPlaneKeySet verifies one unfiltered, unpaginated key response. Its
+// absences are deletion evidence only if the distinct key count matches
+// Total-Results from the same response.
+func readPlaneKeySet(ctx context.Context, c syncHeaderHTTPClient, path string) (map[string]bool, error) {
+	data, totalHeader, err := c.GetWithHeaderContext(ctx, path, map[string]string{"format": "keys"}, "Total-Results")
+	if err != nil {
+		return nil, err
+	}
+	total, present, err := parseTotalResults(totalHeader)
+	if err != nil {
+		return nil, err
+	}
+	if !present {
+		return nil, errors.New("key listing has no Total-Results")
+	}
 	keys, ok := parsePlaneKeySet(data)
 	if !ok {
-		out.warn(ctx, resource, fmt.Sprintf("could not parse %s key listing; kept mirror rows (run `zotio sync --full` to reap)", resource))
-		return nil, false
+		return nil, errors.New("invalid key listing")
 	}
-	n, perr := strconv.Atoi(strings.TrimSpace(totalHeader))
-	if perr != nil || n != len(keys) {
-		out.warn(ctx, resource, fmt.Sprintf("could not list %s keys: Total-Results %q does not match %d keys sent; kept mirror rows", resource, strings.TrimSpace(totalHeader), len(keys)))
-		return nil, false
-	}
-	seen = make(map[string]bool, len(keys))
+	seen := make(map[string]bool, len(keys))
 	for _, k := range keys {
 		seen[k] = true
 	}
-	return seen, true
+	if len(seen) != total {
+		return nil, fmt.Errorf("Total-Results %d does not match the %d distinct keys sent", total, len(seen))
+	}
+	return seen, nil
 }
 func parsePlaneKeySet(data json.RawMessage) ([]string, bool) {
 	trimmed := bytes.TrimSpace(data)

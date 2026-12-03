@@ -80,17 +80,16 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 				}
 			}
 
+			// Only fresh versions from the write plane can guard these deletes.
+			// The display listing may serve stale cache or mirror data.
 			c, clientErr := flags.newWriteClient()
 			if clientErr != nil {
 				return clientErr
 			}
-			data, _, fetchErr := fetchAllLiveTrash(cmd.Context(), c, flags, "/items/trash")
+			c.NoCache = true
+			entries, _, fetchErr := fetchTrashPages(cmd.Context(), c, "/items/trash")
 			if fetchErr != nil {
-				return fetchErr
-			}
-			var entries []json.RawMessage
-			if err := json.Unmarshal(data, &entries); err != nil {
-				return apiErr(fmt.Errorf("parsing trash response: %w", err))
+				return classifyAPIError(fetchErr, flags)
 			}
 
 			var applyErr error

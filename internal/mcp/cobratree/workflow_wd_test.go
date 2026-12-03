@@ -32,7 +32,7 @@ func TestWdWorkflowSubmitValidatesStdinSelectLikeTheCLI(t *testing.T) {
 }
 
 func TestWdWorkflowSubmitRejectsNonStringStdinSelect(t *testing.T) {
-	_, err := workflowSubmitSteps(workflowSubmitTestRoot, []any{
+	_, err := workflowSubmitSteps(t.Context(), workflowSubmitTestRoot, []any{
 		map[string]any{"command": "inspect", "name": "src"},
 		map[string]any{"command": "inspect", "stdin_from": "src", "stdin_select": 3},
 	})

@@ -62,7 +62,7 @@ func TestMCPSurfaceGolden(t *testing.T) {
 				server.WithResourceCapabilities(false, true),
 				server.WithPromptCapabilities(true),
 			)
-			RegisterTools(s)
+			RegisterTools(s, mustLibrary(t).MCPLibrary)
 
 			tools := collectSurfaceTools(t, s)
 			sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
@@ -110,7 +110,7 @@ func TestMCPFacadeRejectsWorkflowRun(t *testing.T) {
 		server.WithResourceCapabilities(false, true),
 		server.WithPromptCapabilities(true),
 	)
-	RegisterTools(s)
+	RegisterTools(s, mustLibrary(t).MCPLibrary)
 	rpc(t, s, "initialize", map[string]any{
 		"protocolVersion": "2025-06-18",
 		"capabilities":    map[string]any{},

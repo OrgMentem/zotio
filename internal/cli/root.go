@@ -74,6 +74,9 @@ type rootFlags struct {
 	// Promoted or posted after Execute returns.
 	deliverSpool *deliverSpool
 	deliverSink  DeliverSink
+	// The early overlap check resolves a file sink once. Lock, stage, and
+	// publish at that path even if a symlink alias changes during execution.
+	deliverFileTarget string
 	// ctx is the command context, set in PersistentPreRunE, so newClient can
 	// seed the client base context and propagate cancellation to HTTP work.
 	ctx context.Context
@@ -568,16 +571,19 @@ See README.md or the bundled SKILL.md for recipes.`,
 			}
 			flags.deliverSink = sink
 			if sink.Scheme != "stdout" && sink.Scheme != "" {
+				var spool *deliverSpool
 				var lock *cliutil.WriterLock
 				if sink.Scheme == "file" {
 					// Take <target>.lock before the command runs and hold it
 					// through the rename.
-					lock, err = acquireDeliverLock(sink)
+					lock, err = acquireDeliverLock(flags.deliverFileTarget)
 					if err != nil {
 						return err
 					}
+					spool, err = newFileDeliverSpool(flags.deliverFileTarget)
+				} else {
+					spool, err = newDeliverSpool(sink)
 				}
-				spool, err := newDeliverSpool(sink)
 				if err != nil {
 					_ = lock.Release()
 					return err

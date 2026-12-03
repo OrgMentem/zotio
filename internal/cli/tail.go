@@ -34,6 +34,8 @@ import (
 // the local API, where it is permanent.
 var tailDeletionsUnsupportedOnce sync.Once
 
+const tailWebSetup = "Set base_url or ZOTERO_BASE_URL to your Web API library URL, for example https://api.zotero.org/users/<id>. A Zotero Web API key is required (ZOTERO_API_KEY or zotio auth set-token --stdin)."
+
 func newTailCmd(flags *rootFlags) *cobra.Command {
 	var resource string
 	var interval time.Duration
@@ -71,12 +73,13 @@ It is skipped, with a notice, on the first poll (no stored cursor), which lists
 the current records rather than changes, and on a cycle with more than 500
 events.
 
-Deletions are reported only when the configured API serves /deleted. The Zotero
-desktop local API does not, so against the default local base this feed emits
-upserts only, and says so once on the first poll that checks; point base_url
-(or ZOTERO_BASE_URL) at the Web API if you need delete events. If a poll cannot
-read deletions for any other reason, the cursor is held and that window is
-retried, so upserts may repeat.
+Each page must report a positive Last-Modified-Version. Endpoints without this
+header, such as the default Zotero desktop items endpoint, cannot supply this feed.
+` + tailWebSetup + `
+
+Tail reports deletions only if the configured API serves /deleted. If the API
+serves /deleted but the poll cannot read it, tail holds the cursor and retries
+that window on the next poll. Upserts can repeat.
 
 Note: For APIs with WebSocket or SSE support, a future version will use
 native streaming instead of polling.`,
@@ -225,7 +228,7 @@ native streaming instead of polling.`,
 			}
 			pollErr := poll()
 			if pollErr != nil {
-				if !follow {
+				if !follow || errors.Is(pollErr, errTailVersionUnavailable) {
 					return fmt.Errorf("initial tail poll: %w", pollErr)
 				}
 				fmt.Fprintln(cmd.ErrOrStderr(), tailPollErrorLine(pollErr))
@@ -250,6 +253,9 @@ native streaming instead of polling.`,
 					return nil
 				case <-timer.C:
 					if err := poll(); err != nil {
+						if errors.Is(err, errTailVersionUnavailable) {
+							return err
+						}
 						fmt.Fprintln(cmd.ErrOrStderr(), tailPollErrorLine(err))
 					}
 					timer.Reset(interval)
@@ -436,7 +442,7 @@ func (h *tailTriggerHook) settleCompleted(pendingPath string, owed tailChangeBat
 		return owed, err
 	}
 	if !done {
-		return owed, nil
+		return owed, refuseIncompleteWorkflowRun(h.specPath, owed.RunID)
 	}
 	if err := h.acknowledge(pendingPath, owed.RunID); err != nil {
 		return owed, fmt.Errorf("clearing the workflow trigger of completed run %s: %w", owed.RunID, err)
@@ -540,6 +546,8 @@ const tailMaxWindowAttempts = 3
 // library versions.
 var errTailWindowMoved = errors.New("the library changed while the change window was being read")
 
+var errTailVersionUnavailable = errors.New("this Zotero endpoint does not support a verified change feed")
+
 // fetchTailWindow reads every page of the change window since the given
 // library version (0 = the whole current set) and returns its objects with the
 // library version the window was read at.
@@ -587,6 +595,9 @@ func fetchTailWindowOnce(ctx context.Context, c *client.Client, resource, path s
 		body, version, totalHeader, err := c.GetWithVersionAndHeaderContext(ctx, path, params, "Total-Results")
 		if err != nil {
 			return nil, 0, err
+		}
+		if version <= 0 {
+			return nil, 0, fmt.Errorf("tail %s: %w: no positive Last-Modified-Version at offset %d. %s", resource, errTailVersionUnavailable, start, tailWebSetup)
 		}
 		if page == 0 {
 			windowVersion = version

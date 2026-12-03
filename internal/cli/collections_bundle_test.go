@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"zotio/internal/cliutil"
 	"zotio/internal/store"
 )
 
@@ -74,6 +75,7 @@ func TestCollectionsBundleSameOutputReturnsBusyAndPreservesFirstArtifacts(t *tes
 	firstFlags := &rootFlags{}
 	first := newCollectionsBundleCmd(firstFlags)
 	first.SetContext(context.Background())
+	first.SetArgs([]string{"COL", "--output-dir", outDir})
 	first.SetOut(&bytes.Buffer{})
 	first.SetErr(&bytes.Buffer{})
 	err = withPathWriterLock(first, canonicalOut+".lock", "collections bundle", func() error {
@@ -88,7 +90,7 @@ func TestCollectionsBundleSameOutputReturnsBusyAndPreservesFirstArtifacts(t *tes
 		case ExitCode(busyErr) != 9:
 			return fmt.Errorf("second bundle exit = %d, want busy precondition exit 9: %w", ExitCode(busyErr), busyErr)
 		}
-		return runCollectionsBundle(first, firstFlags, "COL", outDir)
+		return first.Execute()
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +100,33 @@ func TestCollectionsBundleSameOutputReturnsBusyAndPreservesFirstArtifacts(t *tes
 		if data := readBundleTestFile(t, outDir, name); !strings.Contains(data, "Attention Is All You Need") {
 			t.Fatalf("%s does not contain the first fixture: %q", name, data)
 		}
+	}
+}
+
+func TestCollectionsBundleRefusesBusyMembersBeforeReplacingArtifacts(t *testing.T) {
+	seedCollectionBundleStore(t)
+	outDir := t.TempDir()
+	const previous = "previous synthesis\n"
+	if err := os.WriteFile(filepath.Join(outDir, "synthesis.md"), []byte(previous), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"annotations.md", "bibliography.json", "synthesis.md", "zotio-bundle.json"} {
+		t.Run(name, func(t *testing.T) {
+			holdOutputWriterLock(t, filepath.Join(outDir, name))
+			cmd := newCollectionsBundleCmd(&rootFlags{})
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			cmd.SetArgs([]string{"COL", "--output-dir", outDir})
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			err := cmd.Execute()
+			var busy *cliutil.WriterLockBusyError
+			if !errors.As(err, &busy) || ExitCode(err) != 9 || filepath.Base(busy.Path) != name+".lock" {
+				t.Fatalf("bundle with locked %s: error = %v (exit %d), want busy precondition for the member", name, err, ExitCode(err))
+			}
+			if got := readBundleTestFile(t, outDir, "synthesis.md"); got != previous {
+				t.Fatalf("bundle overwrote the previous synthesis: %q", got)
+			}
+		})
 	}
 }
 

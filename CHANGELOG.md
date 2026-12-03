@@ -6,6 +6,44 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ### Fixed
 
+- **Write previews no longer fail on a missing version.** `items update`,
+  `items delete` and `collections delete` show a plan with an unresolved
+  version under `--dry-run` or without `--yes`; apply still reads the live
+  version and guards the write. `items trash empty` lists the trash uncached
+  from the write plane and never falls back to the mirror. Ambiguous creates
+  (including `import apply`) and deletes keep `outcome: "unknown"` in the
+  result and journal when a retry or reconciliation read cannot settle them.
+
+- **Sync no longer loses live items.** A full sync reaps rows only after it
+  proves one complete snapshot or a verified key listing. Switching read planes
+  invalidates both item checkpoints before either feed runs. Permanent deletes
+  remove the attachment's PDF text from the mirror, and a stale live read no
+  longer overwrites a confirmed local edit. Pending-write bookkeeping honors
+  cancellation.
+
+- **Workflows keep their library and their effects.** Steps inherit the outer
+  `--group`, and resume requires the same group. Resume does not replay a step
+  that already created items (including `import pdf`), and a resumed tail/watch
+  run writes its completion record. `desktop wait --watch-stdin` stops its
+  stdin reader before it returns.
+
+- **`tail` refuses endpoints without a library version.** The default desktop
+  items endpoint sends no `Last-Modified-Version`, so `tail` repeated its
+  baseline forever; it now stops with setup steps for the Web API.
+  `vault push` writes only notes that passed planning and the change cap.
+
+- **MCP binds one library at startup.** A `ZOTERO_PROFILE` group no longer
+  leaks into concurrent native reads, `demo` no longer switches the process to
+  the sandbox, request cancellation reaches command discovery, and the item
+  health resource reports a missing item. `library health --badge` is red when
+  an absolute gate fails.
+
+- **Output and lock safety.** Snapshot and bundle commands lock every file they
+  publish, `--deliver` refuses their member paths, and symlinks are resolved
+  before `..`. Zotio refuses to write any output or config file named `*.lock`.
+  After an API-key rotation, Web requests ignore a cached account ID from the
+  old key. Cancelling a rate-limited request no longer frees an issued slot.
+
 - **MCP mirror refuses a non-boolean value for a boolean flag.** A string such
   as `"true --deliver …"` became extra argv tokens, so an agent could inject
   `--deliver`, `--config`, `--group` or `--profile`. Each value now goes out as

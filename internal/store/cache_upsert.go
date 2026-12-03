@@ -8,9 +8,9 @@ import (
 	"fmt"
 )
 
-// UpsertReadCacheContext caches read-plane rows without resurrecting permanent
-// deletions. Marker reads and row writes share one transaction and write lock.
-// Authoritative write-through must continue to use the unconditional upsert APIs.
+// UpsertReadCacheContext caches read-plane rows without replacing confirmed
+// local edits or resurrecting permanent deletions. Only sync reconciles these
+// markers. Marker reads and cache writes share one transaction and write lock.
 func (s *Store) UpsertReadCacheContext(ctx context.Context, resourceType string, items []json.RawMessage) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -36,11 +36,15 @@ func (s *Store) UpsertReadCacheContext(ctx context.Context, resourceType string,
 	defer func() { _ = tx.Rollback() }()
 	for _, item := range prepared {
 		if resourceType == "items" || resourceType == "items-trash" {
-			var deleted bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pending_writes WHERE resource_type = ? AND id = ? AND deleted = 1)`, resourceType, item.id).Scan(&deleted); err != nil {
-				return fmt.Errorf("reading deletion marker for %s/%s: %w", resourceType, item.id, err)
+			// Lifecycle reconciliation can remove the row under either resource,
+			// so a marker for either one protects the item from cache publication.
+			var pending bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+				SELECT 1 FROM pending_writes WHERE id = ? AND resource_type IN ('items', 'items-trash')
+			)`, item.id).Scan(&pending); err != nil {
+				return fmt.Errorf("reading pending write for %s/%s: %w", resourceType, item.id, err)
 			}
-			if deleted {
+			if pending {
 				continue
 			}
 		}

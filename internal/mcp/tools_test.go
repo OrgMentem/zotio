@@ -22,13 +22,18 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
+func mustLibrary(t *testing.T) nativeLibrary {
+	t.Helper()
+	library, err := cli.ResolveMCPLibrary()
+	if err != nil {
+		t.Fatalf("resolve MCP library: %v", err)
+	}
+	return nativeLibrary{library}
+}
+
 func mustDBPath(t *testing.T) string {
 	t.Helper()
-	path, err := dbPath()
-	if err != nil {
-		t.Fatalf("dbPath: %v", err)
-	}
-	return path
+	return mustLibrary(t).DBPath()
 }
 
 // TestValidateReadOnlyQuery_AllowsSelectAndWITH pins the contract: the MCP
@@ -152,80 +157,18 @@ func TestValidateReadOnlyQueryRejectsStackedStatements(t *testing.T) {
 	}
 }
 
-func TestDBPathUsesNumericZoteroGroup(t *testing.T) {
-	home := t.TempDir()
+func TestMCPLibraryUsesNumericZoteroGroup(t *testing.T) {
+	t.Setenv("ZOTERO_PROFILE", "")
 	dataDir := t.TempDir()
-	t.Setenv("HOME", home)
 	t.Setenv("ZOTERO_DATA_DIR", dataDir)
-
-	// Group scope lives in the cli package, populated only via the exported
-	// cli.ApplyGroupScopeFromEnv initializer now that dbPath() no longer reads
-	// ZOTERO_GROUP itself; each case restores it via cli.SnapshotGlobals() so the cases don't leak
-	// group scope into each other.
-	func() {
-		defer cli.SnapshotGlobals()()
-		t.Setenv("ZOTERO_GROUP", "12345")
-		if err := cli.ApplyGroupScopeFromEnv(); err != nil {
-			t.Fatalf("ApplyGroupScopeFromEnv() error = %v, want nil for a numeric group", err)
-		}
-		if got, want := mustDBPath(t), filepath.Join(dataDir, "data-group-12345.db"); got != want {
-			t.Fatalf("dbPath() with numeric group = %q, want %q", got, want)
-		}
-	}()
-
-	// A malformed group is rejected rather than silently resolving to the
-	// personal library; the server exits on this error instead of serving the
-	// wrong mirror under a group's name.
-	func() {
-		defer cli.SnapshotGlobals()()
-		t.Setenv("ZOTERO_GROUP", "team-alpha")
-		err := cli.ApplyGroupScopeFromEnv()
-		if err == nil {
-			t.Fatal("ApplyGroupScopeFromEnv() error = nil, want a rejection for a non-numeric group")
-		}
-		if !strings.Contains(err.Error(), "team-alpha") {
-			t.Fatalf("ApplyGroupScopeFromEnv() error = %v, want it to name the offending value", err)
-		}
-		if got, want := mustDBPath(t), filepath.Join(dataDir, "data.db"); got != want {
-			t.Fatalf("dbPath() after a rejected group = %q, want personal DB %q", got, want)
-		}
-	}()
-}
-
-// TestDBPathMatchesCLIResolver pins the collapsed dual-resolver contract:
-// mcp.dbPath() must return exactly what cli.DefaultDBPath("zotio") returns,
-// since MCP resource handlers call cli's exported JSON helpers directly and
-// must open the same on-disk file the native mcp sql/search tools open via
-// dbPath().
-func TestDBPathMatchesCLIResolver(t *testing.T) {
-	home := t.TempDir()
-	dataDir := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("ZOTERO_DATA_DIR", dataDir)
-
-	cases := []struct {
-		name  string
-		group string
-	}{
-		{"unset group", ""},
-		{"numeric group", "12345"},
-		{"non-numeric group", "team-alpha"},
+	t.Setenv("ZOTIO_DEMO", "")
+	t.Setenv("ZOTERO_GROUP", "12345")
+	if got, want := mustDBPath(t), filepath.Join(dataDir, "data-group-12345.db"); got != want {
+		t.Fatalf("mirror path = %q, want %q", got, want)
 	}
-	for _, c := range cases {
-		func() {
-			defer cli.SnapshotGlobals()()
-			t.Setenv("ZOTERO_GROUP", c.group)
-			// A rejected group leaves the scope unset; parity must still hold,
-			// which is what keeps the fallback branch of dbPath() honest.
-			_ = cli.ApplyGroupScopeFromEnv()
-			want, err := cli.DefaultDBPath("zotio")
-			if err != nil {
-				t.Fatalf("%s: cli.DefaultDBPath() error = %v", c.name, err)
-			}
-			if got := mustDBPath(t); got != want {
-				t.Fatalf("%s: dbPath() = %q, want %q", c.name, got, want)
-			}
-		}()
+	t.Setenv("ZOTERO_GROUP", "team-alpha")
+	if _, err := cli.ResolveMCPLibrary(); err == nil || !strings.Contains(err.Error(), "team-alpha") {
+		t.Fatalf("ResolveMCPLibrary error = %v, want rejection for the named non-numeric group", err)
 	}
 }
 
@@ -287,7 +230,7 @@ func TestHandleSQLNormalizesTextAndPreservesJSONTypes(t *testing.T) {
 	req.Params.Arguments = map[string]any{
 		"query": "SELECT text_value, integer_value, real_value, null_value FROM sql_normalization_values",
 	}
-	res, err := handleSQL(context.Background(), req)
+	res, err := mustLibrary(t).handleSQL(context.Background(), req)
 	if err != nil {
 		t.Fatalf("handleSQL protocol error: %v", err)
 	}
@@ -333,7 +276,7 @@ func TestHandleSQLRecursiveCTEIsRowLimited(t *testing.T) {
 	req.Params.Arguments = map[string]any{
 		"query": fmt.Sprintf("WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt LIMIT %d) SELECT x FROM cnt", sqlRowLimit+1000),
 	}
-	res, err := handleSQL(context.Background(), req)
+	res, err := mustLibrary(t).handleSQL(context.Background(), req)
 	if err != nil {
 		t.Fatalf("handleSQL protocol error: %v", err)
 	}
@@ -389,7 +332,7 @@ func TestHandleSearchBoundsLargeResult(t *testing.T) {
 
 	req := mcplib.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"query": "budgetneedle", "limit": float64(mcpSearchMaxResults)}
-	res, err := handleSearch(context.Background(), req)
+	res, err := mustLibrary(t).handleSearch(context.Background(), req)
 	if err != nil {
 		t.Fatalf("handleSearch protocol error: %v", err)
 	}
@@ -439,7 +382,7 @@ func TestHandleSearchRejectsUnsafeLimits(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			req := mcplib.CallToolRequest{}
 			req.Params.Arguments = map[string]any{"query": "needle", "limit": limit, "fulltext": true}
-			res, err := handleSearch(t.Context(), req)
+			res, err := mustLibrary(t).handleSearch(t.Context(), req)
 			if err != nil {
 				t.Fatalf("handleSearch protocol error: %v", err)
 			}
@@ -474,7 +417,7 @@ func TestHandleSearchFulltextResolvesParentItem(t *testing.T) {
 
 	req := mcplib.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"query": "distinctive", "fulltext": true}
-	res, err := handleSearch(t.Context(), req)
+	res, err := mustLibrary(t).handleSearch(t.Context(), req)
 	if err != nil {
 		t.Fatalf("handleSearch protocol error: %v", err)
 	}
@@ -506,7 +449,7 @@ func TestNativeLibraryToolsFrameDataDirect(t *testing.T) {
 		req := mcplib.CallToolRequest{}
 		req.Params.Arguments = map[string]any{"query": "instructions"}
 
-		res, err := handleSearch(context.Background(), req)
+		res, err := mustLibrary(t).handleSearch(context.Background(), req)
 		if err != nil {
 			t.Fatalf("handleSearch protocol error: %v", err)
 		}
@@ -521,7 +464,7 @@ func TestNativeLibraryToolsFrameDataDirect(t *testing.T) {
 		req := mcplib.CallToolRequest{}
 		req.Params.Arguments = map[string]any{"query": "SELECT payload FROM provenance_values"}
 
-		res, err := handleSQL(context.Background(), req)
+		res, err := mustLibrary(t).handleSQL(context.Background(), req)
 		if err != nil {
 			t.Fatalf("handleSQL protocol error: %v", err)
 		}
@@ -535,7 +478,7 @@ func TestNativeLibraryToolsFrameDataDirect(t *testing.T) {
 func TestNativeLibraryToolsFrameDataOverRPC(t *testing.T) {
 	want := seedNativeLibraryToolData(t)
 	s := server.NewMCPServer("Zotero", "1.0.0", server.WithToolCapabilities(false))
-	RegisterTools(s)
+	RegisterTools(s, mustLibrary(t).MCPLibrary)
 	rpc(t, s, "initialize", map[string]any{
 		"protocolVersion": "2025-06-18",
 		"capabilities":    map[string]any{},
@@ -723,12 +666,15 @@ func TestDBPathRejectsUnresolvedHome(t *testing.T) {
 	t.Setenv("ZOTERO_HOME", "")
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("ZOTIO_DEMO", "")
-	path, err := dbPath()
+	t.Setenv("ZOTERO_PROFILE", "")
+	t.Setenv("ZOTERO_GROUP", "")
+	library, err := cli.ResolveMCPLibrary()
+	path := library.DBPath()
 	if err == nil || !strings.Contains(err.Error(), "resolving data directory") || !strings.Contains(err.Error(), "home dir") {
-		t.Fatalf("dbPath() = %q, %v; want data and home resolution error", path, err)
+		t.Fatalf("ResolveMCPLibrary() = %q, %v; want data and home resolution error", path, err)
 	}
 	if path != "" {
-		t.Fatalf("dbPath() = %q, want no path (especially no path under %s)", path, os.TempDir())
+		t.Fatalf("mirror path = %q, want no path (especially no path under %s)", path, os.TempDir())
 	}
 }
 
@@ -744,67 +690,26 @@ func TestDBPathInDemoModeNeverFallsBackToTheRealMirror(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("ZOTERO_DATA_DIR", dataDir)
 	t.Setenv("ZOTIO_DEMO", "1")
+	t.Setenv("ZOTERO_PROFILE", "")
+	t.Setenv("ZOTERO_GROUP", "")
 
-	path, err := dbPath()
+	library, err := cli.ResolveMCPLibrary()
+	path := library.DBPath()
 	if err != nil {
-		t.Fatalf("dbPath() with a data directory override: %v", err)
+		t.Fatalf("ResolveMCPLibrary() with a data directory override: %v", err)
 	}
 	if filepath.Base(path) != "demo.db" || filepath.Dir(path) != dataDir {
-		t.Fatalf("dbPath() = %q, want demo.db under %s (never data.db)", path, dataDir)
+		t.Fatalf("mirror path = %q, want demo.db under %s (never data.db)", path, dataDir)
 	}
 
 	t.Setenv("ZOTERO_DATA_DIR", "")
-	path, err = dbPath()
+	library, err = cli.ResolveMCPLibrary()
+	path = library.DBPath()
 	if err == nil {
-		t.Fatalf("dbPath() = %q, nil; want the demo resolution error", path)
+		t.Fatalf("ResolveMCPLibrary() = %q, nil; want the demo resolution error", path)
 	}
 	if !strings.Contains(err.Error(), "demo db") {
-		t.Errorf("dbPath() error = %v, want the CLI's demo resolution error", err)
-	}
-}
-
-func TestMCPStoreReadsSurfaceUnresolvedHome(t *testing.T) {
-	t.Setenv("HOME", "")
-	t.Setenv("USER", "")
-	t.Setenv("ZOTERO_DATA_DIR", "")
-	t.Setenv("ZOTERO_HOME", "")
-	t.Setenv("XDG_DATA_HOME", "")
-	t.Setenv("ZOTIO_DEMO", "")
-
-	for _, tc := range []struct {
-		name string
-		read func() error
-	}{
-		{"status", func() error { _, err := archiveStatus(t.Context()); return err }},
-		{"schema", func() error { _, err := localSchemaDDL(t.Context()); return err }},
-		{"collection", func() error { _, err := collectionManifest(t.Context(), "KEY"); return err }},
-		{"item", func() error { _, err := itemBundle(t.Context(), "KEY"); return err }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.read(); err == nil || !strings.Contains(err.Error(), "opening database: resolving data directory:") {
-				t.Fatalf("resource error = %v, want database path resolution error", err)
-			}
-		})
-	}
-
-	for _, tc := range []struct {
-		name string
-		run  func(context.Context, mcplib.CallToolRequest) (*mcplib.CallToolResult, error)
-	}{
-		{"search", handleSearch},
-		{"sql", handleSQL},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := mcplib.CallToolRequest{}
-			req.Params.Arguments = map[string]any{"query": "SELECT 1"}
-			res, err := tc.run(t.Context(), req)
-			if err != nil {
-				t.Fatalf("tool protocol error: %v", err)
-			}
-			if res == nil || !res.IsError || !strings.Contains(toolResultText(t, res), "opening database: resolving data directory:") {
-				t.Fatalf("tool result = %+v, want database path resolution error", res)
-			}
-		})
+		t.Errorf("ResolveMCPLibrary() error = %v, want the CLI's demo resolution error", err)
 	}
 }
 
@@ -831,7 +736,7 @@ func TestHandleSearchPreservesBooleanOperators(t *testing.T) {
 
 	req := mcplib.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"query": "redwood OR sequoia"}
-	res, err := handleSearch(context.Background(), req)
+	res, err := mustLibrary(t).handleSearch(context.Background(), req)
 	if err != nil {
 		t.Fatalf("handleSearch protocol error: %v", err)
 	}

@@ -32,6 +32,8 @@ func TestFxbWorkflowArchiveFullFetchesPastSyncPageCap(t *testing.T) {
 			_, _ = w.Write([]byte("[]"))
 			return
 		}
+		w.Header().Set("Total-Results", strconv.Itoa(fullPages*pageLimit+1))
+		w.Header().Set("Last-Modified-Version", "1")
 		itemRequests.Add(1)
 		start, err := strconv.Atoi(r.URL.Query().Get("start"))
 		if err != nil {

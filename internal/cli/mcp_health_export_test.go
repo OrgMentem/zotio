@@ -9,12 +9,9 @@ import (
 )
 
 func TestHealthJSONNoStore(t *testing.T) {
-	savedGroup := activeGroupIDLocked()
-	setActiveGroupID("")
-	t.Cleanup(func() { setActiveGroupID(savedGroup) })
 	t.Setenv("HOME", t.TempDir())
 
-	data, err := HealthJSON(context.Background(), "")
+	data, err := mustResolveMCPLibrary(t).HealthJSON(context.Background(), "")
 	if err != nil {
 		t.Fatalf("HealthJSON returned error: %v", err)
 	}

@@ -17,7 +17,7 @@ import (
 
 // The companion file retains the structured API items until the manifest is
 // published. Translator output alone cannot reconstruct their content hashes.
-func exportTranslatorSnapshot(cmd *cobra.Command, flags *rootFlags, c *client.Client, outputFile, path string, params map[string]string, scopeLabel string, pageSize, limit int, checkpointFile string, resume bool, format string, replaced []string) error {
+func exportTranslatorSnapshot(cmd *cobra.Command, flags *rootFlags, c *client.Client, outputFile, displayOutput, path string, params map[string]string, scopeLabel string, pageSize, limit int, checkpointFile string, resume bool, format string, replaced []string) error {
 	itemsFile := checkpointFile + ".items.jsonl"
 	if err := checkSnapshotStagingFile(itemsFile); err != nil {
 		return err
@@ -125,7 +125,6 @@ func exportTranslatorSnapshot(cmd *cobra.Command, flags *rootFlags, c *client.Cl
 		return err
 	}
 	lf.Truncated = limit > 0 && lf.Count >= limit
-	manifestPath := outputFile + ".manifest.json"
 	// Stage the manifest beside the staged data and publish both as one
 	// generation (see commitSnapshot), so --resume can finish an interrupted
 	// publication without refetching.
@@ -138,7 +137,7 @@ func exportTranslatorSnapshot(cmd *cobra.Command, flags *rootFlags, c *client.Cl
 	_ = os.Remove(checkpointFile)
 	_ = os.Remove(itemsFile)
 	report, _ := json.Marshal(map[string]any{
-		"scope": scopeLabel, "output": outputFile, "manifest": manifestPath,
+		"scope": scopeLabel, "output": displayOutput, "manifest": snapshotManifestPath(displayOutput),
 		"fetched": fetched, "count": lf.Count, "content_sha256": lf.ContentSHA256,
 		"entries": entries, "skipped_non_bibliographic": skipped,
 		"replaced": replaced,

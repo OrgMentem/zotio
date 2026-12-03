@@ -199,6 +199,43 @@ func TestTail_FollowFalseWritesToCobraOut(t *testing.T) {
 	}
 }
 
+func TestEmitChanges_RejectsHeaderlessDesktopPolls(t *testing.T) {
+	db := tailTestStore(t)
+	var polls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/users/0/items" || r.URL.Query().Get("start") != "0" || r.URL.Query().Has("since") {
+			t.Errorf("unexpected tail request: %s", r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Total-Results", "2")
+		if polls.Add(1) == 1 {
+			_, _ = io.WriteString(w, `[{"key":"ONE","version":1},{"key":"TWO","version":1}]`)
+		} else {
+			_, _ = io.WriteString(w, `[{"key":"ONE","version":1},{"key":"TWO","version":2}]`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	base := srv.URL + "/api/users/0"
+	c := client.New(&config.Config{BaseURL: base}, time.Second, 0)
+	var out bytes.Buffer
+	help := newTailCmd(&rootFlags{}).Long
+	for poll := 1; poll <= 2; poll++ {
+		emitted, err := emitChangesWithHook(context.Background(), c, db, "items", "/items", DeliverSink{Scheme: "stdout"}, &out, nil)
+		if !errors.Is(err, errTailVersionUnavailable) || emitted != 0 || out.Len() != 0 {
+			t.Fatalf("poll %d: emitted %d (%q), error = %v; want unsupported change feed and no output", poll, emitted, &out, err)
+		}
+		for _, hint := range []string{"base_url", "ZOTERO_BASE_URL", "https://api.zotero.org/users/<id>", "API key is required"} {
+			if !strings.Contains(err.Error(), hint) || !strings.Contains(help, hint) {
+				t.Errorf("tail error and help must both explain the Web API setup; missing %q (error: %v)", hint, err)
+			}
+		}
+	}
+	if version, err := db.GetLibraryVersion("tail:items", base); err != nil || version != 0 {
+		t.Fatalf("cursor = %d, %v; want no cursor advancement", version, err)
+	}
+}
+
 // A /deleted failure has two cases with OPPOSITE correct responses, so the
 // cursor rule cannot be uniform. Both are pinned here.
 //

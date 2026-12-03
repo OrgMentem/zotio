@@ -81,6 +81,13 @@ func openStoreForRead(ctx context.Context, cliName string) (*store.Store, error)
 	if err != nil {
 		return nil, err
 	}
+	return openStorePathForRead(ctx, dbPath)
+}
+
+func openStorePathForRead(ctx context.Context, dbPath string) (*store.Store, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
 		return nil, nil
 	}

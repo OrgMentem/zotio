@@ -54,7 +54,7 @@ func TestRssSearchFulltextCollectionScopeBeforeLimit(t *testing.T) {
 				args["scope"] = tc.scope
 			}
 			req.Params.Arguments = args
-			result, err := handleSearch(t.Context(), req)
+			result, err := mustLibrary(t).handleSearch(t.Context(), req)
 			if err != nil || result == nil || result.IsError {
 				t.Fatalf("search result = %+v, error = %v", result, err)
 			}
@@ -82,7 +82,7 @@ func TestRssSearchFulltextCollectionScopeBeforeLimit(t *testing.T) {
 func TestRssSearchScopeRequiresFulltext(t *testing.T) {
 	req := mcplib.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"query": "calibration", "scope": "collection:COLL"}
-	result, err := handleSearch(t.Context(), req)
+	result, err := mustLibrary(t).handleSearch(t.Context(), req)
 	if err != nil || result == nil || !result.IsError {
 		t.Fatalf("search result = %+v, error = %v; want refusal", result, err)
 	}

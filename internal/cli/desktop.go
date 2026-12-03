@@ -5,10 +5,12 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -190,11 +192,11 @@ ping is bounded to 3s, or 10s for the stall re-checks past the startup window.`,
 				var cancel context.CancelCauseFunc
 				ctx, cancel = context.WithCancelCause(ctx)
 				defer cancel(nil)
-				stdin := cmd.InOrStdin()
-				go func() {
-					_, _ = io.Copy(io.Discard, stdin)
-					cancel(errDesktopWaitStdinClosed)
-				}()
+				stop, err := watchDesktopStdin(cmd.InOrStdin(), func() { cancel(errDesktopWaitStdinClosed) })
+				if err != nil {
+					return usageErr(fmt.Errorf("--watch-stdin: %w", err))
+				}
+				defer stop()
 			}
 
 			jsonOut := flags.asJSON || flags.agent
@@ -246,6 +248,20 @@ ping is bounded to 3s, or 10s for the stall re-checks past the startup window.`,
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "Give up after this long and exit 14, e.g. 30m or 6h (0 = wait indefinitely)")
 	cmd.Flags().BoolVar(&watchStdin, "watch-stdin", false, "Exit when stdin reaches end of file (for supervisors that hold a pipe open); input is discarded")
 	return cmd
+}
+
+func watchDesktopStdin(stdin io.Reader, onClose func()) (func(), error) {
+	switch input := stdin.(type) {
+	case *os.File:
+		return watchDesktopStdinFile(input, onClose)
+	case *strings.Reader, *bytes.Reader:
+		// Workflow stdin is already buffered and cannot block.
+		_, _ = stdin.(io.Seeker).Seek(0, io.SeekEnd)
+		onClose()
+		return func() {}, nil
+	default:
+		return nil, fmt.Errorf("cannot watch input of type %T", stdin)
+	}
 }
 
 // desktopWait is desktop.Wait; tests replace it to pin how each way a wait

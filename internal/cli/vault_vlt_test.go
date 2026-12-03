@@ -272,11 +272,9 @@ func TestVltVaultRefusesNoteOfAnotherParent(t *testing.T) {
 	}
 }
 
-// TestVltVaultPushDivergedNoteWaitsForResolve drives the 412 arm end to end:
-// both sides changed since the last push, so the guarded PATCH must 412 and the
-// diverged Zotero note must survive a --yes push untouched (conflict artifact,
-// exit 13). Only the explicit keep-vault resolution may overwrite it, and then
-// only under the live version as precondition.
+// TestVltVaultPushDivergedNoteWaitsForResolve checks that planning detects
+// divergent edits before any PATCH and that apply writes a conflict artifact.
+// Only explicit keep-vault resolution may write the note, using the live version.
 func TestVltVaultPushDivergedNoteWaitsForResolve(t *testing.T) {
 	remote := markdownToNoteHTML(vltCitekey, "edited on another device")
 	z := &vltZotero{version: 9, html: remote, parent: vltItemKey}
@@ -300,8 +298,8 @@ func TestVltVaultPushDivergedNoteWaitsForResolve(t *testing.T) {
 	if html != remote || version != 9 {
 		t.Fatalf("push overwrote the diverged Zotero note: version=%d html=%q", version, html)
 	}
-	if len(patches) != 1 || patches[0] != "5" {
-		t.Fatalf("PATCH preconditions = %v, want exactly one at the recorded baseline 5", patches)
+	if len(patches) != 0 {
+		t.Fatalf("push sent PATCHes with preconditions %v, want none", patches)
 	}
 	vltAssertUnchanged(t, path, before)
 	confDir := filepath.Join(outDir, vaultConflictsDir)
@@ -321,8 +319,8 @@ func TestVltVaultPushDivergedNoteWaitsForResolve(t *testing.T) {
 	if want := markdownToNoteHTML(vltCitekey, "edited notes"); html != want {
 		t.Fatalf("resolve did not write the vault copy: html=%q", html)
 	}
-	if len(patches) != 2 || patches[1] != "9" {
-		t.Fatalf("PATCH preconditions = %v, want the resolve at live version 9", patches)
+	if len(patches) != 1 || patches[0] != "9" {
+		t.Fatalf("PATCH preconditions = %v, want exactly one at live version 9", patches)
 	}
 	st, err := parseStateComment(readNote(t, path))
 	if err != nil || st.NoteVersion != version {

@@ -267,6 +267,280 @@ func TestFullSyncKeepsItemEditedDuringWalk(t *testing.T) {
 	}
 }
 
+func TestFullSyncRequiresOneSnapshotBeforeReapingItems(t *testing.T) {
+	for _, scenario := range []struct {
+		name                      string
+		firstVersion, lastVersion string
+		shift                     bool
+		shortKeys, duplicateKey   bool
+		resource                  string
+	}{
+		{name: "same version", firstVersion: "60", lastVersion: "60", resource: "items"},
+		{name: "equal-total replacement", firstVersion: "60", lastVersion: "61", shift: true, resource: "items"},
+		{name: "desktop items", shift: true, resource: "items"},
+		{name: "desktop trash", shift: true, resource: "items-trash"},
+		{name: "incomplete desktop item keys", shift: true, shortKeys: true, resource: "items"},
+		{name: "duplicate masks missing trash key", shift: true, duplicateKey: true, resource: "items-trash"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			syncTestWithHumanFriendly(t, false)
+			db := syncTestOpenStore(t)
+			defer db.Close()
+			const liveIndex, purgedIndex = 100, 101
+			absentIndex, confirmedIndex := 500, 501
+			if scenario.shift {
+				// The key snapshot must replace the walk's keys, not
+				// accumulate them. Both of these leave after page one.
+				absentIndex, confirmedIndex = 0, 1
+			}
+			if _, _, err := db.UpsertBatch(scenario.resource, []json.RawMessage{
+				synccoreItem(liveIndex, 60, "still live"),
+				synccoreItem(absentIndex, 60, "absent"),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, index := range []int{purgedIndex, confirmedIndex} {
+				if err := db.ReapMirroredItem(synccoreKey(index)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path, err := syncResourcePath(scenario.resource)
+				if err != nil || r.URL.Path != path {
+					t.Errorf("unexpected resource listing: %s", r.URL.RequestURI())
+					http.NotFound(w, r)
+					return
+				}
+				if query := r.URL.Query(); query.Get("format") == "keys" {
+					if len(query) != 1 || !scenario.shift {
+						t.Errorf("unexpected key listing: %s", r.URL.RequestURI())
+						http.Error(w, "unexpected key listing", http.StatusBadRequest)
+						return
+					}
+					w.Header().Set("Content-Type", "text/plain")
+					w.Header().Set("Total-Results", "102")
+					for i := 2; i < 104; i++ {
+						if i == liveIndex && (scenario.shortKeys || scenario.duplicateKey) {
+							if scenario.duplicateKey {
+								fmt.Fprintln(w, synccoreKey(purgedIndex))
+							}
+							continue
+						}
+						fmt.Fprintln(w, synccoreKey(i))
+					}
+					return
+				}
+				// At the second request, two removals from the read prefix
+				// and two additions at the end shift both guarded keys left.
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Total-Results", "102")
+				start, end, version := 0, 100, scenario.firstVersion
+				switch r.URL.Query().Get("start") {
+				case "0":
+				case "100":
+					start, end, version = 100, 102, scenario.lastVersion
+					if scenario.shift {
+						start, end = 102, 104
+					}
+				default:
+					t.Errorf("unexpected item listing: %s", r.URL.RequestURI())
+					http.Error(w, "unexpected offset", http.StatusBadRequest)
+					return
+				}
+				if version != "" {
+					w.Header().Set("Last-Modified-Version", version)
+				}
+				rows := make([]json.RawMessage, 0, end-start)
+				for i := start; i < end; i++ {
+					rows = append(rows, synccoreItem(i, 60, "listed"))
+				}
+				_ = json.NewEncoder(w).Encode(rows)
+			}))
+			defer server.Close()
+
+			if res := syncResource(t.Context(), syncTestClient(server.URL), db, scenario.resource, 0, true, 0, false); res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			if _, err := db.Get(scenario.resource, synccoreKey(liveIndex)); err != nil {
+				t.Fatalf("live item did not survive the pass: %v", err)
+			}
+			if marked, err := db.PendingDeletion(scenario.resource, synccoreKey(purgedIndex)); err != nil || !marked {
+				t.Fatalf("still-listed deletion marker: present = %v, error = %v", marked, err)
+			}
+			wantKept := scenario.shortKeys || scenario.duplicateKey
+			_, err := db.Get(scenario.resource, synccoreKey(absentIndex))
+			if wantKept && err != nil || !wantKept && !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("absent mirror item lookup returned %v; want kept = %t", err, wantKept)
+			}
+			if marked, err := db.PendingDeletion(scenario.resource, synccoreKey(confirmedIndex)); err != nil || marked != wantKept {
+				t.Errorf("absent deletion marker: present = %t, error = %v; want present = %t", marked, err, wantKept)
+			}
+		})
+	}
+}
+
+func TestSyncInvalidatesItemVersionsBeforeEitherFeedPublishes(t *testing.T) {
+	for _, mode := range []string{"full", "incremental"} {
+		t.Run(mode, func(t *testing.T) {
+			syncTestWithHumanFriendly(t, false)
+			dbPath := filepath.Join(t.TempDir(), "sync.db")
+			db, err := store.OpenWithContext(context.Background(), dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			const oldPlane = "https://api.zotero.org/users/123"
+			for _, resource := range []string{"items", "items-trash"} {
+				if err := db.SaveLibraryVersion(resource, oldPlane, 100); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, _, err := db.UpsertBatch("items-trash", []json.RawMessage{synccoreItem(0, 100, "old plane trash")}); err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("since") != "" {
+					t.Errorf("sync sent a foreign checkpoint: %s", r.URL.RequestURI())
+				}
+				switch r.URL.Path {
+				case "/users/0/items":
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Total-Results", "1")
+					_ = json.NewEncoder(w).Encode([]json.RawMessage{synccoreItem(0, 10, "fresh live item")})
+				case "/users/0/items/trash":
+					w.Header().Set("Total-Results", "0")
+					if r.URL.Query().Get("format") == "keys" {
+						w.Header().Set("Content-Type", "text/plain")
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`[]`))
+				default:
+					t.Errorf("unexpected request: %s", r.URL.RequestURI())
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			cmd := newSyncCmd(&rootFlags{
+				configPath: testConfigFile(t, server.URL+"/users/0"),
+				timeout:    30 * time.Second,
+			})
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			// One worker completes items before it starts items-trash.
+			args := []string{"--resources", "items", "--concurrency", "1", "--db", dbPath}
+			if mode == "full" {
+				args = append(args, "--full")
+			}
+			cmd.SetArgs(args)
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := db.Get("items", synccoreKey(0))
+			if err != nil || !bytes.Contains(raw, []byte(`"version":10`)) || !bytes.Contains(raw, []byte("fresh live item")) {
+				t.Fatalf("live item after trash sync = %s, %v; want the fresh versioned item", raw, err)
+			}
+			if _, err := db.Get("items-trash", synccoreKey(0)); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("obsolete trash state still visible: %v", err)
+			}
+		})
+	}
+}
+
+// Either a trash-only pass or a paired pass whose live feed fails can remove a
+// live row on plane B. Returning to plane A must refetch that unchanged row.
+func TestSyncItemPlaneSwitchInvalidatesForeignCheckpoints(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		scheduled []string
+	}{
+		{"trash only", []string{"items-trash"}},
+		{"live feed fails", []string{"items", "items-trash"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			syncTestWithHumanFriendly(t, false)
+			ctx := t.Context()
+			db := syncTestOpenStore(t)
+			defer db.Close()
+			key := synccoreKey(0)
+
+			planeA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Last-Modified-Version", "100")
+				if r.URL.Path == "/items" && r.URL.Query().Get("since") == "" && r.URL.Query().Get("start") == "0" {
+					w.Header().Set("Total-Results", "1")
+					_ = json.NewEncoder(w).Encode([]json.RawMessage{synccoreItem(0, 100, "unchanged live item")})
+					return
+				}
+				w.Header().Set("Total-Results", "0")
+				_, _ = w.Write([]byte(`[]`))
+			}))
+			defer planeA.Close()
+			planeB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/items/trash" {
+					// The live feed fails before it can replace its checkpoint.
+					http.Error(w, "unavailable", http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Last-Modified-Version", "10")
+				w.Header().Set("Total-Results", "1")
+				_ = json.NewEncoder(w).Encode([]json.RawMessage{synccoreItem(0, 10, "trash on plane B")})
+			}))
+			defer planeB.Close()
+			clientA, clientB := syncTestClient(planeA.URL), syncTestClient(planeB.URL)
+
+			run := func(c syncHTTPClient, resource string, full bool) {
+				t.Helper()
+				if res := syncResource(ctx, c, db, resource, 0, full, 0, false); res.Err != nil || res.Incomplete != "" {
+					t.Fatalf("sync %s: %+v", resource, res)
+				}
+			}
+			run(clientA, "items", false)
+			run(clientA, "items-trash", true)
+			scope := syncCursorScope(clientA.Plane(), false, 100, 100, 100, pageTotals{total: 101, known: true})
+			if err := db.SaveSyncResumeStateContext(ctx, "items", "100", scope, 100); err != nil {
+				t.Fatal(err)
+			}
+			_, _, lastSynced, _, err := db.GetSyncResumeState("items")
+			if err != nil || lastSynced.IsZero() {
+				t.Fatalf("last live sync = %v, %v", lastSynced, err)
+			}
+
+			// Mirror the command: prepare every scheduled feed before any worker runs.
+			if err := prepareSyncItemVersions(ctx, db, clientB.Plane(), true, tc.scheduled...); err != nil {
+				t.Fatal(err)
+			}
+			for _, resource := range tc.scheduled {
+				res := syncResourcePass(ctx, clientB, db, resource, 0, true, 0, false)
+				if failed := res.Err != nil || res.Incomplete != ""; failed != (resource == "items") {
+					t.Fatalf("plane B %s pass: %+v", resource, res)
+				}
+			}
+			if _, err := db.Get("items", key); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("live item after the trash pass = %v; want not found", err)
+			}
+			if v, err := db.GetLibraryVersion("items", clientA.Plane()); err != nil || v != 0 {
+				t.Fatalf("old live watermark after the trash pass = %d, %v; want 0", v, err)
+			}
+			cursor, scope, synced, _, err := db.GetSyncResumeState("items")
+			if err != nil || cursor != "0" || scope != "" || !synced.Equal(lastSynced) {
+				t.Fatalf("live sync state after the trash pass = %q, %q, %v, %v; want a restart without new freshness", cursor, scope, synced, err)
+			}
+
+			run(clientA, "items", false)
+			run(clientA, "items-trash", true)
+			if raw, err := db.Get("items", key); err != nil || jsonStringField(raw, "title") != "unchanged live item" {
+				t.Fatalf("live item after returning to plane A = %s, %v", raw, err)
+			}
+			if _, err := db.Get("items-trash", key); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("plane B trash after returning to A = %v; want not found", err)
+			}
+		})
+	}
+}
+
 func TestFullSyncSkipsSweepWhenStableOrderUnsupported(t *testing.T) {
 	syncTestWithHumanFriendly(t, false)
 	db := syncTestOpenStore(t)

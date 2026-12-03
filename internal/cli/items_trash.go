@@ -115,13 +115,36 @@ func newItemsTrashCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-// fetchAllLiveTrash pages /items/trash with limit=100 until a short page.
-// It deduplicates keys across pages and guards against a non-terminating server
-// with both a bounded iteration count and a no-progress (all-duplicate) check.
+// fetchAllLiveTrash is the display read. An unreachable first page may fall
+// back to the mirror, but a later failure must not replace a partial live read.
 func fetchAllLiveTrash(ctx context.Context, c *client.Client, flags *rootFlags, path string) (json.RawMessage, DataProvenance, error) {
+	entries, firstPageReadFailed, err := fetchTrashPages(ctx, c, path)
+	if err != nil {
+		if firstPageReadFailed && flags.dataSource == "auto" && isNetworkError(err) {
+			data, prov, fallbackErr := resolveLocal(ctx, "items-trash", true, path, map[string]string{}, "api_unreachable")
+			if fallbackErr == nil {
+				return data, attachFreshness(prov, flags), nil
+			}
+		}
+		return nil, DataProvenance{}, classifyAPIError(err, flags)
+	}
+	data, err := json.Marshal(entries)
+	if err != nil {
+		return nil, DataProvenance{}, err
+	}
+	prov := attachFreshness(DataProvenance{Source: "live"}, flags)
+	if len(entries) > 0 && !flags.dryRun {
+		writeThroughCache(ctx, "items-trash", data)
+	}
+	return data, prov, nil
+}
+
+// fetchTrashPages pages /items/trash with limit=100 until a short page.
+// Neither a repeated page nor an unbounded number of pages can hang the walk.
+func fetchTrashPages(ctx context.Context, c *client.Client, path string) (entries []json.RawMessage, firstPageReadFailed bool, err error) {
 	const maxTrashPages = 500 // 50k rows; trash never approaches this
 	seen := make(map[string]bool, zoteroPageMax)
-	var all []json.RawMessage
+	all := []json.RawMessage{}
 	for page := range maxTrashPages {
 		start := page * zoteroPageMax
 		params := map[string]string{
@@ -130,26 +153,16 @@ func fetchAllLiveTrash(ctx context.Context, c *client.Client, flags *rootFlags, 
 		}
 		pageData, err := c.GetWithHeadersContext(ctx, path, params, nil)
 		if err != nil {
-			if page == 0 && flags.dataSource == "auto" && isNetworkError(err) {
-				fbData, fbProv, fbErr := resolveLocal(ctx, "items-trash", true, path, map[string]string{}, "api_unreachable")
-				if fbErr != nil {
-					return nil, DataProvenance{}, classifyAPIError(err, flags)
-				}
-				return fbData, attachFreshness(fbProv, flags), nil
-			}
-			return nil, DataProvenance{}, classifyAPIError(err, flags)
+			return nil, page == 0, err
 		}
 		if err := validateJSONReadBody(pageData, params); err != nil {
-			return nil, DataProvenance{}, err
+			return nil, false, err
 		}
 		pageItems, err := decodeListPage[json.RawMessage](pageData, fmt.Sprintf("trash page at start %d", start))
 		if err != nil {
-			return nil, DataProvenance{}, err
+			return nil, false, err
 		}
 		if len(pageItems) == 0 {
-			if page == 0 {
-				return pageData, attachFreshness(DataProvenance{Source: "live"}, flags), nil
-			}
 			break
 		}
 		added := 0
@@ -171,18 +184,7 @@ func fetchAllLiveTrash(ctx context.Context, c *client.Client, flags *rootFlags, 
 			break
 		}
 	}
-	if all == nil {
-		all = []json.RawMessage{}
-	}
-	marshaled, err := json.Marshal(all)
-	if err != nil {
-		return nil, DataProvenance{}, err
-	}
-	prov := attachFreshness(DataProvenance{Source: "live"}, flags)
-	if !flags.dryRun {
-		writeThroughCache(ctx, "items-trash", marshaled)
-	}
-	return marshaled, prov, nil
+	return all, false, nil
 }
 
 // unionMirroredTrash appends items the local mirror lists as trashed but the read

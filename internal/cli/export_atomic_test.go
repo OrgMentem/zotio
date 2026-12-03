@@ -4,13 +4,18 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"zotio/internal/cliutil"
 )
 
 // exportPageBody renders n items as a JSON array, so a page carries real bytes
@@ -76,6 +81,62 @@ func TestExportFailedRunPreservesPreviousArtifact(t *testing.T) {
 	}
 	if n := countLeftoverTemps(t, filepath.Dir(target)); n != 0 {
 		t.Fatalf("%d temporary files left behind", n)
+	}
+}
+
+func TestExportAndDeliveryCannotReplaceHeldWriterLock(t *testing.T) {
+	seedCollectionBundleStore(t)
+	output := filepath.Join(t.TempDir(), "items.jsonl")
+	holdOutputWriterLock(t, output)
+	lockPath := output + ".lock"
+	originalLock, err := os.Stat(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) error {
+		root := RootCmd()
+		root.SetArgs(args)
+		root.SetOut(io.Discard)
+		root.SetErr(io.Discard)
+		return ExecuteRootInProcess(context.Background(), root)
+	}
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		exit    int
+		publish func() error
+	}{
+		{name: "export", args: []string{"export", "items", "--data-source", "local", "--output", lockPath}, exit: 2},
+		{name: "export using uppercase suffix", args: []string{"export", "items", "--data-source", "local", "--output", output + ".LOCK"}, exit: 2},
+		{name: "delivery", args: []string{"which", "citation", "--deliver", "file:" + lockPath}, exit: 2},
+		{name: "config", args: []string{"auth", "logout", "--yes", "--config", lockPath}, exit: 10},
+		{name: "health report", args: []string{"library", "health", "--report", lockPath}, exit: 2},
+		// The command's lock preflight also refuses a reserved target.
+		// Exercise the publisher directly to pin the shared atomic guard.
+		{name: "health report publication", exit: 1, publish: func() error {
+			return writeHealthReportFile(lockPath, healthReport{})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			if tc.publish != nil {
+				err = tc.publish()
+			} else {
+				err = run(tc.args...)
+			}
+			if ExitCode(err) != tc.exit || !strings.Contains(err.Error(), "reserved .lock writer lock suffix") {
+				t.Errorf("error = %v (exit %d), want refusal of a reserved lock path (exit %d)", err, ExitCode(err), tc.exit)
+			}
+			currentLock, err := os.Stat(lockPath)
+			if err != nil || !os.SameFile(originalLock, currentLock) {
+				t.Errorf("writer lock inode changed: %v", err)
+			}
+			err = run("export", "items", "--data-source", "local", "--output", output)
+			var busy *cliutil.WriterLockBusyError
+			if !errors.As(err, &busy) || ExitCode(err) != 9 {
+				t.Fatalf("export to the held output: error = %v (exit %d), want busy precondition", err, ExitCode(err))
+			}
+		})
 	}
 }
 

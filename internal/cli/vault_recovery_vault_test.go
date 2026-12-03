@@ -178,7 +178,7 @@ func TestVaultPushRecoversLostBinding(t *testing.T) {
 				}
 			}
 			flags := &rootFlags{maxChanges: -1}
-			first := pushOne(c, outDir, "", n, nil, flags, false)
+			first := applyTestVaultPush(c, outDir, n, nil, flags)
 			if first.Status != "failed" {
 				t.Fatalf("first push = %+v, want failed baseline save", first)
 			}
@@ -190,7 +190,7 @@ func TestVaultPushRecoversLostBinding(t *testing.T) {
 			if n.state.NoteKey != "" {
 				t.Fatalf("fixture did not lose the binding: %+v", n.state)
 			}
-			second := pushOne(c, outDir, "", n, nil, flags, false)
+			second := applyTestVaultPush(c, outDir, n, nil, flags)
 			if second.Status != "reconciled" || second.NoteKey != vaultRecoveryKey {
 				t.Fatalf("retry = %+v, want adopted original note", second)
 			}
@@ -198,7 +198,7 @@ func TestVaultPushRecoversLostBinding(t *testing.T) {
 			if after.state.NoteKey != vaultRecoveryKey || after.region != "edited after create" || after.state.SourceHash != sha256hex("first write") {
 				t.Fatalf("adoption lost edits or claimed they were already pushed: %+v", after)
 			}
-			third := pushOne(c, outDir, "", after, map[string]int{vaultRecoveryKey: 8}, flags, false)
+			third := applyTestVaultPush(c, outDir, after, map[string]int{vaultRecoveryKey: 8}, flags)
 			if third.Status != "updated" {
 				t.Fatalf("push after adoption = %+v", third)
 			}
@@ -235,7 +235,7 @@ func TestVaultPushRecoversLostBaseline(t *testing.T) {
 						}
 					}
 					flags := &rootFlags{maxChanges: -1}
-					first := pushOne(c, outDir, "", n, map[string]int{vaultRecoveryKey: 7}, flags, false)
+					first := applyTestVaultPush(c, outDir, n, map[string]int{vaultRecoveryKey: 7}, flags)
 					if first.Status != "failed" {
 						t.Fatalf("first push = %+v, want lost baseline", first)
 					}
@@ -254,7 +254,7 @@ func TestVaultPushRecoversLostBaseline(t *testing.T) {
 					before := readNote(t, n.path)
 					var plan, result pushResult
 					if direction == "push" {
-						plan = pushOne(c, outDir, "", n, map[string]int{vaultRecoveryKey: 8}, flags, true)
+						plan = planVaultPush(c, "", n, map[string]int{vaultRecoveryKey: 8}, flags).result
 					} else {
 						plan = pullOne(c, outDir, "", n, flags, true)
 					}
@@ -262,7 +262,7 @@ func TestVaultPushRecoversLostBaseline(t *testing.T) {
 						t.Fatalf("preview consumed recovery or reported a conflict: %+v", plan)
 					}
 					if direction == "push" {
-						result = pushOne(c, outDir, "", n, map[string]int{vaultRecoveryKey: 8}, flags, false)
+						result = applyTestVaultPush(c, outDir, n, map[string]int{vaultRecoveryKey: 8}, flags)
 					} else {
 						result = pullOne(c, outDir, "", n, flags, false)
 					}
@@ -348,7 +348,7 @@ func TestVaultPushRefusesAmbiguousLostBinding(t *testing.T) {
 	c.NoCache = true
 	n := vaultRecoveryFixture(t, "changed local notes", pushState{})
 	before := readNote(t, n.path)
-	res := pushOne(c, filepath.Dir(n.path), "", n, nil, &rootFlags{maxChanges: -1}, false)
+	res := applyTestVaultPush(c, filepath.Dir(n.path), n, nil, &rootFlags{maxChanges: -1})
 	if res.Status != "conflict" || res.Recovery == nil || len(res.Recovery.CandidateKeys) != 2 {
 		t.Fatalf("ambiguous adoption = %+v, want both candidates and no new note", res)
 	}
@@ -428,7 +428,7 @@ func TestVaultPendingIntentClearedAfterRejectedRetry(t *testing.T) {
 	t.Cleanup(srv.Close)
 	c := client.New(&config.Config{BaseURL: srv.URL}, time.Second, 0)
 	c.NoCache = true
-	res := patchWithConflict(c, filepath.Dir(n.path), n, sha256hex("local edit"), desired, &rootFlags{maxChanges: -1})
+	res := patchWithConflict(c, filepath.Dir(n.path), n, sha256hex("local edit"), desired, n.state.NoteVersion, &rootFlags{maxChanges: -1})
 	if res.Status != "failed" || readNote(t, n.path) != before || n.state != baseline {
 		t.Fatalf("rejected retry left intent or changed baseline: result=%+v state=%+v", res, n.state)
 	}

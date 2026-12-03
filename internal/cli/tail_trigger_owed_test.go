@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"zotio/internal/client"
 	"zotio/internal/config"
 )
@@ -269,5 +271,59 @@ func TestTailHeldTriggerMessageNamesAHeldCursor(t *testing.T) {
 	advanced := (&tailTriggerHeldError{resource: "items", delivered: 2, owed: 3, err: errors.New("workflow failed")}).Error()
 	if !strings.Contains(advanced, "not re-delivered") {
 		t.Fatalf("advanced-cursor message = %q, want it to say nothing is re-delivered", advanced)
+	}
+}
+
+func TestTailManualResumeAcknowledgesOnlyOriginalBatch(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_DATA_DIR", t.TempDir())
+	t.Setenv("ZOTERO_BASE_URL", "")
+	t.Setenv("ZOTERO_GROUP", "")
+	fail := true
+	path := writeWorkflowWithRetryableDesktopStep(t, func() error {
+		if fail {
+			return errors.New("simulated wait failure")
+		}
+		return nil
+	})
+	lib := &tailGrowingLibrary{version: 5}
+	srv := lib.server(t)
+	db := tailTestStore(t)
+	if err := db.SaveLibraryVersion("tail:items", srv.URL, 5); err != nil {
+		t.Fatal(err)
+	}
+	c := tailTestClient(srv.URL)
+	cmd := &cobra.Command{}
+	cmd.SetErr(&bytes.Buffer{})
+	var batches []tailChangeBatch
+	hook := tailTestHookAt(t, filepath.Join(t.TempDir(), "tail.db"), path, func(batch tailChangeBatch) error {
+		batches = append(batches, batch)
+		return runTriggeredWorkflowE(t.Context(), cmd, "tail", path, workflowRunInvocation{Yes: true, RunID: batch.RunID})
+	})
+	poll := func() (int, error) {
+		return emitChangesWithHook(t.Context(), c, db, "items", "/items", DeliverSink{Scheme: "stdout"}, &bytes.Buffer{}, hook)
+	}
+	lib.add("AAAA0001")
+	if _, err := poll(); err == nil || !strings.Contains(err.Error(), "workflow failed") || len(batches) != 1 {
+		t.Fatalf("first poll = %v; batches = %v, want one failed workflow", err, batches)
+	}
+	lib.add("BBBB0002")
+	if emitted, err := poll(); emitted != 0 || !errors.Is(err, errWorkflowRunIncomplete) {
+		t.Fatalf("poll with a workflow awaiting resume emitted %d, err %v; want later events held", emitted, err)
+	}
+	fail = false
+	runID := batches[0].RunID
+	report, stderr, err := runWorkflowRunTestCmdAtPath(t, path, true, true)
+	if err != nil || report.RunID != runID {
+		t.Fatalf("manual resume = %+v, %v; stderr=%s", report, err, stderr)
+	}
+	if done, err := workflowRunCompleted(path, runID); !done || err != nil {
+		t.Fatalf("completion of %s = %t, %v; want a published record", runID, done, err)
+	}
+	if _, err := poll(); err != nil {
+		t.Fatalf("poll after manual resume: %v", err)
+	}
+	if len(batches) != 2 || batches[1].RunID == runID || !reflect.DeepEqual(batchKeys(batches[1]), []string{"BBBB0002"}) {
+		t.Fatalf("workflow batches = %+v; want only the later item in a new run", batches)
 	}
 }

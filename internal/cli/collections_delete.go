@@ -61,7 +61,7 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 			body, version, err := c.GetWithVersion(path, nil)
 			if err != nil {
 				err = classifyAPIError(err, flags)
-			} else if version <= 0 {
+			} else if version <= 0 && resolveMutationMode(flags).Apply {
 				return apiErr(fmt.Errorf("reading collection version for %s: response did not include a version", args[0]))
 			}
 			if err != nil {
@@ -93,7 +93,8 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 					mutation.Change{Field: "items", Remove: collection.Meta.NumItems},
 					mutation.Change{Field: "subcollections", Remove: collection.Meta.NumCollections})
 			}
-			op.ExpectedVersion = version
+			// A successful preview read need not resolve the write precondition.
+			op.ExpectedVersion = max(version, 0)
 			var applyErr error
 			op.Apply = func() (string, any, error) {
 				// Zotero requires If-Unmodified-Since-Version on DELETE (HTTP 428

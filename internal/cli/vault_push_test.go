@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -163,7 +164,7 @@ func TestVaultPushReconcilesLostCreateResponse(t *testing.T) {
 		path: notePath, citekey: citekey, itemKey: parentKey,
 		region: region, hasRegion: true,
 	}
-	result := pushOne(c, dir, "", n, nil, &rootFlags{maxChanges: -1, allowDestructive: true}, false)
+	result := applyTestVaultPush(c, dir, n, nil, &rootFlags{maxChanges: -1, allowDestructive: true})
 	if result.Status != "converged" || result.NoteKey != noteKey {
 		t.Fatalf("push result = %+v, want the committed child adopted", result)
 	}
@@ -177,10 +178,18 @@ func TestVaultPushReconcilesLostCreateResponse(t *testing.T) {
 		t.Fatalf("vault state = %+v, %v; want recovered key", state, err)
 	}
 
-	second := pushOne(c, dir, "", n, map[string]int{noteKey: 7}, &rootFlags{maxChanges: -1, allowDestructive: true}, false)
+	second := applyTestVaultPush(c, dir, n, map[string]int{noteKey: 7}, &rootFlags{maxChanges: -1, allowDestructive: true})
 	if second.Status != "unchanged" || posts != 2 {
 		t.Fatalf("second push = %+v, posts=%d; want no duplicate create", second, posts)
 	}
+}
+
+func applyTestVaultPush(c *client.Client, dir string, n *pushNote, versions map[string]int, flags *rootFlags) pushResult {
+	p := planVaultPush(c, "", n, versions, flags)
+	if p.changesNote() {
+		return p.apply(c, dir, flags)
+	}
+	return p.result
 }
 
 func TestCreateChildNoteRefusesUnresolvedOrAmbiguousReplay(t *testing.T) {
@@ -508,12 +517,8 @@ func runVaultPreviewWithoutWriting(t *testing.T, direction, tcName string, flags
 	}
 }
 
-// TestVaultPushPreviewsWithoutWriting proves push's default gate: neither a
-// bare invocation nor --agent applies a write. The fixture note has a local
-// edit since its last push (so pushOne's non-preview branch would call
-// patchWithConflict -> PUT), which the preview path must never reach: no
-// Zotero write request, and the vault note itself is left byte-for-byte
-// unchanged.
+// TestVaultPushPreviewsWithoutWriting proves the default gate. Neither a bare
+// invocation nor --agent sends a PATCH or changes local note state.
 func TestVaultPushPreviewsWithoutWriting(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -548,6 +553,133 @@ func TestVaultPushPreviewsWithoutWriting(t *testing.T) {
 				"/users/0/items/NTKEYAB2": []byte(`{"version":5,"data":{"itemType":"note","parentItem":"K1","note":"<p>remote</p>"}}`),
 			}, writeFixture, "would_update")
 		})
+	}
+}
+
+func TestVaultPushUsesResolvedWebLibrary(t *testing.T) {
+	home := isolateAuthHome(t)
+	t.Setenv("ZOTERO_USER_ID", "")
+	const legacyConfig = "user_id = '111'\n"
+	const webItems = "/users/222/items"
+	const edited = "edited notes"
+	var patches atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/keys/current":
+			_, _ = fmt.Fprint(w, `{"userID":222}`)
+		case r.Method == http.MethodGet && (r.URL.Path == webItems || r.URL.Path == "/api/users/0/items"):
+			_, _ = fmt.Fprintf(w, `{"%s":5}`, vltNoteKey)
+		case r.Method == http.MethodGet && r.URL.Path == webItems+"/"+vltNoteKey:
+			version, region := 5, "local notes"
+			if patches.Load() > 0 {
+				version, region = 6, edited
+			}
+			_, _ = fmt.Fprintf(w, `{"version":%d,"library":{"type":"user","id":222},"data":{"itemType":"note","parentItem":%q,"note":%q}}`,
+				version, vltItemKey, markdownToNoteHTML(vltCitekey, region))
+		case r.Method == http.MethodPatch && r.URL.Path == webItems+"/"+vltNoteKey:
+			if got := r.Header.Get("If-Unmodified-Since-Version"); got != "5" {
+				t.Errorf("PATCH version = %q, want 5", got)
+			}
+			patches.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	interceptZoteroAPIs(t, srv)
+
+	cfgPath := filepath.Join(home, "config.toml")
+	writeFile(t, cfgPath, legacyConfig)
+	t.Setenv("ZOTERO_CONFIG", cfgPath)
+	t.Setenv("ZOTERO_API_KEY", "new-vault-key")
+	dir := t.TempDir()
+	notePath, before := vltWriteNote(t, dir, "users/222", edited)
+	run := func(yes bool, wantStatus string) {
+		t.Helper()
+		flags := rootFlags{yes: yes, asJSON: true, maxChanges: -1, timeout: time.Second}
+		out, err := vltRun(t, newVaultPushCmd, flags, "--vault", dir)
+		if err != nil {
+			t.Fatalf("vault push (yes=%v): %v", yes, err)
+		}
+		var report vaultWriteReport
+		if err := json.Unmarshal([]byte(out), &report); err != nil || report.Counts[wantStatus] != 1 {
+			t.Fatalf("vault push report = %s (%v), want one %s note", out, err, wantStatus)
+		}
+	}
+
+	run(false, "would_update")
+	if got := patches.Load(); got != 0 {
+		t.Fatalf("preview sent %d PATCHes, want none", got)
+	}
+	vltAssertUnchanged(t, notePath, before)
+	if data, err := os.ReadFile(cfgPath); err != nil || string(data) != legacyConfig {
+		t.Fatalf("preview changed the config: %q (%v)", data, err)
+	}
+	run(true, "updated")
+	if got := patches.Load(); got != 1 {
+		t.Fatalf("apply sent %d PATCHes, want one", got)
+	}
+
+	t.Setenv("ZOTERO_API_KEY", "")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(home, "missing.toml"))
+	run(true, "skipped")
+	if got := patches.Load(); got != 1 {
+		t.Fatalf("desktop with unknown library changed the write count to %d", got)
+	}
+}
+
+func TestVaultPushFailedPlanDoesNotWriteWithZeroCap(t *testing.T) {
+	const noteKey = "NTKEYAB2"
+	const parentKey = "PARENTK2"
+	var noteReads, patches atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/users/0/items":
+			_, _ = fmt.Fprintf(w, `{"%s":5}`, noteKey)
+		case r.Method == http.MethodGet && r.URL.Path == "/users/0/items/"+noteKey:
+			if noteReads.Add(1) == 1 {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"version":5,"data":{"itemType":"note","parentItem":%q,"note":"<p>original</p>"}}`, parentKey)
+		case r.Method == http.MethodPatch && r.URL.Path == "/users/0/items/"+noteKey:
+			patches.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+
+	dir := t.TempDir()
+	notePath := filepath.Join(dir, "note.md")
+	state := pushState{Schema: noteStateSchema, NoteKey: noteKey, NoteVersion: 5,
+		SourceHash: sha256hex("original"), RemoteHash: sha256hex("<p>original</p>"), Renderer: vaultRenderer}
+	before := "---\nzotero_key: " + parentKey + "\ncitekey: cite1\n---\n\n## Notes\n" +
+		vaultNotesBegin + "\nupdated local notes\n" + vaultNotesEnd + "\n" + stateComment(state) + "\n"
+	writeFile(t, notePath, before)
+
+	cmd := newVaultPushCmd(&rootFlags{yes: true, asJSON: true, maxChanges: 0})
+	cmd.SilenceErrors = true
+	cmd.SilenceUsage = true
+	cmd.SetArgs([]string{"--vault", dir})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := cmd.Execute(); ExitCode(err) != 1 {
+		t.Fatalf("vault push error = %v, want a failed planning result", err)
+	}
+	var report vaultWriteReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || report.Preview || report.Counts["failed"] != 1 {
+		t.Fatalf("vault push report = %s (%v), want one failed note in apply mode", &out, err)
+	}
+	if noteReads.Load() != 1 || patches.Load() != 0 || readNote(t, notePath) != before {
+		t.Fatalf("failed plan changed state or was retried: note reads = %d, PATCHes = %d", noteReads.Load(), patches.Load())
 	}
 }
 
@@ -908,7 +1040,7 @@ func TestPatchWithConflictStateMachine(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		res := patchWithConflict(newClient(srv), outDir, n, srcHash, desiredHTML, &rootFlags{maxChanges: -1, allowDestructive: true})
+		res := patchWithConflict(newClient(srv), outDir, n, srcHash, desiredHTML, n.state.NoteVersion, &rootFlags{maxChanges: -1, allowDestructive: true})
 		if res.Status != "updated" {
 			t.Fatalf("status = %q (%s), want updated", res.Status, res.Note)
 		}
@@ -938,7 +1070,7 @@ func TestPatchWithConflictStateMachine(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		res := patchWithConflict(newClient(srv), outDir, n, srcHash, desiredHTML, &rootFlags{maxChanges: -1, allowDestructive: true})
+		res := patchWithConflict(newClient(srv), outDir, n, srcHash, desiredHTML, n.state.NoteVersion, &rootFlags{maxChanges: -1, allowDestructive: true})
 		if res.Status != "failed" {
 			t.Fatalf("status = %q (%s), want failed", res.Status, res.Note)
 		}
@@ -988,7 +1120,7 @@ func TestPatchWithConflictStateMachine(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		res := patchWithConflict(newClient(srv), outDir, n, srcHash, desiredHTML, &rootFlags{maxChanges: -1, allowDestructive: true})
+		res := patchWithConflict(newClient(srv), outDir, n, srcHash, desiredHTML, n.state.NoteVersion, &rootFlags{maxChanges: -1, allowDestructive: true})
 		if res.Status != "updated" {
 			t.Fatalf("status = %q (%s), want updated", res.Status, res.Note)
 		}
@@ -1043,7 +1175,7 @@ func TestPatchWithConflictStateMachine(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		res := patchWithConflict(newClient(srv), outDir, n, srcHash, desiredHTML, &rootFlags{maxChanges: -1, allowDestructive: true})
+		res := patchWithConflict(newClient(srv), outDir, n, srcHash, desiredHTML, n.state.NoteVersion, &rootFlags{maxChanges: -1, allowDestructive: true})
 		if res.Status != "failed" {
 			t.Fatalf("status = %q (%s), want failed: a failed retry is a failed write", res.Status, res.Note)
 		}
@@ -1094,7 +1226,7 @@ func TestPatchWithConflictStateMachine(t *testing.T) {
 		t.Cleanup(srv.Close)
 
 		// desired == baseline, so the retry arm is entered AND its hashes match.
-		res := patchWithConflict(newClient(srv), outDir, n, srcHash, baselineHTML, &rootFlags{maxChanges: -1, allowDestructive: true})
+		res := patchWithConflict(newClient(srv), outDir, n, srcHash, baselineHTML, n.state.NoteVersion, &rootFlags{maxChanges: -1, allowDestructive: true})
 		if patchCount < 2 {
 			t.Fatalf("PATCH attempts = %d, want a retry: this subtest must exercise the post-retry arm", patchCount)
 		}
@@ -1135,7 +1267,7 @@ func TestPatchWithConflictStateMachine(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		res := patchWithConflict(newClient(srv), outDir, n, srcHash, desiredHTML, &rootFlags{maxChanges: -1, allowDestructive: true})
+		res := patchWithConflict(newClient(srv), outDir, n, srcHash, desiredHTML, n.state.NoteVersion, &rootFlags{maxChanges: -1, allowDestructive: true})
 		if !sawPatch {
 			t.Fatal("expected initial PATCH")
 		}
@@ -1197,7 +1329,7 @@ func TestPatchWithConflictStateMachine(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		res := patchWithConflict(newClient(srv), outDir, n, srcHash, desiredHTML, &rootFlags{maxChanges: -1, allowDestructive: true})
+		res := patchWithConflict(newClient(srv), outDir, n, srcHash, desiredHTML, n.state.NoteVersion, &rootFlags{maxChanges: -1, allowDestructive: true})
 		// Read the production code and assert what it actually does: the
 		// second switch arm hashes desiredHTML vs liveHTML, so an already-
 		// applied remote converges by fast-forwarding the baseline without a

@@ -9,8 +9,8 @@ import (
 )
 
 // FreshnessJSON returns per-resource local sync freshness for MCP consumers.
-func FreshnessJSON(ctx context.Context) ([]byte, error) {
-	db, err := openStoreForRead(ctx, "zotio")
+func (l MCPLibrary) FreshnessJSON(ctx context.Context) ([]byte, error) {
+	db, err := l.openStoreForRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -28,7 +28,10 @@ func FreshnessJSON(ctx context.Context) ([]byte, error) {
 	entries := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		rt := sqlStringValue(row["resource_type"])
-		_, lastSynced, count, syncErr := db.GetSyncState(rt)
+		_, lastSynced, count, syncErr := db.GetSyncStateContext(ctx, rt)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if syncErr != nil {
 			entries = append(entries, map[string]any{
 				"resource": rt,

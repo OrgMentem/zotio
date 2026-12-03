@@ -54,7 +54,7 @@ func TestReconcilePendingWritesDropsRowsMarkedDeleted(t *testing.T) {
 		pendingWritesTestItem("KEEP2"),
 	}
 	stderr := captureStderr(t, func() {
-		merged, stillPending, rerr := reconcilePendingWrites(db, "items", page)
+		merged, stillPending, rerr := reconcilePendingWrites(t.Context(), db, "items", page)
 		if rerr != nil {
 			t.Fatalf("reconcile: %v", rerr)
 		}
@@ -105,7 +105,7 @@ func TestPendingWriteAgeCheckKeepsAConfirmedDeletionMarkerPastItsTTL(t *testing.
 	}
 
 	stderr := captureStderr(t, func() {
-		checkPendingWriteAges(db, "items")
+		checkPendingWriteAges(t.Context(), db, "items")
 	})
 	if !strings.Contains(stderr, "STUCK") || !strings.Contains(stderr, "permanently deleted") {
 		t.Errorf("stderr = %q, want a warning naming the key and the unpropagated delete: an indefinite suppression the user is never told about is its own bug", stderr)
@@ -119,7 +119,7 @@ func TestPendingWriteAgeCheckKeepsAConfirmedDeletionMarkerPastItsTTL(t *testing.
 	}
 
 	// And the row stays suppressed, which is the whole reason not to retire it.
-	merged, stillPending, rerr := reconcilePendingWrites(db, "items", []json.RawMessage{pendingWritesTestItem("STUCK")})
+	merged, stillPending, rerr := reconcilePendingWrites(t.Context(), db, "items", []json.RawMessage{pendingWritesTestItem("STUCK")})
 	if rerr != nil {
 		t.Fatalf("reconcile: %v", rerr)
 	}
@@ -148,7 +148,7 @@ func TestPendingWriteAgeCheckRetiresAnExpiredFieldMarker(t *testing.T) {
 	}
 
 	stderr := captureStderr(t, func() {
-		checkPendingWriteAges(db, "items")
+		checkPendingWriteAges(t.Context(), db, "items")
 	})
 	if !strings.Contains(stderr, "DRIFTED") {
 		t.Errorf("stderr = %q, want a warning naming the abandoned write", stderr)
@@ -176,7 +176,7 @@ func TestPendingWriteAgeCheckKeepsAFieldMarkerWithNoRecordedClock(t *testing.T) 
 		t.Fatalf("clear written_at: %v", err)
 	}
 
-	checkPendingWriteAges(db, "items")
+	checkPendingWriteAges(t.Context(), db, "items")
 
 	pending, err := db.PendingWrites("items")
 	if err != nil {
@@ -204,7 +204,7 @@ func TestReconcilePendingWritesScopesDeletionMarkersToTheirResource(t *testing.T
 	}
 
 	page := []json.RawMessage{json.RawMessage(`{"key":"SHARED","version":1,"data":{"key":"SHARED","name":"A collection"}}`)}
-	merged, stillPending, rerr := reconcilePendingWrites(db, "collections", page)
+	merged, stillPending, rerr := reconcilePendingWrites(t.Context(), db, "collections", page)
 	if rerr != nil {
 		t.Fatalf("reconcile: %v", rerr)
 	}
@@ -276,7 +276,7 @@ func TestReconcilePendingWritesReplaysEveryUnconfirmedWriteToOneItem(t *testing.
 	}
 	reconcile := func(page json.RawMessage) (json.RawMessage, int) {
 		t.Helper()
-		merged, stillPending, err := reconcilePendingWrites(db, "items", []json.RawMessage{page})
+		merged, stillPending, err := reconcilePendingWrites(t.Context(), db, "items", []json.RawMessage{page})
 		if err != nil {
 			t.Fatalf("reconcile: %v", err)
 		}
@@ -362,7 +362,7 @@ func TestReconcilePendingWritesDoesNotReplayAFieldTheReadPlaneMovedOn(t *testing
 	}
 	reconcile := func(page json.RawMessage) (data map[string]any, stillPending int) {
 		t.Helper()
-		merged, stillPending, err := reconcilePendingWrites(db, "items", []json.RawMessage{page})
+		merged, stillPending, err := reconcilePendingWrites(t.Context(), db, "items", []json.RawMessage{page})
 		if err != nil || len(merged) != 1 {
 			t.Fatalf("reconcile: rows=%d err=%v", len(merged), err)
 		}

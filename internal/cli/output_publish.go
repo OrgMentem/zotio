@@ -107,6 +107,9 @@ func stageAtomicOutput(dir string, mode os.FileMode, produce func(io.Writer) err
 // replace) it. os.Lstat, not os.Stat, so a symlink is seen as a symlink
 // instead of as whatever it points at.
 func checkAtomicOutputTarget(target string) (exists bool, err error) {
+	if err := validateOutputLockNamespace(target); err != nil {
+		return false, err
+	}
 	info, err := os.Lstat(target)
 	if err != nil {
 		if os.IsNotExist(err) {

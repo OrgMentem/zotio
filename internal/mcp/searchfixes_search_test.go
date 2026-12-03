@@ -47,7 +47,7 @@ func TestSliceSearchMCPFulltextWithoutIndexRefuses(t *testing.T) {
 	sliceSearchSeedMCPMirror(t)
 	req := mcplib.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"query": "calibration", "fulltext": true}
-	res, err := handleSearch(context.Background(), req)
+	res, err := mustLibrary(t).handleSearch(context.Background(), req)
 	if err != nil {
 		t.Fatalf("handleSearch protocol error: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestSliceSearchMCPFulltextIndexedEmptySucceeds(t *testing.T) {
 	}
 	req := mcplib.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"query": "zzzznomatch", "fulltext": true}
-	res, err := handleSearch(context.Background(), req)
+	res, err := mustLibrary(t).handleSearch(context.Background(), req)
 	if err != nil {
 		t.Fatalf("handleSearch protocol error: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestSliceSearchMCPWhitespaceQueryRejected(t *testing.T) {
 	for _, q := range []string{"", "   "} {
 		req := mcplib.CallToolRequest{}
 		req.Params.Arguments = map[string]any{"query": q}
-		res, err := handleSearch(context.Background(), req)
+		res, err := mustLibrary(t).handleSearch(context.Background(), req)
 		if err != nil {
 			t.Fatalf("handleSearch(%q) protocol error: %v", q, err)
 		}
@@ -139,7 +139,7 @@ func TestHandleSQLSurfacesIteratorErrorAfterRowLimit(t *testing.T) {
 	req.Params.Arguments = map[string]any{
 		"query": "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt) SELECT CASE WHEN x > 5000 THEN json('{{{not json') ELSE x END AS v FROM cnt LIMIT 5501",
 	}
-	res, err := handleSQL(context.Background(), req)
+	res, err := mustLibrary(t).handleSQL(context.Background(), req)
 	if err != nil {
 		t.Fatalf("handleSQL protocol error: %v", err)
 	}

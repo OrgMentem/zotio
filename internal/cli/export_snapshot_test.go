@@ -6,7 +6,9 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +18,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"zotio/internal/cliutil"
 )
 
 func TestExportHelpMatchesSnapshotFlags(t *testing.T) {
@@ -322,6 +326,47 @@ func TestExportSnapshotSameOutputReturnsBusyBeforeSecondRequest(t *testing.T) {
 	if _, err := os.Stat(output + ".lock"); err != nil {
 		t.Fatalf("writer lock should be retained after a successful export: %v", err)
 	}
+}
+
+func TestExportSnapshotHoldsEveryPublicationTargetThroughRecovery(t *testing.T) {
+	seedCollectionBundleStore(t)
+	output := filepath.Join(t.TempDir(), "snapshot.jsonl")
+	item, err := json.Marshal(snapshotFormatItem(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(output+".partial", append(item, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := buildExportLockfile("library", "jsonl", []json.RawMessage{item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stageSnapshotManifest(output, manifest); err != nil {
+		t.Fatal(err)
+	}
+
+	previousHook := snapshotBetweenRenames
+	t.Cleanup(func() { snapshotBetweenRenames = previousHook })
+	snapshotBetweenRenames = func() error {
+		for _, suffix := range []string{"", ".manifest.json", ".partial", ".manifest.json.partial", ".checkpoint.json", ".checkpoint.json.items.jsonl"} {
+			export := newExportCmd(&rootFlags{dataSource: "local"})
+			export.SilenceErrors, export.SilenceUsage = true, true
+			export.SetArgs([]string{"items", "--output", output + suffix})
+			export.SetOut(io.Discard)
+			export.SetErr(io.Discard)
+			err := export.Execute()
+			var busy *cliutil.WriterLockBusyError
+			if !errors.As(err, &busy) || ExitCode(err) != 9 {
+				t.Errorf("export to %s: error = %v (exit %d), want busy precondition", output+suffix, err, ExitCode(err))
+			}
+		}
+		return nil
+	}
+	if err := runSnapshotFormat(output, "jsonl", true); err != nil {
+		t.Fatalf("recovering pending snapshot: %v", err)
+	}
+	assertSnapshotFormatManifest(t, output, "jsonl", 1)
 }
 
 func TestExportSnapshotDifferentOutputsRunConcurrently(t *testing.T) {

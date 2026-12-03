@@ -445,9 +445,7 @@ func resolveScopeLive(ctx context.Context, flags *rootFlags, db localQueryStore,
 		return result, err
 	}
 	if flags == nil {
-		// Native MCP reads share the active library with the mirror path.
-		// Preserve that group as well as the request context and timeout.
-		flags = &rootFlags{ctx: ctx, timeout: defaultRequestTimeout, group: activeGroupIDLocked()}
+		flags = &rootFlags{ctx: ctx, timeout: defaultRequestTimeout}
 	}
 	c, detail, err := savedSearchLiveClient(ctx, flags)
 	if err != nil {

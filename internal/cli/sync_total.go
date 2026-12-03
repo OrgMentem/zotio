@@ -37,9 +37,9 @@ func parseTotalResults(header string) (total int, present bool, err error) {
 // A short page is the pass's natural end only if the server's own count agrees.
 // A faulty API or proxy can answer 200 with a well-formed but partial array;
 // reading that as the end of the listing makes everything it omitted look
-// deleted (full-pass sweep) or unchanged (version checkpoint). The header is
-// the one piece of completeness evidence the response carries, so every page's
-// header is checked against the offsets actually received:
+// deleted (full-pass sweep) or unchanged (version checkpoint). The count
+// must agree with the offsets actually received, but a constant count
+// does not prove that different pages came from the same snapshot:
 //
 //   - a malformed header is an error;
 //   - the header is all-or-nothing across a pass, because a page that drops it

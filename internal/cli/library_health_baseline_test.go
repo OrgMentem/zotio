@@ -110,6 +110,21 @@ func TestLibraryHealthBaselineUnchangedStoreIsBrightgreen(t *testing.T) {
 	if badge != wantBadge {
 		t.Fatalf("unchanged badge = %+v, want %+v", badge, wantBadge)
 	}
+
+	badgeOut, err = runLibraryHealthBaselineCmd(t, nil,
+		"--for", "citation",
+		"--fail-on", "high",
+		"--baseline", baselinePath,
+		"--fail-on-new", "high",
+		"--badge",
+	)
+	if code := ExitCode(err); code != 11 {
+		t.Fatalf("absolute gate with unchanged baseline exit = %d (%v), want 11", code, err)
+	}
+	badge = decodeHealthBaselineBadge(t, badgeOut)
+	if badge.Color != "red" || badge.Message != healthBadgeSeverityMessage(report.Summary) {
+		t.Fatalf("absolute gate with unchanged baseline badge = %+v, want red absolute verdict", badge)
+	}
 }
 
 func TestLibraryHealthBaselineNewFindingsGateHumanAndBadge(t *testing.T) {

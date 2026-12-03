@@ -535,8 +535,9 @@ func TestWdSpecWithoutTriggerValuesIgnoresTheBatch(t *testing.T) {
 	}
 }
 
-// Checkpoints written before trigger batches (schema v2) still resume.
-func TestWdV2CheckpointStillResumes(t *testing.T) {
+// Older checkpoints do not bind a group or trigger owner, so they cannot
+// safely resume an unfinished apply.
+func TestWdLegacyCheckpointCannotResume(t *testing.T) {
 	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{
 		{Name: "first", Args: []string{"version"}},
 		{Name: "second", Args: []string{"version"}},
@@ -545,20 +546,16 @@ func TestWdV2CheckpointStillResumes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read workflow spec: %v", err)
 	}
-	v2 := `{"schema_version":2,"run_id":"workflow-run-id","spec_sha256":"` + workflowRunSpecSHA256(rawSpec) +
-		`","completed":[{"index":1,"name":"first","status":"ok","output":"done"}]}`
-	if err := os.WriteFile(workflowRunCheckpointPath(path), []byte(v2), 0o600); err != nil {
-		t.Fatalf("write v2 checkpoint: %v", err)
-	}
-	report, err := runWorkflowRunFile(context.Background(), path, workflowRunInvocation{Yes: true, Resume: true})
-	if err != nil {
-		t.Fatalf("resume v2 checkpoint: %v", err)
-	}
-	if report.RunID != "workflow-run-id" || report.Steps[0].Reason != "resume" || report.Steps[1].Status != "ok" {
-		t.Fatalf("report = %+v, want the v2 run resumed", report)
-	}
-	if _, err := os.Stat(workflowRunCheckpointPath(path)); !os.IsNotExist(err) {
-		t.Fatalf("checkpoint after success: %v, want removed", err)
+	for _, schema := range []int{2, 3} {
+		legacy := fmt.Sprintf(`{"schema_version":%d,"run_id":"workflow-run-id","spec_sha256":%q,"completed":[{"index":1,"name":"first","status":"ok","output":"done"}]}`,
+			schema, workflowRunSpecSHA256(rawSpec))
+		if err := os.WriteFile(workflowRunCheckpointPath(path), []byte(legacy), 0o600); err != nil {
+			t.Fatalf("write legacy checkpoint: %v", err)
+		}
+		if _, err := runWorkflowRunFile(context.Background(), path, workflowRunInvocation{Yes: true, Resume: true}); err == nil ||
+			!strings.Contains(err.Error(), "unsupported schema version") {
+			t.Fatalf("resume schema %d: %v, want unsupported schema error", schema, err)
+		}
 	}
 }
 

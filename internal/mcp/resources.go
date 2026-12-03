@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -67,7 +68,8 @@ func domainContext() map[string]any {
 
 // RegisterResources registers the static resources and parameterized resource
 // templates that expose Zotero context and library objects.
-func RegisterResources(s *server.MCPServer) {
+func RegisterResources(s *server.MCPServer, library cli.MCPLibrary) {
+	native := nativeLibrary{library}
 	s.AddResource(
 		mcplib.NewResource("zotero://context", "Zotero domain context",
 			mcplib.WithResourceDescription("Durable Zotero API taxonomy, auth model, and query tips for agents."),
@@ -106,7 +108,7 @@ func RegisterResources(s *server.MCPServer) {
 			mcplib.WithResourceDescription("Sync/archive status of the local store: per-resource counts, library versions, last sync time, and schema version."),
 			mcplib.WithMIMEType("application/json")),
 		func(ctx context.Context, req mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
-			status, err := archiveStatus(ctx)
+			status, err := native.archiveStatus(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -119,7 +121,7 @@ func RegisterResources(s *server.MCPServer) {
 			mcplib.WithResourceDescription("The DDL of the local SQLite store, for writing queries against the sql tool."),
 			mcplib.WithMIMEType("text/plain")),
 		func(ctx context.Context, req mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
-			ddl, err := localSchemaDDL(ctx)
+			ddl, err := native.localSchemaDDL(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -132,7 +134,7 @@ func RegisterResources(s *server.MCPServer) {
 			mcplib.WithTemplateDescription("A collection's metadata plus the keys/titles/types of its items, from the local store.")),
 		func(ctx context.Context, req mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
 			key := templateKey(req.Params.URI, "zotero://collections/")
-			payload, err := collectionManifest(ctx, key)
+			payload, err := native.collectionManifest(ctx, key)
 			if err != nil {
 				return nil, err
 			}
@@ -145,7 +147,7 @@ func RegisterResources(s *server.MCPServer) {
 			mcplib.WithTemplateDescription("An item's metadata plus its annotations, from the local store.")),
 		func(ctx context.Context, req mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
 			key := templateKey(req.Params.URI, "zotero://items/")
-			payload, err := itemBundle(ctx, key)
+			payload, err := native.itemBundle(ctx, key)
 			if err != nil {
 				return nil, err
 			}
@@ -159,7 +161,7 @@ func RegisterResources(s *server.MCPServer) {
 			mcplib.WithResourceDescription("Per-resource sync ages of the local store (age_seconds + human age) so agents know whether a read is fresh enough to trust or act on."),
 			mcplib.WithMIMEType("application/json")),
 		func(ctx context.Context, req mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
-			data, err := cli.FreshnessJSON(ctx)
+			data, err := library.FreshnessJSON(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -169,10 +171,14 @@ func RegisterResources(s *server.MCPServer) {
 
 	// Library health for a scope as a resource.
 	s.AddResourceTemplate(
-		mcplib.NewResourceTemplate("zotero://health/{scope}", "Library health report",
+		mcplib.NewResourceTemplate("zotero://health/{+scope}", "Library health report",
 			mcplib.WithTemplateDescription("Ranked library-health findings (all checks) for a scope: 'library', 'collection:KEY', 'tag:NAME', 'query:TEXT', or 'item:KEY'.")),
 		func(ctx context.Context, req mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
-			data, err := cli.HealthJSON(ctx, templateKey(req.Params.URI, "zotero://health/"))
+			scope, err := url.PathUnescape(strings.TrimPrefix(req.Params.URI, "zotero://health/"))
+			if err != nil {
+				return nil, fmt.Errorf("decoding health scope: %w", err)
+			}
+			data, err := library.HealthJSON(ctx, scope)
 			if err != nil {
 				return nil, err
 			}
@@ -186,7 +192,7 @@ func RegisterResources(s *server.MCPServer) {
 			mcplib.WithTemplateDescription("A collection and its nested subcollections from the local store (bounded depth/node count).")),
 		func(ctx context.Context, req mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
 			key := strings.TrimSuffix(strings.TrimPrefix(req.Params.URI, "zotero://collections/"), "/tree")
-			data, err := cli.CollectionTreeJSON(ctx, key)
+			data, err := library.CollectionTreeJSON(ctx, key)
 			if err != nil {
 				return nil, err
 			}
@@ -198,7 +204,7 @@ func RegisterResources(s *server.MCPServer) {
 			mcplib.WithTemplateDescription("An item's child items (notes and attachments) from the local store (bounded).")),
 		func(ctx context.Context, req mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
 			key := strings.TrimSuffix(strings.TrimPrefix(req.Params.URI, "zotero://items/"), "/children")
-			data, err := cli.ItemChildrenJSON(ctx, key)
+			data, err := library.ItemChildrenJSON(ctx, key)
 			if err != nil {
 				return nil, err
 			}
@@ -210,7 +216,7 @@ func RegisterResources(s *server.MCPServer) {
 			mcplib.WithTemplateDescription("An item's attachments (key, title, content type, link mode) from the local store (bounded).")),
 		func(ctx context.Context, req mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
 			key := strings.TrimSuffix(strings.TrimPrefix(req.Params.URI, "zotero://items/"), "/attachments")
-			data, err := cli.ItemAttachmentsJSON(ctx, key)
+			data, err := library.ItemAttachmentsJSON(ctx, key)
 			if err != nil {
 				return nil, err
 			}
@@ -222,7 +228,7 @@ func RegisterResources(s *server.MCPServer) {
 			mcplib.WithTemplateDescription("An item plus its parent, collections, tags, and child/attachment counts (bounded).")),
 		func(ctx context.Context, req mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
 			key := strings.TrimSuffix(strings.TrimPrefix(req.Params.URI, "zotero://items/"), "/context")
-			data, err := cli.ItemContextJSON(ctx, key)
+			data, err := library.ItemContextJSON(ctx, key)
 			if err != nil {
 				return nil, err
 			}
@@ -234,7 +240,7 @@ func RegisterResources(s *server.MCPServer) {
 			mcplib.WithTemplateDescription("An item's outgoing and incoming related-item edges from the local store (bounded).")),
 		func(ctx context.Context, req mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
 			key := strings.TrimSuffix(strings.TrimPrefix(req.Params.URI, "zotero://items/"), "/related")
-			data, err := cli.ItemRelatedJSON(ctx, key)
+			data, err := library.ItemRelatedJSON(ctx, key)
 			if err != nil {
 				return nil, err
 			}
@@ -480,11 +486,8 @@ func templateKey(uri, prefix string) string {
 // store yields "not initialized". An existing store that cannot open is an
 // operational failure because callers can need to repair permissions or
 // recover corruption before a sync writer can safely use it.
-func archiveStatus(ctx context.Context) (map[string]any, error) {
-	path, err := dbPath()
-	if err != nil {
-		return nil, fmt.Errorf("opening database: %w", err)
-	}
+func (l nativeLibrary) archiveStatus(ctx context.Context) (map[string]any, error) {
+	path := l.DBPath()
 	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
 			return map[string]any{"db_path": path, "synced": false, "note": "local store not initialized; run sync"}, nil
@@ -595,12 +598,8 @@ func archiveStatus(ctx context.Context) (map[string]any, error) {
 }
 
 // localSchemaDDL returns the DDL of the local store's tables and indexes.
-func localSchemaDDL(ctx context.Context) (string, error) {
-	path, err := dbPath()
-	if err != nil {
-		return "", fmt.Errorf("opening database: %w", err)
-	}
-	db, err := store.OpenReadOnlyDiagnosticContext(ctx, path)
+func (l nativeLibrary) localSchemaDDL(ctx context.Context) (string, error) {
+	db, err := store.OpenReadOnlyDiagnosticContext(ctx, l.DBPath())
 	if err != nil {
 		return "", fmt.Errorf("opening database: %w", err)
 	}
@@ -623,15 +622,11 @@ func localSchemaDDL(ctx context.Context) (string, error) {
 
 // collectionManifest builds a collection's metadata plus a compact list of its
 // member items (key, title, itemType) from the local store.
-func collectionManifest(ctx context.Context, key string) (map[string]any, error) {
+func (l nativeLibrary) collectionManifest(ctx context.Context, key string) (map[string]any, error) {
 	if key == "" {
 		return nil, fmt.Errorf("collection key required")
 	}
-	path, err := dbPath()
-	if err != nil {
-		return nil, fmt.Errorf("opening database: %w", err)
-	}
-	db, err := store.OpenReadOnlyContext(ctx, path)
+	db, err := store.OpenReadOnlyContext(ctx, l.DBPath())
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
@@ -657,15 +652,11 @@ func collectionManifest(ctx context.Context, key string) (map[string]any, error)
 }
 
 // itemBundle builds an item's metadata plus its annotations from the store.
-func itemBundle(ctx context.Context, key string) (map[string]any, error) {
+func (l nativeLibrary) itemBundle(ctx context.Context, key string) (map[string]any, error) {
 	if key == "" {
 		return nil, fmt.Errorf("item key required")
 	}
-	path, err := dbPath()
-	if err != nil {
-		return nil, fmt.Errorf("opening database: %w", err)
-	}
-	db, err := store.OpenReadOnlyContext(ctx, path)
+	db, err := store.OpenReadOnlyContext(ctx, l.DBPath())
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}

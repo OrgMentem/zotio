@@ -41,10 +41,11 @@ func commandSearchHandler(rootFactory func() *cobra.Command) server.ToolHandlerF
 	return func(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
 		args := req.GetArguments()
 		if name, ok := args["name"].(string); ok && name != "" {
-			cmd, _, ok, err := findMirrorableCommandWithContext(ctx, rootFactory, name)
+			root, err := orchestrationRoot(ctx, rootFactory)
 			if err != nil {
 				return mcplib.NewToolResultError(err.Error()), nil
 			}
+			cmd, _, ok := findMirrorableCommand(root, name)
 			if !ok {
 				return mcplib.NewToolResultError("mirrorable command not found: " + name), nil
 			}
@@ -103,10 +104,11 @@ func commandRunHandler(rootFactory func() *cobra.Command) server.ToolHandlerFunc
 		if name == "" {
 			return mcplib.NewToolResultError("command_run requires name"), nil
 		}
-		cmd, path, ok, err := findMirrorableCommandWithContext(ctx, rootFactory, name)
+		root, err := orchestrationRoot(ctx, rootFactory)
 		if err != nil {
 			return mcplib.NewToolResultError(err.Error()), nil
 		}
+		cmd, path, ok := findMirrorableCommand(root, name)
 		if !ok {
 			return mcplib.NewToolResultError("mirrorable command not found: " + name), nil
 		}
@@ -132,7 +134,7 @@ func commandRunHandler(rootFactory func() *cobra.Command) server.ToolHandlerFunc
 		if err := validateMirrorArguments(execArgs, allowed); err != nil {
 			return mcplib.NewToolResultError(err.Error()), nil
 		}
-		if err := positionalBindingError(rootFactory, path, positionalPathForArgs(path, execArgs)); err != nil {
+		if err := positionalBindingError(root, path, positionalPathForArgs(path, execArgs)); err != nil {
 			return mcplib.NewToolResultError(err.Error()), nil
 		}
 		return runMirroredInProcess(ctx, rootFactory, path, execArgs), nil
@@ -169,7 +171,7 @@ type orchestrationFlagDetail struct {
 }
 
 func listMirrorableCommandsWithContext(ctx context.Context, rootFactory func() *cobra.Command) ([]orchestrationCommandSummary, error) {
-	root, err := orchestrationRootWithContext(ctx, rootFactory)
+	root, err := orchestrationRoot(ctx, rootFactory)
 	if err != nil {
 		return nil, err
 	}
@@ -209,18 +211,9 @@ func orchestrationCapability(cmd *cobra.Command, path string) (operation string,
 	return cli.CommandCapability(path, annotation)
 }
 
-func findMirrorableCommand(rootFactory func() *cobra.Command, name string) (*cobra.Command, []string, bool) {
-	cmd, path, ok, _ := findMirrorableCommandWithContext(context.Background(), rootFactory, name)
-	return cmd, path, ok
-}
-
-func findMirrorableCommandWithContext(ctx context.Context, rootFactory func() *cobra.Command, name string) (*cobra.Command, []string, bool, error) {
-	root, err := orchestrationRootWithContext(ctx, rootFactory)
-	if err != nil {
-		return nil, nil, false, err
-	}
+func findMirrorableCommand(root *cobra.Command, name string) (*cobra.Command, []string, bool) {
 	if root == nil {
-		return nil, nil, false, nil
+		return nil, nil, false
 	}
 	var found *cobra.Command
 	var foundPath []string
@@ -231,15 +224,10 @@ func findMirrorableCommandWithContext(ctx context.Context, rootFactory func() *c
 		found = cmd
 		foundPath = append([]string{}, path...)
 	})
-	return found, foundPath, found != nil, nil
+	return found, foundPath, found != nil
 }
 
-func orchestrationRoot(rootFactory func() *cobra.Command) *cobra.Command {
-	cmd, _ := orchestrationRootWithContext(context.Background(), rootFactory)
-	return cmd
-}
-
-func orchestrationRootWithContext(ctx context.Context, rootFactory func() *cobra.Command) (*cobra.Command, error) {
+func orchestrationRoot(ctx context.Context, rootFactory func() *cobra.Command) (*cobra.Command, error) {
 	if rootFactory == nil {
 		return nil, nil
 	}

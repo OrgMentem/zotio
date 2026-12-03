@@ -31,8 +31,8 @@ var demoLibraryFixture []byte
 const demoEnvVar = "ZOTIO_DEMO"
 
 // demoActive reports whether demo mode is on: ZOTIO_DEMO is set to a
-// non-empty value other than "0". This is the canonical detector; it is
-// consulted at the store-path seam (defaultDBPath) and by the demo command.
+// non-empty value other than "0". This is the canonical detector for
+// defaultDBPath; the demo command uses the sandbox path directly.
 // The config package cannot import cli, so it mirrors this same env check
 // directly (see config.Load).
 func demoActive() bool {
@@ -110,12 +110,6 @@ No Zotero desktop and no API key are required for local demo reads.`,
 		Args:        cobra.NoArgs,
 		Annotations: map[string]string{"mcp:read-only": "true", "mcp:writes-files": "true", "zotio:preflight": "skip"},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// force demo routing on for this process so any
-			// indirect store/config resolution during seeding can never touch
-			// the real data.db or config. The path is also threaded explicitly
-			// below as a belt-and-suspenders guard.
-			_ = os.Setenv(demoEnvVar, "1")
-
 			dbPath, err := demoDBPath("zotio")
 			if err != nil {
 				return err

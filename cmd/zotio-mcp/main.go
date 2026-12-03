@@ -46,20 +46,6 @@ func main() {
 		server.WithPromptCapabilities(true),
 	)
 
-	// MCP resource handlers call exported cli helpers directly and never run
-	// cobra's PersistentPreRunE, so apply its ZOTERO_GROUP env fallback here
-	// before any tool/resource resolves a DB path. Fail closed on a malformed
-	// value rather than serving the personal library under a group's name.
-	if err := cli.ApplyGroupScopeFromEnv(); err != nil {
-		fmt.Fprintf(os.Stderr, "MCP server error: %v\n", err)
-		os.Exit(2)
-	}
-
-	mcptools.RegisterTools(s)
-	// First-class MCP resources and prompts.
-	mcptools.RegisterResources(s)
-	mcptools.RegisterPrompts(s)
-
 	// The streamable-HTTP transport lets one binary serve stdio locally and HTTP
 	// when hosted in a container/remote sandbox. Transport selection:
 	// --transport flag, then ZOTIO_MCP_TRANSPORT env, then stdio (preserves prior
@@ -77,11 +63,20 @@ func main() {
 		return
 	}
 
+	library, err := cli.ResolveMCPLibrary()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "MCP server error: %v\n", err)
+		os.Exit(2)
+	}
+	mcptools.RegisterTools(s, library)
+	mcptools.RegisterResources(s, library)
+	mcptools.RegisterPrompts(s)
+
 	// Announce the env-selected library and profile so MCP installs (which
 	// configure these via env, not flags) are
 	// verifiable from the host's server log.
 	fmt.Fprintf(os.Stderr, "zotio-mcp %s\n", cli.Version())
-	if g := os.Getenv("ZOTERO_GROUP"); g != "" {
+	if g := library.GroupID(); g != "" {
 		fmt.Fprintf(os.Stderr, "Zotero MCP: group library %s\n", g)
 	} else {
 		fmt.Fprintln(os.Stderr, "Zotero MCP: personal library")

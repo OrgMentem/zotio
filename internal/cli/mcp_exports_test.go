@@ -7,24 +7,21 @@ import (
 	"testing"
 )
 
-// ZOTERO_GROUP=all must stay refused by the MCP startup fallback even though
-// --group all is a legal CLI value. The fan-out is a wrapper around cobra
-// command execution; the MCP server's native handlers read the group global
-// directly and never pass through it, so accepting "all" here would serve one
-// library under the name of every library. This test exists to stop a later
-// reader who sees `all` accepted in the CLI from "fixing" the MCP path to match.
-func TestApplyGroupScopeFromEnvRefusesTheFanoutSentinel(t *testing.T) {
-	restore := SnapshotGlobals()
-	defer restore()
-	setActiveGroupID("")
-
-	t.Setenv("ZOTERO_GROUP", groupFanoutAll)
-	err := ApplyGroupScopeFromEnv()
-	if err == nil {
-		t.Fatal("ApplyGroupScopeFromEnv() error = nil, want ZOTERO_GROUP=all refused: the MCP handlers cannot fan out")
+func mustResolveMCPLibrary(t *testing.T) MCPLibrary {
+	t.Helper()
+	library, err := ResolveMCPLibrary()
+	if err != nil {
+		t.Fatalf("resolve MCP library: %v", err)
 	}
-	if got := activeGroupIDLocked(); got != "" {
-		t.Fatalf("activeGroupIDLocked() = %q, want %q after a rejected value", got, "")
+	return library
+}
+
+func TestResolveMCPLibraryRefusesTheFanoutSentinel(t *testing.T) {
+	t.Setenv("ZOTERO_PROFILE", "")
+	t.Setenv("ZOTERO_GROUP", groupFanoutAll)
+	_, err := ResolveMCPLibrary()
+	if err == nil {
+		t.Fatal("ResolveMCPLibrary() error = nil, want ZOTERO_GROUP=all refused: the MCP handlers cannot fan out")
 	}
 	// The refusal has to say what the value means and what to do instead;
 	// "expected a numeric Zotero group ID" alone reads as "malformed" about a

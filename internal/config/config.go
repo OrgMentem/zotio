@@ -3,6 +3,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -38,17 +40,18 @@ type Config struct {
 	// legacySourcePath records the legacy config path when Load fell
 	// back to it. Used by save() to scrub credential fields from the
 	// old location after relocation. Unexported: never persisted.
-	legacySourcePath string
-	AccessToken      string          `toml:"access_token" json:"-"`
-	RefreshToken     string          `toml:"refresh_token" json:"-"`
-	TokenExpiry      time.Time       `toml:"token_expiry" json:"-"`
-	ClientID         string          `toml:"client_id" json:"-"`
-	ClientSecret     string          `toml:"client_secret" json:"-"`
-	Path             string          `toml:"-"`
-	envOverrides     map[string]bool `toml:"-"`
-	fileConfig       *Config         `toml:"-"`
-	ZoteroApiKey     string          `toml:"api_key" json:"-"`
-	UserID           string          `toml:"user_id,omitempty"`
+	legacySourcePath     string
+	AccessToken          string          `toml:"access_token" json:"-"`
+	RefreshToken         string          `toml:"refresh_token" json:"-"`
+	TokenExpiry          time.Time       `toml:"token_expiry" json:"-"`
+	ClientID             string          `toml:"client_id" json:"-"`
+	ClientSecret         string          `toml:"client_secret" json:"-"`
+	Path                 string          `toml:"-"`
+	envOverrides         map[string]bool `toml:"-"`
+	fileConfig           *Config         `toml:"-"`
+	ZoteroApiKey         string          `toml:"api_key" json:"-"`
+	UserID               string          `toml:"user_id,omitempty"`
+	UserIDKeyFingerprint string          `toml:"user_id_key_fingerprint,omitempty" json:"-"`
 	// vault sync defaults so `vault sync` can resolve its
 	// output directory and format without --out on every run. Pointer +
 	// omitempty keeps save() from writing an empty [vault] table.
@@ -248,6 +251,14 @@ func Load(configPath string) (*Config, error) {
 		cfg.BaseURL = v
 		cfg.markEnvOverride("BaseURL")
 	}
+	// Readers can see the old config alongside a newly published credential.
+	// A legacy, unbound ID can still label a keyless local library, but cannot
+	// route an authenticated Web request.
+	if cfg.UserID != "" && (cfg.ZoteroApiKey != "" || cfg.UserIDKeyFingerprint != "") &&
+		cfg.UserIDKeyFingerprint != cfg.APIKeyFingerprint() {
+		cfg.UserID = ""
+		cfg.UserIDKeyFingerprint = ""
+	}
 	// Web API user ID override (used to route writes without a keys/current lookup)
 	if v := os.Getenv("ZOTERO_USER_ID"); v != "" {
 		cfg.UserID = v
@@ -301,6 +312,15 @@ func parseConfigData(data []byte, cfg *Config, path string, owner string) error 
 
 func (c *Config) AuthHeader() string {
 	return c.ZoteroApiKey
+}
+
+// APIKeyFingerprint identifies the effective credential without exposing it.
+func (c *Config) APIKeyFingerprint() string {
+	if c.ZoteroApiKey == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(c.ZoteroApiKey))
+	return hex.EncodeToString(sum[:])
 }
 
 func (c *Config) AgentcookieManagedByExternalStore() bool {
@@ -405,8 +425,12 @@ func (c *Config) saveCredentialsFirst() error {
 // credential slots so legacy readers cannot resurrect an old credential.
 // A changed key invalidates the cached Web API account, including env overrides.
 func (c *Config) SaveCredential(token string) error {
+	if err := c.validateConfigWriteTarget(); err != nil {
+		return err
+	}
 	if token != c.ZoteroApiKey || (c.fileConfig != nil && token != c.fileConfig.ZoteroApiKey) {
 		c.UserID = ""
+		c.UserIDKeyFingerprint = ""
 		delete(c.envOverrides, "UserID")
 		c.updateFileConfigField("UserID")
 	}
@@ -430,9 +454,15 @@ func (c *Config) SaveCredential(token string) error {
 }
 
 func (c *Config) ClearTokens() error {
+	if err := c.validateConfigWriteTarget(); err != nil {
+		// Touch neither file: removing the separate store alone would let an
+		// older inline key in the reserved config take effect on the next load.
+		return fmt.Errorf("cannot clear credentials from the config: %w", err)
+	}
 	// AuthHeader returns only ZoteroApiKey. Clear every legacy credential slot
 	// so hasCredentialFields and legacy readers cannot resurrect stale values.
 	c.UserID = ""
+	c.UserIDKeyFingerprint = ""
 	delete(c.envOverrides, "UserID")
 	c.updateFileConfigField("UserID")
 	c.AuthHeaderVal = ""
@@ -501,13 +531,18 @@ func (c *Config) ClearTokens() error {
 	return errors.Join(errs...)
 }
 
+// CacheUserID associates a discovered account with the effective key in memory.
+func (c *Config) CacheUserID(id string) {
+	c.UserID = id
+	c.UserIDKeyFingerprint = c.APIKeyFingerprint()
+}
+
 // SaveUserID persists the resolved numeric Zotero user ID so write routing can
 // skip the keys/current lookup on subsequent runs. Best-effort; callers ignore
 // the error (an unwritable config only means we resolve again next time).
 func (c *Config) SaveUserID(id string) error {
-	c.UserID = id
+	c.CacheUserID(id)
 	delete(c.envOverrides, "UserID")
-	c.updateFileConfigField("UserID")
 	return c.save()
 }
 
@@ -567,8 +602,10 @@ func (c *Config) configForSave() Config {
 		if c.envOverrides["ZoteroApiKey"] {
 			out.ZoteroApiKey = c.fileConfig.ZoteroApiKey
 		}
-		if c.envOverrides["UserID"] {
+		// Do not evict the file's account cache when routing with an env key.
+		if c.envOverrides["UserID"] || out.ZoteroApiKey != c.ZoteroApiKey {
 			out.UserID = c.fileConfig.UserID
+			out.UserIDKeyFingerprint = c.fileConfig.UserIDKeyFingerprint
 		}
 		if c.envOverrides["BaseURL"] {
 			out.BaseURL = c.fileConfig.BaseURL
@@ -600,6 +637,7 @@ func (c *Config) updateFileConfigField(field string) {
 		c.fileConfig.ZoteroApiKey = c.ZoteroApiKey
 	case "UserID":
 		c.fileConfig.UserID = c.UserID
+		c.fileConfig.UserIDKeyFingerprint = c.UserIDKeyFingerprint
 	}
 }
 
@@ -618,8 +656,18 @@ func (c *Config) save() error {
 	return nil
 }
 
+func (c *Config) validateConfigWriteTarget() error {
+	if err := cliutil.ValidateWriterLockOutputPath(c.Path); err != nil {
+		return fmt.Errorf("%w; rename the config file to %q and update --config or ZOTERO_CONFIG", err, c.Path+".toml")
+	}
+	return nil
+}
+
 // publish writes the config and refreshes the in-memory file snapshot.
 func (c *Config) publish() error {
+	if err := c.validateConfigWriteTarget(); err != nil {
+		return err
+	}
 	persisted := c.configForSave()
 	// A save must never drop credentials present in the file: the persisted
 	// form omits them, so migrate inline credentials to the credentials store
@@ -643,9 +691,7 @@ func (c *Config) publish() error {
 	if err := cliutil.AtomicWritePrivateFile(c.Path, data, 0o600, 0o700); err != nil {
 		return err
 	}
-	if !c.AgentcookieManagedByExternalStore() {
-		persisted.clearCredentialFields()
-	}
+	// Match the Load snapshot, which includes credentials from the separate file.
 	c.fileConfig = &persisted
 	c.fileConfig.envOverrides = nil
 	c.fileConfig.fileConfig = nil
@@ -705,20 +751,22 @@ func (c *Config) scrubLegacyCredentials(path string) error {
 }
 
 type persistedConfig struct {
-	BaseURL string            `toml:"base_url"`
-	Headers map[string]string `toml:"headers,omitempty"`
-	UserID  string            `toml:"user_id,omitempty"`
-	Vault   *VaultConfig      `toml:"vault,omitempty"`
-	Updates *UpdatesConfig    `toml:"updates,omitempty"`
+	BaseURL              string            `toml:"base_url"`
+	Headers              map[string]string `toml:"headers,omitempty"`
+	UserID               string            `toml:"user_id,omitempty"`
+	UserIDKeyFingerprint string            `toml:"user_id_key_fingerprint,omitempty"`
+	Vault                *VaultConfig      `toml:"vault,omitempty"`
+	Updates              *UpdatesConfig    `toml:"updates,omitempty"`
 }
 
 func (c *Config) persisted() persistedConfig {
 	return persistedConfig{
-		BaseURL: c.BaseURL,
-		Headers: c.Headers,
-		UserID:  c.UserID,
-		Vault:   cloneVaultConfig(c.Vault),
-		Updates: cloneUpdatesConfig(c.Updates),
+		BaseURL:              c.BaseURL,
+		Headers:              c.Headers,
+		UserID:               c.UserID,
+		UserIDKeyFingerprint: c.UserIDKeyFingerprint,
+		Vault:                cloneVaultConfig(c.Vault),
+		Updates:              cloneUpdatesConfig(c.Updates),
 	}
 }
 

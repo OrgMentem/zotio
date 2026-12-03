@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -111,6 +112,47 @@ func TestMalformedLegacyConfigCommandExitAuthConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "primary", "config.toml")); !os.IsNotExist(err) {
 		t.Fatalf("primary file exists or cannot be checked: %v", err)
+	}
+}
+
+func TestAuthReservedConfigPathCredentialChanges(t *testing.T) {
+	for _, logout := range []bool{false, true} {
+		name := "set-token"
+		if logout {
+			name = "logout"
+		}
+		t.Run(name, func(t *testing.T) {
+			home := isolateAuthHome(t)
+			path := filepath.Join(home, "custom.lock")
+			const contents = "base_url = \"http://localhost:23119/api/users/0\"\n"
+			if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			const credentials = `api_key = "saved-key"` + "\n"
+			credentialPath := writeAuthTestCredentialsFile(t, credentials)
+			root := RootCmd()
+			root.SetIn(strings.NewReader("replacement-key\n"))
+			root.SetOut(io.Discard)
+			root.SetErr(io.Discard)
+			if logout {
+				t.Setenv("ZOTERO_CONFIG", path)
+				root.SetArgs([]string{"auth", "logout", "--yes"})
+			} else {
+				root.SetArgs([]string{"auth", "set-token", "--stdin", "--config", path})
+			}
+			err := ExecuteRootInProcess(context.Background(), root)
+			if ExitCode(err) != 10 || !strings.Contains(err.Error(), fmt.Sprintf("rename the config file to %q", path+".toml")) {
+				t.Errorf("error = %v (exit %d), want config error with rename guidance", err, ExitCode(err))
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != contents {
+				t.Errorf("config = %q, %v; want original contents", got, err)
+			}
+			// Neither command may touch the separate store: logout removing it
+			// would expose any older inline key left in the reserved config.
+			if got, err := os.ReadFile(credentialPath); err != nil || string(got) != credentials {
+				t.Fatalf("%s changed the separate credentials file: %q, %v", name, got, err)
+			}
+		})
 	}
 }
 

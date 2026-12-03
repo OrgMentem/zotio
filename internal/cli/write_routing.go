@@ -8,8 +8,6 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -147,8 +145,8 @@ var errMissingWriteKey = errors.New("writes require a Zotero Web API key: the lo
 
 // resolveWebWriteBase returns the Web API base URL writes should target.
 // A missing key is a precondition failure with credential setup guidance.
-// For a group the path needs only the group ID; for a personal library it needs the
-// numeric user ID, taken from config/ZOTERO_USER_ID or a one-time keys/current
+// For a group the path needs only the group ID; for a personal library it needs
+// the configured user ID override, a key-bound cached ID, or a keys/current
 // lookup that is persisted to config.
 func resolveWebWriteBase(ctx context.Context, cfg *config.Config, group string, timeout time.Duration) (string, error) {
 	if cfg == nil || cfg.AuthHeader() == "" {
@@ -194,7 +192,7 @@ func resolveWebWriteBaseWithoutPersist(ctx context.Context, cfg *config.Config, 
 		// Use the resolved ID for this invocation only. Persisting would be a
 		// whole-file save outside the installation writer lock, so keep it
 		// in-memory. Intentionally not calling cfg.SaveUserID here.
-		cfg.UserID = id
+		cfg.CacheUserID(id)
 	}
 	return zoteroWebAPIBase + "/users/" + id, nil
 }
@@ -259,8 +257,7 @@ func fetchCurrentKeyMetadata(ctx context.Context, cfg *config.Config, timeout ti
 var userIDCache sync.Map // string -> string
 
 func userIDCacheKey(cfg *config.Config) string {
-	sum := sha256.Sum256([]byte(cfg.AuthHeader()))
-	return zoteroWebAPIBase + "|" + hex.EncodeToString(sum[:])
+	return zoteroWebAPIBase + "|" + cfg.APIKeyFingerprint()
 }
 
 // fetchZoteroUserID resolves the numeric Zotero user ID for the configured key via

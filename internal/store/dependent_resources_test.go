@@ -7,7 +7,9 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -374,23 +376,32 @@ func TestOpenWithContextPrivateFileModes(t *testing.T) {
 }
 
 func TestAnnotationsForItemsChunksSQLiteVariables(t *testing.T) {
-	s, err := OpenWithContext(context.Background(), filepath.Join(t.TempDir(), "data.db"))
+	// Exercise the real schema without measuring on-disk database setup.
+	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer s.Close()
+	defer db.Close()
+	db.SetMaxOpenConns(1) // Each SQLite connection has its own in-memory DB.
+	s := &Store{db: db}
+	if err := s.migrate(context.Background()); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 
 	// Two full 500-key batches plus a one-key tail, so both the full-batch
 	// path and the clamp on the final partial batch are exercised.
-	const itemCount = 1001
-	items := make([]json.RawMessage, 0, itemCount*3)
-	keys := make([]string, 0, itemCount)
-	for i := range itemCount {
+	keys := make([]string, 1001)
+	for i := range keys {
+		keys[i] = "TOP" + strconv.Itoa(i)
+	}
+
+	boundaries := [...]int{0, 499, 500, 999, 1000}
+	items := make([]json.RawMessage, 0, len(boundaries)*3)
+	want := make(map[string]string, len(boundaries))
+	for _, i := range boundaries {
 		suffix := strconv.Itoa(i)
-		top := "TOP" + suffix
-		att := "ATT" + suffix
-		ann := "ANN" + suffix
-		keys = append(keys, top)
+		top, att, ann := keys[i], "ATT"+suffix, "ANN"+suffix
+		want[top] = ann
 		items = append(items,
 			json.RawMessage(`{"key":"`+top+`","version":1,"data":{"key":"`+top+`","itemType":"journalArticle","title":"Paper `+suffix+`"}}`),
 			json.RawMessage(`{"key":"`+att+`","version":1,"data":{"key":"`+att+`","itemType":"attachment","parentItem":"`+top+`","contentType":"application/pdf"}}`),
@@ -407,21 +418,19 @@ func TestAnnotationsForItemsChunksSQLiteVariables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AnnotationsForItems(%d keys): %v", len(keys), err)
 	}
-	if len(grouped) != itemCount {
-		t.Fatalf("grouped keys = %d, want %d", len(grouped), itemCount)
-	}
-	for i, key := range keys {
-		rows := grouped[key]
+	got := make(map[string]string, len(grouped))
+	for key, rows := range grouped {
 		if len(rows) != 1 {
 			t.Fatalf("%s annotations = %d, want 1", key, len(rows))
 		}
-		var got map[string]any
-		if err := json.Unmarshal(rows[0], &got); err != nil {
+		var annotation struct{ Key string }
+		if err := json.Unmarshal(rows[0], &annotation); err != nil {
 			t.Fatalf("decode %s annotation: %v", key, err)
 		}
-		if want := "ANN" + strconv.Itoa(i); got["key"] != want {
-			t.Fatalf("%s annotation key = %v, want %s", key, got["key"], want)
-		}
+		got[key] = annotation.Key
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("annotations = %v, want %v", got, want)
 	}
 }
 

@@ -350,7 +350,7 @@ With --fulltext, --scope limits hits to one item cohort before ranking and
 // MCP search. Nil keys mean unrestricted; an empty non-nil slice means no
 // members. Saved searches use the same live prerequisite and freshness checks
 // as CLI scope consumers. The caller must supply its library's open mirror.
-func ResolveFulltextSearchScope(ctx context.Context, db *store.Store, expr string) ([]string, error) {
+func (l MCPLibrary) ResolveFulltextSearchScope(ctx context.Context, db *store.Store, expr string) ([]string, error) {
 	expr = strings.TrimSpace(expr)
 	if expr == "" {
 		return nil, nil
@@ -359,12 +359,13 @@ func ResolveFulltextSearchScope(ctx context.Context, db *store.Store, expr strin
 	if err != nil {
 		return nil, usageErr(err)
 	}
-	result, err := resolveScopeLive(ctx, nil, localQueryStore{Store: db}, spec)
+	flags := l.scopeFlags(ctx)
+	result, err := resolveScopeLive(ctx, flags, localQueryStore{Store: db}, spec)
 	if err != nil {
 		return nil, err
 	}
 	if result.Precondition != "" {
-		return nil, scopePreconditionErr(ctx, nil, nil, "search", result)
+		return nil, scopePreconditionErr(ctx, nil, flags, "search", result)
 	}
 	if result.All {
 		return nil, nil

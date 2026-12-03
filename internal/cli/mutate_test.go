@@ -8,7 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -16,6 +20,155 @@ import (
 	"zotio/internal/mutation"
 	"zotio/internal/store"
 )
+
+func TestWriteCommandsPreviewWithoutApproval(t *testing.T) {
+	zotero := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("preview sent %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected mutation", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Last-Modified-Version", "42")
+		switch r.URL.Path {
+		case "/users/0/items/ITEMAAA2":
+			_, _ = io.WriteString(w, `{"key":"ITEMAAA2","data":{"title":"Item","deleted":0}}`)
+		case "/users/0/collections/CLCTAB23":
+			_, _ = io.WriteString(w, `{"key":"CLCTAB23","data":{"name":"Collection"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(zotero.Close)
+	setMutationCLIEndpoint(t, zotero.URL+"/users/0")
+	withBase(t, &enrichCrossRefBase, crossRefWorkServer(t).URL)
+
+	for _, tc := range []struct {
+		name string
+		op   string
+		args string
+	}{
+		{"web create", "items.create", `items create --via web --items {"itemType":"book","title":"New"}`},
+		{"connector create", "items.create", `items create --via connector --items {"itemType":"book","title":"New"}`},
+		{"item update", "items.update", "items update ITEMAAA2 --title New"},
+		{"item trash", "items.delete", "items delete ITEMAAA2"},
+		{"item purge", "items.delete", "items delete ITEMAAA2 --permanent --allow-destructive"},
+		{"item restore", "items.restore", "items restore ITEMAAA2"},
+		{"collection create", "collections.create", "collections create --name New"},
+		{"collection update", "collections.update", "collections update CLCTAB23 --name New"},
+		{"collection delete", "collections.delete", "collections delete CLCTAB23 --allow-destructive"},
+		{"DOI import", "import.doi", "import doi 10.1234/safety --via web"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "connector create" {
+				redirectConnectorDialsToFixture(t, zotero)
+				t.Setenv("ZOTERO_BASE_URL", "http://localhost:23119/api/users/0")
+			}
+			for _, mode := range []struct {
+				name   string
+				args   []string
+				reason string
+			}{
+				{"default", nil, "default"},
+				{"agent", []string{"--agent"}, "default"},
+				{"dry run overrides yes", []string{"--yes", "--dry-run"}, "dry_run"},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					env, err := runMutationCLI(t, "", append(strings.Fields(tc.args), mode.args...)...)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !env.OK || env.Operation != tc.op || env.Mode != "preview" || env.PreviewReason != mode.reason ||
+						env.Result != nil || env.Plan.Summary.Planned != 1 {
+						t.Fatalf("envelope = %+v, want one planned %s operation in a %s preview", env, tc.op, mode.reason)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestVersionedMutationsDryRunPlansWithoutVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, args, stdin, path, kind, field string
+		add                                  any
+	}{
+		{"flags", "items update ITEMAAA2 --title New", "", "/items/ITEMAAA2", "item_update", "title", "New"},
+		{"stdin", "items update ITEMAAA2 --stdin", `{"title":"New"}`, "/items/ITEMAAA2", "item_update", "title", "New"},
+		{"trash", "items delete ITEMAAA2", "", "/items/ITEMAAA2", "item_trash", "deleted", true},
+		{"purge", "items delete ITEMAAA2 --permanent --allow-destructive", "", "/items/ITEMAAA2", "item_delete", "deleted", true},
+		{"collection", "collections delete ITEMAAA2 --allow-destructive", "", "/collections/ITEMAAA2", "collection_delete", "collection", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads atomic.Int32
+			zotero := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/users/0"+tc.path {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				reads.Add(1)
+				_, _ = io.WriteString(w, `{"data":{"title":"Old","name":"Old"}}`)
+			}))
+			t.Cleanup(zotero.Close)
+			setMutationCLIEndpoint(t, zotero.URL+"/users/0")
+
+			env, err := runMutationCLI(t, tc.stdin, append(strings.Fields(tc.args), "--dry-run")...)
+			if err != nil {
+				t.Fatalf("dry-run: %v", err)
+			}
+			if !env.OK || env.Mode != "preview" || env.PreviewReason != "dry_run" || env.Result != nil ||
+				env.Plan.Summary.Planned != 1 || len(env.Plan.Operations) != 1 {
+				t.Fatalf("envelope = %+v, want one planned operation in a dry-run preview", env)
+			}
+			op := env.Plan.Operations[0]
+			if op.Key != "ITEMAAA2" || op.Kind != tc.kind || op.ExpectedVersion != 0 ||
+				len(op.Changes) == 0 || op.Changes[0].Field != tc.field || op.Changes[0].Add != tc.add {
+				t.Fatalf("operation = %+v, want %s on ITEMAAA2 changing %s to %v with an unresolved version", op, tc.kind, tc.field, tc.add)
+			}
+			_, err = runMutationCLI(t, tc.stdin, append(strings.Fields(tc.args), "--yes")...)
+			if ExitCode(err) != 5 || !strings.Contains(err.Error(), "response did not include a version") {
+				t.Fatalf("apply error = %v, want refusal because the version is missing", err)
+			}
+			if got := reads.Load(); got != 2 {
+				t.Fatalf("GET count = %d, want one live read for each invocation", got)
+			}
+		})
+	}
+}
+
+func setMutationCLIEndpoint(t *testing.T, baseURL string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_BASE_URL", baseURL)
+	t.Setenv("ZOTERO_API_KEY", "test-key")
+	t.Setenv("ZOTERO_CONFIG", "")
+	t.Setenv("ZOTERO_GROUP", "")
+	t.Setenv("ZOTERO_PROFILE", "")
+	oldNoColor, oldHumanFriendly := noColor, humanFriendly
+	t.Cleanup(func() {
+		noColor, humanFriendly = oldNoColor, oldHumanFriendly
+		setActiveGroupID("")
+	})
+}
+
+func runMutationCLI(t *testing.T, stdin string, args ...string) (mutation.Envelope, error) {
+	t.Helper()
+	root := RootCmd()
+	root.SilenceErrors, root.SilenceUsage = true, true
+	root.SetArgs(args)
+	root.SetIn(strings.NewReader(stdin))
+	var out, stderr bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&stderr)
+	var env mutation.Envelope
+	if err := ExecuteRootInProcess(t.Context(), root); err != nil {
+		return env, fmt.Errorf("%w; stdout: %s; stderr: %s", err, &out, &stderr)
+	}
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatalf("decode envelope: %v; stdout: %s; stderr: %s", err, &out, &stderr)
+	}
+	return env, nil
+}
 
 func TestMutationOptionsFromFlags(t *testing.T) {
 	got := mutationOptions(&rootFlags{

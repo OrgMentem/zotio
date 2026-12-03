@@ -51,6 +51,26 @@ func TestAcquireWriterLockLifecycle(t *testing.T) {
 	}()
 }
 
+func TestAcquireWriterLockRefusesSymlinkOutsideLockNamespace(t *testing.T) {
+	dir := t.TempDir()
+	output := filepath.Join(dir, "export.json")
+	if err := os.WriteFile(output, []byte("artifact"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "other.json.lock")
+	if err := os.Symlink(output, path); err != nil {
+		t.Skipf("creating a symlink: %v", err)
+	}
+	lock, err := AcquireWriterLock(path, "publishing output")
+	if err == nil {
+		_ = lock.Release()
+		t.Fatal("acquired a lock on a replaceable output file through a symlink")
+	}
+	if !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("lock error = %v, want a refusal to follow the symlink", err)
+	}
+}
+
 func TestAcquireWriterLockSeparatePaths(t *testing.T) {
 	dir := t.TempDir()
 	first, err := AcquireWriterLock(filepath.Join(dir, "first.lock"), "first write")

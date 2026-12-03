@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -433,5 +434,55 @@ func TestWatchWorkflowOnChangeKeepsCompletionRecordWhenMarkerRemovalIsNotDurable
 	}
 	if _, statErr := os.Stat(recordPath); statErr != nil {
 		t.Fatalf("completion record removed before the marker removal was durable: %v", statErr)
+	}
+}
+
+func TestWatchManualResumeLeavesLaterChangesPending(t *testing.T) {
+	lib := woSeededLibrary(t)
+	base := os.Getenv("ZOTERO_BASE_URL")
+	t.Setenv("ZOTERO_BASE_URL", "")
+	t.Setenv("ZOTERO_CONFIG", testConfigFile(t, base))
+	t.Setenv("ZOTERO_GROUP", "")
+	fail := true
+	attempts := 0
+	path := writeWorkflowWithRetryableDesktopStep(t, func() error {
+		attempts++
+		if fail {
+			return errors.New("simulated wait failure")
+		}
+		return nil
+	})
+	change := func(key string) {
+		lib.mu.Lock()
+		defer lib.mu.Unlock()
+		lib.version++
+		lib.items[key] = woItem(key, lib.version, key, false)
+	}
+	watch := func() (string, error) {
+		cmd := newWatchCmd(&rootFlags{yes: true, timeout: 5 * time.Second})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		var stderr bytes.Buffer
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&stderr)
+		cmd.SetArgs([]string{"--once", "items", "collections", "tags", "schema", "--workflow", path, "--workflow-on-change"})
+		err := cmd.ExecuteContext(t.Context())
+		return stderr.String(), err
+	}
+	change("ITEM4444")
+	if stderr, err := watch(); err == nil || attempts != 1 {
+		t.Fatalf("first watch = %v, %d attempts; stderr=%s", err, attempts, stderr)
+	}
+	change("ITEM5555")
+	requests := lib.requests.Load()
+	if stderr, err := watch(); !errors.Is(err, errWorkflowRunIncomplete) || lib.requests.Load() != requests {
+		t.Fatalf("watch while workflow awaits resume = %v; want later changes held; stderr=%s", err, stderr)
+	}
+	fail = false
+	if _, stderr, err := runWorkflowRunTestCmdAtPath(t, path, true, true); err != nil || attempts != 2 {
+		t.Fatalf("manual resume = %v, %d attempts; stderr=%s", err, attempts, stderr)
+	}
+	if stderr, err := watch(); err != nil || attempts != 3 || !strings.Contains(stderr, "had already completed") ||
+		!strings.Contains(stderr, "library changed: 1 upserted") {
+		t.Fatalf("watch after resume = %v, %d attempts; want one new change to run; stderr=%s", err, attempts, stderr)
 	}
 }

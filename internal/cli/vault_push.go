@@ -19,6 +19,7 @@ import (
 	"html"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -78,6 +79,25 @@ type pushResult struct {
 	Recovery *pushRecoveryEvidence `json:"recovery,omitempty"`
 }
 
+type vaultPushPlan struct {
+	result          pushResult
+	note            *pushNote
+	sourceHash      string
+	desiredHTML     string
+	remoteVersion   int
+	remoteHTML      string
+	recoveredSource string
+}
+
+func (p vaultPushPlan) changesNote() bool {
+	switch p.result.Status {
+	case "would_create", "would_update", "would_conflict":
+		return true
+	default:
+		return false
+	}
+}
+
 func newVaultPushCmd(flags *rootFlags) *cobra.Command {
 	var flagOut string
 	cmd := &cobra.Command{
@@ -131,9 +151,7 @@ func executeVaultPush(cmd *cobra.Command, flags *rootFlags, outDir string, previ
 	}
 	c.DryRun = false // push gates writes on the threaded preview value; reads must be live
 
-	// Resolve the target after the write client: building it may cache the
-	// personal user ID that the library-scope check needs.
-	targetLib := vaultLibraryID(flags)
+	targetLib := vaultPushTargetLibrary(c)
 	if strings.HasPrefix(targetLib, "groups/") {
 		fmt.Fprintf(os.Stderr, "→ pushing notes to GROUP library %s (members may read them)\n", targetLib)
 	}
@@ -154,38 +172,53 @@ func executeVaultPush(cmd *cobra.Command, flags *rootFlags, outDir string, previ
 		return err
 	}
 
-	// Plan every note in preview mode first, both to report under a bare
-	// invocation and to size the --max-changes gate before any write is
-	// attempted. The apply pass below reuses `versions` so this costs no
-	// extra network round-trips.
-	plan := make([]pushResult, 0, len(notes))
+	plans := make([]vaultPushPlan, 0, len(notes))
+	var ops []mutation.Op
 	for _, n := range notes {
-		plan = append(plan, pushOne(c, outDir, targetLib, n, versions, flags, true))
-	}
-	writeCount := 0
-	for _, r := range plan {
-		switch r.Status {
-		case "would_create", "would_update", "would_conflict":
-			writeCount++
+		p := planVaultPush(c, targetLib, n, versions, flags)
+		plans = append(plans, p)
+		if p.changesNote() {
+			ops = append(ops, mutation.Op{Kind: "vault_note_write", Changes: []mutation.Change{{Field: "note"}}})
 		}
-	}
-	ops := make([]mutation.Op, writeCount)
-	for i := range ops {
-		ops[i] = mutation.Op{Kind: "vault_note_write", Changes: []mutation.Change{{Field: "note"}}}
 	}
 	// A preview evaluates the same gate so it predicts what apply refuses.
 	if gateErr := vaultGateFailure(cmd, flags, "vault_push", ops); gateErr != nil {
 		return gateErr
 	}
-	if preview {
-		return printVaultWriteReport(cmd, plan, outDir, flags, preview, "Pushed", "Would push", warnings)
-	}
-
-	results := make([]pushResult, 0, len(notes))
-	for _, n := range notes {
-		results = append(results, pushOne(c, outDir, targetLib, n, versions, flags, false))
+	results := make([]pushResult, 0, len(plans))
+	for _, p := range plans {
+		res := p.result
+		if !preview && p.changesNote() {
+			res = p.apply(c, outDir, flags)
+		}
+		results = append(results, res)
 	}
 	return printVaultWriteReport(cmd, results, outDir, flags, preview, "Pushed", "Would push", warnings)
+}
+
+// Scope the push to the same library as its reads and writes. The Web URL
+// already identifies the resolved library, even when preview does not save it.
+func vaultPushTargetLibrary(c *client.Client) string {
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return ""
+	}
+	dir, id := path.Split(strings.TrimRight(u.Path, "/"))
+	kind := path.Base(dir)
+	switch kind {
+	case "users":
+		if isLocalZoteroAPI(c.BaseURL) {
+			// The desktop can serve any signed-in user at /api/users/0.
+			id = c.Config.UserID
+		}
+	case "groups":
+	default:
+		return ""
+	}
+	if id == "0" || !isAllDigits(id) {
+		return ""
+	}
+	return kind + "/" + id
 }
 
 // vaultLibraryMismatch returns why note n must not be read or written against
@@ -207,86 +240,44 @@ func vaultLibraryMismatch(n *pushNote, targetLib string) string {
 	return ""
 }
 
-// pushOne runs the per-note state machine and returns its result. It performs at
-// most one create or one PATCH (plus follow-up reads); writes are skipped when
-// preview is true (the default, or under --dry-run).
-func pushOne(c *client.Client, outDir, targetLib string, n *pushNote, versions map[string]int, flags *rootFlags, preview bool) pushResult {
-	if preview {
-		copy := *n
-		n = &copy // Planning must not consume recovery state before the apply pass.
+// planVaultPush observes each note once. The gate and apply use the same
+// classification; a failed read cannot add a note to the approved write set.
+func planVaultPush(c *client.Client, targetLib string, n *pushNote, versions map[string]int, flags *rootFlags) vaultPushPlan {
+	p := vaultPushPlan{
+		note:   n,
+		result: pushResult{File: filepath.Base(n.path), ItemKey: n.itemKey, NoteKey: n.state.NoteKey},
 	}
-	res := pushResult{File: filepath.Base(n.path), ItemKey: n.itemKey, NoteKey: n.state.NoteKey}
+	res := &p.result
 
 	if n.itemKey == "" {
 		res.Status = "skipped"
 		res.Note = "no zotero_key; run 'vault sync' first"
-		return res
+		return p
 	}
 	if why := vaultLibraryMismatch(n, targetLib); why != "" {
 		res.Status = "skipped"
 		res.Note = why
-		return res
+		return p
 	}
 	if !n.hasRegion {
 		res.Status = "skipped"
 		res.Note = "no notes region; run 'vault sync' to add markers"
-		return res
+		return p
 	}
 
 	region := strings.TrimSpace(n.region)
-	srcHash := sha256hex(region)
-	desiredHTML := markdownToNoteHTML(n.citekey, region)
+	p.sourceHash = sha256hex(region)
 
 	// Never pushed yet.
 	if n.state.NoteKey == "" {
 		if region == "" {
 			res.Status = "empty"
 			res.Note = "empty notes region; nothing to create"
-			return res
+			return p
 		}
-		if preview {
-			res.Status = "would_create"
-			return res
-		}
-		created, err := createChildNote(c, n.itemKey, desiredHTML, "")
-		if err != nil {
-			res.Status = "failed"
-			res.Note = pushErr(err, flags)
-			var conflict *childNoteCreateConflict
-			if errors.As(err, &conflict) {
-				res.Status = "conflict"
-				res.Recovery = &conflict.Evidence
-			}
-			return res
-		}
-		res.NoteKey = created.Key
-		if created.Reconciled {
-			res.Recovery = &pushRecoveryEvidence{
-				State:         "adopted",
-				ParentKey:     n.itemKey,
-				ContentSHA256: sha256hex(desiredHTML),
-				CandidateKeys: []string{created.Key},
-			}
-		}
-		if created.SourceHash != "" {
-			srcHash = created.SourceHash
-		}
-		if err := finalizeState(n, created.Key, srcHash, c); err != nil {
-			res.Status = "failed"
-			res.Note = err.Error()
-			return res
-		}
-		if created.SourceHash != "" {
-			res.Status = "reconciled"
-			res.Note = "existing managed child bound; local notes remain unchanged; run vault push --yes to send local edits"
-			return res
-		}
-		if created.Reconciled {
-			res.Status = "converged"
-		} else {
-			res.Status = "created"
-		}
-		return res
+		p.desiredHTML = markdownToNoteHTML(n.citekey, region)
+		res.Status = "would_create"
+		return p
 	}
 
 	// Previously pushed.
@@ -296,28 +287,29 @@ func pushOne(c *client.Client, outDir, targetLib string, n *pushNote, versions m
 		// Shell-quote citekeys in displayed resolve commands, including
 		// terminal output.
 		res.Note = "child note missing remotely; run vault resolve " + shellSingleQuote(n.citekey) + " --recreate to re-create"
-		return res
+		return p
 	}
-	localChanged := srcHash != n.state.SourceHash
+	localChanged := p.sourceHash != n.state.SourceHash
 	if localChanged || n.state.PendingRemoteHash != "" {
 		ver, liveHTML, err := getNote(c, n.state.NoteKey, n.itemKey, n.library)
 		if err != nil {
 			res.Status = "failed"
 			res.Note = pushErr(err, flags)
-			return res
+			return p
+		}
+		if ver <= 0 {
+			res.Status = "failed"
+			res.Note = "Zotero did not report a positive note version"
+			return p
 		}
 		liveVer = ver
-		if recoveredSource, ok := recoveredPushSource(n, liveHTML); ok {
-			if preview {
-				res.Status = "would_update"
-				return res
-			}
-			recovered := convergeNote(n, res, liveVer, liveHTML, recoveredSource)
-			if recovered.Status == "failed" || srcHash == recoveredSource {
-				return recovered
-			}
+		p.remoteVersion, p.remoteHTML = ver, liveHTML
+		p.desiredHTML = markdownToNoteHTML(n.citekey, region)
+		if source, ok := recoveredPushSource(n, liveHTML); ok {
+			p.recoveredSource = source
+			res.Status = "would_update"
+			return p
 		}
-		localChanged = srcHash != n.state.SourceHash
 	}
 
 	if !localChanged {
@@ -327,28 +319,86 @@ func pushOne(c *client.Client, outDir, targetLib string, n *pushNote, versions m
 		} else {
 			res.Status = "unchanged"
 		}
-		return res
+		return p
 	}
 
-	if preview {
-		if liveVer != n.state.NoteVersion {
-			res.Status = "would_conflict"
-			res.Note = "local and remote both changed"
-		} else {
-			res.Status = "would_update"
+	if liveVer != n.state.NoteVersion && sha256hex(p.remoteHTML) != n.state.RemoteHash {
+		res.Status = "would_conflict"
+		res.Note = "local and remote both changed"
+	} else {
+		res.Status = "would_update"
+	}
+	return p
+}
+
+// apply executes an approved entry. The first PATCH guards the planning
+// version. A later 412 can only reclassify this same note.
+func (p vaultPushPlan) apply(c *client.Client, outDir string, flags *rootFlags) pushResult {
+	n, res := p.note, p.result
+	res.Note = ""
+	switch res.Status {
+	case "would_create":
+		return applyVaultPushCreate(c, n, res, p.sourceHash, p.desiredHTML, flags)
+	case "would_conflict":
+		return vaultPushConflict(outDir, n, res, p.remoteVersion, p.remoteHTML)
+	}
+	if p.recoveredSource != "" {
+		res = convergeNote(n, res, p.remoteVersion, p.remoteHTML, p.recoveredSource)
+		if res.Status == "failed" || p.sourceHash == p.recoveredSource {
+			return res
+		}
+	}
+	return patchWithConflict(c, outDir, n, p.sourceHash, p.desiredHTML, p.remoteVersion, flags)
+}
+
+func applyVaultPushCreate(c *client.Client, n *pushNote, res pushResult, srcHash, desiredHTML string, flags *rootFlags) pushResult {
+	created, err := createChildNote(c, n.itemKey, desiredHTML, "")
+	if err != nil {
+		res.Status = "failed"
+		res.Note = pushErr(err, flags)
+		var conflict *childNoteCreateConflict
+		if errors.As(err, &conflict) {
+			res.Status = "conflict"
+			res.Recovery = &conflict.Evidence
 		}
 		return res
 	}
-
-	return patchWithConflict(c, outDir, n, srcHash, desiredHTML, flags)
+	res.NoteKey = created.Key
+	if created.Reconciled {
+		res.Recovery = &pushRecoveryEvidence{
+			State:         "adopted",
+			ParentKey:     n.itemKey,
+			ContentSHA256: sha256hex(desiredHTML),
+			CandidateKeys: []string{created.Key},
+		}
+	}
+	if created.SourceHash != "" {
+		srcHash = created.SourceHash
+	}
+	if err := finalizeState(n, created.Key, srcHash, c); err != nil {
+		res.Status = "failed"
+		res.Note = err.Error()
+		return res
+	}
+	if created.SourceHash != "" {
+		res.Status = "reconciled"
+		res.Note = "existing managed child bound; local notes remain unchanged; run vault push --yes to send local edits"
+		return res
+	}
+	if created.Reconciled {
+		res.Status = "converged"
+	} else {
+		res.Status = "created"
+	}
+	return res
 }
 
-// patchWithConflict does the PATCH-first / classify-on-412 write per the design:
-// it never overwrites a remote whose body diverged from the recorded baseline.
-func patchWithConflict(c *client.Client, outDir string, n *pushNote, srcHash, desiredHTML string, flags *rootFlags) pushResult {
+// patchWithConflict retries a rejected PATCH only if the current remote note
+// body still matches the baseline.
+func patchWithConflict(c *client.Client, outDir string, n *pushNote, srcHash, desiredHTML string, version int, flags *rootFlags) pushResult {
 	res := pushResult{File: filepath.Base(n.path), ItemKey: n.itemKey, NoteKey: n.state.NoteKey}
 
-	reconciled, err := patchPendingNote(c, n, srcHash, desiredHTML, n.state.NoteVersion)
+	reconciled, err := patchPendingNote(c, n, srcHash, desiredHTML, version)
 	if err == nil {
 		if ferr := finalizeState(n, n.state.NoteKey, srcHash, c); ferr != nil {
 			res.Status = "failed"
@@ -410,15 +460,19 @@ func patchWithConflict(c *client.Client, outDir string, n *pushNote, srcHash, de
 		// Another device already wrote our exact content; fast-forward baseline.
 		return convergeNote(n, res, liveVer, liveHTML, srcHash)
 	default:
-		artifact, werr := writeConflictArtifact(outDir, n, liveVer, liveHTML)
-		res.Status = "conflict"
-		if werr != nil {
-			res.Note = "remote note diverged; failed to write conflict artifact: " + werr.Error()
-		} else {
-			res.Note = "remote note diverged; see " + filepath.Base(artifact) + "; resolve with vault resolve " + shellSingleQuote(n.citekey) + " --keep-vault or --keep-remote (each with --allow-destructive)"
-		}
-		return res
+		return vaultPushConflict(outDir, n, res, liveVer, liveHTML)
 	}
+}
+
+func vaultPushConflict(outDir string, n *pushNote, res pushResult, liveVer int, liveHTML string) pushResult {
+	artifact, err := writeConflictArtifact(outDir, n, liveVer, liveHTML)
+	res.Status = "conflict"
+	if err != nil {
+		res.Note = "remote note diverged; failed to write conflict artifact: " + err.Error()
+	} else {
+		res.Note = "remote note diverged; see " + filepath.Base(artifact) + "; resolve with vault resolve " + shellSingleQuote(n.citekey) + " --keep-vault or --keep-remote (each with --allow-destructive)"
+	}
+	return res
 }
 
 // convergeNote records a proven source/remote pair without replacing local text.

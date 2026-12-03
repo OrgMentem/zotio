@@ -951,7 +951,7 @@ func postImportApplyParent(writeClient importApplyPoster, flags *rootFlags, entr
 	if err != nil {
 		if isCommittedCreateConflict(err) {
 			refusal := ambiguousCreateRefusal("import apply", fmt.Sprintf("manifest entry %d %q", entryNumber, entryTitle), err)
-			return "", map[string]any{"committed": true, "title": entryTitle, "message": refusal.Error()}, refusal
+			return "", map[string]any{"committed": true, "outcome": "unknown", "title": entryTitle, "message": refusal.Error()}, refusal
 		}
 		return "", nil, classifyAPIError(err, flags)
 	}
@@ -965,7 +965,7 @@ func postImportApplyParent(writeClient importApplyPoster, flags *rootFlags, entr
 		}
 		refusal := ambiguousCreateRefusal("import apply", fmt.Sprintf("manifest entry %d %q", entryNumber, entryTitle),
 			fmt.Errorf("could not read created item key from /items response"))
-		return "", map[string]any{"committed": true, "title": entryTitle, "message": refusal.Error()}, refusal
+		return "", map[string]any{"committed": true, "outcome": "unknown", "title": entryTitle, "message": refusal.Error()}, refusal
 	}
 	return createdKey, nil, nil
 }

@@ -29,7 +29,7 @@ func TestReconcilePendingWritesFailsOnMarkerLookupFailure(t *testing.T) {
 		t.Fatalf("break pending_writes: %v", err)
 	}
 
-	merged, stillPending, rerr := reconcilePendingWrites(db, "items", []json.RawMessage{pendingWritesTestItem("KEEP1")})
+	merged, stillPending, rerr := reconcilePendingWrites(t.Context(), db, "items", []json.RawMessage{pendingWritesTestItem("KEEP1")})
 	if rerr == nil {
 		t.Fatal("reconcile succeeded with the marker lookup broken; the raw page would be stored without suppression")
 	}

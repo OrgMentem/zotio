@@ -7,10 +7,29 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 
 	"github.com/gofrs/flock"
 )
+
+// WriterLockSuffix reserves a filename extension for advisory locks.
+const WriterLockSuffix = ".lock"
+
+// ValidateWriterLockOutputPath refuses paths reserved for lock files. Replacing
+// a lock's directory entry could leave two writers locking different inodes.
+func ValidateWriterLockOutputPath(path string) error {
+	name := filepath.Base(path)
+	if runtime.GOOS == "windows" {
+		name, _, _ = strings.Cut(name, ":") // Alternate data streams share the file.
+		name = strings.TrimRight(name, ". ")
+	}
+	if strings.EqualFold(filepath.Ext(name), WriterLockSuffix) {
+		return fmt.Errorf("output path %q uses the reserved %s writer lock suffix; choose a different path", path, WriterLockSuffix)
+	}
+	return nil
+}
 
 // osChmod is the filesystem Chmod used by AcquireWriterLock. Overridable in
 // tests to simulate Chmod failures without manipulating the real filesystem.
@@ -48,6 +67,16 @@ func AcquireWriterLock(path string, operation string) (*WriterLock, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("creating writer lock directory %q: %w", dir, err)
+	}
+
+	// A symlink would put the lock inode outside the reserved lock namespace.
+	// A normal publication at its destination could then replace that inode.
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("refusing writer lock at %q: not a regular file", path)
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("inspecting writer lock at %q: %w", path, err)
 	}
 
 	f := flock.New(path)

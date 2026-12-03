@@ -45,12 +45,9 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 			if keysErr != nil {
 				return keysErr
 			}
-			// Preview and apply run the same read: the item is fetched from the
-			// write plane before the plan is built, so a missing key exits 3 in
-			// both modes and the plan carries the real version instead of 0.
-			// The client resolves the Web route without persisting or
-			// announcing it unless this run applies. It is built here, not
-			// inside Apply, so a config-load failure keeps its own exit code.
+			// Read the write plane even in preview so 404s and already-trashed
+			// items keep their usual meaning. A preview may leave the version
+			// unresolved; an apply cannot send the write without a guard.
 			c, clientErr := flags.newWriteClient()
 			if clientErr != nil {
 				return clientErr
@@ -99,6 +96,7 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 				// on the read plane, so the message names that rather than reading
 				// as "no such item".
 				body, version, verErr := c.GetWithVersion(path, nil)
+				op.ExpectedVersion = max(version, 0)
 				switch {
 				case verErr != nil && strings.Contains(verErr.Error(), "HTTP 404") && flags.ignoreMissing:
 					op.Changes = nil
@@ -127,21 +125,19 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 						return op, classifyAPIError(fmt.Errorf("%s is mirrored on this machine but absent from the write plane, so nothing was deleted: %w", key, verErr), flags)
 					}
 					return op, classifyAPIError(verErr, flags)
-				case version <= 0:
+				case version <= 0 && resolveMutationMode(flags).Apply:
 					return op, apiErr(fmt.Errorf("reading item version for %s: response did not include a version", key))
 				case !permanent && itemAlreadyTrashed(body):
 					// The write plane's own copy already carries deleted=1. Trashing
 					// it again would be a redundant PATCH — real version churn and
 					// journal noise for zero effect. --permanent is exempt:
 					// destroying an already-trashed item is exactly what it is for.
-					op.ExpectedVersion = version
 					op.Changes = nil
 					op.NoOpReason = map[string]any{
 						"code":    "already_deleted",
 						"message": "item is already in the trash",
 					}
 				default:
-					op.ExpectedVersion = version
 					if permanent {
 						var item struct {
 							Data struct {

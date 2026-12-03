@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -729,5 +730,76 @@ func TestImportPDFCancelDuringRecognitionIsCommittedConflict(t *testing.T) {
 	detail, ok := reason.(map[string]any)
 	if status != "conflict" || err == nil || !ok || detail["committed"] != true || detail["session"] == "" {
 		t.Fatalf("apply = %q, %#v, %v; want committed conflict with the session", status, reason, err)
+	}
+}
+
+func TestWorkflowRunPartialPDFCreateBlocksResume(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_DATA_DIR", t.TempDir())
+	t.Setenv("ZOTERO_CONFIG", testConfigFile(t, "http://localhost:23119/api/users/0"))
+	t.Setenv("ZOTERO_BASE_URL", "")
+	t.Setenv("ZOTERO_GROUP", "")
+	dir := t.TempDir()
+	first := writeImportPDFFixture(t, dir, "first.pdf")
+	second := filepath.Join(dir, "second.pdf")
+	if err := os.WriteFile(second, []byte("%PDF-1.4\nsecond\n%%EOF\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var saves []string
+	oldTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = oldTransport })
+	http.DefaultTransport = externalHTTPRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		switch r.URL.Path {
+		case "/connector/ping":
+			rec.WriteHeader(http.StatusOK)
+		case "/connector/saveStandaloneAttachment":
+			var metadata struct{ Title string }
+			if err := json.Unmarshal([]byte(r.Header.Get("X-Metadata")), &metadata); err != nil {
+				return nil, err
+			}
+			saves = append(saves, metadata.Title)
+			if metadata.Title == "second.pdf" {
+				http.Error(rec, "second file rejected", http.StatusBadRequest)
+			} else {
+				rec.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(rec, `{"canRecognize":false}`)
+			}
+		case "/api/users/0/items/top":
+			_, _ = fmt.Fprintf(rec, `[{"key":"ATCH0001","data":{"key":"ATCH0001","itemType":"attachment","title":"first.pdf","dateAdded":%q}}]`,
+				time.Now().UTC().Format(time.RFC3339))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			rec.WriteHeader(http.StatusNotFound)
+		}
+		return rec.Result(), nil
+	})
+
+	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{{
+		Args: []string{"import", "pdf", "--on-duplicate", "create", first, second},
+	}}})
+	report, stderr, err := runWorkflowRunTestCmdAtPath(t, path, true, false)
+	if err == nil || len(report.Steps) != 1 || !strings.Contains(report.Steps[0].Error, "1 import.pdf create(s)") {
+		t.Fatalf("first run = %+v, %v; want one confirmed create and a refused replay; stderr=%s", report, err, stderr)
+	}
+	// Reconciliation may retire the connector guard. The workflow must still
+	// refuse to send that PDF again based on the checkpoint alone.
+	data, err := os.ReadFile(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, _, err := importFilePendingPath(data, "pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := retireImportIntent(intent); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runWorkflowRunTestCmdAtPath(t, path, true, true); err == nil ||
+		!strings.Contains(err.Error(), "refusing automatic resume") {
+		t.Fatalf("resume = %v, want refusal before either file is sent again", err)
+	}
+	if !slices.Equal(saves, []string{"first.pdf", "second.pdf"}) {
+		t.Fatalf("connector saves = %v, want each file sent once", saves)
 	}
 }

@@ -46,34 +46,75 @@ type deliverSpool struct {
 // Delivery outlives RunE and does not yet share its ownership chain. Refuse
 // overlapping output roles before either lock is acquired, not as contention.
 func validateDeliverOutputTarget(cmd *cobra.Command, flags *rootFlags) error {
-	if flags == nil || !strings.HasPrefix(flags.deliverSpec, "file:") || cmd.Flags().Lookup("output") == nil {
+	if flags == nil {
 		return nil
 	}
-	output, err := cmd.Flags().GetString("output")
-	if err != nil || strings.TrimSpace(output) == "" {
+	delivery, fileSink := strings.CutPrefix(flags.deliverSpec, "file:")
+	if !fileSink || delivery == "" {
 		return nil
 	}
-	outputLock, _, err := outputWriterLockPath(output)
+	canonicalDelivery, err := canonicalDeliverTarget(delivery)
 	if err != nil {
-		return usageErr(err)
+		return err
 	}
-	deliverLock, _, err := outputWriterLockPath(strings.TrimSpace(strings.TrimPrefix(flags.deliverSpec, "file:")))
-	if err != nil {
-		return usageErr(err)
+	flags.deliverFileTarget = canonicalDelivery
+
+	commandPath := commandRegistryPath(cmd)
+	outputFlag := "output"
+	if commandPath == "collections bundle" {
+		outputFlag = "output-dir"
 	}
-	if outputLock == deliverLock {
-		return usageErr(fmt.Errorf("--output and --deliver file: must name different files"))
+	output, err := cmd.Flags().GetString(outputFlag)
+	if err != nil || output == "" {
+		return nil
+	}
+	var targets []string
+	if commandPath == "collections bundle" {
+		if strings.TrimSpace(output) == "" {
+			return nil
+		}
+		dir, err := canonicalOutputPath(output)
+		if err != nil {
+			return usageErr(err)
+		}
+		targets = collectionBundleOutputTargets(dir)
+	} else {
+		if commandPath == "export snapshot" && strings.TrimSpace(output) == "" {
+			return nil
+		}
+		target, err := canonicalOutputFilePath(output)
+		if err != nil {
+			return usageErr(err)
+		}
+		if commandPath == "export snapshot" {
+			targets = snapshotOutputTargets(target)
+		} else {
+			targets = []string{target}
+		}
+	}
+	for _, target := range targets {
+		if target == canonicalDelivery {
+			return usageErr(fmt.Errorf("--%s and --deliver file: must name different files (both use %q)", outputFlag, target))
+		}
 	}
 	return nil
 }
 
+func canonicalDeliverTarget(path string) (string, error) {
+	if err := validateOutputLockNamespace(path); err != nil {
+		return "", err
+	}
+	target, err := canonicalOutputFilePath(path)
+	if err != nil {
+		return "", usageErr(fmt.Errorf("resolving deliver target: %w", err))
+	}
+	return target, nil
+}
+
 // acquireDeliverLock takes the output collision lock for a file sink. A busy
 // lock is a precondition failure (exit 9), the same as for every other writer.
-func acquireDeliverLock(sink DeliverSink) (*cliutil.WriterLock, error) {
-	lockPath, canonicalTarget, err := outputWriterLockPath(sink.Target)
-	if err != nil {
-		return nil, fmt.Errorf("resolving deliver target: %w", err)
-	}
+func acquireDeliverLock(canonicalTarget string) (*cliutil.WriterLock, error) {
+	lockPath := outputLockPathForCanonicalTarget(canonicalTarget)
 	operation := fmt.Sprintf("delivering to %q", canonicalTarget)
 	lock, err := cliutil.AcquireWriterLock(lockPath, operation)
 	if err != nil {
@@ -88,28 +129,34 @@ func acquireDeliverLock(sink DeliverSink) (*cliutil.WriterLock, error) {
 
 func newDeliverSpool(sink DeliverSink) (*deliverSpool, error) {
 	if sink.Scheme == "file" {
-		dir := filepath.Dir(sink.Target)
-		if dir != "" && dir != "." {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return nil, fmt.Errorf("creating deliver dir: %w", err)
-			}
-		}
-		file, err := os.CreateTemp(dir, "."+filepath.Base(sink.Target)+"-*.tmp")
+		target, err := canonicalDeliverTarget(sink.Target)
 		if err != nil {
-			return nil, fmt.Errorf("opening deliver tmp: %w", err)
+			return nil, err
 		}
-		if err := file.Chmod(0o600); err != nil {
-			_ = file.Close()
-			_ = os.Remove(file.Name())
-			return nil, fmt.Errorf("securing deliver tmp: %w", err)
-		}
-		return &deliverSpool{file: file, path: file.Name(), target: sink.Target}, nil
+		return newFileDeliverSpool(target)
 	}
 	file, err := os.CreateTemp("", "zotio-deliver-*")
 	if err != nil {
 		return nil, fmt.Errorf("creating deliver spool: %w", err)
 	}
 	return &deliverSpool{file: file, path: file.Name()}, nil
+}
+
+func newFileDeliverSpool(target string) (*deliverSpool, error) {
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("creating deliver dir: %w", err)
+	}
+	file, err := os.CreateTemp(dir, "."+filepath.Base(target)+"-*.tmp")
+	if err != nil {
+		return nil, fmt.Errorf("opening deliver tmp: %w", err)
+	}
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		_ = os.Remove(file.Name())
+		return nil, fmt.Errorf("securing deliver tmp: %w", err)
+	}
+	return &deliverSpool{file: file, path: file.Name(), target: target}, nil
 }
 
 func (s *deliverSpool) Write(p []byte) (int, error) {

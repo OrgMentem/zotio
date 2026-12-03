@@ -16,7 +16,7 @@ import (
 func TestFreshnessJSONUnsynced(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
-	got, err := FreshnessJSON(context.Background())
+	got, err := mustResolveMCPLibrary(t).FreshnessJSON(context.Background())
 	if err != nil {
 		t.Fatalf("FreshnessJSON: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestFreshnessJSONSurfacesSyncStateError(t *testing.T) {
 	}
 	s.Close()
 
-	got, err := FreshnessJSON(context.Background())
+	got, err := mustResolveMCPLibrary(t).FreshnessJSON(context.Background())
 	if err != nil {
 		t.Fatalf("FreshnessJSON: %v", err)
 	}

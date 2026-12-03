@@ -12,8 +12,9 @@ import (
 )
 
 type adaptiveLimiterWaiter struct {
-	at   time.Time
-	wake chan struct{}
+	at       time.Time
+	interval time.Duration
+	wake     chan struct{}
 }
 
 // AdaptiveLimiter paces outbound requests. The configured rate is a hard
@@ -76,7 +77,7 @@ func (l *AdaptiveLimiter) WaitContext(ctx context.Context) {
 	if now := time.Now(); next.Before(now) {
 		next = now
 	}
-	waiter := &adaptiveLimiterWaiter{at: next, wake: make(chan struct{}, 1)}
+	waiter := &adaptiveLimiterWaiter{at: next, interval: delay, wake: make(chan struct{}, 1)}
 	l.waiters = append(l.waiters, waiter)
 	l.mu.Unlock()
 
@@ -104,7 +105,7 @@ func (l *AdaptiveLimiter) WaitContext(ctx context.Context) {
 					}
 				}
 				l.mu.Lock()
-				l.refundWaiter(waiter, delay)
+				l.refundWaiter(waiter)
 				l.mu.Unlock()
 				return
 			}
@@ -112,7 +113,7 @@ func (l *AdaptiveLimiter) WaitContext(ctx context.Context) {
 
 		l.mu.Lock()
 		if ctx.Err() != nil {
-			l.refundWaiter(waiter, delay)
+			l.refundWaiter(waiter)
 			l.mu.Unlock()
 			return
 		}
@@ -135,13 +136,26 @@ func (l *AdaptiveLimiter) removeWaiter(waiter *adaptiveLimiterWaiter) int {
 	return -1
 }
 
-func (l *AdaptiveLimiter) refundWaiter(waiter *adaptiveLimiterWaiter, delay time.Duration) {
+func (l *AdaptiveLimiter) refundWaiter(waiter *adaptiveLimiterWaiter) {
 	index := l.removeWaiter(waiter)
-	if index < 0 {
+	// A successor can claim its slot before an overdue waiter cancels.
+	// Capacity before that issued slot is no longer available for a refund.
+	if index < 0 || index == len(l.waiters) || !waiter.at.After(l.lastRequest) {
+		return
+	}
+	previous := l.lastRequest
+	if index > 0 && l.waiters[index-1].at.After(previous) {
+		previous = l.waiters[index-1].at
+	}
+	first := l.waiters[index]
+	// Rates can change between reservations. Keep the first follower at least
+	// its own interval from the previous slot, then shift all followers equally.
+	advance := min(waiter.interval, first.at.Sub(previous.Add(first.interval)))
+	if advance <= 0 {
 		return
 	}
 	for _, queued := range l.waiters[index:] {
-		queued.at = queued.at.Add(-delay)
+		queued.at = queued.at.Add(-advance)
 		select {
 		case queued.wake <- struct{}{}:
 		default:

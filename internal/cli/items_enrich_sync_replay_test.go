@@ -71,7 +71,7 @@ func TestItemsEnrichAppliedExtraSurvivesNextSync(t *testing.T) {
 		},
 	})
 
-	merged, stillPending, rerr := reconcilePendingWrites(db.Store, "items", []json.RawMessage{authoritative})
+	merged, stillPending, rerr := reconcilePendingWrites(t.Context(), db.Store, "items", []json.RawMessage{authoritative})
 	if rerr != nil {
 		t.Fatalf("reconcile: %v", rerr)
 	}

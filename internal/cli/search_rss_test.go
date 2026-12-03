@@ -71,14 +71,12 @@ func TestRssSearchSavedScopeWithoutMirrorRefuses(t *testing.T) {
 	}
 }
 
-func TestRssSavedScopeNativeGroupUsesActiveLibrary(t *testing.T) {
-	oldGroup := activeGroupIDLocked()
-	setActiveGroupID("")
-	t.Cleanup(func() { setActiveGroupID(oldGroup) })
+func TestRssSavedScopeNativeGroupUsesBoundLibrary(t *testing.T) {
+	defer SnapshotGlobals()()
+	t.Setenv("ZOTERO_PROFILE", "")
 	t.Setenv("ZOTERO_GROUP", "99")
-	if err := ApplyGroupScopeFromEnv(); err != nil {
-		t.Fatalf("apply group scope: %v", err)
-	}
+	library := mustResolveMCPLibrary(t)
+	setActiveGroupID("42")
 	paths := make(chan string, 1)
 	routeLocalAPIToHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -97,7 +95,7 @@ func TestRssSavedScopeNativeGroupUsesActiveLibrary(t *testing.T) {
 		t.Fatalf("open mirror: %v", err)
 	}
 	defer db.Close()
-	keys, err := ResolveFulltextSearchScope(t.Context(), db, "saved-search:S1")
+	keys, err := library.ResolveFulltextSearchScope(t.Context(), db, "saved-search:S1")
 	if err != nil {
 		t.Fatalf("resolve native scope: %v", err)
 	}
@@ -107,7 +105,7 @@ func TestRssSavedScopeNativeGroupUsesActiveLibrary(t *testing.T) {
 	select {
 	case path := <-paths:
 		if path != "/api/groups/99/searches/S1/items" {
-			t.Fatalf("saved-search path = %q, want the active group library", path)
+			t.Fatalf("saved-search path = %q, want the bound group library", path)
 		}
 	default:
 		t.Fatal("saved-search scope never reads live membership")

@@ -19,7 +19,11 @@ import (
 // A file sink spools to a unique tmp file beside the target. The rename costs
 // no second full copy and stays on the target filesystem.
 func TestDeliverFileSpoolsBesideTheTargetAndRenamesIntoPlace(t *testing.T) {
-	target := filepath.Join(t.TempDir(), "nested", "out.json")
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "nested", "out.json")
 	spool, err := newDeliverSpool(DeliverSink{Scheme: "file", Target: target})
 	if err != nil {
 		t.Fatal(err)
@@ -320,6 +324,123 @@ func TestDeliverSpoolZeroByteWriteFailureWarns(t *testing.T) {
 	}
 }
 
+func TestDeliverRejectsMultiFileOutputMembersBeforeWork(t *testing.T) {
+	useUnreachableAPI(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_DATA_DIR", t.TempDir())
+	for _, tc := range []struct {
+		name            string
+		args            []string
+		out             string
+		sink            string
+		alias           bool
+		parentTraversal bool
+	}{
+		{
+			name: "snapshot manifest",
+			args: []string{"export", "snapshot", "--output"},
+			out:  "snapshot.jsonl",
+			sink: "snapshot.jsonl.manifest.json",
+		},
+		{
+			name:            "snapshot manifest through symlink followed by parent traversal",
+			args:            []string{"export", "snapshot", "--output"},
+			out:             "snapshot.jsonl",
+			sink:            "snapshot.jsonl.manifest.json",
+			parentTraversal: true,
+		},
+		{
+			name: "bundle member",
+			args: []string{"collections", "bundle", "ABCD2345", "--output-dir"},
+			out:  "bundle",
+			sink: filepath.Join("bundle", "synthesis.md"),
+		},
+		{
+			name:  "bundle completion record through directory alias",
+			args:  []string{"collections", "bundle", "ABCD2345", "--output-dir"},
+			out:   "bundle",
+			sink:  filepath.Join("bundle", "zotio-bundle.json"),
+			alias: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := t.TempDir()
+			dir := filepath.Join(parent, "absent")
+			deliveryDir := dir
+			if tc.alias {
+				link := filepath.Join(t.TempDir(), "link")
+				if err := os.Symlink(parent, link); err != nil {
+					t.Skipf("creating a directory symlink: %v", err)
+				}
+				deliveryDir = filepath.Join(link, "absent")
+			}
+			delivery := filepath.Join(deliveryDir, tc.sink)
+			if tc.parentTraversal {
+				// The symlink's parent already exists, but the output's
+				// parent does not. Keep ".." in the argument to Cobra.
+				child := filepath.Join(parent, "child")
+				if err := os.Mkdir(child, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				link := filepath.Join(t.TempDir(), "link")
+				if err := os.Symlink(child, link); err != nil {
+					t.Skipf("creating a directory symlink: %v", err)
+				}
+				delivery = strings.Join([]string{link, "..", "absent", tc.sink}, string(filepath.Separator))
+			}
+			args := append(tc.args, filepath.Join(dir, tc.out), "--deliver", "file:"+delivery)
+			root := RootCmd()
+			root.SetArgs(args)
+			root.SetOut(io.Discard)
+			root.SetErr(io.Discard)
+			err := ExecuteRootInProcess(context.Background(), root)
+			if ExitCode(err) != 2 || !strings.Contains(err.Error(), "must name different files") {
+				t.Fatalf("error = %v (exit %d), want an overlapping output usage error", err, ExitCode(err))
+			}
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatalf("refused command created the directory for staging or locking: %v", err)
+			}
+		})
+	}
+}
+
+func TestDeliverFileUsesResolvedParentForLockAndPublication(t *testing.T) {
+	useUnreachableAPI(t)
+	parent := t.TempDir()
+	child := filepath.Join(parent, "child")
+	if err := os.Mkdir(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	aliasDir := t.TempDir()
+	link := filepath.Join(aliasDir, "link")
+	if err := os.Symlink(child, link); err != nil {
+		t.Skipf("creating a directory symlink: %v", err)
+	}
+	output := filepath.Join(parent, "out.json")
+	delivery := strings.Join([]string{link, "..", "out.json"}, string(filepath.Separator))
+	run := func() error {
+		root := RootCmd()
+		root.SetArgs([]string{"which", "citation", "--deliver", "file:" + delivery})
+		root.SetOut(io.Discard)
+		root.SetErr(io.Discard)
+		return ExecuteRootInProcess(context.Background(), root)
+	}
+	lock := holdOutputWriterLock(t, output)
+	assertBusyPrecondition(t, run(), "delivery through a symlink followed by ..")
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); err != nil {
+		t.Fatalf("delivery after lock release: %v", err)
+	}
+	if got, err := os.ReadFile(output); err != nil || len(got) == 0 {
+		t.Fatalf("delivered output = %q, %v; want a nonempty file at %s", got, err, output)
+	}
+	if _, err := os.Lstat(filepath.Join(aliasDir, "out.json.lock")); !os.IsNotExist(err) {
+		t.Fatalf("delivery created a lock in the alias directory: %v", err)
+	}
+}
+
 func TestExecuteDeliverFileCommitsBeforeDeferredCleanup(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "out.json")
 
@@ -501,7 +622,10 @@ func TestDeliverFileRefusesSymlinkTarget(t *testing.T) {
 // A delivery reported as successful must survive power loss: the rename is only
 // durable once the parent directory is synced, and a failed sync is an error.
 func TestDeliverFileCommitSyncsDirectoryAfterRename(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	target := filepath.Join(dir, "out.json")
 	spool, err := newDeliverSpool(DeliverSink{Scheme: "file", Target: target})
 	if err != nil {

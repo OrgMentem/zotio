@@ -106,6 +106,56 @@ func TestStoreUpsertBatchContextCancelledLeavesStoreConsistent(t *testing.T) {
 	}
 }
 
+func TestPendingMarkerWritesCancelWithoutRetiringMarker(t *testing.T) {
+	s, err := OpenWithContext(t.Context(), filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const resource, key = "items", "MARKER01"
+	if err := s.RecordPendingWrite(resource, key, []byte(`[{"field":"title","to":"new"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		run  func(context.Context) error
+	}{
+		{"expire", func(ctx context.Context) error {
+			_, err := s.ExpirePendingWrites(ctx, resource, time.Now().Add(time.Hour))
+			return err
+		}},
+		{"clear", func(ctx context.Context) error {
+			return s.ClearPendingWrite(ctx, resource, key)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s.writeMu.Lock()
+			defer s.writeMu.Unlock()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			started, done := make(chan struct{}), make(chan error, 1)
+			go func() {
+				close(started)
+				done <- tt.run(ctx)
+			}()
+			<-started
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("pending marker write returned %v, want context.Canceled", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("canceled marker write did not return while the writer lock was held")
+			}
+			pending, err := s.PendingWrites(resource)
+			if err != nil || len(pending[key].Changes) == 0 || pending[key].Deleted {
+				t.Fatalf("pending markers after canceled write = %v, %v; want field marker for %s", pending, err, key)
+			}
+		})
+	}
+}
+
 // TestStoreSaveSyncStateContextCancelledFailsFast asserts a pre-cancelled
 // context never reaches SQLite and leaves the checkpoint untouched.
 func TestStoreSaveSyncStateContextCancelledFailsFast(t *testing.T) {

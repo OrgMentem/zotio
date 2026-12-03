@@ -170,6 +170,8 @@ preprint-check fix.`,
 							}
 							pending = watchWorkflowOwed{}
 							fmt.Fprintf(cmd.ErrOrStderr(), "[watch] workflow run %s had already completed; its marker is cleared without running it again\n", completedRunID)
+						} else if err := refuseIncompleteWorkflowRun(workflowPath, pending.RunID); err != nil {
+							return err
 						}
 					}
 					if pending.Unknown {
@@ -345,6 +347,12 @@ func acknowledgeWatchWorkflowRun(cmd *cobra.Command, flags *rootFlags, specPath,
 // runTriggeredWorkflowE runs a workflow and reports its outcome. The caller
 // decides whether a failed workflow stops its sync or tail cycle.
 func runTriggeredWorkflowE(ctx context.Context, cmd *cobra.Command, source, specPath string, inv workflowRunInvocation) error {
+	if inv.RunID != "" {
+		inv.OwnerKind = source
+	}
+	if group := cmd.Flags().Lookup("group"); group != nil {
+		inv.Group = group.Value.String()
+	}
 	report, err := runWorkflowRunFile(ctx, specPath, inv)
 	mode := report.Mode
 	if mode == "" {

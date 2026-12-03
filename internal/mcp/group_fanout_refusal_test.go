@@ -14,21 +14,8 @@ import (
 	"zotio/internal/cli"
 )
 
-// The `--group all` fan-out iterates the CLI's process-global library scope,
-// one library at a time, inside a single command execution. On this surface
-// that command runs in-process (ADR-0001: command_run and the mirror both go
-// through cobratree.runMirroredInProcess), while the native tools registered
-// here — search, sql, and the resource handlers — read that same global from
-// concurrent dispatch goroutines WITHOUT taking the mirrored-run slot. They
-// would therefore serve data-group-99.db to a caller that asked for nothing of
-// the sort, purely because a fan-out happened to be mid-iteration.
-//
-// RegisterTools is the one unconditional call on every transport and both
-// surfaces (cmd/zotio-mcp/main.go), so marking the surface there refuses the
-// shape process-wide — including for `--group all` arriving as a command
-// argument through the facade, which the ZOTERO_GROUP check cannot see, and
-// including a `workflow run` step that carries it, which an argv check at the
-// facade would also miss.
+// The server is scoped to one library. RegisterTools marks the surface so
+// commands, including nested workflow commands, cannot fan out beyond it.
 func TestRegisterToolsRefusesTheGroupFanoutOnThisSurface(t *testing.T) {
 	restore := cli.SnapshotGlobals()
 	defer restore()
@@ -39,7 +26,7 @@ func TestRegisterToolsRefusesTheGroupFanoutOnThisSurface(t *testing.T) {
 	t.Setenv("ZOTERO_GROUP", "")
 	t.Setenv("ZOTIO_DEMO", "")
 
-	RegisterTools(server.NewMCPServer("Zotero", "1.0.0", server.WithToolCapabilities(false)))
+	RegisterTools(server.NewMCPServer("Zotero", "1.0.0", server.WithToolCapabilities(false)), mustLibrary(t).MCPLibrary)
 
 	run := func(args ...string) (string, error) {
 		root := cli.RootCmd()

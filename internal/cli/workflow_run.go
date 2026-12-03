@@ -30,11 +30,10 @@ const (
 	workflowRunOutputLimit             = 64 * 1024
 	workflowRunModePreview             = "preview"
 	workflowRunModeApply               = "apply"
-	workflowRunCheckpointSchemaVersion = 3
-	// workflowRunCheckpointSchemaVersionV2 checkpoints predate trigger
-	// batches. v3 only added the optional "trigger" member, so a v2 sidecar
-	// still resumes as a v3 checkpoint without a batch.
-	workflowRunCheckpointSchemaVersionV2 = 2
+	workflowRunCheckpointSchemaVersion = 4
+	// Older incomplete checkpoints lack an approved group and trigger owner.
+	// Still read their completion records so tail and watch can acknowledge them.
+	workflowRunOldestCompletionVersion = 2
 	// workflowRunTriggerMaxEvents bounds the change batch a triggered run can
 	// read. A larger batch is not cut down to a partial key list: the caller
 	// skips the run (see tailWorkflowTrigger).
@@ -96,19 +95,16 @@ type workflowRunInvocation struct {
 	AllowDestructive bool
 	Agent            bool
 	NoInput          bool
+	Group            string
 	VarOverrides     []string // NAME=value, same syntax as --var
 	// Trigger is the change batch that started this run. It is read-only
 	// data for the steps and never approves a write: only Yes applies.
 	Trigger *workflowRunTrigger
-	// RunID is set by a caller that owns its own acknowledgement of the run
-	// (tail --workflow, watch --workflow-on-change). The run uses it as its
-	// run ID and, once every step succeeded, writes a completion record of its
-	// own (workflowRunCompletionPath) before it removes its checkpoint. The
-	// caller records the run ID durably before the run, so after a crash it can
-	// ask workflowRunCompleted whether that run already finished, and clears its
-	// own marker without replaying the steps. The caller then calls
-	// releaseWorkflowRunCompletion; nothing else removes the record.
-	RunID string
+	// Tail and watch record a run ID before dispatch and acknowledge the
+	// run only after its completion record exists. The checkpoint keeps the
+	// owner kind with the run ID so standalone --resume can publish that record.
+	OwnerKind string
+	RunID     string
 }
 
 type workflowRunStepReport struct {
@@ -157,6 +153,8 @@ ${trigger.json:PATH} and "stdin_trigger": "PATH" select from
 Pass --yes once to apply the whole workflow. A step may declare
 --allow-destructive, but apply also requires --allow-destructive on workflow run.
 The preview marks destructive steps and shows their plans.
+Steps inherit --group unless they set their own. Resume requires the same outer
+group as the original run.
 Each mutation gets its own journal run_id. All mutations share a workflow_run_id
 (zotio journal list --workflow <workflow-run-id>); undo each entry by its run_id.
 Steps apply in order. There is no rollback: if a step fails, earlier writes stay
@@ -184,6 +182,7 @@ sidecar; continue it with --yes --resume, which skips the completed steps.`,
 				AllowDestructive: allowDestructive,
 				Agent:            flags.agent,
 				NoInput:          flags.noInput,
+				Group:            flags.group,
 				VarOverrides:     varOverrides,
 			})
 			if len(report.Steps) > 0 {
@@ -228,6 +227,7 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 		Mode:             workflowRunModePreview,
 		Vars:             resolvedVars,
 		Trigger:          trigger,
+		Group:            inv.Group,
 		AllowDestructive: inv.AllowDestructive,
 	}
 	if inv.Yes && !inv.DryRun {
@@ -241,6 +241,8 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 			SpecSHA256:    specSHA256,
 			Vars:          cloneWorkflowRunVars(resolvedVars),
 			Trigger:       trigger,
+			Group:         inv.Group,
+			OwnerKind:     inv.OwnerKind,
 		}
 
 		if inv.Resume {
@@ -257,6 +259,9 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 			completed, err := validateWorkflowRunCheckpoint(checkpoint, specSHA256, checkpointPath, len(spec.Steps), resolvedVars)
 			if err != nil {
 				return workflowRunReport{}, err
+			}
+			if checkpoint.Group != inv.Group {
+				return workflowRunReport{}, preconditionErr(fmt.Errorf("workflow checkpoint %q was approved with --group=%q; pass the same --group to resume", checkpointPath, checkpoint.Group))
 			}
 			// Resume replays the batch the run was approved with, never a
 			// newer one.
@@ -280,11 +285,13 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 					// Only an invocation without a caller leaves a completed
 					// checkpoint. A caller-owned run never touches it: that
 					// record is the standalone retry's only guard.
-					if inv.RunID != "" {
+					if inv.OwnerKind != "" {
 						return workflowRunReport{}, preconditionErr(fmt.Errorf("a completed workflow run %s awaits acknowledgement at %q; run `workflow run` on this spec once to clear it", prior.RunID, checkpointPath))
 					}
+					// Older checkpoints do not record the group.
 					if prior.SpecSHA256 == specSHA256 &&
 						workflowRunVarsEqual(prior.Vars, resolvedVars) &&
+						(prior.SchemaVersion < workflowRunCheckpointSchemaVersion || prior.Group == inv.Group) &&
 						workflowRunTriggersEqual(prior.Trigger, trigger) {
 						// The operator is retrying a run that already
 						// finished: report it, do not repeat it.
@@ -298,7 +305,7 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 				}
 			}
 			if exists {
-				return workflowRunReport{}, fmt.Errorf("an interrupted workflow run exists at %q; pass --resume to continue or delete %q to start over", checkpointPath, checkpointPath)
+				return workflowRunReport{}, fmt.Errorf("an interrupted workflow run exists at %q; pass --resume to continue or reconcile completed writes before deleting the checkpoint to start over", checkpointPath)
 			}
 			checkpoint.RunID = inv.RunID
 			if checkpoint.RunID == "" {
@@ -320,6 +327,7 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 			Checkpoint:       &checkpoint,
 			CheckpointPath:   checkpointPath,
 			Trigger:          trigger,
+			Group:            checkpoint.Group,
 		}
 	}
 
@@ -335,13 +343,13 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 	if executionErr == nil && execution.Mode == workflowRunModeApply && report.OK {
 		// Deleting the checkpoint is what lets the next invocation start over,
 		// so completion is recorded durably first.
-		if inv.RunID != "" {
+		if execution.Checkpoint.OwnerKind != "" {
 			// A caller owns this run's acknowledgement. Its completion record
 			// is a file of its own, keyed by run ID, so no other invocation
 			// of the spec can remove it; only the caller releases it.
 			done := *execution.Checkpoint
 			done.Done = true
-			completionPath := workflowRunCompletionPath(specPath, inv.RunID)
+			completionPath := workflowRunCompletionPath(specPath, done.RunID)
 			if err := writeWorkflowRunCheckpoint(completionPath, done); err != nil {
 				executionErr = fmt.Errorf("record workflow completion in %q: %w", completionPath, err)
 			} else if err := os.Remove(execution.CheckpointPath); err != nil && !os.IsNotExist(err) {
@@ -769,6 +777,8 @@ type workflowRunCheckpoint struct {
 	RunID         string                      `json:"run_id"`
 	SpecSHA256    string                      `json:"spec_sha256"`
 	Vars          map[string]string           `json:"vars,omitempty"`
+	Group         string                      `json:"group"`
+	OwnerKind     string                      `json:"owner_kind,omitempty"`
 	Trigger       *workflowRunTrigger         `json:"trigger,omitempty"`
 	Completed     []workflowRunCheckpointStep `json:"completed"`
 	// Done marks a run whose every step succeeded. Without a caller-owned run
@@ -801,7 +811,7 @@ func workflowRunTriggersEqual(left, right *workflowRunTrigger) bool {
 	return lerr == nil && rerr == nil && bytes.Equal(l, r)
 }
 
-// workflowRunCompletionPath is where a caller-owned run (workflowRunInvocation.RunID)
+// workflowRunCompletionPath is where a caller-owned run
 // records that it finished. It is keyed by run ID so another invocation of the
 // same spec can neither overwrite nor delete it.
 func workflowRunCompletionPath(specPath, runID string) string {
@@ -827,6 +837,27 @@ func workflowRunCompleted(specPath, runID string) (bool, error) {
 // has steps left, so its caller must not acknowledge it.
 var errWorkflowRunIncomplete = errors.New("workflow run is incomplete")
 
+// Do not add later changes to a trigger while its checkpoint is outstanding.
+// Resuming acknowledges only the changes that started the checkpointed run.
+func refuseIncompleteWorkflowRun(specPath, runID string) error {
+	path := workflowRunCheckpointPath(specPath)
+	checkpoint, err := readWorkflowRunCheckpoint(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if checkpoint.RunID == runID {
+		return incompleteWorkflowRunError(path, runID)
+	}
+	return nil
+}
+
+func incompleteWorkflowRunError(path, runID string) error {
+	return fmt.Errorf("%w: run %s still has its checkpoint %q without a completion record; resume it with `workflow run --yes --resume` or reconcile completed writes before deleting the checkpoint to start over", errWorkflowRunIncomplete, runID, path)
+}
+
 // settleWorkflowRunCheckpoint makes the absence of run runID's checkpoint
 // durable. A crash between recording a run's completion and removing its
 // checkpoint leaves an orphan that every later run would reject as an
@@ -848,7 +879,7 @@ func settleWorkflowRunCheckpoint(specPath, runID string) error {
 			return err
 		}
 		if !completed {
-			return fmt.Errorf("%w: run %s still has its checkpoint %q without a completion record; resume it with `workflow run --yes --resume` or delete the checkpoint to start over", errWorkflowRunIncomplete, runID, path)
+			return incompleteWorkflowRunError(path, runID)
 		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove workflow checkpoint %q: %w", path, err)
@@ -912,6 +943,7 @@ type workflowRunExecution struct {
 	Checkpoint       *workflowRunCheckpoint
 	CheckpointPath   string
 	Trigger          *workflowRunTrigger
+	Group            string
 }
 
 func workflowRunCheckpointPath(specPath string) string {
@@ -940,17 +972,12 @@ func readWorkflowRunCheckpoint(path string) (workflowRunCheckpoint, error) {
 	if err := json.Unmarshal(data, &header); err != nil {
 		return workflowRunCheckpoint{}, fmt.Errorf("parse workflow checkpoint %q: %w", path, err)
 	}
-	if header.SchemaVersion != workflowRunCheckpointSchemaVersion && header.SchemaVersion != workflowRunCheckpointSchemaVersionV2 {
+	if header.SchemaVersion < workflowRunOldestCompletionVersion || header.SchemaVersion > workflowRunCheckpointSchemaVersion {
 		return workflowRunCheckpoint{SchemaVersion: header.SchemaVersion}, nil
 	}
 	var checkpoint workflowRunCheckpoint
 	if err := json.Unmarshal(data, &checkpoint); err != nil {
 		return workflowRunCheckpoint{}, fmt.Errorf("parse workflow checkpoint %q: %w", path, err)
-	}
-	if header.SchemaVersion == workflowRunCheckpointSchemaVersionV2 {
-		// A v2 run never carried a trigger batch.
-		checkpoint.Trigger = nil
-		checkpoint.SchemaVersion = workflowRunCheckpointSchemaVersion
 	}
 	return checkpoint, nil
 }
@@ -1002,7 +1029,7 @@ func writeWorkflowRunCheckpoint(path string, checkpoint workflowRunCheckpoint) e
 
 func validateWorkflowRunCheckpoint(checkpoint workflowRunCheckpoint, specSHA256, path string, stepCount int, vars map[string]string) ([]workflowRunCheckpointStep, error) {
 	if checkpoint.SchemaVersion != workflowRunCheckpointSchemaVersion {
-		return nil, fmt.Errorf("workflow checkpoint %q has unsupported schema version %d; delete it to start over", path, checkpoint.SchemaVersion)
+		return nil, fmt.Errorf("workflow checkpoint %q has unsupported schema version %d; reconcile completed writes before deleting the checkpoint to start over", path, checkpoint.SchemaVersion)
 	}
 	if checkpoint.RunID == "" {
 		return nil, fmt.Errorf("workflow checkpoint %q has no run_id", path)
@@ -1162,7 +1189,7 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 			}
 			stepReport.Status = "failed"
 			stepReport.Output = capWorkflowRunOutput(completed.Output)
-			stepReport.Error = fmt.Sprintf("refusing automatic resume of step %d: its checkpointed output already applied items; reconcile those items in Zotero and edit the step to create only the missing items before resuming (checkpoint %q)", stepReport.Index, execution.CheckpointPath)
+			stepReport.Error = fmt.Sprintf("refusing automatic resume of step %d: the checkpoint records confirmed creates; reconcile them in Zotero before starting a new run (checkpoint %q)", stepReport.Index, execution.CheckpointPath)
 			report.OK = false
 			stopped = true
 			executionErr = fmt.Errorf("%s", stepReport.Error)
@@ -1237,6 +1264,11 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 		}
 		args := workflowRunStepArgs(execution.Mode, workflowRunStepIsReadOnlyWithRoot(root, resolvedArgs), resolvedArgs)
 		args = workflowRunStepAppendRuntimeFlags(args, execution.Agent, execution.NoInput)
+		if root.PersistentFlags().Lookup("group") != nil {
+			// Prepend even the empty default to suppress ZOTERO_GROUP. A step's
+			// explicit --group comes later, so it still wins.
+			args = append([]string{"--group=" + execution.Group}, args...)
+		}
 		if execution.Mode == workflowRunModeApply {
 			if err := checkpointWorkflowRunStep(execution, stepReport.Index, stepReport.Name, "in_progress", ""); err != nil {
 				stepReport.Status = "failed"
@@ -1266,16 +1298,10 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 			stepReport.Status = "failed"
 			stepReport.Error = workflowRunStepExecutionError(err, stderr)
 			report.OK = false
-			// A failed create step may still have committed part of its batch
-			// (items create, import file, import apply report per-index
-			// outcomes inside a non-zero run). The evidence comes from the
-			// engine's result, not the step's stdout, which --quiet empties.
-			// Replaying the same step on
-			// --resume would post the confirmed successes a second time, so
-			// refuse an automatic replay and keep the original failure output
-			// for reconciliation instead of only the latest attempt.
+			// A failed step can still create objects. Use each operation's
+			// result, not stdout, so --quiet cannot hide a confirmed create.
 			if partial := evidence.confirmedCreateOutcomes(); partial != "" {
-				refusal := fmt.Sprintf("refusing automatic resume of step %d: it already applied %s; reconcile those items in Zotero (keep them or delete them) and edit the step to create only the missing items before resuming", stepReport.Index, partial)
+				refusal := fmt.Sprintf("refusing automatic resume of step %d: it already applied %s; reconcile those creates in Zotero before starting a new run", stepReport.Index, partial)
 				stepReport.Error = fmt.Sprintf("%s: %s", refusal, stepReport.Error)
 				if checkpointErr := checkpointWorkflowRunStep(execution, stepReport.Index, stepReport.Name, "blocked", output); checkpointErr != nil {
 					stepReport.Error = fmt.Sprintf("%s; %v", stepReport.Error, checkpointErr)
@@ -1319,10 +1345,6 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 	return report, executionErr
 }
 
-// workflowRunCreateOperations are the mutation operations whose applied outcomes
-// are creates a replay would post a second time.
-var workflowRunCreateOperations = map[string]bool{"items.create": true, "import.file": true, "import.apply": true}
-
 type workflowRunEvidenceKey struct{}
 
 // workflowRunCreateEvidence collects the applied counts a step's mutation runs
@@ -1342,7 +1364,7 @@ func withWorkflowRunCreateEvidence(ctx context.Context) (context.Context, *workf
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	evidence := &workflowRunCreateEvidence{applied: map[string]int{}}
+	evidence := &workflowRunCreateEvidence{}
 	return context.WithValue(ctx, workflowRunEvidenceKey{}, evidence), evidence
 }
 
@@ -1361,9 +1383,31 @@ func recordWorkflowRunMutation(ctx context.Context, env *mutation.Envelope) {
 		evidence.plan = append(evidence.plan, env.Plan.Operations...)
 	}
 	if env.Result != nil {
-		evidence.applied[env.Operation] += env.Result.Summary.Applied
+		// The engine emits one result per planned op in plan order, including
+		// skipped and not-attempted ops.
+		for i, item := range env.Result.Items {
+			if !workflowRunOpCreates(env.Plan.Operations[i].Kind) {
+				continue
+			}
+			detail, _ := item.Reason.(map[string]any)
+			if item.Status == "applied" || (item.Status == "conflict" && detail["committed"] == true && detail["outcome"] != "unknown") {
+				if evidence.applied == nil {
+					evidence.applied = make(map[string]int)
+				}
+				evidence.applied[env.Operation]++
+			}
+		}
 	}
 	evidence.mu.Unlock()
+}
+
+func workflowRunOpCreates(kind string) bool {
+	switch kind {
+	case importPDFCreateKind, "import_pdf_duplicate_attach", "import_attach", "attachment_link", "attachment_upload":
+		return true
+	default:
+		return strings.HasSuffix(kind, "_create")
+	}
 }
 
 func (e *workflowRunCreateEvidence) destructivePlan() []mutation.Op {
@@ -1372,24 +1416,22 @@ func (e *workflowRunCreateEvidence) destructivePlan() []mutation.Op {
 	return e.plan
 }
 
-// confirmedCreateOutcomes names the creates a failed step already committed:
-// an items create / import file / import apply run uses ContinueOnError, so a
-// non-zero run can still carry per-index successes. A non-empty return feeds
-// the resume refusal; "" means the step committed no create and may be
-// replayed.
+// confirmedCreateOutcomes names the creates a failed step already committed.
+// A non-empty result blocks automatic resume.
 func (e *workflowRunCreateEvidence) confirmedCreateOutcomes() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if len(e.applied) == 0 {
+		return ""
+	}
 	operations := make([]string, 0, len(e.applied))
-	for operation, applied := range e.applied {
-		if workflowRunCreateOperations[operation] && applied > 0 {
-			operations = append(operations, operation)
-		}
+	for operation := range e.applied {
+		operations = append(operations, operation)
 	}
 	sort.Strings(operations)
 	parts := make([]string, 0, len(operations))
 	for _, operation := range operations {
-		parts = append(parts, fmt.Sprintf("%d %s item(s)", e.applied[operation], operation))
+		parts = append(parts, fmt.Sprintf("%d %s create(s)", e.applied[operation], operation))
 	}
 	return strings.Join(parts, ", ")
 }

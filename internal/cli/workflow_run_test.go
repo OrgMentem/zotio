@@ -7,13 +7,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"zotio/internal/desktop"
 )
 
 func writeWorkflowRunTestSpec(t *testing.T, spec workflowRunSpec) string {
@@ -68,6 +74,9 @@ func runWorkflowRunTestCmdAtPathWithInvocation(t *testing.T, path string, inv wo
 	}
 	if inv.DryRun {
 		args = append(args, "--dry-run")
+	}
+	if inv.Group != "" {
+		args = append(args, "--group", inv.Group)
 	}
 	if inv.Agent {
 		args = append(args, "--agent")
@@ -900,8 +909,8 @@ func TestWorkflowRunResumeRejectsV1Checkpoint(t *testing.T) {
 	if err == nil {
 		t.Fatal("resume with v1 checkpoint succeeded")
 	}
-	if !strings.Contains(err.Error(), "unsupported schema version 1; delete it to start over") {
-		t.Fatalf("error = %v, want v1 delete-to-start-over instruction", err)
+	if !strings.Contains(err.Error(), "unsupported schema version 1") || !strings.Contains(err.Error(), "reconcile completed writes before deleting the checkpoint") {
+		t.Fatalf("error = %v, want v1 refusal and recovery guidance", err)
 	}
 }
 
@@ -1623,6 +1632,50 @@ func TestRunWorkflowRunFileRetryAfterCompletionRepeatsNoStep(t *testing.T) {
 	}
 }
 
+func TestWorkflowRunLegacyCheckpointAfterGroupUpgrade(t *testing.T) {
+	t.Setenv("ZOTERO_GROUP", "42")
+	for _, version := range []int{2, 3} {
+		for _, done := range []bool{false, true} {
+			t.Run(fmt.Sprintf("v%d/done=%t", version, done), func(t *testing.T) {
+				path := writeWorkflowRunTestSpec(t, workflowRunSpec{
+					Vars:  map[string]string{"PROJECT": "demo"},
+					Steps: []workflowRunStepSpec{{Args: []string{"version"}}},
+				})
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkpointPath := workflowRunCheckpointPath(path)
+				checkpoint := fmt.Appendf(nil, `{"schema_version":%d,"run_id":"legacy-run","spec_sha256":%q,"vars":{"PROJECT":"demo"},"done":%t,"completed":[{"index":1,"status":"ok"}]}`,
+					version, workflowRunSpecSHA256(raw), done)
+				if err := os.WriteFile(checkpointPath, checkpoint, 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				report, stderr, err := runWorkflowRunTestCmdAtPath(t, path, true, !done)
+				if len(report.Steps) != 0 {
+					t.Fatalf("retry ran steps: %+v", report.Steps)
+				}
+				if done {
+					if !errors.Is(err, errWorkflowRunAlreadyCompleted) {
+						t.Fatalf("retry = %v, want already completed; stderr=%s", err, stderr)
+					}
+					if _, err := os.Stat(checkpointPath); !os.IsNotExist(err) {
+						t.Fatalf("checkpoint after retry: %v, want it cleared", err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), "reconcile completed writes before deleting the checkpoint") {
+					t.Fatalf("resume = %v, want legacy refusal and recovery guidance; stderr=%s", err, stderr)
+				}
+				if _, err := os.Stat(checkpointPath); err != nil {
+					t.Fatalf("unfinished checkpoint did not survive: %v", err)
+				}
+			})
+		}
+	}
+}
+
 // A caller-owned run keeps its completion record until its caller releases it.
 // No other invocation of the same spec may remove it, or the caller would
 // replay the workflow after a crash.
@@ -1631,7 +1684,7 @@ func TestRunWorkflowRunFileCompletionRecordIsOwnedByItsRunID(t *testing.T) {
 		Vars:  map[string]string{"TARGET": "a"},
 		Steps: []workflowRunStepSpec{{Args: []string{"version"}}},
 	})
-	first, err := runWorkflowRunFile(context.Background(), path, workflowRunInvocation{Yes: true, RunID: "run-1"})
+	first, err := runWorkflowRunFile(context.Background(), path, workflowRunInvocation{Yes: true, OwnerKind: "tail", RunID: "run-1"})
 	if err != nil || !first.OK || first.RunID != "run-1" {
 		t.Fatalf("first run = %+v, %v; want success under run-1", first, err)
 	}
@@ -1650,7 +1703,7 @@ func TestRunWorkflowRunFileCompletionRecordIsOwnedByItsRunID(t *testing.T) {
 	for _, inv := range []workflowRunInvocation{
 		{Yes: true},
 		{Yes: true, VarOverrides: []string{"TARGET=b"}},
-		{Yes: true, RunID: "run-2"},
+		{Yes: true, OwnerKind: "watch", RunID: "run-2"},
 	} {
 		report, err := runWorkflowRunFile(context.Background(), path, inv)
 		if err != nil || len(report.Steps) != 1 {
@@ -1682,7 +1735,7 @@ func TestRunWorkflowRunFileCallerRefusesStandaloneCompletedCheckpoint(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runWorkflowRunFile(context.Background(), path, workflowRunInvocation{Yes: true, RunID: "run-1"}); err == nil || !strings.Contains(err.Error(), "awaits acknowledgement") {
+	if _, err := runWorkflowRunFile(context.Background(), path, workflowRunInvocation{Yes: true, OwnerKind: "tail", RunID: "run-1"}); err == nil || !strings.Contains(err.Error(), "awaits acknowledgement") {
 		t.Fatalf("error = %v, want the completed checkpoint refused", err)
 	}
 	if _, err := os.Stat(workflowRunCheckpointPath(path)); err != nil {
@@ -1812,4 +1865,73 @@ func TestAcknowledgeWorkflowRunKeepsUnfinishedRun(t *testing.T) {
 	if _, statErr := os.Stat(checkpointPath); statErr != nil {
 		t.Fatalf("the unfinished run's checkpoint was removed: %v", statErr)
 	}
+}
+
+func TestWorkflowRunAppliesOuterGroupAndPinsResume(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_DATA_DIR", t.TempDir())
+	t.Setenv("ZOTERO_GROUP", "")
+	t.Setenv("ZOTERO_BASE_URL", "https://api.zotero.org/users/123")
+	t.Setenv("ZOTERO_API_KEY", "test-key")
+	var writes []string
+	oldTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = oldTransport })
+	http.DefaultTransport = externalHTTPRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		if r.Method != http.MethodPost {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			rec.WriteHeader(http.StatusNotFound)
+			return rec.Result(), nil
+		}
+		writes = append(writes, r.URL.Path)
+		if len(writes) == 2 {
+			_, _ = io.WriteString(rec, `{"failed":{"0":{"code":400,"message":"rejected collection"}}}`)
+		} else {
+			_, _ = io.WriteString(rec, `{"success":{"0":"COLL0001"}}`)
+		}
+		return rec.Result(), nil
+	})
+	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{
+		{Args: []string{"collections", "create", "--name", "Inherited"}},
+		{Args: []string{"collections", "create", "--name", "Explicit", "--group", "73"}},
+	}})
+	inv := workflowRunInvocation{Yes: true, Group: "42"}
+	report, stderr, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, inv)
+	if err == nil || len(report.Steps) != 2 || !strings.Contains(report.Steps[1].Error, "rejected collection") {
+		t.Fatalf("first run = %+v, %v; want the second write rejected; stderr=%s", report, err, stderr)
+	}
+	wantWrites := []string{"/groups/42/collections", "/groups/73/collections"}
+	if !slices.Equal(writes, wantWrites) {
+		t.Fatalf("writes = %v, want %v with no personal-library write", writes, wantWrites)
+	}
+
+	inv.Resume, inv.Group = true, "43"
+	if _, _, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, inv); err == nil || !strings.Contains(err.Error(), `--group="42"`) {
+		t.Fatalf("resume under a different group: %v, want the approved group", err)
+	}
+	if !slices.Equal(writes, wantWrites) {
+		t.Fatalf("resume under the wrong group sent a write: %v", writes)
+	}
+	inv.Group = "42"
+	resumed, stderr, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, inv)
+	if err != nil || !resumed.OK || resumed.RunID != report.RunID {
+		t.Fatalf("resume under the approved group = %+v, %v; stderr=%s", resumed, err, stderr)
+	}
+	wantWrites = append(wantWrites, "/groups/73/collections")
+	if !slices.Equal(writes, wantWrites) {
+		t.Fatalf("writes = %v after resume, want %v", writes, wantWrites)
+	}
+}
+
+func writeWorkflowWithRetryableDesktopStep(t *testing.T, attempt func() error) string {
+	t.Helper()
+	old := desktopWait
+	t.Cleanup(func() { desktopWait = old })
+	desktopWait = func(context.Context, desktop.WaitOptions) (desktop.Status, error) {
+		return desktop.Status{State: desktop.StateReady}, attempt()
+	}
+	configPath := testConfigFile(t, "http://localhost:23119/api/users/0")
+	return writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{
+		{Args: []string{"desktop", "wait", "--config", configPath}},
+	}})
 }

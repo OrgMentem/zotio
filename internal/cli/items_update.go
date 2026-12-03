@@ -82,14 +82,10 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 				}
 			}
 
-			// Route through the mutation engine so preview/apply share one stable
-			// envelope and applied runs expose journal.run_id. Preview and apply
-			// run the same read: the item is fetched from the write plane before
-			// the plan is built, so a missing key exits 3 in both modes and the
-			// plan carries the real version instead of 0. The route is resolved
-			// without persisting or announcing it unless this run applies. The
-			// precondition is re-resolved on the write plane at apply time via the
-			// shared helpers, so the PATCH never carries a stale plan-time version.
+			// Keep the planning read live in both modes: a missing item still
+			// fails, and previews can show the current values of replaced lists.
+			// A preview can leave expected_version at 0 when the read has no
+			// version. An apply still needs a live version from the write plane.
 			writeClient, err := flags.newWriteClient()
 			if err != nil {
 				return err
@@ -98,7 +94,7 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}
-			if readVersion <= 0 {
+			if readVersion <= 0 && resolveMutationMode(flags).Apply {
 				return apiErr(fmt.Errorf("reading item version for %s: response did not include a version", args[0]))
 			}
 			var current map[string]any
@@ -115,7 +111,7 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 					changes[i].Remove = currentData["collections"]
 				}
 			}
-			expectedVersion := readVersion
+			expectedVersion := max(readVersion, 0)
 			if v, hasVersion := body["version"]; hasVersion {
 				expectedVersion = mutationExpectedVersion(v)
 			}

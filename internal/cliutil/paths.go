@@ -112,6 +112,9 @@ func AtomicWriteDurableFile(path string, data []byte, fileMode, dirMode os.FileM
 }
 
 func atomicWrite(path string, data []byte, fileMode, dirMode os.FileMode, durable bool) error {
+	if err := ValidateWriterLockOutputPath(path); err != nil {
+		return err
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, dirMode); err != nil {
 		return fmt.Errorf("creating file dir: %w", err)

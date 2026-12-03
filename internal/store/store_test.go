@@ -772,7 +772,7 @@ func TestExpirePendingWritesRetiresAgedFieldMarkersAndNeverDeletionMarkers(t *te
 	}
 
 	cutoff := time.Now().Add(-24 * time.Hour)
-	expired, err := s.ExpirePendingWrites("items", cutoff)
+	expired, err := s.ExpirePendingWrites(t.Context(), "items", cutoff)
 	if err != nil {
 		t.Fatalf("ExpirePendingWrites: %v", err)
 	}
@@ -804,14 +804,14 @@ func TestExpirePendingWritesRetiresAgedFieldMarkersAndNeverDeletionMarkers(t *te
 	}
 
 	// The clock's only remaining job for a deletion: report it.
-	stale, err := s.UnconfirmedDeletions("items", cutoff)
+	stale, err := s.UnconfirmedDeletions(t.Context(), "items", cutoff)
 	if err != nil {
 		t.Fatalf("UnconfirmedDeletions: %v", err)
 	}
 	if len(stale) != 1 || stale[0] != "AGED-DELETE" {
 		t.Fatalf("unconfirmed deletions = %v, want exactly [AGED-DELETE]: without this the user is never told the delete has not propagated", stale)
 	}
-	fresh, err := s.UnconfirmedDeletions("items", time.Now().Add(-72*time.Hour))
+	fresh, err := s.UnconfirmedDeletions(t.Context(), "items", time.Now().Add(-72*time.Hour))
 	if err != nil {
 		t.Fatalf("UnconfirmedDeletions before the marker: %v", err)
 	}
@@ -910,7 +910,7 @@ func TestPendingWritesRoundtrip(t *testing.T) {
 		t.Fatalf("PendingWriteCount after second row = %d, want 2", cnt)
 	}
 
-	if err := s.ClearPendingWrite("items", "ABC123"); err != nil {
+	if err := s.ClearPendingWrite(t.Context(), "items", "ABC123"); err != nil {
 		t.Fatalf("ClearPendingWrite: %v", err)
 	}
 	if cnt, err := s.PendingWriteCount(); err != nil {
@@ -936,7 +936,7 @@ func TestPendingWritesRoundtrip(t *testing.T) {
 		t.Fatalf("untouched row Changes = %s, want %s", string(remaining.Changes), string(changes3))
 	}
 
-	if err := s.ClearPendingWrite("items", "NONEXISTENT"); err != nil {
+	if err := s.ClearPendingWrite(t.Context(), "items", "NONEXISTENT"); err != nil {
 		t.Fatalf("ClearPendingWrite nonexistent: %v", err)
 	}
 	if cnt, err := s.PendingWriteCount(); err != nil {
