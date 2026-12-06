@@ -265,7 +265,7 @@ func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m import
 		sources = append(sources, importManifestRefreshSource{
 			Index:      i,
 			Path:       entry.Path,
-			Identifier: entry.Identifier,
+			Identifier: doi,
 		})
 	}
 

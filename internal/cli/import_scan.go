@@ -445,9 +445,14 @@ type pdfDOIPicker struct {
 // scanStream scans one stream's content. A content stream splits text into
 // literal strings ("[(DOI: 10.1002/1)-20(4651858)]TJ"), so a DOI is only whole
 // once those strings are joined. The joined text goes first, since the raw
-// bytes hold the same DOI cut short at the string boundary.
-func (p *pdfDOIPicker) scanStream(data []byte) {
-	if bytes.Contains(data, []byte("Tj")) || bytes.Contains(data, []byte("TJ")) {
+// bytes hold the same DOI cut short at the string boundary. Only a page
+// content stream is joined: an object stream holds dictionaries whose strings
+// (a link's /URI) must keep their context to be ranked as links.
+func (p *pdfDOIPicker) scanStream(dict, data []byte) {
+	contentStream := !bytes.Contains(dict, []byte("/ObjStm")) && !bytes.Contains(dict, []byte("/XRef")) &&
+		bytes.Contains(data, []byte("BT")) &&
+		(bytes.Contains(data, []byte("Tj")) || bytes.Contains(data, []byte("TJ")))
+	if contentStream {
 		p.scanText(pdfLiteralText(data))
 	}
 	p.scanText(data)
@@ -467,9 +472,10 @@ func (p *pdfDOIPicker) scanText(data []byte) {
 			continue
 		}
 		candidate := cleanDOICandidate(string(data[loc[0]:loc[1]]))
-		if rank == pdfDOIRankLink {
-			// Only a link target is a URL, which can carry a landing-page
-			// path after the DOI ("…/10.1002/cpp.1776/full").
+		if rank == pdfDOIRankLink && !bytes.HasSuffix(bytes.ToLower(data[from:loc[0]]), []byte("doi.org/")) {
+			// A publisher link can carry a landing-page path after the DOI
+			// ("…/doi/10.1002/cpp.1776/full"). A resolver link's path is the
+			// DOI itself, so it is kept whole.
 			candidate = trimDOIURLSuffix(candidate)
 		}
 		if candidate != "" {
@@ -670,7 +676,7 @@ func doiFromBytes(data []byte) string {
 // pdfForEachStream calls visit, in file order, with every bounded stream it
 // can read: Flate streams inflated, unfiltered streams as stored. Streams in
 // other encodings (images, fonts) are skipped.
-func pdfForEachStream(path string, visit func([]byte)) error {
+func pdfForEachStream(path string, visit func(dict, content []byte)) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("opening: %w", err)
@@ -692,7 +698,7 @@ func pdfForEachStream(path string, visit func([]byte)) error {
 		streamStart := searchFrom + rel + len("stream")
 		// A stream keyword follows its dictionary's ">>". Anything else is
 		// "endstream" or the word inside some content.
-		if !bytes.HasSuffix(bytes.TrimRight(data[searchFrom:searchFrom+rel], " \t\r\n"), []byte(">>")) {
+		if !pdfEndsWithDictClose(data[searchFrom : searchFrom+rel]) {
 			searchFrom = streamStart
 			continue
 		}
@@ -713,26 +719,66 @@ func pdfForEachStream(path string, visit func([]byte)) error {
 		if streamStart < len(data) && data[streamStart] == '\n' {
 			streamStart++
 		}
-		endRel := bytes.Index(data[streamStart:], []byte("endstream"))
-		if endRel < 0 {
+		streamEnd, ok := pdfStreamEnd(data, dict, streamStart)
+		if !ok {
 			break
 		}
-		streamEnd := streamStart + endRel
 		if streamEnd-streamStart > pdfMaxFlateStreamBytes {
 			searchFrom = streamEnd
 			continue
 		}
 		if !flate {
-			visit(data[streamStart:streamEnd])
+			visit(dict, data[streamStart:streamEnd])
 		} else {
 			streams++
 			if decoded := inflatePDFStream(data[streamStart:streamEnd]); len(decoded) > 0 {
-				visit(decoded)
+				visit(dict, decoded)
 			}
 		}
 		searchFrom = streamEnd + len("endstream")
 	}
 	return nil
+}
+
+// pdfEndsWithDictClose reports whether the bytes before a "stream" keyword end
+// with a dictionary's ">>", allowing the whitespace and comments PDF permits
+// between them.
+func pdfEndsWithDictClose(before []byte) bool {
+	for {
+		before = bytes.TrimRight(before, " \t\r\n\f\x00")
+		if bytes.HasSuffix(before, []byte(">>")) {
+			return true
+		}
+		lineStart := bytes.LastIndexAny(before, "\r\n") + 1
+		comment := bytes.IndexByte(before[lineStart:], '%')
+		if comment < 0 {
+			return false
+		}
+		before = before[:lineStart+comment]
+	}
+}
+
+// pdfDirectLengthRE reads a stream's /Length when it is a number rather than
+// an indirect reference ("/Length 12 0 R").
+var pdfDirectLengthRE = regexp.MustCompile(`/Length\s+(\d+)(\s+\d+\s+R)?`)
+
+// pdfStreamEnd finds where a stream's payload ends. The declared /Length is
+// used when it is direct and lands on "endstream": a payload can contain that
+// word itself (inside a text string), which a search would stop at.
+func pdfStreamEnd(data, dict []byte, streamStart int) (int, bool) {
+	if m := pdfDirectLengthRE.FindSubmatch(dict); m != nil && len(m[2]) == 0 {
+		if n, err := strconv.Atoi(string(m[1])); err == nil && n >= 0 && streamStart+n <= len(data) {
+			end := streamStart + n
+			if bytes.HasPrefix(bytes.TrimLeft(data[end:], " \t\r\n\f\x00"), []byte("endstream")) {
+				return end, true
+			}
+		}
+	}
+	endRel := bytes.Index(data[streamStart:], []byte("endstream"))
+	if endRel < 0 {
+		return 0, false
+	}
+	return streamStart + endRel, true
 }
 
 func inflatePDFStream(data []byte) []byte {

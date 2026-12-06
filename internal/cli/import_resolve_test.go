@@ -586,3 +586,31 @@ func TestImportResolveManifestRefreshOfEditedDOI(t *testing.T) {
 		})
 	}
 }
+
+// A corrected identifier pasted as a resolver URL is looked up as the DOI.
+func TestImportResolveManifestRefreshSendsTheNormalizedDOI(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.EscapedPath())
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"message":{"type":"journal-article","title":["Found"],"DOI":"10.1234/new"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	withBase(t, &enrichCrossRefBase, srv.URL)
+	cmd := newImportResolveCmd(&rootFlags{timeout: 5 * time.Second})
+	cmd.SetContext(context.Background())
+	cmd.SetErr(&bytes.Buffer{})
+	m, err := refreshImportManifestCreates(cmd, &rootFlags{timeout: 5 * time.Second}, importManifest{
+		SchemaVersion: importManifestSchemaVersion,
+		Entries: []importManifestEntry{{
+			Path: "/tmp/paper.pdf", Action: "create", IdentifierType: "doi",
+			Identifier: "https://doi.org/10.1234/new", Status: "unresolved",
+		}},
+	})
+	if err != nil || m.Entries[0].Status != "resolved" {
+		t.Fatalf("entry = %+v, err = %v; want resolved", m.Entries[0], err)
+	}
+	if len(paths) != 1 || paths[0] != "/works/10.1234%2Fnew" {
+		t.Fatalf("provider paths = %v, want /works/10.1234%%2Fnew", paths)
+	}
+}

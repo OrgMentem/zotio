@@ -272,13 +272,12 @@ names each create's destination.`,
 	return cmd
 }
 
-// The preview's destination for a create that names no collection. Only a
-// stored connector session and a Web create are known to land in the library
-// root; other connector saves file into the collection selected in desktop.
+// The preview's destination for a create that names no collection. A Web
+// create and a stored connector session land in the library root; a resolver
+// (--fetch-pdf) save files into the collection selected in desktop.
 const (
-	importApplyLibraryRoot           = "(library root)"
-	importApplyDesktopSelection      = "(collection selected in Zotero desktop)"
-	importApplyMaybeDesktopSelection = "(collection selected in Zotero desktop if the connector saves it; library root on the Web route)"
+	importApplyLibraryRoot      = "(library root)"
+	importApplyDesktopSelection = "(collection selected in Zotero desktop)"
 )
 
 // importApplyEntryCollection is the destination for one create entry: the
@@ -668,21 +667,21 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 				storedEntry = nil
 			}
 			changes := []mutation.Change{{Field: "item", Add: entryTitle}}
+			// Only stored creates and resolver fetches go through the
+			// connector, where --connector-target outranks the collection;
+			// every other create is a Web create.
+			connectorRoute := fetchPDF || (attachMode == "stored" && flags.via != "web")
 			switch {
+			case connectorRoute && strings.TrimSpace(flags.connectorTarget) != "":
+				changes = append(changes, mutation.Change{Field: "collection", Add: "connector target " + strings.TrimSpace(flags.connectorTarget)})
 			case destination != "":
 				changes = append(changes, mutation.Change{Field: "collection", Add: destination})
-			case strings.TrimSpace(flags.connectorTarget) != "" && flags.via != "web":
-				changes = append(changes, mutation.Change{Field: "collection", Add: "connector target " + strings.TrimSpace(flags.connectorTarget)})
 			case connectorCollectionKeyFromItem(item) != "":
 				// The item's own collection files it; the item change carries it.
-			case (attachMode == "stored" && !fetchPDF) || flags.via == "web":
-				// A stored connector session names the root; a Web create
-				// without collections lands there too.
-				changes = append(changes, mutation.Change{Field: "collection", Add: importApplyLibraryRoot})
 			case fetchPDF:
 				changes = append(changes, mutation.Change{Field: "collection", Add: importApplyDesktopSelection})
 			default:
-				changes = append(changes, mutation.Change{Field: "collection", Add: importApplyMaybeDesktopSelection})
+				changes = append(changes, mutation.Change{Field: "collection", Add: importApplyLibraryRoot})
 			}
 			ops = append(ops, mutation.Op{
 				ID:      fmt.Sprintf("import.apply:%03d:create", entryNumber),

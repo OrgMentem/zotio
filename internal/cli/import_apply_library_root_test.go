@@ -93,10 +93,11 @@ func TestImportApplyPreviewNamesTheDestinationTheRouteUses(t *testing.T) {
 		want                          string
 	}{
 		{name: "stored connector", via: "connector", attachMode: "stored", want: importApplyLibraryRoot},
-		{name: "web ignores a connector target", via: "web", attachMode: "none", target: "C9", want: importApplyLibraryRoot},
-		{name: "connector target", via: "connector", attachMode: "none", target: "C9", want: "connector target C9"},
+		{name: "web ignores a connector target", via: "web", attachMode: "stored", target: "C9", want: importApplyLibraryRoot},
+		// Without a stored file or --fetch-pdf, every create is a Web create.
+		{name: "metadata-only create ignores a connector target", via: "connector", attachMode: "none", target: "C9", want: importApplyLibraryRoot},
+		{name: "stored connector target", via: "connector", attachMode: "stored", target: "C9", want: "connector target C9"},
 		{name: "resolver fetch uses the desktop selection", via: "connector", attachMode: "none", fetchPDF: true, want: importApplyDesktopSelection},
-		{name: "unresolved route", via: "auto", attachMode: "none", want: importApplyMaybeDesktopSelection},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			flags := &rootFlags{via: tc.via, connectorTarget: tc.target}

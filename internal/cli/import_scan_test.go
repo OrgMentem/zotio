@@ -595,3 +595,54 @@ func TestExtractPDFDOIRanksUncompressedPageTextAboveLaterReferenceLinks(t *testi
 		t.Fatalf("filename doi = %q, err = %v; want 10.1234/record/pdf", doi, err)
 	}
 }
+
+// Stream framing and link handling that decide which DOI is the article's.
+func TestExtractPDFDOIStreamFramingAndLinks(t *testing.T) {
+	dir := t.TempDir()
+	deflate := func(s string) string {
+		var b bytes.Buffer
+		zw := zlib.NewWriter(&b)
+		_, _ = zw.Write([]byte(s))
+		_ = zw.Close()
+		return b.String()
+	}
+	page := "BT (Article 10.5555/own.article) Tj ET"
+	for _, tc := range []struct{ name, pdf, want string }{
+		{
+			// The cited DOI ends in "Tj", which must not make an object
+			// stream's /URI string read as page text.
+			name: "link inside an object stream stays a link",
+			pdf: fmt.Sprintf("%%PDF-1.5\n1 0 obj\n<< /Type /ObjStm /Filter /FlateDecode >>\nstream\n%s\nendstream\nendobj\n2 0 obj\n<< /Filter /FlateDecode >>\nstream\n%s\nendstream\nendobj\n%%%%EOF\n",
+				deflate("<< /A << /S /URI /URI (https://doi.org/10.1000/citedTj) >> >>"), deflate(page)),
+			want: "10.5555/own.article",
+		},
+		{
+			name: "comment between the dictionary and stream",
+			pdf:  fmt.Sprintf("%%PDF-1.5\n1 0 obj\n<< /Filter /FlateDecode >>\n%% a comment\nstream\n%s\nendstream\nendobj\n%%%%EOF\n", deflate("BT (DOI: 10.5555/after.comment) Tj ET")),
+			want: "10.5555/after.comment",
+		},
+		{
+			// The word "endstream" inside a text string must not end the
+			// payload before the DOI.
+			name: "declared length beats an endstream inside the payload",
+			pdf: func() string {
+				body := "BT (see endstream here) Tj (DOI: 10.5555/past.the.word) Tj ET"
+				return fmt.Sprintf("%%PDF-1.4\n1 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj\n2 0 obj\n<< /Filter /FlateDecode >>\nstream\n%s\nendstream\nendobj\n%%%%EOF\n",
+					len(body), body, deflate("BT (References. DOI: 10.9999/cited) Tj ET"))
+			}(),
+			want: "10.5555/past.the.word",
+		},
+		{
+			name: "resolver link keeps a path-like DOI whole",
+			pdf:  "%PDF-1.4\n<< /A << /S /URI /URI (https://doi.org/10.1234/record/pdf) >> >>\n%%EOF\n",
+			want: "10.1234/record/pdf",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doi, _, err := extractPDFDOI(writeScanFile(t, dir, "paper.pdf", tc.pdf))
+			if err != nil || doi != tc.want {
+				t.Fatalf("doi = %q, err = %v; want %q", doi, err, tc.want)
+			}
+		})
+	}
+}
