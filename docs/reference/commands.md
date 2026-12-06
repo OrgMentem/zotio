@@ -1317,7 +1317,9 @@ that already exists and do not re-file it. The key must exist in the synced
 local store, or the run is refused before any write. A connector save session
 has one target, so on the connector route an entry whose own collection differs
 from the run's destination, or whose item already lists another collection, is
-refused before any item is created; apply it in a separate run.
+refused before any item is created; apply it in a separate run. Without --to, a
+manifest default, or --connector-target, created items land in the library
+root, not in the collection selected in Zotero desktop.
 
 ```
 zotio import apply <manifest> [flags]
@@ -1540,7 +1542,7 @@ zotio import pmid <pmid> [flags]
 
 Resolve PDFs into an editable import manifest
 
-Scan a directory of PDFs (or re-read an existing manifest) and write the reviewable import manifest to stdout; redirect it to a file: `zotio import resolve ~/papers > manifest.json`. For each new DOI it fetches metadata from CrossRef, then DataCite (network). Re-running on a manifest refreshes its unresolved create entries and keeps your edits.
+Scan a directory of PDFs (or re-read an existing manifest) and write the reviewable import manifest to stdout; redirect it to a file: `zotio import resolve ~/papers > manifest.json`. For each new DOI it fetches metadata from CrossRef, then DataCite (network). Re-running on a manifest re-checks its create entries against the synced library (a DOI the library already holds becomes a duplicate or attach entry, matched case-insensitively), resolves metadata that is missing or no longer matches the entry's identifier, and keeps your other edits.
 
 ```
 zotio import resolve <dir-or-manifest> [flags]
@@ -1575,9 +1577,10 @@ decision the GUI does not — which PDFs to import, which are duplicates, and wh
 complete items you already have. It never writes; hand the actual import and file
 attach to Zotero.
 
-DOI extraction is dependency-free: it reads the filename and the PDF's uncompressed
-embedded metadata (Info/XMP). It does NOT decode compressed page text, so scanned
-or text-only PDFs may report "unidentified".
+DOI extraction is dependency-free. It reads the filename, the PDF's Info/XMP
+metadata, and bounded Flate-decoded streams, and prefers the article's own DOI
+(metadata, then a labelled DOI in the text) over DOIs in reference links. Text
+drawn with hex-encoded glyphs and scanned PDFs may report "unidentified".
 
 ```
 zotio import scan <dir> [flags]

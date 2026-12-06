@@ -468,3 +468,106 @@ func (c *scanCountingCloser) Close() error {
 	*c.count++
 	return c.ReadCloser.Close()
 }
+
+// flatePDF wraps each content in its own FlateDecode stream, after an
+// uncompressed prefix (annotations, Info dictionary) and before a suffix
+// (an XMP packet near the trailer).
+func flatePDF(t *testing.T, prefix string, contents []string, suffix string) string {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString("%PDF-1.7\n" + prefix + "\n")
+	for i, content := range contents {
+		var compressed bytes.Buffer
+		zw := zlib.NewWriter(&compressed)
+		_, _ = zw.Write([]byte(content))
+		if err := zw.Close(); err != nil {
+			t.Fatalf("compress stream: %v", err)
+		}
+		fmt.Fprintf(&b, "%d 0 obj\n<< /Length %d /Filter /FlateDecode >>\nstream\n%s\nendstream\nendobj\n", i+1, compressed.Len(), compressed.Bytes())
+	}
+	b.WriteString(suffix + "\n%%EOF\n")
+	return b.String()
+}
+
+// A scholarly PDF carries its own DOI and one per linked reference. The
+// 2026-12-06 Downloads import took the first DOI in the bytes, which was a
+// cited work's link annotation, a landing-page URL, or a string with the
+// content-stream operator still attached.
+func TestExtractPDFDOIPrefersTheArticlesOwnDOI(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, file, pdf, want string
+	}{
+		{
+			// ScienceDirect: reference links precede the XMP packet.
+			name: "xmp prism:doi beats a reference link annotation",
+			file: "1-s2.0-S0028393215300658-main.pdf",
+			pdf: flatePDF(t,
+				"<< /Type /Annot /Subtype /Link /A << /S /URI /URI (https://doi.org/10.1016/j.jneumeth.2003.10.009) >> >>",
+				[]string{"BT (Delorme and Makeig, 2004. EEGLAB 10.1016/j.jneumeth.2003.10.009) Tj ET"},
+				"<x:xmpmeta><prism:doi>10.1016/j.neuropsychologia.2015.06.017</prism:doi></x:xmpmeta>"),
+			want: "10.1016/j.neuropsychologia.2015.06.017",
+		},
+		{
+			name: "info dictionary doi beats a bare reference",
+			file: "paper.pdf",
+			pdf:  flatePDF(t, "", []string{"BT (Smith 2010 10.1000/cited.ref) Tj ET"}, "<< /Title (X) /doi (10.1000/own.article) >>"),
+			want: "10.1000/own.article",
+		},
+		{
+			// PMC author manuscript: a Wiley "/full" reference link, and the
+			// article's own DOI printed on page 1.
+			name: "labelled first-page doi beats a landing-page link",
+			file: "nihms583262.pdf",
+			pdf: flatePDF(t,
+				"<< /A << /S /URI /URI (http://onlinelibrary.wiley.com/doi/10.1002/cpp.1776/full) >> >>",
+				[]string{"BT (Clin Psychol Rev. 2013; 33\\(8\\). doi:10.1016/j.cpr.2013.09.002) Tj ET"},
+				""),
+			want: "10.1016/j.cpr.2013.09.002",
+		},
+		{
+			name: "content-stream operator is not part of the doi",
+			file: "sheldon-krieger-2007.pdf",
+			pdf:  flatePDF(t, "", []string{"BT /F1 9 Tf (10.1177/0146167207301014)Tj ET"}, ""),
+			want: "10.1177/0146167207301014",
+		},
+		{
+			// Cochrane: kerning splits the DOI across TJ strings.
+			name: "doi split across a TJ array is joined",
+			file: "CD013850.pdf",
+			pdf:  flatePDF(t, "", []string{"BT [(DOI: 10.1002/14651858.CD0)-20(13850.pub2.)]TJ ET"}, ""),
+			want: "10.1002/14651858.CD013850.pub2",
+		},
+		{
+			name: "springer legacy filename",
+			file: "BF03392100.pdf",
+			pdf:  "no identifier in body",
+			want: "10.1007/BF03392100",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doi, _, err := extractPDFDOI(writeScanFile(t, dir, tc.file, tc.pdf))
+			if err != nil {
+				t.Fatalf("extractPDFDOI: %v", err)
+			}
+			if doi != tc.want {
+				t.Fatalf("doi = %q, want %q", doi, tc.want)
+			}
+		})
+	}
+}
+
+func TestCleanDOICandidateStripsLandingPagePaths(t *testing.T) {
+	for raw, want := range map[string]string{
+		"10.1002/cpp.1776/full":           "10.1002/cpp.1776",
+		"10.1002/cpp.1776/abstract":       "10.1002/cpp.1776",
+		"10.1111/j.1467-9280.x/epdf":      "10.1111/j.1467-9280.x",
+		"10.1177/0146167207301014)Tj":     "10.1177/0146167207301014",
+		"10.1000/ends(x)":                 "10.1000/ends(x)",
+		"10.1002/14651858.CD013850.pub2.": "10.1002/14651858.CD013850.pub2",
+	} {
+		if got := cleanDOICandidate(raw); got != want {
+			t.Errorf("cleanDOICandidate(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
