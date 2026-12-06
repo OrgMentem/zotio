@@ -683,6 +683,31 @@ func TestExtractPDFDOIStreamEdgeCases(t *testing.T) {
 			pdf:  "%PDF-1.4\n<< /A << /S /URI /URI (https://doi.org:443/10.1234/record/pdf) >> >>\n%%EOF\n",
 			want: "10.1234/record/pdf",
 		},
+		{
+			// NUL is PDF whitespace.
+			name: "NUL between the dictionary and stream",
+			pdf:  fmt.Sprintf("%%PDF-1.5\n1 0 obj\n<< /Filter /FlateDecode >>\x00stream\n%s\nendstream\nendobj\n%%%%EOF\n", deflate("BT (DOI: 10.5555/after.nul) Tj ET")),
+			want: "10.5555/after.nul",
+		},
+		{
+			name: "percent inside a dictionary string is not a comment",
+			pdf:  fmt.Sprintf("%%PDF-1.5\n1 0 obj\n<< /Title (50%% off) /Filter /FlateDecode >> stream\n%s\nendstream\nendobj\n%%%%EOF\n", deflate("BT (DOI: 10.5555/percent.title) Tj ET")),
+			want: "10.5555/percent.title",
+		},
+		{
+			name: "comment ending in >> does not open a stream",
+			pdf: fmt.Sprintf("%%PDF-1.5\n1 0 obj\n<< /Type /Catalog >>\n%% see << x >> stream\nendobj\n2 0 obj\n<< /Filter /FlateDecode >>\nstream\n%s\nendstream\nendobj\n%%%%EOF\n",
+				deflate("BT (DOI: 10.5555/real.one) Tj ET")),
+			want: "10.5555/real.one",
+		},
+		{
+			// An object stream named with a #-escape still holds a link,
+			// not page text, even when the cited DOI ends in "Tj".
+			name: "escaped ObjStm name with a DOI ending in Tj",
+			pdf: fmt.Sprintf("%%PDF-1.5\n1 0 obj\n<< /Type /ObjSt#6D /Filter /FlateDecode >>\nstream\n%s\nendstream\nendobj\n2 0 obj\n<< /Filter /FlateDecode >>\nstream\n%s\nendstream\nendobj\n%%%%EOF\n",
+				deflate("<< /A << /S /URI /URI (https://doi.org/10.1000/citedTj) >> >>"), deflate("BT (Article 10.5555/own.article) Tj ET")),
+			want: "10.5555/own.article",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doi, _, err := extractPDFDOI(writeScanFile(t, dir, "paper.pdf", tc.pdf))

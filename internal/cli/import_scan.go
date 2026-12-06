@@ -442,6 +442,11 @@ type pdfDOIPicker struct {
 	init bool
 }
 
+// pdfTextShowOperatorRE matches a text-showing operator applied to its
+// operand: a string before Tj, or an array before TJ. "Tj" inside a string
+// (a URI ending in it) is not followed by its own operand's closer.
+var pdfTextShowOperatorRE = regexp.MustCompile(`\)[ \t\r\n\f\x00]*Tj|\][ \t\r\n\f\x00]*TJ`)
+
 // scanStream scans one stream's content. A content stream splits text into
 // literal strings ("[(DOI: 10.1002/1)-20(4651858)]TJ"), so a DOI is only whole
 // once those strings are joined. The joined text goes first, since the raw
@@ -450,9 +455,9 @@ type pdfDOIPicker struct {
 // (a link's /URI) must keep their context to be ranked as links.
 func (p *pdfDOIPicker) scanStream(dict, data []byte) {
 	// A page may spread one text object over several /Contents streams, so
-	// any non-object stream with text-showing operators is joined.
+	// any non-object stream that shows text is joined.
 	contentStream := !bytes.Contains(dict, []byte("/ObjStm")) && !bytes.Contains(dict, []byte("/XRef")) &&
-		(bytes.Contains(data, []byte("Tj")) || bytes.Contains(data, []byte("TJ")))
+		pdfTextShowOperatorRE.Match(data)
 	if contentStream {
 		p.scanText(pdfLiteralText(data))
 	}
@@ -753,27 +758,58 @@ func pdfForEachStream(path string, visit func(dict, content []byte)) error {
 	return nil
 }
 
+// pdfWhitespace is the PDF whitespace set, which includes NUL.
+const pdfWhitespace = " \t\r\n\f\x00"
+
 // pdfEndsWithDictClose reports whether the bytes before a "stream" keyword end
 // with a dictionary's ">>", allowing the whitespace and comments PDF permits
 // between them. The keyword itself must be a token: on its line it may follow
-// only whitespace or the ">>", never a comment's text.
+// only whitespace or the ">>", and never sit inside a comment.
 func pdfEndsWithDictClose(before []byte) bool {
-	keywordLine := bytes.TrimSpace(before[bytes.LastIndexAny(before, "\r\n")+1:])
-	if len(keywordLine) > 0 && !bytes.HasSuffix(keywordLine, []byte(">>")) {
+	line := before[bytes.LastIndexAny(before, "\r\n")+1:]
+	if pdfCommentStart(line) >= 0 {
+		return false
+	}
+	if keywordLine := bytes.Trim(line, pdfWhitespace); len(keywordLine) > 0 && !bytes.HasSuffix(keywordLine, []byte(">>")) {
 		return false
 	}
 	for {
-		before = bytes.TrimRight(before, " \t\r\n\f\x00")
+		before = bytes.TrimRight(before, pdfWhitespace)
 		if bytes.HasSuffix(before, []byte(">>")) {
 			return true
 		}
 		lineStart := bytes.LastIndexAny(before, "\r\n") + 1
-		comment := bytes.IndexByte(before[lineStart:], '%')
+		comment := pdfCommentStart(before[lineStart:])
 		if comment < 0 {
 			return false
 		}
 		before = before[:lineStart+comment]
 	}
+}
+
+// pdfCommentStart returns the index of the '%' that opens a comment on one
+// line, or -1. A '%' inside a literal string ("(50%)") opens no comment.
+func pdfCommentStart(line []byte) int {
+	depth := 0
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			if depth > 0 {
+				i++
+			}
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case '%':
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // pdfDirectLengthRE reads a stream's /Length when it is a number rather than

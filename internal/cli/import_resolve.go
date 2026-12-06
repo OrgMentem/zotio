@@ -299,7 +299,17 @@ func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m import
 		if oldTitle, _ := stringValue(entry.Item["title"]); entry.Title == "" || entry.Title == oldTitle {
 			entry.Title = newTitle
 		}
+		// Filing the reviewer chose belongs to the entry, not to the old
+		// metadata, so it survives the replacement.
+		for _, field := range []string{"collections", "tags"} {
+			if value, set := entry.Item[field]; set {
+				result.Value.Item[field] = value
+			}
+		}
 		entry.Item = result.Value.Item
+		// The manifest keeps the DOI itself: apply derives the attachment's
+		// source URL from it, and a pasted resolver URL would be wrapped twice.
+		entry.Identifier = normalizeDOI(entry.Identifier)
 		entry.Status = "resolved"
 		entry.Note = ""
 	}

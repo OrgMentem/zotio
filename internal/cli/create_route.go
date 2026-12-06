@@ -571,7 +571,7 @@ func itemCreateSourceURI(item map[string]any) string {
 
 func importEntrySourceURL(entry importManifestEntry, item map[string]any) string {
 	if strings.EqualFold(strings.TrimSpace(entry.IdentifierType), "doi") {
-		if id := strings.TrimSpace(entry.Identifier); id != "" {
+		if id := normalizeDOI(entry.Identifier); id != "" {
 			return "https://doi.org/" + id
 		}
 	}

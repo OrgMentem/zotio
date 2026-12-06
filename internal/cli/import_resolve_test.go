@@ -613,4 +613,29 @@ func TestImportResolveManifestRefreshSendsTheNormalizedDOI(t *testing.T) {
 	if len(paths) != 1 || paths[0] != "/works/10.1234%2Fnew" {
 		t.Fatalf("provider paths = %v, want /works/10.1234%%2Fnew", paths)
 	}
+	if got := importEntrySourceURL(m.Entries[0], m.Entries[0].Item); got != "https://doi.org/10.1234/new" {
+		t.Fatalf("attachment source URL = %q, want https://doi.org/10.1234/new", got)
+	}
+}
+
+// The filing a reviewer set on an entry's item survives a metadata refresh.
+func TestImportResolveManifestRefreshKeepsReviewedCollections(t *testing.T) {
+	srv := importResolveCrossRefWorkServer(t, "New Paper", "10.1234/new")
+	withBase(t, &enrichCrossRefBase, srv.URL)
+	cmd := newImportResolveCmd(&rootFlags{timeout: 5 * time.Second})
+	cmd.SetContext(context.Background())
+	cmd.SetErr(&bytes.Buffer{})
+	m, err := refreshImportManifestCreates(cmd, &rootFlags{timeout: 5 * time.Second}, importManifest{
+		SchemaVersion: importManifestSchemaVersion,
+		Entries: []importManifestEntry{{
+			Path: "/tmp/paper.pdf", Action: "create", IdentifierType: "doi", Identifier: "10.1234/new", Status: "resolved",
+			Item: map[string]any{"itemType": "journalArticle", "title": "Old", "DOI": "10.1234/old", "collections": []any{"ABCD2345"}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := connectorCollectionKeyFromItem(m.Entries[0].Item); got != "ABCD2345" || m.Entries[0].Item["title"] != "New Paper" {
+		t.Fatalf("item = %#v, want new metadata filed in ABCD2345", m.Entries[0].Item)
+	}
 }
