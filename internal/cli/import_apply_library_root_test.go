@@ -89,8 +89,8 @@ func TestImportApplyPreviewNamesTheDestinationTheRouteUses(t *testing.T) {
 	}}}
 	for _, tc := range []struct {
 		name, via, attachMode, target, group string
-		fetchPDF                      bool
-		want                          string
+		fetchPDF                             bool
+		want                                 string
 	}{
 		{name: "stored connector", via: "connector", attachMode: "stored", want: importApplyLibraryRoot},
 		{name: "web ignores a connector target", via: "web", attachMode: "stored", target: "C9", want: importApplyLibraryRoot},
