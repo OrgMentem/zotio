@@ -88,7 +88,7 @@ func TestImportApplyPreviewNamesTheDestinationTheRouteUses(t *testing.T) {
 		Item: map[string]any{"itemType": "journalArticle", "title": "Paper A"},
 	}}}
 	for _, tc := range []struct {
-		name, via, attachMode, target string
+		name, via, attachMode, target, group string
 		fetchPDF                      bool
 		want                          string
 	}{
@@ -98,9 +98,11 @@ func TestImportApplyPreviewNamesTheDestinationTheRouteUses(t *testing.T) {
 		{name: "metadata-only create ignores a connector target", via: "connector", attachMode: "none", target: "C9", want: importApplyLibraryRoot},
 		{name: "stored connector target", via: "connector", attachMode: "stored", target: "C9", want: "connector target C9"},
 		{name: "resolver fetch uses the desktop selection", via: "connector", attachMode: "none", fetchPDF: true, want: importApplyDesktopSelection},
+		{name: "group write ignores a connector target", via: "auto", attachMode: "stored", target: "C9", group: "42", want: importApplyLibraryRoot},
+		{name: "auto route target is conditional", via: "auto", attachMode: "stored", target: "C9", want: "connector target C9; " + importApplyLibraryRoot + " if the Web API saves it"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			flags := &rootFlags{via: tc.via, connectorTarget: tc.target}
+			flags := &rootFlags{via: tc.via, connectorTarget: tc.target, group: tc.group}
 			cmd := newImportApplyCmd(flags)
 			cmd.SetContext(context.Background())
 			ops := importApplyOps(cmd, flags, nil, nil, manifest, tc.attachMode, tc.fetchPDF, "")

@@ -646,3 +646,49 @@ func TestExtractPDFDOIStreamFramingAndLinks(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractPDFDOIStreamEdgeCases(t *testing.T) {
+	dir := t.TempDir()
+	deflate := func(s string) string {
+		var b bytes.Buffer
+		zw := zlib.NewWriter(&b)
+		_, _ = zw.Write([]byte(s))
+		_ = zw.Close()
+		return b.String()
+	}
+	for _, tc := range []struct{ name, pdf, want string }{
+		{
+			// "stream" inside a comment is not a keyword; taking it would
+			// swallow the next object's real stream.
+			name: "stream word in a comment",
+			pdf: fmt.Sprintf("%%PDF-1.5\n1 0 obj\n<< /Type /Catalog >>\n%% no stream here\nendobj\n2 0 obj\n<< /Filter /FlateDecode >>\nstream\n%s\nendstream\nendobj\n%%%%EOF\n",
+				deflate("BT (DOI: 10.5555/real.stream) Tj ET")),
+			want: "10.5555/real.stream",
+		},
+		{
+			name: "length near the int limit does not panic",
+			pdf:  "%PDF-1.4\n1 0 obj\n<< /Length 9223372036854775807 >>\nstream\nBT (DOI: 10.5555/huge.length) Tj ET\nendstream\nendobj\n%%EOF\n",
+			want: "10.5555/huge.length",
+		},
+		{
+			// A page's text object can open in one /Contents stream and
+			// continue in the next.
+			name: "split TJ in a stream without BT",
+			pdf: fmt.Sprintf("%%PDF-1.5\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n%s\nendstream\nendobj\n2 0 obj\n<< /Filter /FlateDecode >>\nstream\n%s\nendstream\nendobj\n%%%%EOF\n",
+				deflate("BT /F1 9 Tf"), deflate("[(DOI: 10.1002/14651858.CD0)-20(13850.pub2)]TJ ET")),
+			want: "10.1002/14651858.CD013850.pub2",
+		},
+		{
+			name: "resolver link with a port keeps the DOI whole",
+			pdf:  "%PDF-1.4\n<< /A << /S /URI /URI (https://doi.org:443/10.1234/record/pdf) >> >>\n%%EOF\n",
+			want: "10.1234/record/pdf",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doi, _, err := extractPDFDOI(writeScanFile(t, dir, "paper.pdf", tc.pdf))
+			if err != nil || doi != tc.want {
+				t.Fatalf("doi = %q, err = %v; want %q", doi, err, tc.want)
+			}
+		})
+	}
+}

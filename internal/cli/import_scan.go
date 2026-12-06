@@ -449,8 +449,9 @@ type pdfDOIPicker struct {
 // content stream is joined: an object stream holds dictionaries whose strings
 // (a link's /URI) must keep their context to be ranked as links.
 func (p *pdfDOIPicker) scanStream(dict, data []byte) {
+	// A page may spread one text object over several /Contents streams, so
+	// any non-object stream with text-showing operators is joined.
 	contentStream := !bytes.Contains(dict, []byte("/ObjStm")) && !bytes.Contains(dict, []byte("/XRef")) &&
-		bytes.Contains(data, []byte("BT")) &&
 		(bytes.Contains(data, []byte("Tj")) || bytes.Contains(data, []byte("TJ")))
 	if contentStream {
 		p.scanText(pdfLiteralText(data))
@@ -472,7 +473,7 @@ func (p *pdfDOIPicker) scanText(data []byte) {
 			continue
 		}
 		candidate := cleanDOICandidate(string(data[loc[0]:loc[1]]))
-		if rank == pdfDOIRankLink && !bytes.HasSuffix(bytes.ToLower(data[from:loc[0]]), []byte("doi.org/")) {
+		if rank == pdfDOIRankLink && !pdfLinkIsDOIResolver(data[from:loc[0]]) {
 			// A publisher link can carry a landing-page path after the DOI
 			// ("…/doi/10.1002/cpp.1776/full"). A resolver link's path is the
 			// DOI itself, so it is kept whole.
@@ -482,6 +483,18 @@ func (p *pdfDOIPicker) scanText(data []byte) {
 			p.best, p.rank = candidate, rank
 		}
 	}
+}
+
+// pdfLinkIsDOIResolver reports whether the link URL that precedes a DOI points
+// at the DOI resolver, judged by its hostname (a port or a proxy suffix does
+// not change that).
+func pdfLinkIsDOIResolver(before []byte) bool {
+	open := bytes.LastIndexByte(before, '(')
+	if open < 0 {
+		return false
+	}
+	parsed, err := url.Parse(strings.TrimSpace(string(before[open+1:])))
+	return err == nil && isDOIResolverHost(parsed.Hostname())
 }
 
 func pdfDOIRankOf(before []byte) int {
@@ -742,8 +755,13 @@ func pdfForEachStream(path string, visit func(dict, content []byte)) error {
 
 // pdfEndsWithDictClose reports whether the bytes before a "stream" keyword end
 // with a dictionary's ">>", allowing the whitespace and comments PDF permits
-// between them.
+// between them. The keyword itself must be a token: on its line it may follow
+// only whitespace or the ">>", never a comment's text.
 func pdfEndsWithDictClose(before []byte) bool {
+	keywordLine := bytes.TrimSpace(before[bytes.LastIndexAny(before, "\r\n")+1:])
+	if len(keywordLine) > 0 && !bytes.HasSuffix(keywordLine, []byte(">>")) {
+		return false
+	}
 	for {
 		before = bytes.TrimRight(before, " \t\r\n\f\x00")
 		if bytes.HasSuffix(before, []byte(">>")) {
@@ -767,7 +785,7 @@ var pdfDirectLengthRE = regexp.MustCompile(`/Length\s+(\d+)(\s+\d+\s+R)?`)
 // word itself (inside a text string), which a search would stop at.
 func pdfStreamEnd(data, dict []byte, streamStart int) (int, bool) {
 	if m := pdfDirectLengthRE.FindSubmatch(dict); m != nil && len(m[2]) == 0 {
-		if n, err := strconv.Atoi(string(m[1])); err == nil && n >= 0 && streamStart+n <= len(data) {
+		if n, err := strconv.Atoi(string(m[1])); err == nil && n >= 0 && n <= len(data)-streamStart {
 			end := streamStart + n
 			if bytes.HasPrefix(bytes.TrimLeft(data[end:], " \t\r\n\f\x00"), []byte("endstream")) {
 				return end, true
