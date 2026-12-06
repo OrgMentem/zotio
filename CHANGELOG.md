@@ -4,13 +4,16 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+## [0.34.0] — 2026-12-06
+
 ### Changed
 
 - **`import apply --via connector --attach-mode stored` files unfiled items
   into the library root.** Without `--to`, a manifest default, or
   `--connector-target`, Zotero desktop filed every created item into whatever
-  collection it had selected. The preview now names the destination, and
-  `(library root)` when there is none.
+  collection it had selected. The preview now names each create's destination
+  for the route that saves it: the collection, `(library root)`, the connector
+  target, or `(collection selected in Zotero desktop)` for `--fetch-pdf`.
 
 - **Reads from Zotero desktop and reads with `--data-source live` skip the
   response cache.** A write goes to the Web API and reaches desktop only after
@@ -30,7 +33,13 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **Re-resolving a manifest checks its create entries for duplicates.** An
   entry whose edited DOI the library already holds becomes a duplicate or
   attach entry, matched without regard to case. Metadata that no longer
-  matches the entry's DOI is resolved again.
+  matches the entry's DOI is resolved again; the entry stays unresolved until
+  that succeeds, and the item's collections and tags are kept. A pasted
+  resolver URL is written back as the DOI.
+
+- **DOI source URLs keep reserved characters.** A DOI containing `#`, `?` or
+  `%` is percent-encoded in its `https://doi.org/` attachment source URL
+  instead of being cut at the fragment.
 
 - **Provider reads retry HTTP 429.** CrossRef and DataCite reads wait out
   `Retry-After` (capped at 60 seconds) and retry up to three times.
@@ -5042,7 +5051,8 @@ First tagged release: the trust-and-automation layer for Zotero.
 - **Onboarding** — `zotio init` guided setup (Zotero detection, local API, key, first sync, health check).
 - Release engineering: goreleaser builds for 6 platforms, cosign-signed checksums, SBOMs, Homebrew tap.
 
-[Unreleased]: https://github.com/OrgMentem/zotio/compare/v0.33.0...HEAD
+[Unreleased]: https://github.com/OrgMentem/zotio/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/OrgMentem/zotio/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/OrgMentem/zotio/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/OrgMentem/zotio/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/OrgMentem/zotio/compare/v0.30.0...v0.31.0
