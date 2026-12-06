@@ -103,7 +103,8 @@ func getCappedProviderJSON(ctx context.Context, httpClient *http.Client, provide
 		// retry once its window passes; failing the whole run on it left a
 		// manifest entry unresolved for no lasting reason.
 		wait, _ := cliutil.RetryAfterOrFallback(resp)
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, providerErrorBodyLimit))
+		// Closed unread: a throttled body is not worth waiting for, and a
+		// stalled one would spend the request timeout before the retry.
 		_ = resp.Body.Close()
 		if err := providerRetrySleep(ctx, wait); err != nil {
 			return err

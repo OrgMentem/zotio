@@ -557,17 +557,41 @@ func TestExtractPDFDOIPrefersTheArticlesOwnDOI(t *testing.T) {
 	}
 }
 
-func TestCleanDOICandidateStripsLandingPagePaths(t *testing.T) {
+func TestCleanDOICandidate(t *testing.T) {
 	for raw, want := range map[string]string{
-		"10.1002/cpp.1776/full":           "10.1002/cpp.1776",
-		"10.1002/cpp.1776/abstract":       "10.1002/cpp.1776",
-		"10.1111/j.1467-9280.x/epdf":      "10.1111/j.1467-9280.x",
 		"10.1177/0146167207301014)Tj":     "10.1177/0146167207301014",
 		"10.1000/ends(x)":                 "10.1000/ends(x)",
 		"10.1002/14651858.CD013850.pub2.": "10.1002/14651858.CD013850.pub2",
+		// Outside a link URL, a path-like ending is part of the DOI.
+		"10.1234/record/pdf": "10.1234/record/pdf",
 	} {
 		if got := cleanDOICandidate(raw); got != want {
 			t.Errorf("cleanDOICandidate(%q) = %q, want %q", raw, got, want)
 		}
+	}
+	for raw, want := range map[string]string{
+		"10.1002/cpp.1776/full":      "10.1002/cpp.1776",
+		"10.1002/cpp.1776/abstract":  "10.1002/cpp.1776",
+		"10.1111/j.1467-9280.x/epdf": "10.1111/j.1467-9280.x",
+		"10.1234/full":               "10.1234/full",
+	} {
+		if got := trimDOIURLSuffix(raw); got != want {
+			t.Errorf("trimDOIURLSuffix(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+// A reference link's doi.org URL is a link, not labelled page text, even when
+// page text sits uncompressed in the same file; and a DOI from a filename keeps
+// a path-like ending.
+func TestExtractPDFDOIRanksUncompressedPageTextAboveLaterReferenceLinks(t *testing.T) {
+	dir := t.TempDir()
+	pdf := "%PDF-1.4\n1 0 obj\n<< /Length 60 >>\nstream\nBT (Journal 12, 2019. 10.5555/own.article) Tj ET\nendstream\nendobj\n" +
+		"2 0 obj\n<< /Type /Annot /A << /S /URI /URI (https://doi.org/10.9999/cited.work) >> >>\nendobj\n%%EOF\n"
+	if doi, _, err := extractPDFDOI(writeScanFile(t, dir, "paper.pdf", pdf)); err != nil || doi != "10.5555/own.article" {
+		t.Fatalf("doi = %q, err = %v; want the page DOI over the reference link", doi, err)
+	}
+	if doi, _, err := extractPDFDOI(writeScanFile(t, dir, "10.1234%2Frecord%2Fpdf.pdf", "no body")); err != nil || doi != "10.1234/record/pdf" {
+		t.Fatalf("filename doi = %q, err = %v; want 10.1234/record/pdf", doi, err)
 	}
 }

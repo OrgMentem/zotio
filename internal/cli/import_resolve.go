@@ -259,6 +259,9 @@ func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m import
 		if entry.Status == "resolved" && entry.Item != nil && importManifestItemMatchesDOI(entry.Item, doi) {
 			continue
 		}
+		// Metadata for another DOI must not stay applyable if this fetch
+		// fails: apply creates any entry marked resolved with an item.
+		entry.Status = "unresolved"
 		sources = append(sources, importManifestRefreshSource{
 			Index:      i,
 			Path:       entry.Path,
@@ -285,6 +288,16 @@ func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m import
 				Err:    result.Value.Err,
 			})
 			continue
+		}
+		// The title the manifest carried came from the old metadata unless
+		// the user wrote their own; apply names the entry by it. A record
+		// without a title falls back to the DOI, which is not a title.
+		newTitle, _ := stringValue(result.Value.Item["title"])
+		if newTitle == "" || strings.EqualFold(newTitle, normalizeDOI(entry.Identifier)) {
+			newTitle = ""
+		}
+		if oldTitle, _ := stringValue(entry.Item["title"]); entry.Title == "" || entry.Title == oldTitle {
+			entry.Title = newTitle
 		}
 		entry.Item = result.Value.Item
 		entry.Status = "resolved"

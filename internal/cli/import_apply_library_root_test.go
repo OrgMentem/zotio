@@ -79,3 +79,39 @@ func TestImportApplyStoredConnectorWithoutDestinationFilesIntoLibraryRoot(t *tes
 		t.Fatalf("updateSession targets = %v, want [L1] (the library root, not the selected collection)", targets)
 	}
 }
+
+// The preview names where a create without a collection lands, per route: only
+// a stored connector session and a Web create are known to use the root.
+func TestImportApplyPreviewNamesTheDestinationTheRouteUses(t *testing.T) {
+	manifest := importManifest{SchemaVersion: importManifestSchemaVersion, Entries: []importManifestEntry{{
+		Path: "/tmp/paper.pdf", Action: "create", Status: "resolved", Title: "Paper A",
+		Item: map[string]any{"itemType": "journalArticle", "title": "Paper A"},
+	}}}
+	for _, tc := range []struct {
+		name, via, attachMode, target string
+		fetchPDF                      bool
+		want                          string
+	}{
+		{name: "stored connector", via: "connector", attachMode: "stored", want: importApplyLibraryRoot},
+		{name: "web ignores a connector target", via: "web", attachMode: "none", target: "C9", want: importApplyLibraryRoot},
+		{name: "connector target", via: "connector", attachMode: "none", target: "C9", want: "connector target C9"},
+		{name: "resolver fetch uses the desktop selection", via: "connector", attachMode: "none", fetchPDF: true, want: importApplyDesktopSelection},
+		{name: "unresolved route", via: "auto", attachMode: "none", want: importApplyMaybeDesktopSelection},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flags := &rootFlags{via: tc.via, connectorTarget: tc.target}
+			cmd := newImportApplyCmd(flags)
+			cmd.SetContext(context.Background())
+			ops := importApplyOps(cmd, flags, nil, nil, manifest, tc.attachMode, tc.fetchPDF, "")
+			var got []any
+			for _, change := range ops[0].Changes {
+				if change.Field == "collection" {
+					got = append(got, change.Add)
+				}
+			}
+			if len(got) != 1 || got[0] != tc.want {
+				t.Fatalf("collection changes = %v, want [%s]", got, tc.want)
+			}
+		})
+	}
+}

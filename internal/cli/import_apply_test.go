@@ -256,6 +256,8 @@ func TestImportApplyStoredConnectorCreatePreservesUnresolvedSaveItemsEvidence(t 
 		switch r.URL.Path {
 		case "/connector/ping":
 			w.WriteHeader(http.StatusOK)
+		case "/connector/getSelectedCollection", "/connector/updateSession":
+			serveConnectorLibraryRootFixture(t, w, r)
 		case "/connector/saveItems":
 			saveItems++
 			http.Error(w, "simulated post-commit connector failure", http.StatusInternalServerError)
@@ -327,6 +329,8 @@ func TestImportApplyStoredConnectorCreateRejectsPreexistingSamePDF(t *testing.T)
 		switch r.URL.Path {
 		case "/connector/ping":
 			w.WriteHeader(http.StatusOK)
+		case "/connector/getSelectedCollection", "/connector/updateSession":
+			serveConnectorLibraryRootFixture(t, w, r)
 		case "/connector/saveItems":
 			saveItems++
 			w.WriteHeader(http.StatusCreated)
@@ -415,6 +419,8 @@ func TestImportApplyStoredConnectorCreateRefusesAmbiguousParent(t *testing.T) {
 		switch r.URL.Path {
 		case "/connector/ping":
 			w.WriteHeader(http.StatusOK)
+		case "/connector/getSelectedCollection", "/connector/updateSession":
+			serveConnectorLibraryRootFixture(t, w, r)
 		case "/connector/saveItems":
 			saveItemRequests++
 			w.WriteHeader(http.StatusCreated)
@@ -881,6 +887,8 @@ func TestImportApplyStoredConnectorCreateReportsOrphanedParentOnAttachFailure(t 
 		switch r.URL.Path {
 		case "/connector/ping":
 			w.WriteHeader(http.StatusOK)
+		case "/connector/getSelectedCollection", "/connector/updateSession":
+			serveConnectorLibraryRootFixture(t, w, r)
 		case "/connector/saveItems":
 			saveItemRequests++
 			w.WriteHeader(http.StatusCreated)
@@ -2168,4 +2176,23 @@ func TestImportManifestWithDestinationIsVersion3(t *testing.T) {
 			}
 		})
 	}
+}
+
+// serveConnectorLibraryRootFixture answers the two requests a destination-free
+// stored connector session makes to file into the library root: the target
+// tree lookup, and the filing request, which must name the root.
+func serveConnectorLibraryRootFixture(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	if r.URL.Path == "/connector/getSelectedCollection" {
+		_, _ = w.Write([]byte(`{"libraryID":1,"targets":[{"id":"L1","name":"My Library","level":0},{"id":"C9","name":"Selected","level":1}]}`))
+		return
+	}
+	var body struct {
+		Target string `json:"target"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	if body.Target != "L1" {
+		t.Errorf("updateSession target = %q, want the library root L1", body.Target)
+	}
+	w.WriteHeader(http.StatusOK)
 }

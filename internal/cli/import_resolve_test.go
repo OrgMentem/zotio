@@ -526,3 +526,63 @@ func TestImportResolveRetriesCrossRefRateLimitHonouringRetryAfter(t *testing.T) 
 		t.Fatalf("waits = %v, want one 3s wait from Retry-After", waits)
 	}
 }
+
+// An entry whose identifier was edited keeps metadata for the old DOI. If the
+// new DOI cannot be resolved, apply must not create the old record; if it is
+// resolved, the entry's generated title must follow it.
+func TestImportResolveManifestRefreshOfEditedDOI(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		wantStatus string
+		wantTitle  string
+		wantErr    bool
+	}{
+		{name: "provider failure leaves the entry unresolved", status: http.StatusInternalServerError, wantStatus: "unresolved", wantTitle: "Old Paper", wantErr: true},
+		{name: "success replaces the generated title", status: http.StatusOK, wantStatus: "resolved", wantTitle: "New Paper"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.status != http.StatusOK {
+					http.Error(w, "unavailable", tc.status)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"message":{"type":"journal-article","title":["New Paper"],"DOI":"10.1234/new"}}`))
+			}))
+			t.Cleanup(srv.Close)
+			withBase(t, &enrichCrossRefBase, srv.URL)
+			manifestPath := filepath.Join(t.TempDir(), "manifest.json")
+			var manifest bytes.Buffer
+			if err := writeImportManifest(&manifest, importManifest{
+				SchemaVersion: importManifestSchemaVersion,
+				Entries: []importManifestEntry{{
+					Path: "/tmp/paper.pdf", Classification: "new", Action: "create",
+					IdentifierType: "doi", Identifier: "10.1234/new", Status: "resolved", Title: "Old Paper",
+					Item: map[string]any{"itemType": "journalArticle", "title": "Old Paper", "DOI": "10.1234/old"},
+				}},
+			}); err != nil {
+				t.Fatalf("encode manifest: %v", err)
+			}
+			if err := os.WriteFile(manifestPath, manifest.Bytes(), 0o600); err != nil {
+				t.Fatalf("write manifest: %v", err)
+			}
+			cmd := newImportResolveCmd(&rootFlags{timeout: 5 * time.Second})
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			cmd.SetArgs([]string{manifestPath})
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&bytes.Buffer{})
+			if err := cmd.Execute(); (err != nil) != tc.wantErr {
+				t.Fatalf("import resolve error = %v, want error %v", err, tc.wantErr)
+			}
+			var got importManifest
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatalf("decode manifest %q: %v", out.String(), err)
+			}
+			if entry := got.Entries[0]; entry.Status != tc.wantStatus || entry.Title != tc.wantTitle {
+				t.Fatalf("entry status/title = %q/%q, want %q/%q", entry.Status, entry.Title, tc.wantStatus, tc.wantTitle)
+			}
+		})
+	}
+}

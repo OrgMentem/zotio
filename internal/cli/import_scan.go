@@ -383,11 +383,15 @@ func extractPDFDOI(path string) (doi, source string, err error) {
 	if err != nil {
 		return "", "none", err
 	}
+	// Streams go first: within a rank the first DOI wins, and only inside a
+	// stream are split text strings joined. The raw pass then contributes
+	// what lives outside streams: the Info dictionary, an uncompressed XMP
+	// packet, and link annotations, each ranked by its own context.
 	var picker pdfDOIPicker
-	picker.scan(raw)
-	if err := pdfForEachFlateStream(path, picker.scan); err != nil {
+	if err := pdfForEachStream(path, picker.scanStream); err != nil {
 		return "", "none", err
 	}
+	picker.scanText(raw)
 	if picker.best != "" {
 		return picker.best, "content", nil
 	}
@@ -438,12 +442,12 @@ type pdfDOIPicker struct {
 	init bool
 }
 
-func (p *pdfDOIPicker) scan(data []byte) {
+// scanStream scans one stream's content. A content stream splits text into
+// literal strings ("[(DOI: 10.1002/1)-20(4651858)]TJ"), so a DOI is only whole
+// once those strings are joined. The joined text goes first, since the raw
+// bytes hold the same DOI cut short at the string boundary.
+func (p *pdfDOIPicker) scanStream(data []byte) {
 	if bytes.Contains(data, []byte("Tj")) || bytes.Contains(data, []byte("TJ")) {
-		// A content stream splits text into literal strings ("[(DOI: 10.1002/1)-20(4651858)]TJ"),
-		// so a DOI is only whole once those strings are joined. The joined
-		// text goes first: within a rank the first DOI wins, and the raw
-		// bytes hold the same DOI cut short at the string boundary.
 		p.scanText(pdfLiteralText(data))
 	}
 	p.scanText(data)
@@ -462,8 +466,14 @@ func (p *pdfDOIPicker) scanText(data []byte) {
 		if rank >= p.rank {
 			continue
 		}
-		if doi := cleanDOICandidate(string(data[loc[0]:loc[1]])); doi != "" {
-			p.best, p.rank = doi, rank
+		candidate := cleanDOICandidate(string(data[loc[0]:loc[1]]))
+		if rank == pdfDOIRankLink {
+			// Only a link target is a URL, which can carry a landing-page
+			// path after the DOI ("…/10.1002/cpp.1776/full").
+			candidate = trimDOIURLSuffix(candidate)
+		}
+		if candidate != "" {
+			p.best, p.rank = candidate, rank
 		}
 	}
 }
@@ -542,9 +552,19 @@ func pdfLiteralGapSeparator(gap []byte) string {
 	return ""
 }
 
-// doiURLSuffixPattern matches publisher landing-page paths that a link target
-// appends after the DOI ("10.1002/cpp.1776/full").
+// doiURLSuffixPattern matches the publisher landing-page path that a link
+// target can append after the DOI ("10.1002/cpp.1776/full").
 var doiURLSuffixPattern = regexp.MustCompile(`(?i)/(?:full|abstract|pdf|epdf|pdfdirect|fulltext|html|summary|references)$`)
+
+// trimDOIURLSuffix drops one landing-page path from a DOI taken from a link
+// URL. It is never applied to a DOI from a filename or metadata, where such
+// an ending can be part of the identifier.
+func trimDOIURLSuffix(doi string) string {
+	if loc := doiURLSuffixPattern.FindStringIndex(doi); loc != nil && strings.Contains(doi[:loc[0]], "/") {
+		return doi[:loc[0]]
+	}
+	return doi
+}
 
 // cleanDOICandidate turns a raw DOI match into a DOI. A ')' with no opener
 // before it ends a PDF literal string, so whatever follows it ("Tj", a kern
@@ -567,13 +587,7 @@ func cleanDOICandidate(m string) string {
 	if slash := strings.IndexByte(doi, '/'); slash >= 0 {
 		doi = doi[:slash+1] + strings.TrimLeft(doi[slash+1:], "/")
 	}
-	for {
-		trimmed := strings.TrimRight(doiURLSuffixPattern.ReplaceAllString(doi, ""), ".,;:/")
-		if trimmed == doi {
-			break
-		}
-		doi = trimmed
-	}
+	doi = strings.TrimRight(doi, ".,;:")
 	if !strings.Contains(doi, "/") || strings.HasSuffix(doi, "/") {
 		return ""
 	}
@@ -653,9 +667,10 @@ func doiFromBytes(data []byte) string {
 	return cleanDOICandidate(string(m))
 }
 
-// pdfForEachFlateStream calls visit with every bounded, inflated Flate stream
-// in file order.
-func pdfForEachFlateStream(path string, visit func([]byte)) error {
+// pdfForEachStream calls visit, in file order, with every bounded stream it
+// can read: Flate streams inflated, unfiltered streams as stored. Streams in
+// other encodings (images, fonts) are skipped.
+func pdfForEachStream(path string, visit func([]byte)) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("opening: %w", err)
@@ -675,13 +690,20 @@ func pdfForEachFlateStream(path string, visit func([]byte)) error {
 			break
 		}
 		streamStart := searchFrom + rel + len("stream")
+		// A stream keyword follows its dictionary's ">>". Anything else is
+		// "endstream" or the word inside some content.
+		if !bytes.HasSuffix(bytes.TrimRight(data[searchFrom:searchFrom+rel], " \t\r\n"), []byte(">>")) {
+			searchFrom = streamStart
+			continue
+		}
 		dictStart := bytes.LastIndex(data[searchFrom:searchFrom+rel], []byte("<<"))
 		if dictStart < 0 {
 			searchFrom = streamStart
 			continue
 		}
 		dict := data[searchFrom+dictStart : searchFrom+rel]
-		if !bytes.Contains(dict, []byte("FlateDecode")) {
+		flate := bytes.Contains(dict, []byte("FlateDecode"))
+		if !flate && bytes.Contains(dict, []byte("/Filter")) {
 			searchFrom = streamStart
 			continue
 		}
@@ -700,9 +722,13 @@ func pdfForEachFlateStream(path string, visit func([]byte)) error {
 			searchFrom = streamEnd
 			continue
 		}
-		streams++
-		if decoded := inflatePDFStream(data[streamStart:streamEnd]); len(decoded) > 0 {
-			visit(decoded)
+		if !flate {
+			visit(data[streamStart:streamEnd])
+		} else {
+			streams++
+			if decoded := inflatePDFStream(data[streamStart:streamEnd]); len(decoded) > 0 {
+				visit(decoded)
+			}
 		}
 		searchFrom = streamEnd + len("endstream")
 	}

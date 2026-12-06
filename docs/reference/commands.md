@@ -1318,8 +1318,9 @@ local store, or the run is refused before any write. A connector save session
 has one target, so on the connector route an entry whose own collection differs
 from the run's destination, or whose item already lists another collection, is
 refused before any item is created; apply it in a separate run. Without --to, a
-manifest default, or --connector-target, created items land in the library
-root, not in the collection selected in Zotero desktop.
+manifest default, or --connector-target, a stored connector create lands in the
+library root, not in the collection selected in Zotero desktop; the preview
+names each create's destination.
 
 ```
 zotio import apply <manifest> [flags]

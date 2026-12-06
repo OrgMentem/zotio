@@ -85,8 +85,9 @@ local store, or the run is refused before any write. A connector save session
 has one target, so on the connector route an entry whose own collection differs
 from the run's destination, or whose item already lists another collection, is
 refused before any item is created; apply it in a separate run. Without --to, a
-manifest default, or --connector-target, created items land in the library
-root, not in the collection selected in Zotero desktop.`,
+manifest default, or --connector-target, a stored connector create lands in the
+library root, not in the collection selected in Zotero desktop; the preview
+names each create's destination.`,
 		Annotations: map[string]string{
 			"zotio:method": "POST",
 			"zotio:path":   "/items",
@@ -271,9 +272,14 @@ root, not in the collection selected in Zotero desktop.`,
 	return cmd
 }
 
-// importApplyLibraryRoot is the preview's destination for a create that names
-// no collection.
-const importApplyLibraryRoot = "(library root)"
+// The preview's destination for a create that names no collection. Only a
+// stored connector session and a Web create are known to land in the library
+// root; other connector saves file into the collection selected in desktop.
+const (
+	importApplyLibraryRoot           = "(library root)"
+	importApplyDesktopSelection      = "(collection selected in Zotero desktop)"
+	importApplyMaybeDesktopSelection = "(collection selected in Zotero desktop if the connector saves it; library root on the Web route)"
+)
 
 // importApplyEntryCollection is the destination for one create entry: the
 // entry's own key, else the run/manifest default.
@@ -665,12 +671,18 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 			switch {
 			case destination != "":
 				changes = append(changes, mutation.Change{Field: "collection", Add: destination})
-			case strings.TrimSpace(flags.connectorTarget) != "":
+			case strings.TrimSpace(flags.connectorTarget) != "" && flags.via != "web":
 				changes = append(changes, mutation.Change{Field: "collection", Add: "connector target " + strings.TrimSpace(flags.connectorTarget)})
-			case connectorCollectionKeyFromItem(item) == "":
-				// Say where an unfiled create lands. The connector used to
-				// file it into whatever collection desktop had selected.
+			case connectorCollectionKeyFromItem(item) != "":
+				// The item's own collection files it; the item change carries it.
+			case (attachMode == "stored" && !fetchPDF) || flags.via == "web":
+				// A stored connector session names the root; a Web create
+				// without collections lands there too.
 				changes = append(changes, mutation.Change{Field: "collection", Add: importApplyLibraryRoot})
+			case fetchPDF:
+				changes = append(changes, mutation.Change{Field: "collection", Add: importApplyDesktopSelection})
+			default:
+				changes = append(changes, mutation.Change{Field: "collection", Add: importApplyMaybeDesktopSelection})
 			}
 			ops = append(ops, mutation.Op{
 				ID:      fmt.Sprintf("import.apply:%03d:create", entryNumber),
