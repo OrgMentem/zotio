@@ -868,7 +868,14 @@ func (f *rootFlags) newClient() (*client.Client, error) {
 	// interrupt context) so cancellation reaches the signature-stable wrappers.
 	c.SetContext(f.ctx)
 	c.DryRun = f.dryRun
-	c.NoCache = f.noCache
+	// The response cache cannot serve two kinds of read. --data-source live
+	// asks for the API's current answer, which a cached copy is not. And the
+	// Zotero desktop API changes without zotio's knowledge (desktop sync, the
+	// connector, the user's own edits), so a cached desktop read outlives the
+	// state it described: a write routed to the Web API reaches desktop only
+	// after its next sync, and a read in that window cached the pre-write item
+	// for the whole TTL, even after desktop had caught up.
+	c.NoCache = f.noCache || f.dataSource == "live" || isLocalZoteroAPI(cfg.BaseURL)
 	c.Quiet = f.quiet
 	// the Zotero local API is read-only, so when pointed at it, route writes
 	// to the Web API (resolved lazily on the first write) while reads stay local.
@@ -915,6 +922,7 @@ func (f *rootFlags) newWriteClient() (*client.Client, error) {
 			c.ResolveWriteBase = nil
 			if f.zoteroApply() {
 				fmt.Fprintf(os.Stderr, "→ writing via Zotero Web API: %s\n", base)
+				fmt.Fprintln(os.Stderr, "  reads use Zotero desktop, which shows this change after its next sync")
 			}
 		}
 	}

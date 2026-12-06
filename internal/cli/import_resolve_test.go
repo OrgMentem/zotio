@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"zotio/internal/store"
 )
 
 // Directory resolve emits a reviewable create manifest with CrossRef item data.
@@ -428,5 +430,99 @@ func TestImportResolveUnreadablePDFReportsDegraded(t *testing.T) {
 	}
 	if fixed := byBase(m, "unreadable.pdf"); fixed.Classification != "unidentified" || fixed.Action != "recognize" {
 		t.Fatalf("repaired entry = %+v, want reclassified as unidentified/recognize", fixed)
+	}
+}
+
+// Re-resolving an edited manifest must classify its create entries against
+// the library again. On 2026-12-06 five corrected DOIs stayed new/create
+// although the library held them, so apply would have made five duplicates.
+// The library stores DOIs in any case ("10.1007/bf03392100").
+func TestImportResolveManifestReclassifiesEditedCreateAgainstLibrary(t *testing.T) {
+	iprSeedSyncedLibrary(t)
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatalf("open seeded store: %v", err)
+	}
+	if _, _, err := db.UpsertBatchContext(context.Background(), "items", []json.RawMessage{
+		json.RawMessage(`{"key":"NNWIIM8C","data":{"key":"NNWIIM8C","itemType":"journalArticle","title":"Held","DOI":"10.1007/bf03392100"}}`),
+		json.RawMessage(`{"key":"PDFNNWII","data":{"key":"PDFNNWII","itemType":"attachment","parentItem":"NNWIIM8C","contentType":"application/pdf"}}`),
+	}); err != nil {
+		t.Fatalf("seed library item: %v", err)
+	}
+	db.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("a library duplicate must not be resolved again: %s", r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	withBase(t, &enrichCrossRefBase, srv.URL)
+
+	manifestPath := filepath.Join(t.TempDir(), "manifest.json")
+	var manifest bytes.Buffer
+	if err := writeImportManifest(&manifest, importManifest{
+		SchemaVersion: importManifestSchemaVersion,
+		Entries: []importManifestEntry{{
+			Path: "/tmp/BF03392100.pdf", Classification: "new", Action: "create",
+			IdentifierType: "doi", Identifier: "10.1007/BF03392100", Status: "resolved",
+			Item: map[string]any{"itemType": "journalArticle", "title": "Held", "DOI": "10.1007/BF03392100"},
+		}},
+	}); err != nil {
+		t.Fatalf("encode manifest: %v", err)
+	}
+	if err := os.WriteFile(manifestPath, manifest.Bytes(), 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	cmd := newImportResolveCmd(&rootFlags{timeout: 5 * time.Second})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{manifestPath})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("import resolve manifest: %v", err)
+	}
+	var got importManifest
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("decode manifest %q: %v", out.String(), err)
+	}
+	entry := got.Entries[0]
+	if entry.Classification != "duplicate" || entry.Action == "create" || entry.MatchedKey != "NNWIIM8C" || entry.Item != nil {
+		t.Fatalf("entry = %+v, want a duplicate of NNWIIM8C that apply does not create", entry)
+	}
+}
+
+// One CrossRef 429 aborted a resolve and left its entry unresolved, although a
+// re-run succeeded. A throttled read waits out Retry-After and retries.
+func TestImportResolveRetriesCrossRefRateLimitHonouringRetryAfter(t *testing.T) {
+	var waits []time.Duration
+	old := providerRetrySleep
+	providerRetrySleep = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		return nil
+	}
+	t.Cleanup(func() { providerRetrySleep = old })
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.Header().Set("Retry-After", "3")
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"message":{"type":"journal-article","title":["Throttled Once"],"DOI":"10.1234/demo"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	withBase(t, &enrichCrossRefBase, srv.URL)
+
+	item, err := fetchDOIItemWithCache(context.Background(), srv.Client(), "10.1234/demo", nil)
+	if err != nil {
+		t.Fatalf("fetch after one 429: %v", err)
+	}
+	if item["title"] != "Throttled Once" {
+		t.Fatalf("item = %#v", item)
+	}
+	if len(waits) != 1 || waits[0] != 3*time.Second {
+		t.Fatalf("waits = %v, want one 3s wait from Retry-After", waits)
 	}
 }

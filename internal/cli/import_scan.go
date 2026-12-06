@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -95,9 +96,10 @@ decision the GUI does not — which PDFs to import, which are duplicates, and wh
 complete items you already have. It never writes; hand the actual import and file
 attach to Zotero.
 
-DOI extraction is dependency-free: it reads the filename and the PDF's uncompressed
-embedded metadata (Info/XMP). It does NOT decode compressed page text, so scanned
-or text-only PDFs may report "unidentified".`,
+DOI extraction is dependency-free. It reads the filename, the PDF's Info/XMP
+metadata, and bounded Flate-decoded streams, and prefers the article's own DOI
+(metadata, then a labelled DOI in the text) over DOIs in reference links. Text
+drawn with hex-encoded glyphs and scanned PDFs may report "unidentified".`,
 		Example: `  zotio import scan ~/Downloads/papers
   zotio import scan ~/Downloads/papers --resolve --json`,
 		Args:        cobra.ExactArgs(1),
@@ -353,10 +355,14 @@ func classifyPDFWithErr(ctx context.Context, path string, idx libraryDOIIndex, h
 	return res, nil
 }
 
-// extractPDFDOI finds a DOI in the filename, then in the PDF's metadata and
-// compressed content streams. It intentionally does not attempt full PDF text
-// extraction: bounded Flate decoding is enough for DOI-bearing streams produced
-// by ordinary scholarly PDFs and keeps this preflight dependency-free.
+// extractPDFDOI finds the PDF's own DOI: first in the filename, then in its
+// content. A scholarly PDF carries many DOIs (its own, plus one per linked
+// reference), so content candidates are ranked rather than taken first-found;
+// see pdfDOIPicker. It intentionally does not attempt full PDF text extraction:
+// bounded Flate decoding plus literal-string joining is enough for the
+// DOI-bearing streams of ordinary scholarly PDFs and keeps this preflight
+// dependency-free. Text drawn with hex-encoded (CID) glyph strings stays
+// unreadable here.
 func extractPDFDOI(path string) (doi, source string, err error) {
 	base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	decoded := decodeIdentifierFilename(base)
@@ -370,19 +376,208 @@ func extractPDFDOI(path string) (doi, source string, err error) {
 	if d := arxivSelfDOIFromFilename(decoded); d != "" {
 		return d, "filename", nil
 	}
+	if d := springerDOIFromFilename(decoded); d != "" {
+		return d, "filename", nil
+	}
 	raw, err := pdfScanBytes(path)
 	if err != nil {
 		return "", "none", err
 	}
-	if d := doiFromBytes(raw); d != "" {
-		return d, "content", nil
-	}
-	if d, err := pdfScanFlateDOI(path); err != nil {
+	var picker pdfDOIPicker
+	picker.scan(raw)
+	if err := pdfForEachFlateStream(path, picker.scan); err != nil {
 		return "", "none", err
-	} else if d != "" {
-		return d, "content", nil
+	}
+	if picker.best != "" {
+		return picker.best, "content", nil
 	}
 	return "", "none", nil
+}
+
+// springerFilenamePattern matches Springer's legacy article IDs ("BF03392100"),
+// which Springer serves as the download filename. Every one of them is a
+// 10.1007 DOI suffix.
+var springerFilenamePattern = regexp.MustCompile(`(?i)^(BF\d{8})$`)
+
+func springerDOIFromFilename(name string) string {
+	m := springerFilenamePattern.FindStringSubmatch(strings.TrimSpace(name))
+	if len(m) < 2 {
+		return ""
+	}
+	return "10.1007/" + strings.ToUpper(m[1])
+}
+
+// A DOI's rank by where it was found, best first. A PDF's own DOI lives in its
+// Info dictionary or XMP packet, and is printed labelled on its first page;
+// cited works appear as link annotations or bare reference-list text.
+const (
+	pdfDOIRankMetadata = iota
+	pdfDOIRankLabelled
+	pdfDOIRankBare
+	pdfDOIRankLink
+	pdfDOIRankNone
+)
+
+const pdfDOIContextBytes = 64
+
+var (
+	// Info "/doi (…)", XMP prism:doi / pdfx:doi / crossmark:DOI, and a
+	// dc:identifier written as "doi:…".
+	pdfDOIMetadataContext = regexp.MustCompile(`(?i)(?:/doi\s*\(\s*|(?:prism|prism2_1|pdfx|crossmark):doi\s*>\s*|<rdf:li>\s*doi:\s*|<dc:identifier>\s*doi:\s*)(?:(?:https?://)?(?:dx\.)?doi\.org/)?$`)
+	// A link annotation target. Publishers link every reference this way.
+	pdfDOILinkContext = regexp.MustCompile(`(?i)/uri\s*\([^)]*$`)
+	// "doi:", "DOI ", "doi.org/" printed in text.
+	pdfDOILabelContext = regexp.MustCompile(`(?i)(?:\bdoi\s*[:.]?\s*|doi\.org/)$`)
+)
+
+// pdfDOIPicker keeps the best-ranked DOI seen so far; within a rank the first
+// one wins, which in file order is the earliest page.
+type pdfDOIPicker struct {
+	best string
+	rank int
+	init bool
+}
+
+func (p *pdfDOIPicker) scan(data []byte) {
+	if bytes.Contains(data, []byte("Tj")) || bytes.Contains(data, []byte("TJ")) {
+		// A content stream splits text into literal strings ("[(DOI: 10.1002/1)-20(4651858)]TJ"),
+		// so a DOI is only whole once those strings are joined. The joined
+		// text goes first: within a rank the first DOI wins, and the raw
+		// bytes hold the same DOI cut short at the string boundary.
+		p.scanText(pdfLiteralText(data))
+	}
+	p.scanText(data)
+}
+
+func (p *pdfDOIPicker) scanText(data []byte) {
+	if !p.init {
+		p.rank, p.init = pdfDOIRankNone, true
+	}
+	for _, loc := range doiScanRE.FindAllIndex(data, -1) {
+		from := loc[0] - pdfDOIContextBytes
+		if from < 0 {
+			from = 0
+		}
+		rank := pdfDOIRankOf(data[from:loc[0]])
+		if rank >= p.rank {
+			continue
+		}
+		if doi := cleanDOICandidate(string(data[loc[0]:loc[1]])); doi != "" {
+			p.best, p.rank = doi, rank
+		}
+	}
+}
+
+func pdfDOIRankOf(before []byte) int {
+	switch {
+	case pdfDOIMetadataContext.Match(before):
+		return pdfDOIRankMetadata
+	case pdfDOILinkContext.Match(before):
+		return pdfDOIRankLink
+	case pdfDOILabelContext.Match(before):
+		return pdfDOIRankLabelled
+	default:
+		return pdfDOIRankBare
+	}
+}
+
+// pdfLiteralText joins the literal strings of a content stream. Strings in
+// one TJ array are glued (a large negative kern reads as a space); strings
+// separated by an operator are put on separate lines.
+func pdfLiteralText(data []byte) []byte {
+	var out []byte
+	gapStart := -1
+	for i := 0; i < len(data); i++ {
+		if data[i] != '(' {
+			continue
+		}
+		if gapStart >= 0 {
+			out = append(out, pdfLiteralGapSeparator(data[gapStart:i])...)
+		}
+		depth := 1
+		j := i + 1
+		for ; j < len(data) && depth > 0; j++ {
+			c := data[j]
+			switch c {
+			case '\\':
+				if j+1 < len(data) {
+					j++
+					switch data[j] {
+					case 'n', 'r':
+						out = append(out, '\n')
+					case 't':
+						out = append(out, ' ')
+					default:
+						out = append(out, data[j])
+					}
+				}
+				continue
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					continue
+				}
+			}
+			out = append(out, c)
+		}
+		i = j - 1
+		gapStart = j
+	}
+	return out
+}
+
+func pdfLiteralGapSeparator(gap []byte) string {
+	for _, c := range gap {
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '\'' || c == '"' {
+			return "\n"
+		}
+	}
+	for _, field := range strings.Fields(string(gap)) {
+		if n, err := strconv.ParseFloat(field, 64); err == nil && n <= -200 {
+			return " "
+		}
+	}
+	return ""
+}
+
+// doiURLSuffixPattern matches publisher landing-page paths that a link target
+// appends after the DOI ("10.1002/cpp.1776/full").
+var doiURLSuffixPattern = regexp.MustCompile(`(?i)/(?:full|abstract|pdf|epdf|pdfdirect|fulltext|html|summary|references)$`)
+
+// cleanDOICandidate turns a raw DOI match into a DOI. A ')' with no opener
+// before it ends a PDF literal string, so whatever follows it ("Tj", a kern
+// and the next string) is content-stream syntax, not DOI.
+func cleanDOICandidate(m string) string {
+	depth := 0
+	for i := 0; i < len(m); i++ {
+		switch m[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth == 0 {
+				m = m[:i]
+			} else {
+				depth--
+			}
+		}
+	}
+	doi := trimUnbalancedClosers(normalizeDOI(m))
+	if slash := strings.IndexByte(doi, '/'); slash >= 0 {
+		doi = doi[:slash+1] + strings.TrimLeft(doi[slash+1:], "/")
+	}
+	for {
+		trimmed := strings.TrimRight(doiURLSuffixPattern.ReplaceAllString(doi, ""), ".,;:/")
+		if trimmed == doi {
+			break
+		}
+		doi = trimmed
+	}
+	if !strings.Contains(doi, "/") || strings.HasSuffix(doi, "/") {
+		return ""
+	}
+	return doi
 }
 
 // decodeIdentifierFilename turns a staged filename back into the identifier it
@@ -455,22 +650,20 @@ func doiFromBytes(data []byte) string {
 	if len(m) == 0 {
 		return ""
 	}
-	doi := trimUnbalancedClosers(normalizeDOI(string(m)))
-	if slash := strings.IndexByte(doi, '/'); slash >= 0 {
-		doi = doi[:slash+1] + strings.TrimLeft(doi[slash+1:], "/")
-	}
-	return doi
+	return cleanDOICandidate(string(m))
 }
 
-func pdfScanFlateDOI(path string) (string, error) {
+// pdfForEachFlateStream calls visit with every bounded, inflated Flate stream
+// in file order.
+func pdfForEachFlateStream(path string, visit func([]byte)) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("opening: %w", err)
+		return fmt.Errorf("opening: %w", err)
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, pdfCompressedScanBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("reading compressed streams: %w", err)
+		return fmt.Errorf("reading compressed streams: %w", err)
 	}
 	if len(data) > pdfCompressedScanBytes {
 		data = data[:pdfCompressedScanBytes]
@@ -509,13 +702,11 @@ func pdfScanFlateDOI(path string) (string, error) {
 		}
 		streams++
 		if decoded := inflatePDFStream(data[streamStart:streamEnd]); len(decoded) > 0 {
-			if d := doiFromBytes(decoded); d != "" {
-				return d, nil
-			}
+			visit(decoded)
 		}
 		searchFrom = streamEnd + len("endstream")
 	}
-	return "", nil
+	return nil
 }
 
 func inflatePDFStream(data []byte) []byte {

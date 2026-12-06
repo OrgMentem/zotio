@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"zotio/internal/cliutil"
 
@@ -24,7 +25,8 @@ func newImportResolveCmd(flags *rootFlags) *cobra.Command {
 		Short: "Resolve PDFs into an editable import manifest",
 		Long: "Scan a directory of PDFs (or re-read an existing manifest) and write the reviewable import manifest to stdout; redirect it to a file: `zotio import resolve ~/papers > manifest.json`. " +
 			"For each new DOI it fetches metadata from CrossRef, then DataCite (network). " +
-			"Re-running on a manifest refreshes its unresolved create entries and keeps your edits.",
+			"Re-running on a manifest re-checks its create entries against the synced library (a DOI the library already holds becomes a duplicate or attach entry, matched case-insensitively), " +
+			"resolves metadata that is missing or no longer matches the entry's identifier, and keeps your other edits.",
 		Example: "  zotio import resolve ~/papers > manifest.json\n" +
 			"  zotio import resolve manifest.json > refreshed.json",
 		Args: cobra.ExactArgs(1),
@@ -219,11 +221,42 @@ type importManifestRefreshResolution struct {
 	Err   error
 }
 
-// Let users re-run metadata resolution for unresolved DOI create entries.
+// refreshImportManifestCreates re-runs a manifest's create entries: each one
+// is classified again against the synced library, since an edited identifier
+// can name an item the library already holds, and an entry whose metadata is
+// missing or no longer matches its identifier is resolved again.
 func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m importManifest) (importManifest, error) {
+	idx, ok, err := importManifestRefreshIndex(cmd)
+	if err != nil {
+		return importManifest{}, err
+	}
+	if !ok {
+		fmt.Fprintln(cmd.ErrOrStderr(), "warning: no synced local library, so create entries were not checked for duplicates; run 'zotio sync' and re-run import resolve before import apply")
+	}
 	sources := make([]importManifestRefreshSource, 0, len(m.Entries))
-	for i, entry := range m.Entries {
-		if entry.Action != "create" || entry.Status != "unresolved" || entry.Identifier == "" {
+	for i := range m.Entries {
+		entry := &m.Entries[i]
+		if entry.Action != "create" || entry.Identifier == "" {
+			continue
+		}
+		doi := normalizeDOI(entry.Identifier)
+		if ok && (entry.IdentifierType == "" || entry.IdentifierType == "doi") {
+			if li, found := idx.byDOI[strings.ToLower(doi)]; found {
+				status := "attach_candidate"
+				if li.hasPDF {
+					status = "duplicate"
+				}
+				entry.Classification = status
+				entry.Action = manifestActionForStatus(status)
+				entry.MatchedKey = li.key
+				entry.Title = li.title
+				entry.Item = nil
+				entry.Status = "resolved"
+				entry.Note = fmt.Sprintf("DOI %s is already in the library as item %s", doi, li.key)
+				continue
+			}
+		}
+		if entry.Status == "resolved" && entry.Item != nil && importManifestItemMatchesDOI(entry.Item, doi) {
 			continue
 		}
 		sources = append(sources, importManifestRefreshSource{
@@ -258,4 +291,36 @@ func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m import
 		entry.Note = ""
 	}
 	return m, FanoutReportErrors(fanoutErrs)
+}
+
+// importManifestRefreshIndex indexes the synced library's DOIs for a manifest
+// refresh. A refresh needs no mirror to fetch metadata, so a missing or
+// never-synced mirror reports ok=false instead of failing the run.
+func importManifestRefreshIndex(cmd *cobra.Command) (libraryDOIIndex, bool, error) {
+	db, err := openStoreForRead(cmd.Context(), "zotio")
+	if err != nil {
+		return libraryDOIIndex{}, false, fmt.Errorf("opening local store: %w", err)
+	}
+	if db == nil {
+		return libraryDOIIndex{}, false, nil
+	}
+	defer db.Close()
+	ready, _, err := importItemsMirrorReady(cmd.Context(), db)
+	if err != nil || !ready {
+		return libraryDOIIndex{}, false, err
+	}
+	idx, err := buildLibraryDOIIndex(cmd.Context(), db)
+	if err != nil {
+		return libraryDOIIndex{}, false, fmt.Errorf("indexing library DOIs: %w", err)
+	}
+	return idx, true, nil
+}
+
+// importManifestItemMatchesDOI reports whether resolved metadata still belongs
+// to the entry's identifier. An item without a DOI was written by hand and is
+// kept as is.
+func importManifestItemMatchesDOI(item map[string]any, doi string) bool {
+	itemDOI, _ := stringValue(item["DOI"])
+	itemDOI = normalizeDOI(itemDOI)
+	return itemDOI == "" || strings.EqualFold(itemDOI, doi)
 }

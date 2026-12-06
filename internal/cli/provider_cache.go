@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"zotio/internal/cache"
+	"zotio/internal/cliutil"
 )
 
 const providerCacheTTL = 7 * 24 * time.Hour
@@ -69,6 +70,13 @@ func (pc *providerJSONCache) set(provider, rawURL string, body json.RawMessage) 
 	}
 }
 
+// providerRateLimitAttempts bounds the requests one provider read makes while
+// the provider answers 429.
+const providerRateLimitAttempts = 4
+
+// providerRetrySleep waits out a provider's Retry-After; a test seam.
+var providerRetrySleep = sleepWithContext
+
 func getCappedProviderJSON(ctx context.Context, httpClient *http.Client, provider string, rawURL string, pc *providerJSONCache, out any) error {
 	if cached, ok := pc.get(provider, rawURL); ok {
 		if err := json.Unmarshal(cached, out); err == nil {
@@ -76,15 +84,30 @@ func getCappedProviderJSON(ctx context.Context, httpClient *http.Client, provide
 		}
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", crossrefContentType)
-	req.Header.Set("User-Agent", crossrefUserAgent)
-	resp, err := sameOriginExternalFetchHTTPClient(httpClient, false).Do(req)
-	if err != nil {
-		return err
+	var resp *http.Response
+	for attempt := 1; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Accept", crossrefContentType)
+		req.Header.Set("User-Agent", crossrefUserAgent)
+		resp, err = sameOriginExternalFetchHTTPClient(httpClient, false).Do(req)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusTooManyRequests || attempt >= providerRateLimitAttempts {
+			break
+		}
+		// A provider that throttles one request of a fan-out answers the
+		// retry once its window passes; failing the whole run on it left a
+		// manifest entry unresolved for no lasting reason.
+		wait, _ := cliutil.RetryAfterOrFallback(resp)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, providerErrorBodyLimit))
+		_ = resp.Body.Close()
+		if err := providerRetrySleep(ctx, wait); err != nil {
+			return err
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

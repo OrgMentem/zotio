@@ -62,6 +62,25 @@ func resolveConnectorTargetForItem(ctx context.Context, flags *rootFlags, conn *
 	return resolveConnectorTarget(ctx, flags, conn, collectionKey)
 }
 
+// connectorLibraryRootTarget names the personal library's root as a connector
+// save target. Desktop lists editable libraries in its target tree with the
+// personal library first ("L1"); group libraries follow.
+func connectorLibraryRootTarget(ctx context.Context, flags *rootFlags, conn *connector.Client) (string, error) {
+	if strings.TrimSpace(flags.group) != "" {
+		return "", fmt.Errorf("cannot name a group library's root as a connector target; pass --to KEY or --connector-target ID")
+	}
+	selected, err := conn.SelectedCollection(ctx)
+	if err != nil {
+		return "", fmt.Errorf("reading the desktop's save targets to file into the library root: %w", err)
+	}
+	for _, target := range selected.Targets {
+		if strings.HasPrefix(target.ID, "L") {
+			return target.ID, nil
+		}
+	}
+	return "", fmt.Errorf("Zotero desktop listed no library save target; pass --to KEY or --connector-target ID")
+}
+
 func resolveConnectorTarget(ctx context.Context, flags *rootFlags, conn *connector.Client, collectionKey string) (string, error) {
 	apiPath, err := apiCollectionPath(flags, collectionKey)
 	if err != nil {

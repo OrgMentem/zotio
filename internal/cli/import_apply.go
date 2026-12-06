@@ -84,7 +84,9 @@ that already exists and do not re-file it. The key must exist in the synced
 local store, or the run is refused before any write. A connector save session
 has one target, so on the connector route an entry whose own collection differs
 from the run's destination, or whose item already lists another collection, is
-refused before any item is created; apply it in a separate run.`,
+refused before any item is created; apply it in a separate run. Without --to, a
+manifest default, or --connector-target, created items land in the library
+root, not in the collection selected in Zotero desktop.`,
 		Annotations: map[string]string{
 			"zotio:method": "POST",
 			"zotio:path":   "/items",
@@ -268,6 +270,10 @@ refused before any item is created; apply it in a separate run.`,
 
 	return cmd
 }
+
+// importApplyLibraryRoot is the preview's destination for a create that names
+// no collection.
+const importApplyLibraryRoot = "(library root)"
 
 // importApplyEntryCollection is the destination for one create entry: the
 // entry's own key, else the run/manifest default.
@@ -656,8 +662,15 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 				storedEntry = nil
 			}
 			changes := []mutation.Change{{Field: "item", Add: entryTitle}}
-			if destination != "" {
+			switch {
+			case destination != "":
 				changes = append(changes, mutation.Change{Field: "collection", Add: destination})
+			case strings.TrimSpace(flags.connectorTarget) != "":
+				changes = append(changes, mutation.Change{Field: "collection", Add: "connector target " + strings.TrimSpace(flags.connectorTarget)})
+			case connectorCollectionKeyFromItem(item) == "":
+				// Say where an unfiled create lands. The connector used to
+				// file it into whatever collection desktop had selected.
+				changes = append(changes, mutation.Change{Field: "collection", Add: importApplyLibraryRoot})
 			}
 			ops = append(ops, mutation.Op{
 				ID:      fmt.Sprintf("import.apply:%03d:create", entryNumber),
@@ -1192,6 +1205,16 @@ func (s *importApplyConnectorSession) run() {
 		// Resolved before SaveItems so an unmappable destination fails the
 		// batch cleanly instead of leaving committed items unfiled.
 		target, err = resolveConnectorTarget(ctx, flags, conn, s.collectionKey)
+		if err != nil {
+			failAll(err)
+			return
+		}
+	}
+	if target == "" {
+		// A session without a target files into the collection selected in
+		// Zotero desktop, which the run's preview cannot know. Name the
+		// library root instead, as the preview says.
+		target, err = connectorLibraryRootTarget(ctx, flags, conn)
 		if err != nil {
 			failAll(err)
 			return

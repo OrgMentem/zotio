@@ -71,7 +71,8 @@ func TestItemsTrashEmptyRequiresLiveSelection(t *testing.T) {
 		helpersTestIsolateConfigEnv(t)
 		const staleKey = "STALE001"
 		p := newMultiPlane(t, map[string]*multiPlaneItem{staleKey: {version: 6, deleted: true}})
-		displayFlags := &rootFlags{asJSON: true, dataSource: "live"}
+		// An auto read caches the trash; --data-source live would bypass it.
+		displayFlags := &rootFlags{asJSON: true}
 		runTrashWithFlags(t, displayFlags)
 		const key = "TRASH234"
 		p.mu.Lock()

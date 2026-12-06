@@ -4,6 +4,37 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Changed
+
+- **`import apply --via connector --attach-mode stored` files unfiled items
+  into the library root.** Without `--to`, a manifest default, or
+  `--connector-target`, Zotero desktop filed every created item into whatever
+  collection it had selected. The preview now names the destination, and
+  `(library root)` when there is none.
+
+- **Reads from Zotero desktop and reads with `--data-source live` skip the
+  response cache.** A write goes to the Web API and reaches desktop only after
+  its next sync; a read in that window cached the old item for five minutes,
+  even after desktop had caught up. The write-route notice now says that reads
+  lag until desktop syncs.
+
+### Fixed
+
+- **`import scan` and `import resolve` pick the PDF's own DOI.** They took the
+  first DOI in the file, which was often a cited work's link, a landing-page
+  URL with `/full` left on, or a DOI with a PDF operator such as `)Tj` attached.
+  They now prefer the Info or XMP DOI, then a labelled DOI in the text, and use
+  reference links last. Text split across a `TJ` array is joined, and Springer
+  `BF########.pdf` filenames map to their `10.1007` DOI.
+
+- **Re-resolving a manifest checks its create entries for duplicates.** An
+  entry whose edited DOI the library already holds becomes a duplicate or
+  attach entry, matched without regard to case. Metadata that no longer
+  matches the entry's DOI is resolved again.
+
+- **Provider reads retry HTTP 429.** CrossRef and DataCite reads wait out
+  `Retry-After` (capped at 60 seconds) and retry up to three times.
+
 ## [0.33.0] — 2026-12-03
 
 ### Changed — breaking

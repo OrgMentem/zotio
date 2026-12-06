@@ -30,6 +30,10 @@ func TestImportApplyConnectorKeepsOnlyUncertainIntentAttachments(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/connector/getSelectedCollection" {
+					_, _ = w.Write([]byte(`{"libraryID":1,"targets":[{"id":"L1","name":"My Library","level":0}]}`))
+					return
+				}
 				if r.URL.Path != "/connector/saveItems" {
 					t.Errorf("unexpected request %s", r.URL.Path)
 				}
