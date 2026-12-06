@@ -639,3 +639,16 @@ func TestImportResolveManifestRefreshKeepsReviewedCollections(t *testing.T) {
 		t.Fatalf("item = %#v, want new metadata filed in ABCD2345", m.Entries[0].Item)
 	}
 }
+
+// A DOI may contain '#' ("10.1000/456#789", the DOI Handbook's example). A
+// pasted resolver URL encodes it as %23; the attachment source must keep it
+// encoded, or the resolver sees only "10.1000/456".
+func TestImportEntrySourceURLEncodesReservedDOICharacters(t *testing.T) {
+	entry := importManifestEntry{IdentifierType: "doi", Identifier: "https://doi.org/10.1000/456%23789"}
+	if got := importEntrySourceURL(entry, nil); got != "https://doi.org/10.1000/456%23789" {
+		t.Fatalf("source URL = %q, want https://doi.org/10.1000/456%%23789", got)
+	}
+	if got := itemCreateSourceURI(map[string]any{"DOI": "10.1000/456#789"}); got != "https://doi.org/10.1000/456%23789" {
+		t.Fatalf("item source URI = %q, want the # encoded", got)
+	}
+}

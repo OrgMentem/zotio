@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -557,10 +558,17 @@ func resolverPDFApplyResult(res itemCreateResult, outcome resolverPDFOutcome, er
 	return string(outcome), detail, nil
 }
 
+// doiResolverURL is a DOI's resolver URL. The DOI is escaped as a URL path,
+// since a DOI may contain '#', '?' or '%' ("10.1000/456#789"), which a bare
+// concatenation would turn into a fragment or query and cut the DOI short.
+func doiResolverURL(doi string) string {
+	return "https://doi.org/" + strings.ReplaceAll(url.PathEscape(doi), "%2F", "/")
+}
+
 func itemCreateSourceURI(item map[string]any) string {
 	if doi, ok := item["DOI"].(string); ok {
 		if doi = strings.TrimSpace(doi); doi != "" {
-			return "https://doi.org/" + doi
+			return doiResolverURL(doi)
 		}
 	}
 	if urlValue, ok := item["url"].(string); ok {
@@ -572,7 +580,7 @@ func itemCreateSourceURI(item map[string]any) string {
 func importEntrySourceURL(entry importManifestEntry, item map[string]any) string {
 	if strings.EqualFold(strings.TrimSpace(entry.IdentifierType), "doi") {
 		if id := normalizeDOI(entry.Identifier); id != "" {
-			return "https://doi.org/" + id
+			return doiResolverURL(id)
 		}
 	}
 	return itemCreateSourceURI(item)
