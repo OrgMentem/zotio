@@ -982,6 +982,8 @@ func TestImportApplyConnectorSendsFileURLForSourcelessPDF(t *testing.T) {
 		switch r.URL.Path {
 		case "/connector/ping":
 			w.WriteHeader(http.StatusOK)
+		case "/connector/getSelectedCollection", "/connector/updateSession":
+			serveConnectorLibraryRootFixture(t, w, r)
 		case "/connector/saveItems":
 			saveItems++
 			w.WriteHeader(http.StatusCreated)
