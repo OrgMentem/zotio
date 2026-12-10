@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -14,9 +15,12 @@ import (
 	"github.com/spf13/cobra"
 
 	// Direct batch creates can route through the desktop connector.
+	"zotio/internal/client"
 	"zotio/internal/connector"
 	"zotio/internal/mutation"
 )
+
+const itemsCreateKeyedWebNotice = "Using the Web API because the input carries client keys that the desktop connector cannot honor."
 
 func newItemsCreateCmd(flags *rootFlags) *cobra.Command {
 	var bodyItems string
@@ -26,6 +30,13 @@ func newItemsCreateCmd(flags *rootFlags) *cobra.Command {
 		Use:   "create",
 		Short: "Create one or more items",
 		Long: `Create one or more items from JSON supplied with --items or --stdin.
+
+The Web API route sends more than 50 items in requests of up to 50 items each.
+An item may supply its own Zotero key on the Web API route.
+Requests keep input order and separate items with keys from items without keys.
+Each switch between keyed and unkeyed items starts a request, so group keyed items together in large inputs.
+For a Zotero API object, this command uses the data object and requires any outer key to match data.key.
+Before creating items from an export, remove version fields from the data objects; only keyed items may specify numeric zero.
 
 This command shares one connector session across the invocation when routed
 through --via connector; the Zotero desktop surfaces its own progress UI and
@@ -43,9 +54,20 @@ governs only Web API requests and does not pace connector calls.`,
 		Annotations: map[string]string{"zotio:endpoint": "items.create", "zotio:method": "POST", "zotio:path": "/items"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			const path = "/items"
-			body, err := itemsCreateBody(cmd, bodyItems, stdinBody)
+			body, keyed, err := itemsCreateBody(cmd, bodyItems, stdinBody)
 			if err != nil {
 				return err
+			}
+			if keyed && flags.via == "connector" {
+				return usageErr(fmt.Errorf("the desktop connector cannot honor client item keys; use --via web"))
+			}
+			keyedAuto := keyed && (flags.via == "" || flags.via == "auto")
+			connectorBypassed := false
+			render := func(env mutation.Envelope, err error) error {
+				if connectorBypassed {
+					env.Warnings = append(env.Warnings, itemsCreateKeyedWebNotice)
+				}
+				return renderMutationResult(cmd, flags, env, err, nil)
 			}
 			// One op per item, always. CheckGates counts operations, not the
 			// Changes inside them, so a single batched Op (one Op, N Changes)
@@ -54,58 +76,77 @@ governs only Web API requests and does not pace connector calls.`,
 			// either route, so the previewed count, the gate's count and the
 			// journaled count are always the same N.
 			ops := itemsCreatePreflightOps(body)
-			if !resolveMutationMode(flags).Apply {
-				env, runErr := runMutation(cmd.Context(), flags, "items.create", ops)
-				return renderMutationResult(cmd, flags, env, runErr, nil)
+			gated := mutation.CheckGates(mutationOptions(flags), ops) != nil
+			var c *client.Client
+			if keyedAuto && !gated {
+				c, err = flags.newClient()
+				if err != nil {
+					return err
+				}
+				if c.Config.AuthHeader() == "" {
+					return preconditionErr(fmt.Errorf("the input carries client keys that the desktop connector cannot honor; set ZOTERO_API_KEY or remove the key fields: %w", errMissingWriteKey))
+				}
+				if flags.group == "" && isLocalZoteroAPI(c.Config.BaseURL) &&
+					(!itemsCreateHasCollections(body) || strings.TrimSpace(flags.connectorTarget) != "") {
+					otherwise, routeErr := flags.resolveCreateVia(cmd.Context(), false)
+					connectorBypassed = routeErr == nil && otherwise == "connector"
+				}
 			}
-			// Gate before any network call. Both routes send the whole batch in
-			// ONE request from the first op's Apply, so by the time the engine
-			// is applying, every item is already committed and a refusal part
-			// way through the ops could not un-write anything. The engine runs
-			// the same gates first, so it renders the refusal as a typed
-			// envelope without calling any Apply.
-			if gateFailure := mutation.CheckGates(mutationOptions(flags), ops); gateFailure != nil {
+			if gated || !resolveMutationMode(flags).Apply {
 				env, runErr := runMutation(cmd.Context(), flags, "items.create", ops)
-				return renderMutationResult(cmd, flags, env, runErr, nil)
+				return render(env, runErr)
 			}
-			via, err := flags.resolveCreateVia(cmd.Context(), false)
-			if err != nil {
-				return err
+			via := "web"
+			if !keyedAuto {
+				via, err = flags.resolveCreateVia(cmd.Context(), false)
+				if err != nil {
+					return err
+				}
 			}
 			connectorItems, err := itemsCreateConnectorBatch(flags, via, body)
 			if err != nil {
 				return err
 			}
 			var batch itemsCreateBatch
+			var opts []func(*mutation.Options)
 			if connectorItems != nil {
 				batch.attachConnector(cmd.Context(), flags, ops, connectorItems)
+				// Preserve the connector route's one-session policy.
+				opts = append(opts, func(o *mutation.Options) { o.ContinueOnError = true })
 			} else {
 				// Only the Web route needs an API client, and only it needs a
 				// key: the connector writes to the desktop over localhost.
-				c, err := flags.newClient()
-				if err != nil {
-					return err
+				if c == nil {
+					c, err = flags.newClient()
+					if err != nil {
+						return err
+					}
 				}
+				c.OnRateLimitRetry = func() { batch.rateLimited = true }
 				batch.attachWeb(flags, c, path, body, ops)
 			}
-			// A rejected element travelled to Zotero alongside its batch-mates
-			// and cannot un-submit them, so stopping at the first rejection
-			// would report the rest as not_attempted -- a lie that invites a
-			// duplicating re-create. Every item reports its own outcome.
-			env, runErr := runMutation(cmd.Context(), flags, "items.create", ops, func(o *mutation.Options) {
-				o.ContinueOnError = true
-			})
+			env, runErr := runMutation(cmd.Context(), flags, "items.create", ops, opts...)
 			if connectorItems != nil && createNeedsMirrorRefresh(env) {
 				refreshItemsFromLocalAPI(cmd.Context(), flags)
 			}
-			// batch.err carries the command's own classification
-			// (classifyAPIError / degradedErr / the connector's retry-filing
-			// guidance); the engine's generic "mutation incomplete" names
-			// neither the cause nor what to do next.
-			if batch.err != nil {
-				runErr = batch.err
+			if (batch.err != nil || batch.unknownErr != nil) && (connectorItems != nil || !isJournalBarrier(runErr)) {
+				switch {
+				case connectorItems != nil:
+					runErr = batch.err
+				case batch.unknownErr != nil && ExitCode(runErr) == 13:
+					runErr = degradedErr(batch.unknownErr)
+				case batch.unknownErr != nil:
+					runErr = batch.unknownErr
+				case ExitCode(runErr) == 13:
+					// Keep the engine's partial exit code, with the cause.
+					runErr = degradedErr(batch.err)
+				case env.Result.Summary.Applied == 0 && batch.transportErr != nil:
+					runErr = batch.transportErr
+				default:
+					runErr = batch.err
+				}
 			}
-			return renderMutationResult(cmd, flags, env, runErr, nil)
+			return render(env, runErr)
 		},
 	}
 	cmd.Flags().StringVar(&bodyItems, "items", "", "Array of item objects to create, or a single item object (sent as a one-element array; use item-types and item-type-fields for schema)")
@@ -114,49 +155,64 @@ governs only Web API requests and does not pace connector calls.`,
 	return cmd
 }
 
-// itemsCreateBody reads the request body from --items or --stdin.
-//
-// Zotero's POST /items requires a bare JSON array of item objects. The generated
-// shape wrapped it as {"items": [...]}, which the API rejects ("Uploaded data
-// must be a JSON array"), so the parsed value is passed through unwrapped. Either
-// an array or a single object is accepted: a single object is normalised to a
-// one-element array here, before planning, so every route below posts the array
-// shape Zotero requires and charges exactly one operation for one item.
-func itemsCreateBody(cmd *cobra.Command, bodyItems string, stdinBody bool) (any, error) {
+// itemsCreateBody reads and validates the input before routing or planning.
+// Zotero's POST /items requires an array, even for a single item.
+func itemsCreateBody(cmd *cobra.Command, bodyItems string, stdinBody bool) ([]map[string]any, bool, error) {
+	var source string
+	var input io.Reader
 	switch {
 	case stdinBody:
 		// cmd.InOrStdin(), not os.Stdin: under a stdio MCP server os.Stdin IS
 		// the JSON-RPC transport, so a model-issued --stdin would consume the
 		// protocol stream and hang the session.
-		stdinData, err := io.ReadAll(cmd.InOrStdin())
-		if err != nil {
-			return nil, fmt.Errorf("reading stdin: %w", err)
-		}
-		var jsonBody any
-		if err := json.Unmarshal(stdinData, &jsonBody); err != nil {
-			return nil, usageErr(fmt.Errorf("parsing stdin JSON: %w", err))
-		}
-		return normalizeItemsCreateBody(jsonBody), nil
+		source, input = "stdin", cmd.InOrStdin()
 	case bodyItems != "":
-		var parsedItems any
-		if err := json.Unmarshal([]byte(bodyItems), &parsedItems); err != nil {
-			return nil, usageErr(fmt.Errorf("parsing --items JSON: %w", err))
-		}
-		return normalizeItemsCreateBody(parsedItems), nil
+		source, input = "--items", strings.NewReader(bodyItems)
 	default:
-		return nil, usageErr(fmt.Errorf("items create requires --items or --stdin"))
+		return nil, false, usageErr(fmt.Errorf("items create requires --items or --stdin"))
 	}
-}
-
-// normalizeItemsCreateBody wraps a single item object as a one-element array.
-// Anything else -- an array, a scalar, null -- passes through unchanged; the
-// connector route refuses non-array input explicitly, and the Web route lets
-// Zotero reject what it cannot accept.
-func normalizeItemsCreateBody(body any) any {
-	if obj, ok := body.(map[string]any); ok {
-		return []any{obj}
+	decoder := json.NewDecoder(input)
+	decoder.UseNumber()
+	var body any
+	if err := decoder.Decode(&body); err != nil {
+		return nil, false, usageErr(fmt.Errorf("parsing %s JSON: %w", source, err))
 	}
-	return body
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return nil, false, usageErr(fmt.Errorf("expected one JSON value on %s", source))
+	}
+	var rawItems []any
+	switch value := body.(type) {
+	case map[string]any:
+		rawItems = []any{value}
+	case []any:
+		rawItems = value
+	default:
+		return nil, false, usageErr(fmt.Errorf("items create requires a JSON object or an array of item objects"))
+	}
+	if len(rawItems) == 0 {
+		return nil, false, usageErr(fmt.Errorf("items create: nothing to create in an empty array"))
+	}
+	items := make([]map[string]any, len(rawItems))
+	keyed := false
+	for i, raw := range rawItems {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			return nil, false, usageErr(fmt.Errorf("index %d: expected an item object", i))
+		}
+		item, hasKey, err := prepareItemsCreateObject(i, item)
+		if err != nil {
+			return nil, false, err
+		}
+		// The version check needs exact numbers. The remaining fields keep
+		// the float64 encoding used by 0.34.0, including for write tokens.
+		if err := useItemsCreateLegacyNumbers(item); err != nil {
+			key, _ := item["key"].(string)
+			return nil, false, usageErr(fmt.Errorf("%s: %w", itemsCreatePosition(i, key), err))
+		}
+		items[i] = item
+		keyed = keyed || hasKey
+	}
+	return items, keyed, nil
 }
 
 // itemsCreateConnectorBatch reports the items a desktop-connector batch would
@@ -164,20 +220,8 @@ func normalizeItemsCreateBody(body any) any {
 // session has exactly one target, so per-item collection arrays cannot be
 // honoured on that route; an explicit --via connector says so rather than
 // silently dropping them, and an automatic route falls back to the Web API.
-// Non-array input is not representable as a save session either: an explicit
-// --via connector is a usage error there, never a silent fall back to the Web
-// API, because the operator asked for the desktop's own file store. An
-// automatic route still falls back to the Web API, which reports what Zotero
-// itself rejects.
-func itemsCreateConnectorBatch(flags *rootFlags, via string, body any) ([]map[string]any, error) {
+func itemsCreateConnectorBatch(flags *rootFlags, via string, items []map[string]any) ([]map[string]any, error) {
 	if via != "connector" {
-		return nil, nil
-	}
-	items, ok := itemsCreateObjects(body)
-	if !ok {
-		if flags.via == "connector" {
-			return nil, fmt.Errorf("--via connector requires an array of item objects in items create; the supplied body is not a non-empty item array")
-		}
 		return nil, nil
 	}
 	if itemsCreateHasCollections(items) && strings.TrimSpace(flags.connectorTarget) == "" {
@@ -189,104 +233,211 @@ func itemsCreateConnectorBatch(flags *rootFlags, via string, body any) ([]map[st
 	return items, nil
 }
 
-// itemsCreateBatch wires one Apply closure per planned item onto a single
-// batched write, so both routes report per-item outcomes through the same
-// mutation envelope while issuing exactly the requests they always did: one
-// POST /items, or one connector saveItems.
-//
-// err records the command's own classification of a batch-wide outcome the
-// engine cannot express -- a transport failure, Zotero's per-element rejections,
-// or a connector save that committed while its target filing failed.
+// itemsCreateBatch retains the first diagnostic of each kind. Unknown outcomes
+// take precedence over definitive rejections because a blind retry can duplicate
+// a write that landed.
 type itemsCreateBatch struct {
-	err error
+	err          error
+	transportErr error
+	unknownErr   error
+	rateLimited  bool // set by the request's definitive-429 observer
 }
 
-// attachWeb routes the batch through POST /items. The first op's Apply issues
-// the one batched request and caches the decoded response; every other op reads
-// its own element's outcome from that cache, so the request count does not
-// depend on how the engine iterates.
-func (b *itemsCreateBatch) attachWeb(flags *rootFlags, c itemPoster, path string, body any, ops []mutation.Op) {
-	var (
-		executed  bool
-		transport error // set only when the POST itself failed, not on a per-element rejection
-		ambiguous error // set when the POST left an unknown outcome Zotero may have committed
-		envelope  error // set when the 2xx body is not the batch envelope: no outcome is proven
-		failed    map[string]batchWriteFailure
-		keys      map[string]string
-	)
-	post := func() {
-		if executed {
-			return
-		}
-		executed = true
-		data, _, postErr := c.PostWithHeaders(path, body, map[string]string{"Zotero-Write-Token": createBatchWriteToken("zotio.items.create", "", body)})
-		if postErr != nil {
-			// The token is a pure function of the request body, so resuming the
-			// same batch replays the same token: Zotero answers 412 instead of
-			// committing a second copy, and the batch reports the committed
-			// conflict below instead of inviting another replay.
-			if isCommittedCreateConflict(postErr) {
-				ambiguous = ambiguousCreateRefusal("items create", fmt.Sprintf("the %d item(s) in that request", len(ops)), postErr)
-				b.err = ambiguous
-				return
+type itemsCreateWebPoster interface {
+	PostWithHeaders(path string, body any, headers map[string]string) (json.RawMessage, int, error)
+	PostVersionedObjects(path string, body any) (json.RawMessage, int, error)
+}
+
+// Preserve input order, including a keyed parent followed by its unkeyed child.
+// End the current chunk at the API limit or when the key class changes.
+func (b *itemsCreateBatch) attachWeb(flags *rootFlags, c itemsCreateWebPoster, path string, items []map[string]any, ops []mutation.Op) {
+	unkeyedChunks := 0
+	for start := 0; start < len(items); {
+		_, keyed := items[start]["key"]
+		end := start + 1
+		for end < min(start+zoteroBatchWriteMax, len(items)) {
+			if _, nextKeyed := items[end]["key"]; nextKeyed != keyed {
+				break
 			}
-			transport = classifyAPIError(postErr, flags)
-			b.err = transport
-			return
+			end++
+		}
+		position := ""
+		if !keyed {
+			if unkeyedChunks != 0 {
+				position = strconv.Itoa(start)
+			}
+			unkeyedChunks++
+		}
+		b.attachWebChunk(flags, c, path, items[start:end], ops[start:end], start, keyed, position)
+		start = end
+	}
+}
+
+// Each chunk dispatches on its first Apply and shares only its own outcomes.
+func (b *itemsCreateBatch) attachWebChunk(flags *rootFlags, c itemsCreateWebPoster, path string, body []map[string]any, ops []mutation.Op, start int, keyed bool, position string) {
+	var (
+		executed   bool
+		dispatched bool
+		transport  error // Zotero did not accept the POST
+		unknown    error // the POST or its response leaves the outcome unproven
+		failed     map[string]batchWriteFailure
+		unchanged  map[string]json.RawMessage
+		keys       map[string]string
+	)
+	chunkLocation := func() string {
+		return fmt.Sprintf("input indexes %d-%d (zero-based)", start, start+len(body)-1)
+	}
+	existingKeyConflict := func(index string, key string) bool {
+		_, exists := unchanged[index]
+		return key != "" && (exists || failed[index].Code == http.StatusPreconditionFailed)
+	}
+	conflictMessage := func(i int, key string) string {
+		return fmt.Sprintf("%s: an item with this key already exists; Zotero did not modify it", itemsCreatePosition(start+i, key))
+	}
+	unknownRefusal := func(location string, cause error) error {
+		if keyed {
+			return fmt.Errorf("items create, %s: the write outcome is unknown: %w; check the client keys in Zotero before retrying", location, cause)
+		}
+		return ambiguousCreateRefusal("items create", location, cause)
+	}
+	post := func() error {
+		var data json.RawMessage
+		var status int
+		var postErr error
+		b.rateLimited = false
+		if keyed {
+			data, status, postErr = c.PostVersionedObjects(path, body)
+		} else {
+			token := createBatchWriteToken("zotio.items.create", position, body)
+			data, status, postErr = c.PostWithHeaders(path, body, map[string]string{"Zotero-Write-Token": token})
+		}
+		dispatched = status != 0 || client.IsAmbiguousWriteError(postErr) || b.rateLimited
+		if postErr != nil {
+			if isCommittedCreateConflict(postErr) {
+				cause := redactedAPIError(postErr, postErr.Error(), liveSecrets(flags), "")
+				unknown = unknownRefusal(chunkLocation(), cause)
+				return unknown
+			}
+			switch {
+			case status == http.StatusTooManyRequests:
+				transport = rateLimitErr(redactedAPIError(postErr, postErr.Error(), liveSecrets(flags), ""))
+			case b.rateLimited:
+				cause := redactedAPIError(postErr, postErr.Error(), liveSecrets(flags), "")
+				transport = rateLimitErr(fmt.Errorf("HTTP 429: Zotero refused the request; retry failed: %w", cause))
+			default:
+				transport = classifyAPIError(postErr, flags)
+			}
+			diagnostic := fmt.Errorf("items create, %s: %w", chunkLocation(), transport)
+			if b.transportErr == nil {
+				b.transportErr = diagnostic
+			}
+			return diagnostic
 		}
 		// A 2xx without the batch envelope proves nothing: it may be a proxy
 		// error page, a singleton object, or truncated JSON. Decoding only Failed
 		// would read all of those as zero failures and report the whole batch
 		// applied, so the envelope must be verified first.
 		if envErr := checkBatchEnvelope(data, len(ops)); envErr != nil {
-			envelope = fmt.Errorf("items create: %w; the outcome of the %d item(s) in that request is unknown", envErr, len(ops))
-			b.err = envelope
-			return
+			unknown = fmt.Errorf("items create: %w; the outcome of the %d item(s) in that request is unknown (%s)", envErr, len(ops), chunkLocation())
+			return unknown
 		}
 		failed = decodeBatchWriteResponse(data).Failed
+		var response struct {
+			Unchanged map[string]json.RawMessage `json:"unchanged"`
+		}
+		if err := json.Unmarshal(data, &response); err != nil {
+			unknown = fmt.Errorf("items create, %s: cannot read unchanged items: %w", chunkLocation(), err)
+			return unknown
+		}
+		unchanged = response.Unchanged
 		keys = itemsCreateKeysByIndex(data)
-		if bwErr := batchWriteFailuresError("items create", failed); bwErr != nil {
-			b.err = bwErr
-			for _, failure := range failed {
-				if !failure.Malformed {
-					b.err = degradedErr(bwErr)
-					break
-				}
+		if len(failed) == 0 && len(unchanged) == 0 {
+			return nil
+		}
+		var details []string
+		for i, item := range body {
+			index := strconv.Itoa(i)
+			key, _ := item["key"].(string)
+			if existingKeyConflict(index, key) {
+				details = append(details, conflictMessage(i, key))
+			} else if failure, ok := failed[index]; ok {
+				details = append(details, failure.detail(itemsCreateIndex(start+i, key)))
 			}
 		}
+		if len(details) == 0 {
+			return nil
+		}
+		return fmt.Errorf("items create: batch write failed: %s", strings.Join(details, "; "))
 	}
 	for i := range ops {
-		index := i
-		// The whole body left in the one request, so every member is dispatched
-		// once post has run -- even after a failure limit or cancellation stops
-		// the engine, which must then still read each member's real outcome
-		// instead of calling it not_attempted.
-		ops[i].Dispatched = func() bool { return executed }
+		// A stop drains the outcomes of this chunk, not the next one.
+		ops[i].Dispatched = func() bool { return dispatched }
 		ops[i].Apply = func() (string, any, error) {
-			post()
-			if transport != nil {
-				return "failed", nil, transport
-			}
-			if ambiguous != nil {
-				return "conflict", map[string]any{"via": "web", "committed": true, "outcome": "unknown", "message": ambiguous.Error()}, ambiguous
-			}
-			if envelope != nil {
-				return "conflict", map[string]any{"via": "web", "committed": true, "outcome": "unknown", "message": envelope.Error()}, envelope
-			}
-			if failure, ok := failed[strconv.Itoa(index)]; ok {
-				if failure.Malformed {
-					err := ambiguousCreateRefusal("items create", "item", fmt.Errorf("%s", failure.detail(strconv.Itoa(index))))
-					return "conflict", map[string]any{"via": "web", "committed": true, "outcome": "unknown", "message": err.Error()}, err
+			if !executed {
+				executed = true
+				if err := post(); err != nil && b.err == nil {
+					b.err = err
 				}
-				return "failed", failure.detail(strconv.Itoa(index)), nil
 			}
-			if keys[strconv.Itoa(index)] == "" {
-				err := ambiguousCreateRefusal("items create", "item", fmt.Errorf("could not read created item key from /items response"))
-				return "conflict", map[string]any{"via": "web", "committed": true, "outcome": "unknown", "message": err.Error()}, err
+			clientKey, _ := body[i]["key"].(string)
+			location := itemsCreatePosition(start+i, clientKey)
+			reportUnknown := func(err error) (string, any, error) {
+				if b.unknownErr == nil {
+					b.unknownErr = err
+				}
+				return "conflict", itemsCreateUnknownReason(location+": "+err.Error(), clientKey), err
 			}
-			return "applied", itemCreateAppliedReason("web", keys[strconv.Itoa(index)]), nil
+			if transport != nil {
+				return "failed", itemsCreateFailureReason(location+": "+transport.Error(), clientKey), transport
+			}
+			if unknown != nil {
+				return reportUnknown(unknown)
+			}
+			index := strconv.Itoa(i)
+			if existingKeyConflict(index, clientKey) {
+				return "conflict", map[string]any{"via": "web", "key": clientKey, "message": conflictMessage(i, clientKey)}, nil
+			}
+			if failure, ok := failed[index]; ok {
+				detail := failure.detail(itemsCreateIndex(start+i, clientKey))
+				if failure.Malformed {
+					return reportUnknown(unknownRefusal("item at "+location, fmt.Errorf("batch response carried a malformed failure entry")))
+				}
+				return "failed", itemsCreateFailureReason(detail, clientKey), nil
+			}
+			key := keys[index]
+			if key == "" {
+				return reportUnknown(unknownRefusal(location, fmt.Errorf("could not read created item key from /items response")))
+			}
+			if clientKey != "" && key != clientKey {
+				return reportUnknown(unknownRefusal(location, fmt.Errorf("the API reported a different key %q", key)))
+			}
+			reason := map[string]any{"via": "web", "key": key, "message": location + ": created via web"}
+			return "applied", reason, nil
 		}
 	}
+}
+
+func itemsCreateFailureReason(message, key string) any {
+	if key == "" {
+		return message
+	}
+	return map[string]any{"via": "web", "key": key, "message": message}
+}
+
+func itemsCreateUnknownReason(message, key string) map[string]any {
+	return map[string]any{"via": "web", "key": key, "committed": true, "outcome": "unknown", "message": message}
+}
+
+// itemsCreateIndex supplies the position text for batchWriteFailure.detail.
+func itemsCreateIndex(index int, key string) string {
+	if key == "" {
+		return strconv.Itoa(index)
+	}
+	return fmt.Sprintf("%d (key %q)", index, key)
+}
+
+func itemsCreatePosition(index int, key string) string {
+	return "index " + itemsCreateIndex(index, key)
 }
 
 // attachConnector routes the batch through one desktop save session. Zotero
@@ -526,26 +677,6 @@ func itemsCreateKeysByIndex(data json.RawMessage) map[string]string {
 	return keys
 }
 
-// itemsCreateObjects reports the object array a batch body holds. Single item
-// objects never reach this as maps: itemsCreateBody normalises them to a
-// one-element array first, so a non-array here is genuinely not representable
-// as a batch (nil, scalar, empty, or a non-object element).
-func itemsCreateObjects(body any) ([]map[string]any, bool) {
-	rawItems, ok := body.([]any)
-	if !ok || len(rawItems) == 0 {
-		return nil, false
-	}
-	items := make([]map[string]any, 0, len(rawItems))
-	for _, raw := range rawItems {
-		item, ok := raw.(map[string]any)
-		if !ok {
-			return nil, false
-		}
-		items = append(items, item)
-	}
-	return items, true
-}
-
 func itemsCreateHasCollections(items []map[string]any) bool {
 	for _, item := range items {
 		if connectorCollectionKeyFromItem(item) != "" {
@@ -555,6 +686,94 @@ func itemsCreateHasCollections(items []map[string]any) bool {
 	return false
 }
 
+// prepareItemsCreateObject unwraps one API envelope and validates its item.
+// The client-supplied key may only assert that the item does not yet exist.
+func prepareItemsCreateObject(index int, item map[string]any) (map[string]any, bool, error) {
+	if data, ok := item["data"].(map[string]any); ok {
+		if envelopeKey, outer := item["key"]; outer {
+			bodyKey, inner := data["key"]
+			outerKey, outerString := envelopeKey.(string)
+			innerKey, innerString := bodyKey.(string)
+			if !inner {
+				return nil, false, usageErr(fmt.Errorf("index %d: envelope key %v requires a matching data.key, but data.key is missing", index, envelopeKey))
+			}
+			if !outerString || !innerString || outerKey != innerKey {
+				return nil, false, usageErr(fmt.Errorf("index %d: envelope key %v does not match data.key %v", index, envelopeKey, bodyKey))
+			}
+		}
+		item = data
+		if _, nested := item["data"].(map[string]any); nested {
+			key, _ := item["key"].(string)
+			return nil, false, usageErr(fmt.Errorf("%s: items create accepts only one data wrapper per item", itemsCreatePosition(index, key)))
+		}
+	}
+	rawKey, hasKey := item["key"]
+	key, ok := rawKey.(string)
+	if hasKey {
+		if !ok {
+			return nil, false, usageErr(fmt.Errorf("index %d: a Zotero item key must be a string", index))
+		}
+		if err := validateKeyArg("item", key); err != nil {
+			return nil, false, fmt.Errorf("index %d: %w", index, err)
+		}
+	}
+	if version, present := item["version"]; present && (!hasKey || !isItemsCreateZeroVersion(version)) {
+		raw, err := json.Marshal(version)
+		if err != nil {
+			return nil, false, usageErr(err)
+		}
+		if !hasKey {
+			return nil, false, usageErr(fmt.Errorf("%s: \"version\" is %s; an item without a key cannot specify a version (remove \"version\")", itemsCreatePosition(index, key), raw))
+		}
+		return nil, false, usageErr(fmt.Errorf("%s: \"version\" is %s; a keyed create accepts only an absent version or numeric zero (remove \"version\" to create the item; use items update to change it)", itemsCreatePosition(index, key), raw))
+	}
+	if hasKey {
+		item["version"] = 0
+	}
+	return item, hasKey, nil
+}
+
+func isItemsCreateZeroVersion(version any) bool {
+	n, ok := version.(json.Number)
+	if !ok {
+		return false
+	}
+	// Check the significand without rounding a tiny non-zero number to zero.
+	digits := n.String()
+	if exponent := strings.IndexAny(digits, "eE"); exponent >= 0 {
+		digits = digits[:exponent]
+	}
+	return strings.Trim(digits, "-0.") == ""
+}
+
+// useItemsCreateLegacyNumbers restores encoding/json's default number
+// representation in place after version validation.
+func useItemsCreateLegacyNumbers(value any) error {
+	convert := func(value any) (any, error) {
+		if n, ok := value.(json.Number); ok {
+			return n.Float64()
+		}
+		return value, useItemsCreateLegacyNumbers(value)
+	}
+	switch value := value.(type) {
+	case map[string]any:
+		for field, entry := range value {
+			var err error
+			if value[field], err = convert(entry); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for i, entry := range value {
+			var err error
+			if value[i], err = convert(entry); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // itemsCreatePreflightOps builds one mutation.Op per item in a JSON object
 // array body, mirroring collectionCreateOps (collections_create.go) and the
 // per-record preflight pattern used before other batched writes. Beyond
@@ -562,24 +781,16 @@ func itemsCreateHasCollections(items []map[string]any) bool {
 // operations, not the Changes within them, so without this an N-item array
 // would charge as a single planned op no matter how large N is -- these same
 // ops carry the real write's per-item Apply closures below, so the pre-write
-// gate and the journaled result always count the same N. Single item objects
-// reach this already normalised to a one-element array by itemsCreateBody; a
-// non-array body here (nil, scalar, empty, or a non-object element) still
-// charges, and applies, as one op.
-func itemsCreatePreflightOps(body any) []mutation.Op {
-	items, ok := itemsCreateObjects(body)
-	if !ok {
-		return []mutation.Op{{
-			ID:      "items.create:1",
-			Kind:    "item_create",
-			Changes: []mutation.Change{{Field: "item", Add: body}},
-		}}
-	}
+// gate and the journaled result always count the same N.
+func itemsCreatePreflightOps(items []map[string]any) []mutation.Op {
 	ops := make([]mutation.Op, 0, len(items))
 	for i, item := range items {
 		key := fmt.Sprintf("%d", i+1)
 		if title, ok := item["title"].(string); ok && title != "" {
 			key = title
+		}
+		if clientKey, ok := item["key"].(string); ok && clientKey != "" {
+			key = clientKey
 		}
 		ops = append(ops, mutation.Op{
 			ID:      fmt.Sprintf("items.create:%d", i+1),

@@ -4,6 +4,30 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Fixed
+
+- **`items create` creates more than 50 items in one run.** It sent every
+  object in a single request, and Zotero refuses more than 50: a run with 1271
+  items previewed as fine and then created none. Web API creates now go in
+  requests of at most 50, in input order, and each item reports its own
+  outcome with its position in the input.
+
+- **`items create` keeps a `key` you supply, and never updates an existing
+  item.** An object that carried a `key` passed the preview and was then
+  rejected by Zotero, because a keyed write needs a version. Such an object is
+  now created under that key (`version: 0`), on the Web API route, because the
+  desktop connector cannot keep a caller's key. A key that already exists is a
+  conflict that names it and leaves the item unchanged, also when the same
+  input is run twice. Input that could only be an update is refused before any
+  request (exit 2): a non-zero or non-numeric `version`, a `version` without a
+  `key`, an API envelope whose `key` disagrees with its `data`, a non-object
+  entry, or an empty array. An exported envelope is unwrapped to its `data`.
+
+- **`items create` exits 13 only when part of the run applied.** A run in
+  which Zotero rejected every item exited 13; it now exits 1, or the code of
+  the request failure. A request that Zotero refused with a rate limit and that
+  was then cancelled reports its items as failed, not as never sent.
+
 ## [0.34.0] — 2026-12-06
 
 ### Changed

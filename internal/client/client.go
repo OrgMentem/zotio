@@ -117,7 +117,11 @@ type Client struct {
 	// Warnings about degraded behavior are not progress notices and stay.
 	Quiet    bool
 	cacheDir string
-	limiter  *cliutil.AdaptiveLimiter
+	// OnRateLimitRetry observes a definitive 429 before any retry wait.
+	// Set it before using the client. If requests run concurrently, the
+	// observer must support concurrent calls.
+	OnRateLimitRetry func()
+	limiter          *cliutil.AdaptiveLimiter
 	// backoff holds the server-directed `Backoff` deadline. It is always
 	// present (unlike limiter, which is nil without --rate-limit) and shared
 	// with clones so every request through the same session honours it.
@@ -1352,6 +1356,11 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 		for k, v := range headerOverrides {
 			req.Header.Set(k, v)
 		}
+		// Versioned objects have their own preconditions. A configured write
+		// token would hide per-object conflicts on replay and enable 5xx retries.
+		if conditionalBody {
+			req.Header.Del("Zotero-Write-Token")
+		}
 		// Rehearsal affordance: force the precondition stale so a live run can
 		// provoke Zotero's own 412 and exercise the conflict contract end to
 		// end. Applied here, after headerOverrides, because this is the single
@@ -1538,6 +1547,9 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 
 		// Rate limited - adjust adaptive limiter and retry
 		if rateLimitRetrySafe && resp.StatusCode == 429 && attempt < maxRetries {
+			if c.OnRateLimitRetry != nil {
+				c.OnRateLimitRetry()
+			}
 			c.limiter.OnRateLimit()
 			wait, synthetic := cliutil.RetryAfterOrFallback(resp)
 			// A server-supplied Retry-After is honoured exactly as sent. Only

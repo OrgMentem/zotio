@@ -123,24 +123,37 @@ func TestItemsCreateConnectorDryRunDoesNotWrite(t *testing.T) {
 }
 
 func TestItemsCreateReportsBatchWriteFailures(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var items []map[string]any
+		if r.Method != http.MethodPost || r.URL.Path != "/users/0/items" ||
+			json.NewDecoder(r.Body).Decode(&items) != nil || len(items) != 3 {
+			t.Errorf("unexpected create request: %s %s, items=%v", r.Method, r.URL.Path, items)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		failed := make(map[string]batchWriteFailure, len(items))
+		for i := range items {
+			failed[fmt.Sprint(i)] = batchWriteFailure{Code: 400, Message: "itemType is required"}
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"successful":{},"success":{},"unchanged":{},"failed":{"0":{"code":400,"message":"itemType is required"}}}`))
+		_ = json.NewEncoder(w).Encode(map[string]any{"failed": failed})
 	}))
 	defer srv.Close()
 	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
 
-	cmd := newItemsCreateCmd(&rootFlags{asJSON: true, yes: true, maxChanges: -1})
-	cmd.SilenceErrors, cmd.SilenceUsage = true, true
-	cmd.SetErr(io.Discard)
-	cmd.SetArgs([]string{"--items", `[{"title":"x"}]`})
-	err := cmd.Execute()
-	if err == nil || ExitCode(err) != 13 {
-		t.Fatalf("items create error = %v, exit=%d; want degraded failure", err, ExitCode(err))
+	env, err := runKeyed(t, newItemsCreateCmd(&rootFlags{asJSON: true, yes: true, maxChanges: -1}), "",
+		"--items", `[{"title":"x"},{"title":"y"},{"title":"z"}]`)
+	if err == nil || ExitCode(err) != 1 {
+		t.Fatalf("items create error = %v, exit=%d; want exit 1 after every item failed", err, ExitCode(err))
 	}
-	for _, want := range []string{"index 0", "code 400", "itemType is required"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("items create error = %q, want %q", err, want)
+	if env.OK || env.Result == nil || env.Result.Summary.Applied != 0 || env.Result.Summary.Failed != 3 {
+		t.Fatalf("result = %+v, want 0 applied and 3 failed", env.Result)
+	}
+	for i, item := range env.Result.Items {
+		want := fmt.Sprintf("index %d: code 400: itemType is required", i)
+		if item.Status != "failed" || item.Reason != want {
+			t.Errorf("item %d = %+v, want failed with reason %q", i, item, want)
 		}
 	}
 }
@@ -380,21 +393,24 @@ func TestItemsCreateSingleObjectCountsOneAgainstMaxChanges(t *testing.T) {
 	})
 }
 
-// TestItemsCreateViaConnectorSingleObjectRoutesToConnector proves the routing
-// side of the single-object contract: --via connector with one object must
-// reach the desktop connector, never silently fall back to the Web API. It
-// drives the real command against the connector fixture and refuses any Web
-// traffic by pointing the base URL at an unroutable address.
+// A single unkeyed item uses the same connector session as an array of items.
 func TestItemsCreateViaConnectorSingleObjectRoutesToConnector(t *testing.T) {
+	for _, via := range []string{"connector", "auto"} {
+		t.Run(via, func(t *testing.T) { assertSingleObjectRoutesToConnector(t, via) })
+	}
+}
+
+func assertSingleObjectRoutesToConnector(t *testing.T, via string) {
+	t.Helper()
 	isolateItemsCreateConnectorEnv(t)
 	mutationJournalRecorder = recordMutationJournal
 	t.Cleanup(func() { mutationJournalRecorder = nil })
 	fixture := newItemsCreateConnectorFixture(t, []itemsCreateFixtureItem{
-		{key: "SINGLEC1", title: "Single Connector Object"},
+		{key: "SINGLEC2", title: "Single Connector Object"},
 	}, 0)
 
 	flags := &rootFlags{
-		asJSON: true, yes: true, via: "connector", maxChanges: -1,
+		asJSON: true, yes: true, via: via, maxChanges: -1,
 		timeout: 5 * time.Second, configPath: testConfigFile(t, "http://127.0.0.1:23119/api/users/0"),
 	}
 	stdout, err := runItemsCreate(t, flags,
@@ -416,8 +432,8 @@ func TestItemsCreateViaConnectorSingleObjectRoutesToConnector(t *testing.T) {
 	if env.Result == nil || env.Result.Summary.Applied != 1 || env.Result.Summary.Failed != 0 {
 		t.Fatalf("result = %+v, want 1 applied and 0 failed", env.Result)
 	}
-	if env.Result.Items[0].Key != "SINGLEC1" {
-		t.Fatalf("result item key = %q, want SINGLEC1", env.Result.Items[0].Key)
+	if env.Result.Items[0].Key != "SINGLEC2" {
+		t.Fatalf("result item key = %q, want SINGLEC2", env.Result.Items[0].Key)
 	}
 	reason, ok := env.Result.Items[0].Reason.(map[string]any)
 	if !ok || reason["via"] != "connector" {
@@ -1711,6 +1727,10 @@ func (p *stubItemPoster) Post(path string, body any) (json.RawMessage, int, erro
 	return p.PostWithHeaders(path, body, nil)
 }
 
+func (p *stubItemPoster) PostVersionedObjects(path string, body any) (json.RawMessage, int, error) {
+	return p.PostWithHeaders(path, body, nil)
+}
+
 func (p *stubItemPoster) PostWithHeaders(string, any, map[string]string) (json.RawMessage, int, error) {
 	p.posts++
 	if p.onPost != nil {
@@ -1726,7 +1746,7 @@ func (p *stubItemPoster) PostWithHeaders(string, any, map[string]string) (json.R
 // real key. A stop before the POST keeps the plain not_attempted verdict.
 func TestItemsCreateWebBatchReportsDispatchedMembersAfterStop(t *testing.T) {
 	const response = `{"success":{"1":"REALKEY2"},"successful":{},"unchanged":{},"failed":{"0":{"key":"","code":400,"message":"itemType is required"}}}`
-	body := []any{map[string]any{"title": "a"}, map[string]any{"itemType": "book", "title": "b"}}
+	body := []map[string]any{{"title": "a"}, {"itemType": "book", "title": "b"}}
 
 	statuses := func(env mutation.Envelope) []string {
 		var out []string
