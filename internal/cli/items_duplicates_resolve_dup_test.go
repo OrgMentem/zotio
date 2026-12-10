@@ -22,7 +22,8 @@ import (
 func dupExecResolve(t *testing.T, srv *duplicateResolveTestServer, flags *rootFlags, args ...string) (mutation.Envelope, string, error) {
 	t.Helper()
 	if srv != nil {
-		t.Setenv("ZOTERO_BASE_URL", srv.server.URL+"/users/0")
+		t.Setenv("ZOTERO_BASE_URL", srv.server.URL+srv.libraryPath)
+		t.Setenv("ZOTERO_API_KEY", "duplicate-resolve-test-key")
 	}
 	cmd := newItemsDuplicatesCmd(flags)
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
@@ -31,6 +32,11 @@ func dupExecResolve(t *testing.T, srv *duplicateResolveTestServer, flags *rootFl
 	cmd.SetErr(&errOut)
 	cmd.SetArgs(args)
 	err := cmd.Execute()
+	// Wait for the last response handler before callers inspect the fixture.
+	if srv != nil {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+	}
 	var env mutation.Envelope
 	if out.Len() > 0 {
 		if decodeErr := json.Unmarshal(out.Bytes(), &env); decodeErr != nil {

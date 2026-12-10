@@ -36,6 +36,18 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   out), and a group target skips linked files. The command previews first;
   `--yes` applies and `--max-changes` bounds the run.
 
+### Changed
+
+- **`items duplicates resolve` performs a full merge.** For each duplicate it
+  fills the kept item's empty fields, adds the duplicate's collections, tags
+  and relations, records the duplicate's URI under `dc:replaces` so that
+  citations of the merged item keep resolving, moves the duplicate's notes and
+  attachments to the kept item, and trashes the duplicate last. The preview
+  lists every fill, move and link for each pair. A stored attachment stays
+  with the duplicate only when the kept item holds the same file (equal MD5)
+  and neither the mirror nor the Web API shows a note or an annotation under
+  it. A merge needs a Zotero library ID and an API key that can read notes.
+
 ### Fixed
 
 - **`items create` creates more than 50 items in one run.** It sent every
@@ -109,6 +121,14 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   create.** Undoing a create trashed the item together with every note or
   attachment that was added or moved under it later. Undo now reads the
   children first and reports a conflict that names them; the item stays.
+
+- **A merge no longer sends a duplicate's notes, attachments and highlights
+  to the trash.** `items duplicates resolve` united collections and tags on
+  one item and trashed the others, which hid their child items with them and
+  dropped the fields only they had filled. Children now move first, each write
+  is guarded by the library version, and the trash is the last step: it is
+  refused when a child appears that was not moved, or when the mirror and the
+  Web API disagree about a duplicate's children.
 
 ## [0.34.0] — 2026-12-06
 

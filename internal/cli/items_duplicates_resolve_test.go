@@ -10,87 +10,246 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
-	"zotio/internal/client"
-	"zotio/internal/config"
 	"zotio/internal/mutation"
 	"zotio/internal/store"
 )
 
+type duplicateResolveTrashRequest struct {
+	objectVersion  int
+	libraryVersion int
+}
+
 type duplicateResolveTestServer struct {
-	server       *httptest.Server
-	versions     map[string]int
-	items        map[string]map[string]any
-	patchBodies  map[string]map[string]any
-	patchHeaders map[string]string
-	patchCounts  map[string]int
-	// failPatchKeys, when true for a key, makes that key's PATCH return 500
-	// instead of succeeding — simulates one write in a multi-write op
-	// succeeding while a later one fails.
-	failPatchKeys map[string]bool
+	mu              sync.Mutex
+	libraryPath     string
+	server          *httptest.Server
+	versions        map[string]int
+	items           map[string]map[string]any
+	patchBodies     map[string]map[string]any
+	objectVersions  map[string]int
+	patchCounts     map[string]int
+	patchOrder      []string
+	libraryVersion  int
+	trashRequests   []duplicateResolveTrashRequest
+	writeRequests   []duplicateResolveTrashRequest
+	versionStep     int
+	shortPageLimit  int
+	hideChildren    map[string]bool
+	httpErrors      map[string]int
+	dropResponses   map[string]bool
+	beforeWrite     func(string)
+	afterWrite      func(string)
+	trashHTTPStatus int
+	beforeTrash     func()
+	noteAccess      bool
+	keyRequests     int
+	patchErrors     map[string]int
 }
 
 func newDuplicateResolveTestServer(t *testing.T, versions map[string]int, items map[string]map[string]any) *duplicateResolveTestServer {
 	t.Helper()
 	ts := &duplicateResolveTestServer{
-		versions:      versions,
-		items:         items,
-		patchBodies:   map[string]map[string]any{},
-		patchHeaders:  map[string]string{},
-		patchCounts:   map[string]int{},
-		failPatchKeys: map[string]bool{},
+		libraryPath:    "/users/42",
+		versions:       versions,
+		items:          items,
+		patchBodies:    map[string]map[string]any{},
+		objectVersions: map[string]int{},
+		patchCounts:    map[string]int{},
+		patchErrors:    map[string]int{},
+		libraryVersion: 200,
+		versionStep:    1,
+		hideChildren:   map[string]bool{},
+		httpErrors:     map[string]int{},
+		dropResponses:  map[string]bool{},
+		noteAccess:     true,
 	}
 	ts.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for key, dataObj := range ts.items {
-			if r.URL.Path != "/users/0/items/"+key {
-				continue
+		ts.mu.Lock()
+		defer ts.mu.Unlock()
+		if r.Method == http.MethodGet && r.URL.Path == "/keys/current" {
+			ts.keyRequests++
+			if r.Header.Get("Zotero-API-Key") == "" {
+				http.Error(w, "missing API key", http.StatusUnauthorized)
+				return
 			}
-			switch r.Method {
-			case http.MethodGet:
-				version := ts.versions[key]
-				w.Header().Set("Last-Modified-Version", fmt.Sprintf("%d", version))
-				_ = json.NewEncoder(w).Encode(map[string]any{"key": key, "version": version, "data": dataObj})
-			case http.MethodPatch:
-				ts.patchCounts[key]++
-				if ts.failPatchKeys[key] {
-					// 400 (not 5xx) so the client's server-error retry loop
-					// doesn't slow the test down retrying a deterministic failure.
-					http.Error(w, "simulated failure", http.StatusBadRequest)
-					return
-				}
-				var body map[string]any
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					t.Errorf("decode patch body: %v", err)
-				}
-				ts.patchBodies[key] = body
-				ts.patchHeaders[key] = r.Header.Get("If-Unmodified-Since-Version")
-				for bodyKey, value := range body {
-					dataObj[bodyKey] = value
-				}
-				w.WriteHeader(http.StatusNoContent)
-			default:
-				http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
-			}
+			fmt.Fprintf(w, `{"userID":42,"access":{"user":{"library":true,"notes":%t,"write":true},"groups":{"all":{"library":true,"write":true}}}}`, ts.noteAccess)
 			return
 		}
-		http.Error(w, "unexpected path", http.StatusNotFound)
+		if r.Method == http.MethodPost && r.URL.Path == ts.libraryPath+"/items" {
+			ts.write(t, w, r)
+			return
+		}
+		path, ok := strings.CutPrefix(r.URL.Path, ts.libraryPath+"/items/")
+		key, suffix, _ := strings.Cut(path, "/")
+		dataObj := ts.items[key]
+		if !ok || dataObj == nil {
+			http.NotFound(w, r)
+			return
+		}
+		wrap := func(k string) map[string]any {
+			return map[string]any{"key": k, "version": ts.versions[k], "data": ts.items[k]}
+		}
+		if r.Method == http.MethodGet && suffix == "children" {
+			if dataObj["itemType"] == "attachment" {
+				mode, content := dataObj["linkMode"], dataObj["contentType"]
+				if (mode != "imported_file" && mode != "imported_url" && mode != "linked_file") ||
+					(content != "application/pdf" && content != "application/epub+zip" && content != "text/html" && content != "application/xhtml+xml") {
+					http.Error(w, "attachment does not support children", http.StatusBadRequest)
+					return
+				}
+			}
+			w.Header().Set("Last-Modified-Version", strconv.Itoa(ts.libraryVersion))
+			var keys []string
+			for child, data := range ts.items {
+				if ts.hideChildren[child] || !ts.noteAccess && data["itemType"] == "note" {
+					continue
+				}
+				if data["parentItem"] == key && (r.URL.Query().Get("includeTrashed") == "1" || !duplicateResolveTruthy(data["deleted"])) {
+					keys = append(keys, child)
+				}
+			}
+			w.Header().Set("Total-Results", strconv.Itoa(len(keys)))
+			slices.Sort(keys)
+			start, _ := strconv.Atoi(r.URL.Query().Get("start"))
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			if start < 0 || limit <= 0 {
+				http.Error(w, "invalid page", http.StatusBadRequest)
+				return
+			}
+			if ts.shortPageLimit > 0 {
+				limit = min(limit, ts.shortPageLimit)
+			}
+			page := make([]map[string]any, 0)
+			for _, child := range keys[min(start, len(keys)):min(start+limit, len(keys))] {
+				page = append(page, wrap(child))
+			}
+			_ = json.NewEncoder(w).Encode(page)
+			return
+		}
+		if suffix != "" {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			if duplicateResolveTruthy(dataObj["deleted"]) && r.URL.Query().Get("includeTrashed") != "1" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Last-Modified-Version", strconv.Itoa(ts.versions[key]))
+			_ = json.NewEncoder(w).Encode(wrap(key))
+		default:
+			http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+		}
 	}))
 	t.Cleanup(ts.server.Close)
+	oldBase := zoteroWebAPIBase
+	zoteroWebAPIBase = ts.server.URL
+	t.Cleanup(func() { zoteroWebAPIBase = oldBase })
+	oldAllowPrivate := allowPrivateOutboundForTests.Swap(true)
+	t.Cleanup(func() { allowPrivateOutboundForTests.Store(oldAllowPrivate) })
 	return ts
+}
+
+func (ts *duplicateResolveTestServer) write(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	var objects []map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&objects); err != nil || len(objects) != 1 {
+		t.Errorf("invalid write request: %+v, %v", objects, err)
+		http.Error(w, "invalid write request", http.StatusBadRequest)
+		return
+	}
+	body := objects[0]
+	key, _ := body["key"].(string)
+	rawVersion, _ := body["version"].(float64)
+	version := int(rawVersion)
+	delete(body, "key")
+	delete(body, "version")
+	trash := duplicateResolveTruthy(body["deleted"])
+	guard, _ := strconv.Atoi(r.Header.Get("If-Unmodified-Since-Version"))
+	request := duplicateResolveTrashRequest{version, guard}
+	ts.writeRequests = append(ts.writeRequests, request)
+	if trash {
+		ts.trashRequests = append(ts.trashRequests, request)
+		if ts.beforeTrash != nil {
+			ts.beforeTrash()
+		}
+	}
+	ts.patchCounts[key]++
+	ts.patchOrder = append(ts.patchOrder, key)
+	ts.objectVersions[key] = version
+	if ts.beforeWrite != nil {
+		ts.beforeWrite(key)
+	}
+	if guard != ts.libraryVersion {
+		http.Error(w, "library version changed", http.StatusPreconditionFailed)
+		return
+	}
+	if trash && ts.trashHTTPStatus != 0 {
+		http.Error(w, "simulated HTTP failure", ts.trashHTTPStatus)
+		return
+	}
+	if status := ts.httpErrors[key]; status != 0 {
+		http.Error(w, "simulated HTTP failure", status)
+		return
+	}
+	if status := ts.patchErrors[key]; status != 0 {
+		fmt.Fprintf(w, `{"failed":{"0":{"code":%d,"message":"simulated failure"}}}`, status)
+		return
+	}
+	if version <= 0 || version != ts.versions[key] || ts.items[key] == nil {
+		fmt.Fprint(w, `{"failed":{"0":{"code":412,"message":"item version changed"}}}`)
+		return
+	}
+	ts.patchBodies[key] = body
+	for field, value := range body {
+		ts.items[key][field] = value
+	}
+	ts.versions[key]++
+	ts.libraryVersion += ts.versionStep
+	if ts.afterWrite != nil {
+		ts.afterWrite(key)
+	}
+	if ts.dropResponses[key] {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("drop response for %s: %v", key, err)
+			return
+		}
+		_ = conn.Close()
+		return
+	}
+	w.Header().Set("Last-Modified-Version", strconv.Itoa(ts.libraryVersion))
+	fmt.Fprintf(w, `{"success":{"0":%q}}`, key)
 }
 
 func seedDuplicateResolveStore(t *testing.T, items []json.RawMessage) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
-	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	t.Setenv("ZOTERO_BASE_URL", "http://localhost:23119/api/users/0")
+	t.Setenv("ZOTERO_API_KEY", "")
+	t.Setenv("ZOTERO_USER_ID", "42")
+	seedDuplicateResolveStoreAt(t, helpersTestDefaultDBPath(t, "zotio"), items)
+}
+
+func seedDuplicateResolveStoreAt(t *testing.T, path string, items []json.RawMessage) {
+	t.Helper()
+	db, err := store.OpenWithContext(context.Background(), path)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
 	if _, _, err := db.UpsertBatch("items", items); err != nil {
 		t.Fatalf("seed items: %v", err)
+	}
+	if err := db.SaveSyncState("items", "", len(items)); err != nil {
+		t.Fatalf("mark items synced: %v", err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
@@ -105,7 +264,8 @@ func runItemsDuplicatesResolveTestCmd(t *testing.T, srv *duplicateResolveTestSer
 
 func runItemsDuplicatesResolveTestCmdWithStderr(t *testing.T, srv *duplicateResolveTestServer, flags *rootFlags, args ...string) (mutation.Envelope, string) {
 	t.Helper()
-	t.Setenv("ZOTERO_BASE_URL", srv.server.URL+"/users/0")
+	t.Setenv("ZOTERO_BASE_URL", srv.server.URL+srv.libraryPath)
+	t.Setenv("ZOTERO_API_KEY", "duplicate-resolve-test-key")
 	cmd := newItemsDuplicatesCmd(flags)
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	var out bytes.Buffer
@@ -114,6 +274,9 @@ func runItemsDuplicatesResolveTestCmdWithStderr(t *testing.T, srv *duplicateReso
 	cmd.SetErr(&errOut)
 	cmd.SetArgs(args)
 	err := cmd.Execute()
+	// Wait for the last response handler before callers inspect the fixture.
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
 	var env mutation.Envelope
 	if out.Len() > 0 {
 		if err2 := json.Unmarshal(out.Bytes(), &env); err2 != nil {
@@ -171,8 +334,8 @@ func TestItemsDuplicatesResolveApplyMergesCollectionsAndTrashesDuplicate(t *test
 	if srv.patchCounts["K1"] != 1 || srv.patchCounts["K2"] != 1 {
 		t.Fatalf("PATCH counts = master %d dup %d, want 1 each", srv.patchCounts["K1"], srv.patchCounts["K2"])
 	}
-	if srv.patchHeaders["K1"] != "10" || srv.patchHeaders["K2"] != "11" {
-		t.Fatalf("headers = master %q dup %q, want 10/11", srv.patchHeaders["K1"], srv.patchHeaders["K2"])
+	if srv.objectVersions["K1"] != 10 || !slices.Equal(srv.trashRequests, []duplicateResolveTrashRequest{{objectVersion: 11, libraryVersion: 201}}) {
+		t.Fatalf("master item version = %d, trash preconditions = %+v", srv.objectVersions["K1"], srv.trashRequests)
 	}
 	if !duplicateResolveBodyHasString(srv.patchBodies["K1"], "collections", "C1") || !duplicateResolveBodyHasString(srv.patchBodies["K1"], "collections", "C2") {
 		t.Errorf("master PATCH collections = %+v, want C1+C2", srv.patchBodies["K1"])
@@ -338,11 +501,8 @@ func duplicateResolveBodyHasTag(body map[string]any, want string) bool {
 	return false
 }
 
-// TestDuplicatesResolvePartialFailureIsJournaled covers a half-applied merge:
-// applyDuplicateResolve's merge-target PATCH succeeds, then the
-// duplicate-trash PATCH fails. The committed target write must land in the
-// journal, and the run must fail — ok=false, a conflict, a non-zero exit — so
-// automation cannot read a duplicate that is still live as a finished merge.
+// TestDuplicatesResolvePartialFailureIsJournaled verifies the journal keeps
+// the confirmed kept-item update when the versioned trash request fails.
 func TestDuplicatesResolvePartialFailureIsJournaled(t *testing.T) {
 	seedDuplicateResolveStore(t, []json.RawMessage{
 		json.RawMessage(`{"key":"K1","version":10,"data":{"key":"K1","itemType":"journalArticle","title":"Same","DOI":"10.1234/example","collections":["C1"],"tags":[{"tag":"keep"}]}}`),
@@ -354,9 +514,8 @@ func TestDuplicatesResolvePartialFailureIsJournaled(t *testing.T) {
 	})
 	// K1 is the merge target (most complete/DOI-bearing candidate stays master
 	// deterministically here since both share a DOI and K1 sorts first); its
-	// PATCH is left to succeed. K2 is the duplicate: its trash PATCH is forced
-	// to fail, simulating the first write landing and the second failing.
-	srv.failPatchKeys["K2"] = true
+	// PATCH is left to succeed. The Web API rejects K2's trash request.
+	srv.trashHTTPStatus = http.StatusBadRequest
 
 	// journal_test.go:272-300 pattern: wire the real recorder and an isolated
 	// HOME so this run actually appends to (and we can read back) a journal.
@@ -368,27 +527,27 @@ func TestDuplicatesResolvePartialFailureIsJournaled(t *testing.T) {
 	// package default cap instead.
 	env, _, runErr := dupExecResolve(t, srv, &rootFlags{asJSON: true, yes: true, maxChanges: -1, allowDestructive: true}, "resolve", "--doi")
 
-	if runErr == nil || ExitCode(runErr) == 0 {
-		t.Fatalf("err = %v, want a non-zero exit for a half-applied merge", runErr)
+	if runErr == nil || ExitCode(runErr) != 13 {
+		t.Fatalf("err = %v, want exit 13 for a half-applied merge", runErr)
 	}
 	if env.OK || env.Mode != "apply" || env.Result == nil {
 		t.Fatalf("env = %+v, want an apply run that is not ok", env)
 	}
-	if env.Result.Summary.Conflicts != 1 || env.Result.Summary.Applied != 0 {
-		t.Fatalf("summary = %+v, want Conflicts=1 Applied=0", env.Result.Summary)
+	if env.Result.Summary.Failed != 1 || env.Result.Summary.Applied != 0 {
+		t.Fatalf("summary = %+v, want Failed=1 Applied=0", env.Result.Summary)
 	}
-	if len(env.Result.Items) != 1 || env.Result.Items[0].Status != "conflict" {
-		t.Fatalf("items = %+v, want one conflict", env.Result.Items)
+	if len(env.Result.Items) != 1 || env.Result.Items[0].Status != "failed" {
+		t.Fatalf("items = %+v, want one failure", env.Result.Items)
 	}
 
 	// The reason must say the target write landed, which sub-write failed,
-	// and that the duplicate is still live.
+	// and that this run did not trash the duplicate.
 	reason, ok := env.Result.Items[0].Reason.(map[string]any)
 	if !ok || reason["committed"] != true || reason["merge_target"] != "K1" || reason["duplicate"] != "K2" {
 		t.Fatalf("result reason = %#v, want committed evidence naming K1 and K2", env.Result.Items[0].Reason)
 	}
 	message, _ := reason["message"].(string)
-	for _, want := range []string{"K1", "K2", "trash", "still live"} {
+	for _, want := range []string{"K1", "K2", "trash", "did not trash"} {
 		if !strings.Contains(message, want) {
 			t.Errorf("result message = %q, want it to mention %q", message, want)
 		}
@@ -397,8 +556,7 @@ func TestDuplicatesResolvePartialFailureIsJournaled(t *testing.T) {
 		t.Fatalf("warnings = %+v, want the half-applied message surfaced as a warning", env.Warnings)
 	}
 
-	// Both PATCHes were attempted exactly once: the target update committed,
-	// the trash attempt failed.
+	// The target update landed, but the trash request failed.
 	if srv.patchCounts["K1"] != 1 || srv.patchCounts["K2"] != 1 {
 		t.Fatalf("PATCH counts = master %d dup %d, want 1 each", srv.patchCounts["K1"], srv.patchCounts["K2"])
 	}
@@ -420,38 +578,17 @@ func TestDuplicatesResolvePartialFailureIsJournaled(t *testing.T) {
 		t.Fatalf("journal entries = %d, want exactly 1", len(entries))
 	}
 	entry := entries[0]
-	if entry.OK || entry.Summary.Conflicts != 1 {
-		t.Fatalf("journal entry ok=%v summary=%+v, want a failed run with Conflicts=1", entry.OK, entry.Summary)
+	if entry.OK || entry.Summary.Failed != 1 {
+		t.Fatalf("journal entry ok=%v summary=%+v, want a failed run with Failed=1", entry.OK, entry.Summary)
 	}
-	if len(entry.Ops) != 1 || entry.Ops[0].Status != "conflict" || entry.Ops[0].Key != "K2" {
-		t.Fatalf("journal ops = %+v, want one conflict op for K2", entry.Ops)
+	if len(entry.Ops) != 1 || entry.Ops[0].Status != "failed" || entry.Ops[0].Key != "K2" {
+		t.Fatalf("journal ops = %+v, want one failed op for K2", entry.Ops)
 	}
 	if entry.Ops[0].Kind != duplicateResolveMergePartialKind {
 		t.Fatalf("journal op kind = %q, want %q so `journal show` marks the half-applied state", entry.Ops[0].Kind, duplicateResolveMergePartialKind)
 	}
 	if journaled, ok := entry.Ops[0].Reason.(map[string]any); !ok || journaled["committed"] != true || journaled["merge_target"] != "K1" {
 		t.Fatalf("journal reason = %#v, want the committed merge-target evidence", entry.Ops[0].Reason)
-	}
-}
-
-func TestDuplicateResolvePatchFailsClosedWithoutVersion(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("PATCH must not be dispatched when version is 0; got %s %s", r.Method, r.URL.Path)
-		http.Error(w, "unexpected PATCH", http.StatusBadRequest)
-	}))
-	t.Cleanup(srv.Close)
-	c := client.New(&config.Config{BaseURL: srv.URL + "/users/0"}, 0, 0)
-	c.NoCache = true
-	status, reason, err := duplicateResolvePatch(c, "/users/0/items/K1", 0, map[string]any{"deleted": float64(1)})
-	if err == nil {
-		t.Fatalf("duplicateResolvePatch with version 0: err = nil, want error")
-	}
-	if status != "failed" {
-		t.Fatalf("status = %q, want failed", status)
-	}
-	msg, _ := reason.(string)
-	if !strings.Contains(strings.ToLower(msg), "write-plane version") && !strings.Contains(strings.ToLower(msg), "if-unmodified-since-version") {
-		t.Fatalf("reason = %q, want missing write-plane precondition", msg)
 	}
 }
 
