@@ -834,11 +834,15 @@
   },
   {
     "name": "export_snapshot",
-    "description": "Export every page of a library, collection, or tag scope as JSONL, BibTeX,\nRIS, or CSL-JSON. A sidecar manifest (\u003coutput\u003e.manifest.json) records each\nitem's key, version, and canonical data hash for drift detection. An\ninterrupted run continues with --resume using \u003coutput\u003e.checkpoint.json.\nTranslator formats need Zotero to return the requested include field.\n\nScope uses the shared --scope grammar: library (default), collection:KEY,\ntag:NAME, or collection:KEY AND tag:NAME. The data file and the manifest are\neach published atomically (a temporary file renamed into place), so a failed\nrun keeps the previous snapshot. A JSONL run keeps its in-progress data in\n\u003coutput\u003e.partial until it finishes.",
+    "description": "Export every page of a library, collection, or tag scope as JSONL, BibTeX,\nRIS, or CSL-JSON. The manifest records item keys, versions, hashes, and the\nsource library when known. JSONL also records in-scope collections and saved\nsearches, or says when the source cannot provide them.\n\nJSONL uses the synced mirror with --data-source local. In auto mode, it can\nuse the mirror if the live API is unreachable before it stages data.\nBibTeX, RIS, and CSL-JSON need Zotero to render them.\n\nUse library (default), collection:KEY, tag:NAME, or collection:KEY AND tag:NAME.\nCollection scopes hold direct members and their direct children. Use a library\nsnapshot to include annotations nested under attachments.\nUse --resume to continue on the same plane and library. Each output file is\npublished by rename, with the manifest published last.",
     "inputSchema": {
       "properties": {
         "args": {
           "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "type": "string"
+        },
+        "connector-target": {
+          "description": "Desktop connector save target ID (for example C78); overrides --collection target mapping",
           "type": "string"
         },
         "dry-run": {
@@ -864,6 +868,10 @@
         "resume": {
           "description": "Resume an interrupted snapshot from its checkpoint sidecar (default: false)",
           "type": "boolean"
+        },
+        "via": {
+          "description": "Item-creation route: auto (connector when local+reachable), connector (desktop), or web (api.zotero.org) (default: auto)",
+          "type": "string"
         }
       },
       "required": [],
@@ -872,7 +880,7 @@
   },
   {
     "name": "export_snapshot_verify",
-    "description": "Verify a snapshot manifest against the current Zotero library.\n\nThe verifier re-resolves the manifest scope when possible, recomputes the same\ncontent hash as export snapshot, and separates semantic drift (added, removed,\nchanged) from Zotero version churn (touched). Touched items have a newer version\nbut identical normalized content and never fail --fail-on-drift.",
+    "description": "Verify a snapshot manifest against the current Zotero library.\n\nUse --data-source local to verify against the synced mirror without contacting\nZotero. Live verification does not require a mirror. Version 3 manifests must\nmatch the selected library when they record its identity.\n\nThe report lists added, removed, and changed items and any verified collection\nor saved search changes. It marks incomplete sections as not verified.\nVersion-only changes are reported as touched and do not fail --fail-on-drift.",
     "inputSchema": {
       "properties": {
         "args": {
@@ -880,7 +888,7 @@
           "type": "string"
         },
         "fail-on-drift": {
-          "description": "Exit 11 when added, removed, or changed items are detected (touched never fails) (default: false)",
+          "description": "Exit 11 for added, removed, or changed items, collections, or searches (touched never fails) (default: false)",
           "type": "boolean"
         }
       },

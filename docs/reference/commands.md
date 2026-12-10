@@ -1076,16 +1076,19 @@ Examples:
 Reproducible, resumable paginated export with a content manifest
 
 Export every page of a library, collection, or tag scope as JSONL, BibTeX,
-RIS, or CSL-JSON. A sidecar manifest (&lt;output&gt;.manifest.json) records each
-item's key, version, and canonical data hash for drift detection. An
-interrupted run continues with --resume using &lt;output&gt;.checkpoint.json.
-Translator formats need Zotero to return the requested include field.
+RIS, or CSL-JSON. The manifest records item keys, versions, hashes, and the
+source library when known. JSONL also records in-scope collections and saved
+searches, or says when the source cannot provide them.
 
-Scope uses the shared --scope grammar: library (default), collection:KEY,
-tag:NAME, or collection:KEY AND tag:NAME. The data file and the manifest are
-each published atomically (a temporary file renamed into place), so a failed
-run keeps the previous snapshot. A JSONL run keeps its in-progress data in
-&lt;output&gt;.partial until it finishes.
+JSONL uses the synced mirror with --data-source local. In auto mode, it can
+use the mirror if the live API is unreachable before it stages data.
+BibTeX, RIS, and CSL-JSON need Zotero to render them.
+
+Use library (default), collection:KEY, tag:NAME, or collection:KEY AND tag:NAME.
+Collection scopes hold direct members and their direct children. Use a library
+snapshot to include annotations nested under attachments.
+Use --resume to continue on the same plane and library. Each output file is
+published by rename, with the manifest published last.
 
 ```
 zotio export snapshot [scope] [flags]
@@ -1115,10 +1118,13 @@ Verify a snapshot manifest against the current library
 
 Verify a snapshot manifest against the current Zotero library.
 
-The verifier re-resolves the manifest scope when possible, recomputes the same
-content hash as export snapshot, and separates semantic drift (added, removed,
-changed) from Zotero version churn (touched). Touched items have a newer version
-but identical normalized content and never fail --fail-on-drift.
+Use --data-source local to verify against the synced mirror without contacting
+Zotero. Live verification does not require a mirror. Version 3 manifests must
+match the selected library when they record its identity.
+
+The report lists added, removed, and changed items and any verified collection
+or saved search changes. It marks incomplete sections as not verified.
+Version-only changes are reported as touched and do not fail --fail-on-drift.
 
 ```
 zotio export snapshot verify <manifest.json> [flags]
@@ -1134,7 +1140,7 @@ zotio export snapshot verify backup.jsonl.manifest.json
 
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--fail-on-drift` | `bool` | `false` | Exit 11 when added, removed, or changed items are detected (touched never fails) |
+| `--fail-on-drift` | `bool` | `false` | Exit 11 for added, removed, or changed items, collections, or searches (touched never fails) |
 
 ## `zotio feedback`
 

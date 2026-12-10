@@ -35,8 +35,8 @@ The machine-readable registry classifies each command by operation, write target
 | `desktop wait` | read |  |  |  |  |
 | `doctor` | introspect |  |  |  |  |
 | `export` | read | `local_file` |  |  |  |
-| `export snapshot` | read | `local_file` |  |  |  |
-| `export snapshot verify` | read |  |  | `synced_store` |  |
+| `export snapshot` | read | `local_file` |  |  | `default`: <br>`local`: `synced_store`<br>`live`:  |
+| `export snapshot verify` | read |  |  |  | `default`: <br>`local`: `synced_store`<br>`live`:  |
 | `feedback` | write | `local_state` |  |  |  |
 | `feedback list` | read |  |  |  |  |
 | `groups inspect` | read |  |  |  |  |
