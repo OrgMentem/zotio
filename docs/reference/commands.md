@@ -1914,6 +1914,13 @@ Create one or more items
 
 Create one or more items from JSON supplied with --items or --stdin.
 
+The Web API route sends more than 50 items in requests of up to 50 items each.
+An item may supply its own Zotero key on the Web API route.
+Requests keep input order and separate items with keys from items without keys.
+Each switch between keyed and unkeyed items starts a request, so group keyed items together in large inputs.
+For a Zotero API object, this command uses the data object and requires any outer key to match data.key.
+Before creating items from an export, remove version fields from the data objects; only keyed items may specify numeric zero.
+
 This command shares one connector session across the invocation when routed
 through --via connector; the Zotero desktop surfaces its own progress UI and
 zotio cannot dismiss it — no connector endpoint closes or completes a save
@@ -3397,10 +3404,10 @@ Examples:
 | `--db` | `string` |  | Database path (default: ~/.local/share/zotio/data.db) |
 | `--full` | `bool` | `false` | Full resync (ignore previous checkpoint) |
 | `--fulltext` | `bool` | `false` | Also sync PDF full-text content (slower; one request per attachment) |
-| `--latest-only` | `bool` | `false` | Refresh head of each resource only; resets resume offset and caps pages at 1. Mutually exclusive with --since-version (--since-version wins). |
-| `--max-pages` | `int` | `100` | Maximum pages to fetch per resource (0 = unlimited; cap-hit emits a sync_warning event, saves the resume cursor, and exits 13) |
+| `--latest-only` | `bool` | `false` | Refresh the head only; reset the resume offset and cap data pages at 1. Keep the previous tag snapshot if the new one does not fit. --since-version takes precedence. |
+| `--max-pages` | `int` | `100` | Maximum data pages per resource (0 = unlimited). Tag snapshots can use an extra request to confirm the end. An incomplete tag snapshot restarts from the first page. |
 | `--resources` | `stringSlice` | `[]` | Comma-separated resource types to sync (items also syncs items-trash; per-item-type schema resources are explicit and cost one request per item type) |
-| `--since-version` | `int` | `0` | Only sync objects modified since this Zotero library version (0 = use stored checkpoint). Get versions from a prior sync or 'items list --since-version'. |
+| `--since-version` | `int` | `0` | Only sync objects modified since this Zotero library version (0 = use stored checkpoint). Get versions from a prior sync or 'items list --since-version'. If the tags endpoint reports an unusable total, sync reads all tags. |
 | `--strict` | `bool` | `false` | Exit non-zero on any per-resource failure (partial per-item-type schema fan-out always exits 13). |
 
 ## `zotio tags`

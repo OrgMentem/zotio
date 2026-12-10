@@ -1899,7 +1899,7 @@
   },
   {
     "name": "items_create",
-    "description": "Create one or more items from JSON supplied with --items or --stdin.\n\nThis command shares one connector session across the invocation when routed\nthrough --via connector; the Zotero desktop surfaces its own progress UI and\nzotio cannot dismiss it — no connector endpoint closes or completes a save\nsession. Observed 2026-08-22: roughly 78 consecutive one-per-item\ninvocations left Zotero unresponsive with progress windows accumulating; no\nproven mechanism has been established. Prefer one invocation with many items:\nimport file --via connector and this command share one session, and so does\nimport apply --attach-mode stored for the connector-bound creates that file\ninto the run's destination. import apply opens a session per manifest entry\nonly for an entry that names its own collection (when no --connector-target\nis set) and for every create when --attach-mode is not stored. --rate-limit\ngoverns only Web API requests and does not pace connector calls.",
+    "description": "Create one or more items from JSON supplied with --items or --stdin.\n\nThe Web API route sends more than 50 items in requests of up to 50 items each.\nAn item may supply its own Zotero key on the Web API route.\nRequests keep input order and separate items with keys from items without keys.\nEach switch between keyed and unkeyed items starts a request, so group keyed items together in large inputs.\nFor a Zotero API object, this command uses the data object and requires any outer key to match data.key.\nBefore creating items from an export, remove version fields from the data objects; only keyed items may specify numeric zero.\n\nThis command shares one connector session across the invocation when routed\nthrough --via connector; the Zotero desktop surfaces its own progress UI and\nzotio cannot dismiss it — no connector endpoint closes or completes a save\nsession. Observed 2026-08-22: roughly 78 consecutive one-per-item\ninvocations left Zotero unresponsive with progress windows accumulating; no\nproven mechanism has been established. Prefer one invocation with many items:\nimport file --via connector and this command share one session, and so does\nimport apply --attach-mode stored for the connector-bound creates that file\ninto the run's destination. import apply opens a session per manifest entry\nonly for an entry that names its own collection (when no --connector-target\nis set) and for every create when --attach-mode is not stored. --rate-limit\ngoverns only Web API requests and does not pace connector calls.",
     "inputSchema": {
       "properties": {
         "allow-destructive": {
@@ -3757,7 +3757,7 @@
           "type": "boolean"
         },
         "latest-only": {
-          "description": "Refresh head of each resource only; resets resume offset and caps pages at 1. Mutually exclusive with --since-version (--since-version wins). (default: false)",
+          "description": "Refresh the head only; reset the resume offset and cap data pages at 1. Keep the previous tag snapshot if the new one does not fit. --since-version takes precedence. (default: false)",
           "type": "boolean"
         },
         "max-changes": {
@@ -3769,7 +3769,7 @@
           "type": "integer"
         },
         "max-pages": {
-          "description": "Maximum pages to fetch per resource (0 = unlimited; cap-hit emits a sync_warning event, saves the resume cursor, and exits 13) (default: 100)",
+          "description": "Maximum data pages per resource (0 = unlimited). Tag snapshots can use an extra request to confirm the end. An incomplete tag snapshot restarts from the first page. (default: 100)",
           "type": "integer"
         },
         "resources": {
@@ -3780,7 +3780,7 @@
           "type": "array"
         },
         "since-version": {
-          "description": "Only sync objects modified since this Zotero library version (0 = use stored checkpoint). Get versions from a prior sync or 'items list --since-version'. (default: 0)",
+          "description": "Only sync objects modified since this Zotero library version (0 = use stored checkpoint). Get versions from a prior sync or 'items list --since-version'. If the tags endpoint reports an unusable total, sync reads all tags. (default: 0)",
           "type": "integer"
         },
         "strict": {
