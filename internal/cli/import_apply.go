@@ -855,7 +855,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 					// `journal undo` can trash this item.
 					detail := map[string]any{"key": createdKey, "parent_key": createdKey}
 					if attachMode == "linked-file" && entryPath != "" {
-						attachmentKey, _, err := attachImportLinkedFile(writeClient, createdKey, entryPath, flags)
+						attachmentKey, created, err := attachImportLinkedFile(writeClient, createdKey, entryPath, flags)
 						if err != nil {
 							// The parent is already committed and nothing rolls it back, so the
 							// failure must carry the evidence to reconcile by hand: "key" lets
@@ -871,6 +871,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 							return "failed", detail, nil
 						}
 						detail["attachment_key"] = attachmentKey
+						detail["attachment_created"] = created
 					}
 					return "applied", detail, nil
 				},

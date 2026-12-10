@@ -889,6 +889,7 @@ func (f *rootFlags) newClient() (*client.Client, error) {
 			return resolveWebWriteBaseWithoutPersist(ctx, cfg, group, f.timeout)
 		}
 	}
+	f.observeJournalWebWrites(c)
 	return c, nil
 }
 

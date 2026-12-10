@@ -1779,7 +1779,7 @@ func TestImportApplyWebCreatesAreUndoable(t *testing.T) {
 	}
 	journal, _ := env.Journal.(map[string]any)
 	runID, _ := journal["run_id"].(string)
-	entry, err := readJournalEntryForUndo(runID)
+	entry, _, err := readJournalEntryForUndo(runID)
 	if err != nil {
 		t.Fatalf("read journal %q: %v", runID, err)
 	}

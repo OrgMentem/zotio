@@ -96,6 +96,20 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   expression.** A tag that starts with `-` or contains `||` selected other
   items; it is now a usage error (exit 2).
 
+- **`journal undo` checks the exact Zotero library.** A journal entry named
+  its library by label (`personal`), so a run recorded for one account could
+  be undone against another account that holds items with the same keys, for
+  example a restored copy. Each entry now records the numeric library of the
+  write requests that were sent. Undo refuses a different library (exit 2) and
+  a library it cannot confirm (exit 9). An entry written by an older version
+  keeps the label check and prints a warning. zotio also refuses an HTTP
+  redirect that would move a request to another library.
+
+- **`journal undo` keeps a created item that has children the run did not
+  create.** Undoing a create trashed the item together with every note or
+  attachment that was added or moved under it later. Undo now reads the
+  children first and reports a conflict that names them; the item stays.
+
 ## [0.34.0] — 2026-12-06
 
 ### Changed

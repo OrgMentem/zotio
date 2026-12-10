@@ -80,14 +80,14 @@ func TestJournalUndoRefusesReplayAfterLaterTagRemoval(t *testing.T) {
 
 func TestJournalUndoReservationSurvivesInterruptedRun(t *testing.T) {
 	dir := journalRecoverySetup(t)
-	if err := reserveJournalUndo("interrupted-undo", "original"); err != nil {
+	if err := reserveJournalUndo(dir, "interrupted-undo", "original", "users/111"); err != nil {
 		t.Fatal(err)
 	}
 	entry, err := mutation.ReadEntry(dir, "interrupted-undo")
-	if err != nil || !entry.Partial || entry.Undoes != "original" {
+	if err != nil || !entry.Partial || entry.Undoes != "original" || entry.LibraryIdentity != "users/111" {
 		t.Fatalf("reservation=%+v, err=%v", entry, err)
 	}
-	if err := refuseRecordedUndo("original"); ExitCode(err) != 9 || !strings.Contains(err.Error(), "interrupted-undo") {
+	if err := refuseRecordedUndo(dir, "original", false); ExitCode(err) != 9 || !strings.Contains(err.Error(), "interrupted-undo") {
 		t.Fatalf("reservation did not block replay: %v", err)
 	}
 }
@@ -261,13 +261,16 @@ func TestJournalUndoRecordsLinkBeforeInverseRequest(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		entries, err := mutation.ListEntries(dir)
-		if err != nil || len(entries) != 2 || entries[0].Undoes != original.RunID || !entries[0].Partial {
-			t.Errorf("inverse request preceded its durable link: entries=%+v err=%v", entries, err)
-		}
 		if r.Method == http.MethodGet {
+			if err != nil || len(entries) != 1 || entries[0].RunID != original.RunID {
+				t.Errorf("validation GET changed the journal: entries=%+v err=%v", entries, err)
+			}
 			w.Header().Set("Last-Modified-Version", "100")
 			_, _ = w.Write([]byte(`{"key":"ABCD2345","version":100,"data":{"tags":[]}}`))
 			return
+		}
+		if err != nil || len(entries) != 2 || entries[0].Undoes != original.RunID || !entries[0].Partial {
+			t.Errorf("inverse PATCH preceded its durable link: entries=%+v err=%v", entries, err)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -285,9 +288,8 @@ func TestJournalUndoRecordsLinkBeforeInverseRequest(t *testing.T) {
 	}
 }
 
-// The undo link must be durable before the first inverse request: a crash after
-// a PATCH with no link would let a later undo replay over newer edits. When the
-// reservation cannot be written, no request may leave and the op must fail.
+// The undo link must be durable before the PATCH. When the reservation
+// cannot be written, the inverse must not send a write.
 func TestJournalUndoReservationFailureSendsNoInverseRequest(t *testing.T) {
 	dir := journalRecoverySetup(t)
 	original := mutation.JournalEntry{
@@ -303,6 +305,11 @@ func TestJournalUndoReservationFailureSendsNoInverseRequest(t *testing.T) {
 	}
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.Header().Set("Last-Modified-Version", "100")
+			_, _ = w.Write([]byte(`{"key":"ABCD2345","version":100,"data":{"tags":[]}}`))
+			return
+		}
 		requests.Add(1)
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -338,7 +345,7 @@ func TestJournalUndoReservationFailureSendsNoInverseRequest(t *testing.T) {
 			t.Fatalf("entry %s links an undo of %s although its reservation failed", entry.RunID, entry.Undoes)
 		}
 	}
-	if refuseErr := refuseRecordedUndo(original.RunID); refuseErr != nil {
+	if refuseErr := refuseRecordedUndo(dir, original.RunID, false); refuseErr != nil {
 		t.Fatalf("a failed reservation must leave the run undoable: %v", refuseErr)
 	}
 }
@@ -396,7 +403,7 @@ func TestJournalUndoPreviewAndCompletedNoWriteAllowRetry(t *testing.T) {
 	}
 	for range 2 {
 		undoTagRunToCompletion(t, original.RunID)
-		if err := refuseRecordedUndo(original.RunID); err != nil {
+		if err := refuseRecordedUndo(dir, original.RunID, false); err != nil {
 			t.Fatalf("completed no-write undo blocks retry: %v", err)
 		}
 	}
@@ -417,7 +424,7 @@ func TestJournalUndoPreviewAndCompletedNoWriteAllowRetry(t *testing.T) {
 	if patches.Load() != 1 || hasTag.Load() {
 		t.Fatalf("retry did not apply: patches=%d hasTag=%v", patches.Load(), hasTag.Load())
 	}
-	if err := refuseRecordedUndo(original.RunID); ExitCode(err) != 9 {
+	if err := refuseRecordedUndo(dir, original.RunID, false); ExitCode(err) != 9 {
 		t.Fatalf("applied undo must block another retry: %v", err)
 	}
 }

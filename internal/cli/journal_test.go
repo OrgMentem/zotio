@@ -81,10 +81,13 @@ func TestJournalListEmpty(t *testing.T) {
 
 func TestJournalListAndShow(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_DATA_DIR", t.TempDir())
 
 	runA := journalTestEntry(t, "run-A", "items.tags.add")
 	runA.WorkflowRunID = "workflow-1"
+	runA.LibraryIdentity = "users/111"
 	runB := journalTestEntry(t, "run-B", "items.move")
+	runB.SchemaVersion = 1 // An older record with no library identity.
 	for _, e := range []mutation.JournalEntry{runA, runB} {
 		if err := mutation.WriteEntry(helpersTestJournalDir(t), e); err != nil {
 			t.Fatalf("seed journal: %v", err)
@@ -101,6 +104,17 @@ func TestJournalListAndShow(t *testing.T) {
 	if listed.Results[0].Library != "user" || listed.Results[1].Library != "user" {
 		t.Fatalf("list libraries = %q/%q, want user/user", listed.Results[0].Library, listed.Results[1].Library)
 	}
+	if listed.Results[0].LibraryIdentity != "" || listed.Results[1].LibraryIdentity != "users/111" {
+		t.Fatalf("list identities = %q/%q, want empty/users/111", listed.Results[0].LibraryIdentity, listed.Results[1].LibraryIdentity)
+	}
+	compact, _, err := runJournalIdentityCommand(t, "journal", "list", "--agent")
+	if err != nil {
+		t.Fatalf("compact list: %v", err)
+	}
+	rows := decodeJournalList(t, compact).Results
+	if len(rows) != 2 || rows[1].LibraryIdentity != "users/111" || strings.Contains(compact, `"ops"`) {
+		t.Fatalf("compact list = %q, err = %v", compact, err)
+	}
 
 	var shown mutation.JournalEntry
 	if err := json.Unmarshal([]byte(runJournalCmd(t, "show", "run-A")), &shown); err != nil {
@@ -111,6 +125,12 @@ func TestJournalListAndShow(t *testing.T) {
 	}
 	if shown.Library != "user" {
 		t.Errorf("show library = %q, want user", shown.Library)
+	}
+	if shown.LibraryIdentity != "users/111" {
+		t.Errorf("show library identity = %q, want users/111", shown.LibraryIdentity)
+	}
+	if old := runJournalCmd(t, "show", "run-B"); !strings.Contains(old, "run-B") || strings.Contains(old, `"library_identity"`) {
+		t.Errorf("show old entry = %q, want run-B with no identity", old)
 	}
 	if shown.WorkflowRunID != "workflow-1" {
 		t.Errorf("show workflow run ID = %q, want workflow-1", shown.WorkflowRunID)
@@ -124,8 +144,8 @@ func TestJournalListAndShow(t *testing.T) {
 	if err := humanListCmd.Execute(); err != nil {
 		t.Fatalf("human journal list: %v", err)
 	}
-	if !strings.Contains(humanList.String(), "user") {
-		t.Fatalf("human list = %q, want library column value", humanList.String())
+	if !strings.Contains(humanList.String(), "users/111") {
+		t.Fatalf("human list = %q, want library identity", humanList.String())
 	}
 	if !strings.Contains(humanList.String(), "workflow-1") {
 		t.Fatalf("human list = %q, want workflow run ID", humanList.String())
@@ -139,8 +159,8 @@ func TestJournalListAndShow(t *testing.T) {
 	if err := humanShowCmd.Execute(); err != nil {
 		t.Fatalf("human journal show: %v", err)
 	}
-	if !strings.Contains(humanShow.String(), "user") {
-		t.Fatalf("human show = %q, want library value", humanShow.String())
+	if !strings.Contains(humanShow.String(), "users/111") {
+		t.Fatalf("human show = %q, want library identity", humanShow.String())
 	}
 	if !strings.Contains(humanShow.String(), "workflow-1") {
 		t.Fatalf("human show = %q, want workflow run ID", humanShow.String())
@@ -152,6 +172,11 @@ func TestApplyUndoCreateTrashesCreatedKeyWithVersion(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
+			if strings.HasSuffix(r.URL.Path, "/children") {
+				w.Header().Set("Total-Results", "0")
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
 			w.Header().Set("Last-Modified-Version", "7")
 			_, _ = w.Write([]byte(`{}`))
 		case http.MethodPatch:
@@ -169,9 +194,9 @@ func TestApplyUndoCreateTrashesCreatedKeyWithVersion(t *testing.T) {
 	defer srv.Close()
 
 	c := client.New(&config.Config{BaseURL: srv.URL + "/users/0"}, 0, 0)
-	status, _, err := applyUndoCreate(c, "/items/REALKEY1")
+	status, _, err := applyUndoTrash(c, "/items/REALKEY1", "REALKEY1", &journalChildOwnership{}, nil)
 	if err != nil || status != "applied" {
-		t.Fatalf("applyUndoCreate = (%q, %v), want applied", status, err)
+		t.Fatalf("applyUndoTrash = (%q, %v), want applied", status, err)
 	}
 	if gotHeader != "7" || gotDeleted != float64(1) {
 		t.Fatalf("trash request header/deleted = %q/%v, want 7/1", gotHeader, gotDeleted)
@@ -706,6 +731,10 @@ func TestJournalUndoAppliesTagReversal(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("undo apply: %v; stderr=%s", err, errOut.String())
 	}
+	if warning := errOut.String(); strings.Count(warning, "warning:") != 1 ||
+		!strings.Contains(warning, "predates identity recording") || !strings.Contains(warning, "Confirm the target account") {
+		t.Fatalf("legacy undo stderr = %q, want one warning to confirm the target account", warning)
+	}
 
 	var env mutation.Envelope
 	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
@@ -857,7 +886,7 @@ func TestApplyUndoMembershipRequiresWritePlaneVersion(t *testing.T) {
 
 			c := client.New(&config.Config{BaseURL: srv.URL + "/users/0"}, 0, 0)
 			changes := []mutation.Change{{Field: "tags", Remove: "ml"}}
-			status, detail, _, err := applyUndoMembership(c, "/items/K1", changes)
+			status, detail, _, err := applyUndoMembership(c, "/items/K1", changes, nil)
 
 			if status != tc.wantStatus {
 				t.Fatalf("status = %q (detail %v, err %v), want %q", status, detail, err, tc.wantStatus)
@@ -906,6 +935,11 @@ func TestJournalUndoTakesPreconditionFromWritePlane(t *testing.T) {
 		writeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.Method {
 			case http.MethodGet:
+				if strings.HasSuffix(r.URL.Path, "/children") {
+					w.Header().Set("Total-Results", "0")
+					_, _ = w.Write([]byte(`[]`))
+					return
+				}
 				w.Header().Set("Last-Modified-Version", "900")
 				// "upstream" is present only on the write plane, so a body built
 				// from it proves the read landed there.
@@ -937,7 +971,7 @@ func TestJournalUndoTakesPreconditionFromWritePlane(t *testing.T) {
 			}
 		})
 
-		status, detail, _, err := applyUndoMembership(c, "/items/K1", []mutation.Change{{Field: "tags", Remove: "ml"}})
+		status, detail, _, err := applyUndoMembership(c, "/items/K1", []mutation.Change{{Field: "tags", Remove: "ml"}}, nil)
 		if err != nil || status != "applied" {
 			t.Fatalf("applyUndoMembership = (%q, %v, %v), want applied", status, detail, err)
 		}
@@ -964,9 +998,9 @@ func TestJournalUndoTakesPreconditionFromWritePlane(t *testing.T) {
 			precondition = r.Header.Get("If-Unmodified-Since-Version")
 		})
 
-		status, detail, err := applyUndoCreate(c, "/items/K1")
+		status, detail, err := applyUndoTrash(c, "/items/K1", "K1", &journalChildOwnership{}, nil)
 		if err != nil || status != "applied" {
-			t.Fatalf("applyUndoCreate = (%q, %v, %v), want applied", status, detail, err)
+			t.Fatalf("applyUndoTrash = (%q, %v, %v), want applied", status, detail, err)
 		}
 		if patches != 1 {
 			t.Fatalf("PATCH count = %d, want 1", patches)

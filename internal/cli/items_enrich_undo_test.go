@@ -748,7 +748,7 @@ func TestApplyUndoMembershipReportsOnlyTheChangesItSent(t *testing.T) {
 		{Field: extraLineField, Remove: line},
 	}
 
-	status, detail, effective, err := applyUndoMembership(c, "/items/K1", changes)
+	status, detail, effective, err := applyUndoMembership(c, "/items/K1", changes, nil)
 	if err != nil || status != "applied" {
 		t.Fatalf("status=%q detail=%v err=%v, want applied", status, detail, err)
 	}

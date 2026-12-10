@@ -446,12 +446,16 @@ func TestListEntriesFoldsOpLevelRecords(t *testing.T) {
 	dir := t.TempDir()
 	killed := "20231114T221320Z-killed00"
 	finished := "20231114T221321Z-finish00"
+	first := checkpointRecord(t, killed, "op1", "K1", "applied", nil)
+	first.LibraryIdentity = "users/111"
+	finishedFirst := checkpointRecord(t, finished, "op1", "F1", "applied", nil)
+	finishedFirst.LibraryIdentity = "users/111"
 	for _, entry := range []JournalEntry{
-		checkpointRecord(t, killed, "op1", "K1", "applied", nil),
-		checkpointRecord(t, finished, "op1", "F1", "applied", nil),
+		first,
+		finishedFirst,
 		checkpointRecord(t, killed, "op2", "K2", "conflict", map[string]any{"committed": true}),
 		checkpointRecord(t, finished, "op2", "F2", "applied", nil),
-		{SchemaVersion: JournalSchemaVersion, RunID: finished, Operation: "items.tags.add", Mode: "apply", OK: true,
+		{SchemaVersion: JournalSchemaVersion, RunID: finished, Operation: "items.tags.add", Mode: "apply", OK: true, LibraryIdentity: "users/111",
 			Summary: ResultSummary{Attempted: 2, Applied: 2},
 			Ops:     []JournalOp{{ID: "op1", Key: "F1", Status: "applied"}, {ID: "op2", Key: "F2", Status: "applied"}}},
 	} {
@@ -470,11 +474,20 @@ func TestListEntriesFoldsOpLevelRecords(t *testing.T) {
 	if done.RunID != finished || done.Partial || !done.OK || len(done.Ops) != 2 {
 		t.Fatalf("finished run = %+v, want its final record alone", done)
 	}
+	if !done.LibraryIdentityMixed || done.LibraryIdentity != "" || done.Ops[0].LibraryIdentity != "users/111" || done.Ops[1].LibraryIdentity != "" {
+		t.Fatalf("finalized run hid contradictory checkpoint evidence: %+v", done)
+	}
 	if cut.RunID != killed || !cut.Partial || cut.OK || cut.Summary.Applied != 1 || cut.Summary.Conflicts != 1 || cut.Summary.Attempted != 2 {
 		t.Fatalf("killed run = %+v, want a partial run counting its two landed ops", cut)
 	}
+	if cut.LibraryIdentity != "" || !cut.LibraryIdentityMixed {
+		t.Fatalf("partial run identity = %q, mixed=%t; want mixed evidence", cut.LibraryIdentity, cut.LibraryIdentityMixed)
+	}
 	if len(cut.Ops) != 2 || cut.Ops[0].Key != "K1" || cut.Ops[1].Key != "K2" {
 		t.Fatalf("killed run ops = %+v, want K1 then K2 in write order", cut.Ops)
+	}
+	if cut.Ops[0].LibraryIdentity != "users/111" || cut.Ops[1].LibraryIdentity != "" {
+		t.Fatalf("partial operation evidence = %+v, want users/111 and no identity", cut.Ops)
 	}
 	if detail, ok := cut.Ops[1].Reason.(map[string]any); !ok || detail["committed"] != true {
 		t.Fatalf("conflict reason = %#v, want committed evidence", cut.Ops[1].Reason)

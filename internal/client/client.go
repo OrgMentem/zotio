@@ -121,7 +121,11 @@ type Client struct {
 	// Set it before using the client. If requests run concurrently, the
 	// observer must support concurrent calls.
 	OnRateLimitRetry func()
-	limiter          *cliutil.AdaptiveLimiter
+	// OnWriteRequest observes each dispatched write request, including retries.
+	// Set it before use. It must support concurrent calls and must not mutate
+	// the request.
+	OnWriteRequest func(*http.Request)
+	limiter        *cliutil.AdaptiveLimiter
 	// backoff holds the server-directed `Backoff` deadline. It is always
 	// present (unlike limiter, which is nil without --rate-limit) and shared
 	// with clones so every request through the same session honours it.
@@ -289,10 +293,14 @@ type dispatchTrackingTransport struct {
 	// roundTrips counts RoundTrip calls for one request: more than one means
 	// the client followed a redirect, so an earlier hop reached a server.
 	roundTrips *atomic.Int32
+	onWrite    func(*http.Request)
 }
 
 func (t dispatchTrackingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	t.roundTrips.Add(1)
+	if t.onWrite != nil && isMutatingVerb(req.Method) {
+		t.onWrite(req)
+	}
 	return t.base.RoundTrip(req)
 }
 
@@ -322,6 +330,10 @@ func (c *Client) requestHTTPClient() *http.Client {
 			if !sameOrigin(req.URL, &initialURL) {
 				return fmt.Errorf("refusing cross-origin redirect")
 			}
+		}
+		from, to := LibraryIdentity(&initialURL), LibraryIdentity(req.URL)
+		if from != to {
+			return &LibraryRedirectError{From: from, To: to}
 		}
 		return nil
 	}
@@ -1404,7 +1416,7 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 		if transport == nil {
 			transport = http.DefaultTransport
 		}
-		httpClient.Transport = dispatchTrackingTransport{base: transport, roundTrips: &roundTrips}
+		httpClient.Transport = dispatchTrackingTransport{base: transport, roundTrips: &roundTrips, onWrite: c.OnWriteRequest}
 		// connUsed records whether ANY hop of this request (redirects and
 		// net/http's own internal retries included) ever held a connection or
 		// began writing. A dial that failed before that point carried nothing.
@@ -1416,6 +1428,12 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 		}))
 		resp, err := httpClient.Do(req)
 		if err != nil {
+			var redirect *LibraryRedirectError
+			if errors.As(err, &redirect) {
+				// The redirect response arrived, and CheckRedirect refused
+				// before the transport could send anything to its target.
+				return nil, 0, nil, wrapAmbiguous(attempt+1, redirect)
+			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				if isMutatingMethod(method) && roundTrips.Load() > 0 {
 					return nil, 0, nil, &AmbiguousWriteError{
@@ -1735,6 +1753,70 @@ func trustedZoteroBaseURL(u *url.URL) bool {
 	return false
 }
 
+// LibraryIdentity extracts a numeric library scope from a trusted Zotero URL.
+// Decode segments separately so an escaped slash cannot create a scope.
+func LibraryIdentity(u *url.URL) string {
+	if !trustedZoteroBaseURL(u) {
+		return ""
+	}
+	var identity, previous string
+	scopedResource := false
+	for rest := strings.Trim(u.EscapedPath(), "/"); rest != ""; {
+		var segment string
+		segment, rest, _ = strings.Cut(rest, "/")
+		segment, err := url.PathUnescape(segment)
+		if err != nil {
+			return ""
+		}
+		if previous == "users" || previous == "groups" {
+			digits := segment != ""
+			for i := range len(segment) {
+				if segment[i] < '0' || segment[i] > '9' {
+					digits = false
+					break
+				}
+			}
+			if digits {
+				next, _, _ := strings.Cut(rest, "/")
+				next, err := url.PathUnescape(next)
+				if err != nil {
+					return ""
+				}
+				switch next {
+				case "items", "publications", "collections", "searches", "tags", "deleted", "settings", "fulltext", "groups", "keys":
+					scopedResource = true
+				case "":
+					// Accept a library base, but a slash-delimited suffix
+					// inside an already scoped resource is not another base.
+					if scopedResource {
+						return identity
+					}
+				default:
+					previous = segment
+					continue
+				}
+				if id := strings.TrimLeft(segment, "0"); id != "" {
+					identity = previous + "/" + id
+				} else {
+					identity = ""
+				}
+			}
+		}
+		previous = segment
+	}
+	return identity
+}
+
+// LibraryRedirectError reports a redirect that crossed a library boundary.
+type LibraryRedirectError struct {
+	From string
+	To   string
+}
+
+func (e *LibraryRedirectError) Error() string {
+	return fmt.Sprintf("refusing redirect that changes the Zotero library from %q to %q", e.From, e.To)
+}
+
 // isMutatingMethod reports whether method changes server state. GET and HEAD
 // are the only safe verbs in play here; every other verb (POST, PUT, PATCH,
 // DELETE, ...) mutates and must be routed to the write base URL and, under
@@ -1909,16 +1991,26 @@ func (c *Client) GetFromWriteBaseWithVersion(path string, params map[string]stri
 }
 
 func (c *Client) GetFromWriteBaseWithVersionContext(ctx context.Context, path string, params map[string]string) (json.RawMessage, int, error) {
+	body, version, _, err := c.getFromWriteBaseWithVersionAndHeader(ctx, path, params, "")
+	return body, version, err
+}
+
+// GetFromWriteBaseWithVersionAndHeader also returns one response header.
+func (c *Client) GetFromWriteBaseWithVersionAndHeader(path string, params map[string]string, header string) (json.RawMessage, int, string, error) {
+	return c.getFromWriteBaseWithVersionAndHeader(c.baseCtx(), path, params, header)
+}
+
+func (c *Client) getFromWriteBaseWithVersionAndHeader(ctx context.Context, path string, params map[string]string, header string) (json.RawMessage, int, string, error) {
 	if ctx == nil {
 		ctx = c.baseCtx()
 	}
 	base, err := c.writeBaseForRead(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
 	respBody, _, hdr, err := c.doRequestOnBase(ctx, base, "GET", path, params, nil, nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
 	version := parseLastModifiedVersion(hdr)
 	if version == 0 {
@@ -1926,7 +2018,7 @@ func (c *Client) GetFromWriteBaseWithVersionContext(ctx context.Context, path st
 		// header but do not give up the precondition when only the body has it.
 		version = objectVersion(respBody)
 	}
-	return respBody, version, nil
+	return respBody, version, hdr.Get(header), nil
 }
 
 // writeBaseForRead resolves the base a version-bearing read must use, or errors.

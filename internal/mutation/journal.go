@@ -39,24 +39,30 @@ type JournalOp struct {
 	// Revert is the inverse the op captured at write time (see Op.Revert). It
 	// is empty for ops that predate it and for ops whose Changes invert on
 	// their own; undo then falls back to inverting Changes.
-	Revert []Change `json:"revert,omitempty"`
-	Reason any      `json:"reason,omitempty"`
+	Revert          []Change `json:"revert,omitempty"`
+	LibraryIdentity string   `json:"library_identity,omitempty"`
+	Connector       bool     `json:"connector,omitempty"`
+	CreatedChild    string   `json:"created_child,omitempty"`
+	Reason          any      `json:"reason,omitempty"`
 }
 
 // JournalEntry records one applied mutation run. WorkflowRunID groups the
 // entries applied under one transactional `workflow run` approval.
 type JournalEntry struct {
-	SchemaVersion int           `json:"schema_version"`
-	RunID         string        `json:"run_id"`
-	WorkflowRunID string        `json:"workflow_run_id,omitempty"`
-	Undoes        string        `json:"undoes,omitempty"`
-	Operation     string        `json:"operation"`
-	Library       string        `json:"library"`
-	Mode          string        `json:"mode"`
-	Timestamp     time.Time     `json:"timestamp"`
-	OK            bool          `json:"ok"`
-	Summary       ResultSummary `json:"summary"`
-	Ops           []JournalOp   `json:"ops"`
+	SchemaVersion        int           `json:"schema_version"`
+	RunID                string        `json:"run_id"`
+	WorkflowRunID        string        `json:"workflow_run_id,omitempty"`
+	Undoes               string        `json:"undoes,omitempty"`
+	Operation            string        `json:"operation"`
+	Library              string        `json:"library"`
+	LibraryIdentity      string        `json:"library_identity,omitempty"`
+	LibraryIdentityMixed bool          `json:"library_identity_mixed,omitempty"`
+	Mode                 string        `json:"mode"`
+	Timestamp            time.Time     `json:"timestamp"`
+	OK                   bool          `json:"ok"`
+	StartedAt            *time.Time    `json:"started_at,omitempty"`
+	Summary              ResultSummary `json:"summary"`
+	Ops                  []JournalOp   `json:"ops"`
 	// Partial marks a run that landed writes without finishing. On disk it is
 	// an op-level record appended right after one op's write (ops holds just
 	// that op, summary is empty); the run's final record, without Partial,
@@ -416,8 +422,8 @@ var journalListRetryBackoff = func() {
 }
 
 // parseJournalSnapshot distinguishes a potentially in-progress final record
-// from corruption in every earlier record. Empty lines retain their historical
-// meaning and are ignored.
+// from corruption in every earlier record. It ignores empty lines and uses
+// the default JSON decoder, so older readers ignore new optional fields.
 func parseJournalSnapshot(snapshot []byte) ([]JournalEntry, bool, bool, error) {
 	lines := bytes.Split(snapshot, []byte{'\n'})
 	lastNonEmpty := -1
@@ -446,26 +452,71 @@ func parseJournalSnapshot(snapshot []byte) ([]JournalEntry, bool, bool, error) {
 	return entries, false, false, nil
 }
 
+// A final record supersedes checkpoint outcomes, but it cannot erase
+// contradictory library evidence from those checkpoints.
+func compareFinalJournalEvidence(final *JournalEntry, checkpoint JournalEntry) {
+	if len(checkpoint.Ops) == 0 {
+		return // The undo reservation is not a write outcome.
+	}
+	if !final.LibraryIdentityMixed {
+		if !checkpoint.LibraryIdentityMixed && final.LibraryIdentity == checkpoint.LibraryIdentity {
+			return
+		}
+		for i := range final.Ops {
+			if final.Ops[i].LibraryIdentity == "" {
+				final.Ops[i].LibraryIdentity = final.LibraryIdentity
+			}
+		}
+		final.LibraryIdentityMixed = true
+		final.LibraryIdentity = ""
+	}
+	for _, earlier := range checkpoint.Ops {
+		identity := earlier.LibraryIdentity
+		if identity == "" && !checkpoint.LibraryIdentityMixed {
+			identity = checkpoint.LibraryIdentity
+		}
+		for i := range final.Ops {
+			op := &final.Ops[i]
+			if op.ID == earlier.ID && op.LibraryIdentity != identity {
+				op.LibraryIdentity = ""
+				break
+			}
+		}
+	}
+}
+
 // foldPartialRuns collapses the op-level records of each run (see
 // JournalEntry.Partial). A run that wrote its final record keeps only that
 // record. A run with op-level records and no final record was cut short, so its
 // records merge, in file order, into one entry at the first record's position:
 // Partial stays true, OK is false and the summary counts what landed.
 func foldPartialRuns(entries []JournalEntry) []JournalEntry {
-	finished := make(map[string]bool)
-	for _, entry := range entries {
+	finished := make(map[string]int)
+	for i, entry := range entries {
 		if !entry.Partial {
-			finished[entry.RunID] = true
+			finished[entry.RunID] = i
+		}
+	}
+	for _, entry := range entries {
+		if i, ok := finished[entry.RunID]; entry.Partial && ok {
+			compareFinalJournalEvidence(&entries[i], entry)
 		}
 	}
 	merged := make(map[string]int)
 	out := make([]JournalEntry, 0, len(entries))
 	for _, entry := range entries {
+		_, hasFinal := finished[entry.RunID]
 		switch {
 		case !entry.Partial:
 			out = append(out, entry)
-		case finished[entry.RunID]:
+		case hasFinal:
 		default:
+			// Older checkpoints carry their evidence on the record, not the op.
+			for i := range entry.Ops {
+				if entry.Ops[i].LibraryIdentity == "" && !entry.LibraryIdentityMixed {
+					entry.Ops[i].LibraryIdentity = entry.LibraryIdentity
+				}
+			}
 			at, seen := merged[entry.RunID]
 			if !seen {
 				entry.OK = false
@@ -474,7 +525,22 @@ func foldPartialRuns(entries []JournalEntry) []JournalEntry {
 				out = append(out, entry)
 				at = len(out) - 1
 			} else {
-				out[at].Ops = append(out[at].Ops, entry.Ops...)
+				run := &out[at]
+				switch {
+				case len(run.Ops) == 0:
+					run.LibraryIdentity = entry.LibraryIdentity
+					run.LibraryIdentityMixed = entry.LibraryIdentityMixed
+				case len(entry.Ops) > 0 && (run.LibraryIdentityMixed || entry.LibraryIdentityMixed || run.LibraryIdentity != entry.LibraryIdentity):
+					run.LibraryIdentity = ""
+					run.LibraryIdentityMixed = true
+				}
+				if entry.Timestamp.After(run.Timestamp) {
+					run.Timestamp = entry.Timestamp
+				}
+				if run.StartedAt == nil || (entry.StartedAt != nil && entry.StartedAt.Before(*run.StartedAt)) {
+					run.StartedAt = entry.StartedAt
+				}
+				run.Ops = append(run.Ops, entry.Ops...)
 			}
 			recount := &out[at]
 			recount.Summary = ResultSummary{}

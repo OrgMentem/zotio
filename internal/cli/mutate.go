@@ -57,6 +57,11 @@ func runMutationWithWriteThrough(ctx context.Context, flags *rootFlags, operatio
 	for _, adjust := range tune {
 		adjust(&opts)
 	}
+	if resolveMutationMode(flags).Apply && (mutationJournalRecorder != nil || mutationOutcomeRecorder != nil) {
+		var releaseJournalTarget func()
+		opts.RunID, releaseJournalTarget = bindJournalWriteTarget(ctx, flags, opts.RunID, ops)
+		defer releaseJournalTarget()
+	}
 	missingKey, restoreApply := watchMissingWriteKey(ops)
 	defer restoreApply()
 	var observe func(op mutation.Op, item mutation.ResultItem) error

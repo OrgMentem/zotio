@@ -55,7 +55,9 @@ func (f *rootFlags) newConnector() (*connector.Client, error) {
 	if !ok {
 		return nil, fmt.Errorf("the desktop connector is only available with a local Zotero base URL")
 	}
-	return connector.New(base, f.timeout), nil
+	c := connector.New(base, f.timeout)
+	f.observeJournalConnectorWrites(c)
+	return c, nil
 }
 
 // webRouteCause records WHY the Web API uploader was selected. It is captured
