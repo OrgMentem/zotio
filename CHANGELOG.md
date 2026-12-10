@@ -36,6 +36,27 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   out), and a group target skips linked files. The command previews first;
   `--yes` applies and `--max-changes` bounds the run.
 
+- **`items enrich` caches provider answers.** The cache is under the data
+  directory and is keyed by the query sent: 30 days for an answer that carries
+  the field asked for, 7 days for one without it. A plain preview fills the
+  cache, so the apply run asks nothing new; an explicit `--dry-run` reads it
+  but writes nothing. `--refresh` asks again and the global `--no-cache` skips
+  the cache.
+
+- **`items enrich --providers`** limits a run to the named providers, so a run
+  without API keys can still get a definite answer from every provider it
+  consults.
+
+- **API keys for OpenAlex and Semantic Scholar.** Set `OPENALEX_API_KEY` to
+  draw on your own OpenAlex budget; when the shared keyless budget is spent,
+  the warning says when it resets. Set `SEMANTIC_SCHOLAR_API_KEY` for full
+  retries; without it Semantic Scholar is tried once per item and skipped
+  after three refusals in a row.
+
+- **`items enrich --strip-provenance`** removes the provenance lines that
+  earlier versions appended to Extra, and nothing else. It asks no provider,
+  previews first, applies with `--yes`, and `journal undo` puts the lines back.
+
 ### Changed
 
 - **`items duplicates resolve` performs a full merge.** For each duplicate it
@@ -47,6 +68,12 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   with the duplicate only when the kept item holds the same file (equal MD5)
   and neither the mirror nor the Web API shows a note or an annotation under
   it. A merge needs a Zotero library ID and an API key that can read notes.
+
+- **`items enrich` no longer writes a provenance line into Extra.** Zotero
+  exports such a line as the `note` field of BibTeX, BibLaTeX and CSL JSON, so
+  it reached reference lists. The run journal now records, for each item, the
+  fields written, the provider and the date (`zotio journal show <run>`). Pass
+  `--provenance extra` to keep the old line.
 
 ### Fixed
 
@@ -129,6 +156,30 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   is guarded by the library version, and the trash is the last step: it is
   refused when a child appears that was not moved, or when the mirror and the
   Web API disagree about a duplicate's children.
+
+- **`items enrich` keeps the answers it got when providers refuse it.** A run
+  that met rate limits exited 5 and printed no plan. Each provider is now
+  paced for the whole run and slows down after every 429 or 503 (CrossRef at
+  half its advertised rate, with at most its advertised number of requests in
+  flight); a provider that would make the run wait too long is skipped and
+  named once. An item that one provider answered while another could not be
+  consulted is reported as `incomplete`, apart from `not_found` and
+  `lookup_failed`. The run exits 13 when some items are incomplete or failed
+  and others were answered (with `--yes` the resolved items are still
+  applied), and 7 when rate limits blocked every lookup; a failed apply keeps
+  its own exit code. Errors no longer quote request URLs, so the `--email`
+  address stays out of the output.
+
+- **`items enrich --missing-doi` no longer gives a preprint the DOI of its
+  published version.** A title match must also agree on the first creator's
+  family name, the year (within one) and the work type; a preprint takes a DOI
+  only when the candidate is shown to be a preprint. A refused candidate is
+  reported as `guarded` with its DOI and is not applied, even when another
+  provider returns the same DOI. `--match title` restores the title-only rule.
+
+- **`collections gaps` and the enrich DOI-registration check work again.**
+  OpenCitations moved its API to another host, and zotio refuses a redirect to
+  another host, so every request failed.
 
 ## [0.34.0] — 2026-12-06
 

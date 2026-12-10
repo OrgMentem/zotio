@@ -689,6 +689,11 @@ func newJournalShowCmd(flags *rootFlags) *cobra.Command {
 				if op.Destructive {
 					fmt.Fprint(out, " (destructive)")
 				}
+				if len(op.Detail) > 0 {
+					if detail, err := json.Marshal(op.Detail); err == nil {
+						fmt.Fprintf(out, " %s", detail)
+					}
+				}
 				fmt.Fprintln(out)
 			}
 			return nil

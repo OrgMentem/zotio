@@ -4,7 +4,8 @@
 // provider-backed fixes: resolve metadata from CrossRef (DOI, abstract) and
 // Unpaywall (open-access PDF attachments), build a proposed patch plan, preview it by
 // default, and apply via the existing PATCH/POST paths when --yes is set.
-// Enrichment provenance is appended to each item's Extra field.
+// Where each value came from is recorded in the run journal; --provenance
+// extra also appends a provenance line to the item's Extra field.
 
 package cli
 
@@ -43,8 +44,14 @@ var (
 	enrichOpenAlexBase  = "https://api.openalex.org"
 	// Provider seams for Semantic Scholar DOI/abstract fallbacks and OpenCitations DOI validation.
 	enrichSemanticScholarBase = "https://api.semanticscholar.org/graph/v1"
-	enrichOpenCitationsBase   = "https://opencitations.net/index/api/v1"
+	enrichOpenCitationsBase   = openCitationsIndexBase
 )
+
+// openCitationsIndexBase is the OpenCitations Index API v1. Its old address
+// (opencitations.net/index/api/v1, and the COCI path before it) now answers
+// with a cross-origin redirect, which zotio refuses. The same API serves
+// /references, /citations, /citation-count and /metadata.
+const openCitationsIndexBase = "https://api.opencitations.net/index/v1"
 
 const maxEnrichProviderResponseBytes = 4 << 20
 const maxEnrichPDFBytes int64 = 100 << 20
@@ -64,6 +71,8 @@ const (
 	// current tags and merge. It therefore reuses the tag-write applier
 	// instead of the field-patch path.
 	enrichActionTag enrichAction = "tag"
+	// enrichActionStripProvenance removes zotio's provenance lines from Extra.
+	enrichActionStripProvenance enrichAction = "strip_provenance"
 )
 
 // enrichProposal is one proposed remediation for one item.
@@ -84,14 +93,12 @@ type enrichProposal struct {
 	version any               // item version for the PATCH conflict guard (not serialized)
 	extra   string            // item's current Extra so provenance appends instead of replacing (not serialized)
 	revert  []mutation.Change // inverse Apply captured from the live item, for journal undo (not serialized)
-}
-
-// enrichSkip records a candidate for which no confident proposal was produced.
-type enrichSkip struct {
-	Key      string `json:"key"`
-	Title    string `json:"title"`
-	Category string `json:"category"`
-	Reason   string `json:"reason"`
+	// provenanceExtra appends the provenance line to Extra (--provenance
+	// extra); by default the journal alone records the provenance.
+	provenanceExtra bool
+	// effective is what a strip write removed from the live Extra, for the
+	// journal and the mirror (nil for every other action).
+	effective []mutation.Change
 }
 
 type enrichLocalReadError struct {
@@ -124,6 +131,11 @@ func newItemsEnrichCmd(flags *rootFlags) *cobra.Command {
 		flagScope             string
 		flagAttachMode        string
 		flagPDFDir            string
+		flagMatch             string
+		flagRefresh           bool
+		flagProviders         string
+		flagProvenance        string
+		flagStripProvenance   bool
 		// Exact remediation from `library health`
 		// feeds item keys to enrichment so it previews/applies only the findings
 		// it recommended, instead of broadening back out to the whole queue.
@@ -138,7 +150,8 @@ func newItemsEnrichCmd(flags *rootFlags) *cobra.Command {
 		Long: `Resolve missing metadata for locally synced items and apply it back to Zotero.
 
 Work queues come from the same checks as 'items audit':
-  --missing-doi       resolve a DOI by title from CrossRef, then OpenAlex/Semantic Scholar (exact title match)
+  --missing-doi       resolve a DOI by title from CrossRef, then OpenAlex/Semantic Scholar
+                      (exact title plus the match checks below; see --match)
   --missing-abstract  fill the abstract from CrossRef, then OpenAlex/Semantic Scholar (requires the item's DOI)
   --missing-pdf       attach an open-access PDF from Unpaywall (requires DOI)
   --repair-pdf        re-attach an open-access PDF for items whose EXISTING attachment
@@ -167,7 +180,8 @@ Work queues come from the same checks as 'items audit':
                       a term the item already has is never proposed twice. A
                       record PubMed has not indexed yet is skipped, so a later
                       run picks it up. PubMed calls send tool=zotio and the
-                      --email contact, paced to 3 requests per second.
+                      --email contact, paced to 3 requests per second with the
+                      same retry, budget and cache as the other providers.
 
 PDF attachment modes:
   linked-url   create a linked_url attachment (default; no download)
@@ -184,7 +198,96 @@ PDF bytes. Pass --scope to select the cohort through the shared grammar
 is the older spelling of --scope collection:KEY and still works. Pass
 --keys/--keys-from to scope to exact item keys. Pass --yes to apply via the
 Zotero API; --dry-run always previews.
-Applied field changes record provenance in the item's Extra field.`,
+
+Provenance: the run journal records, for each applied item, the fields written,
+the provider and the date ('zotio journal show <run-id>'). By default (--provenance
+none) nothing is added to the item itself: Zotero exports an Extra line it does
+not recognise as the note field of BibTeX, BibLaTeX and CSL JSON, so a
+provenance line in Extra ends up in reference lists. --provenance extra also
+appends "zotio: <fields> added via <provider> on <date>" to Extra, as older
+versions did. --strip-provenance removes those lines (and only those) from the
+items in scope without asking any provider; preview first, apply with --yes,
+undo with 'zotio journal undo'.
+
+DOI match rule (--missing-doi):
+  --match guarded  (default) a candidate must have the item's exact title
+                   (word boundaries kept: "Re-sign" is not "Resign") AND agree
+                   with the item wherever both sides carry the data: the first
+                   creator's complete family name (accents, hyphens and
+                   particles such as "van" ignored), the year (within one), and
+                   the work type (preprint with a posted preprint,
+                   journalArticle with journal-article, conferencePaper with
+                   proceedings-article or book-chapter, book, bookSection with
+                   book-chapter, thesis with dissertation, report, dataset). A
+                   preprint takes a DOI only when the candidate is shown to be
+                   a preprint (its type, or a preprint server's DOI prefix such
+                   as arXiv's 10.48550 or bioRxiv's 10.1101). A candidate that
+                   fails a check is reported as guarded, with its DOI and the
+                   reason, and is never applied, not even when a later provider
+                   returns the same DOI. Several passing candidates with
+                   different DOIs are reported as ambiguous unless a later
+                   provider confirms one of them on every check.
+  --match title    exact title only, the older rule.
+
+Providers, partial results and the lookup cache:
+  Each provider host is paced for the whole run. CrossRef starts at 1 request
+  per second, then at half the rate it advertises (kept between 0.2 and 50
+  per second) with at most as many requests in flight as its
+  X-Concurrency-Limit; OpenAlex and Unpaywall at 5 per second; Semantic
+  Scholar at 1 per second; OpenCitations and PubMed at 3. Every 429 or 503
+  halves a provider's pace for the rest of the run (down to 1/16), and a
+  streak of answers speeds it up again step by step. A 429 or 503 is retried
+  up to 3 times, after the provider's Retry-After or an exponential backoff.
+  A provider that would make the run wait more than one minute in total
+  beyond its normal pace (slowdowns, Retry-After, backoff) is skipped for the
+  rest of the run, at once when one Retry-After alone asks for longer; each
+  skipped provider is named once on stderr.
+
+  API keys, read from the environment and sent as headers only:
+    OPENALEX_API_KEY          OpenAlex, as Authorization: Bearer. Without it
+                              requests draw on a free daily budget shared by
+                              everyone on your network address; when that is
+                              spent, OpenAlex is skipped and the warning says
+                              when the budget resets.
+    SEMANTIC_SCHOLAR_API_KEY  Semantic Scholar, as x-api-key. Without it
+                              Semantic Scholar is best effort: one attempt
+                              per lookup, no retry waits, and skipped after
+                              3 refusals (HTTP 429) in a row.
+  Errors never quote request URLs or headers, so the --email contact and the
+  keys stay out of the output.
+
+  --providers limits a run to the named providers, for example
+  --providers crossref; naming a provider the selected modes do not use, or
+  leaving a mode with none, is a usage error.
+
+  A provider failure for one item never discards the others. The plan lists
+  every item that resolved; journal.outcomes classes every queued item as
+  resolved, not_found (every consulted provider answered, none had it),
+  incomplete (some answered without a match, others could not be consulted:
+  answered_by and not_consulted name them), lookup_failed (no provider
+  answered; names the provider and status), guarded, ambiguous, or skipped
+  (nothing to look up), and journal.providers counts requests, retries, 429s
+  and cache hits per provider. Exit codes:
+    0   no item is incomplete or failed
+    13  some items are incomplete or failed and at least one item was
+        answered; with --yes the resolved items are still applied, each on
+        its own
+    7   no item was answered and every failure was a rate limit
+    4   no item was answered and a provider refused authorisation (401/403)
+    2   no item was answered and a provider rejected the request (other 4xx)
+    5   no item was answered for any other provider failure
+  When the apply itself fails (a conflict, a refused gate, a missing write
+  key), its own exit code stands and the lookup problems are listed beside it.
+
+  Provider answers, found and not found, are cached under the zotio data
+  directory (enrich-cache), keyed by the query sent. An answer that carries
+  what the mode can use (a match, an abstract, a missing citation field,
+  subject terms, an open-access link the attach mode accepts) is kept 30
+  days; an answer without it, 7 days. Errors and 429s are never cached. A
+  plain preview (no --yes) fills the cache, so the apply run that follows
+  asks nothing new; an explicit --dry-run reads the cache but writes
+  nothing. --refresh asks every provider again and still saves the answers;
+  the global --no-cache neither reads nor writes the lookup cache.`,
 		Annotations: map[string]string{"mcp:read-only": "false"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			attachMode := strings.TrimSpace(flagAttachMode)
@@ -207,10 +310,45 @@ Applied field changes record provenance in the item's Extra field.`,
 			if wantsPDF && attachMode == "linked-file" && strings.TrimSpace(flagPDFDir) == "" {
 				return usageErr(fmt.Errorf("--pdf-dir is required with --attach-mode linked-file"))
 			}
-			if !flagValidate && !flagMissingDOI && !flagMissingAbstract && !wantsPDF && !flagMissingCitation && !flagMissingSubjects && !flagMissingMesh {
-				return usageErr(fmt.Errorf("specify at least one of --missing-doi, --missing-abstract, --missing-pdf, --repair-pdf, --missing-citation, --missing-subjects, --missing-mesh, or --validate"))
+			if flagStripProvenance && (flagValidate || flagMissingDOI || flagMissingAbstract || wantsPDF || flagMissingCitation || flagMissingSubjects || flagMissingMesh) {
+				return usageErr(fmt.Errorf("--strip-provenance runs on its own: it cannot be combined with a --missing-* mode, --repair-pdf or --validate"))
+			}
+			if !flagStripProvenance && !flagValidate && !flagMissingDOI && !flagMissingAbstract && !wantsPDF && !flagMissingCitation && !flagMissingSubjects && !flagMissingMesh {
+				return usageErr(fmt.Errorf("specify at least one of --missing-doi, --missing-abstract, --missing-pdf, --repair-pdf, --missing-citation, --missing-subjects, --missing-mesh, --validate, or --strip-provenance"))
+			}
+			switch flagProvenance {
+			case enrichProvenanceModeNone, enrichProvenanceModeExtra:
+			default:
+				return usageErr(fmt.Errorf("--provenance must be one of %s, %s", enrichProvenanceModeNone, enrichProvenanceModeExtra))
 			}
 			if err := validateLimitFlag("--limit", flagLimit); err != nil {
+				return err
+			}
+			matchRule := strings.TrimSpace(flagMatch)
+			switch matchRule {
+			case enrichMatchGuarded, enrichMatchTitle:
+			default:
+				return usageErr(fmt.Errorf("--match must be one of %s, %s", enrichMatchGuarded, enrichMatchTitle))
+			}
+			if cmd.Flags().Changed("match") && !flagMissingDOI {
+				return usageErr(fmt.Errorf("--match is only valid with --missing-doi"))
+			}
+			if flagRefresh && flagValidate {
+				return usageErr(fmt.Errorf("--refresh has no effect with --validate: validation always asks the providers"))
+			}
+			// --validate runs on its own, so it alone decides which
+			// providers the run consults.
+			modes := enrichModes{
+				doi: flagMissingDOI, abstract: flagMissingAbstract, pdf: wantsPDF, citation: flagMissingCitation,
+				subjects: flagMissingSubjects, mesh: flagMissingMesh,
+			}
+			if flagValidate {
+				modes = enrichModes{validate: true}
+			}
+			providerFilter, err := enrichProviderSelection(flagProviders, modes, map[string]bool{
+				providerOpenAlex: flagNoOpenAlex, providerSemanticScholar: flagNoSemanticScholar,
+			})
+			if err != nil {
 				return err
 			}
 			// Whether an attachment file is broken is only knowable from the
@@ -298,72 +436,82 @@ Applied field changes record provenance in the item's Extra field.`,
 			httpClient := &http.Client{Timeout: enrichTimeout(flags.timeout)}
 			useOpenAlex := !flagNoOpenAlex
 			useSemanticScholar := !flagNoSemanticScholar
+			contactEmail := strings.TrimSpace(flagEmail)
+			if contactEmail == "" {
+				contactEmail = enrichUnpaywallEmail()
+			}
 			if flagValidate {
-				report, err := validateEnrichItems(cmd.Context(), db, httpClient, flagLimit, flagCollection, keyFilter)
+				// Validation compares stored metadata with what the providers
+				// say now, so it is paced but never answered from the cache.
+				run := newEnrichSession(enrichSessionOptions{httpClient: httpClient, email: contactEmail, providers: providerFilter})
+				report, err := validateEnrichItems(cmd.Context(), db, run, flagLimit, flagCollection, keyFilter)
 				if err != nil {
 					return err
 				}
 				if err := renderEnrichValidationReport(cmd, flags, report); err != nil {
 					return err
 				}
+				// Each provider the run gave up on is named once.
+				for _, warning := range run.unavailableWarnings() {
+					fmt.Fprintln(cmd.ErrOrStderr(), "warning: "+warning)
+				}
 				// The report is printed, but a run in which a provider could
-				// not answer is a partial result. Exit 13 lets a script tell
-				// it from a clean pass, as the other degraded reports do.
+				// not answer is a partial result: exit 13 when some checks
+				// were answered, else the providers' own class (7 for rate
+				// limits alone, 5 for outages).
 				if len(report.Incomplete) > 0 {
-					return markRendered(degradedErr(fmt.Errorf("validation incomplete: %d provider check(s) got no answer; those items are not counted as validated. Rerun when the providers recover", len(report.Incomplete))))
+					message := fmt.Errorf("validation incomplete: %d provider check(s) got no answer; those items are not counted as validated. Rerun when the providers recover", len(report.Incomplete))
+					if report.answered > 0 {
+						return markRendered(degradedErr(message))
+					}
+					return markRendered(enrichNoAnswerExit(errors.Join(report.failures...), message))
 				}
 				return nil
 			}
 
-			var proposals []enrichProposal
-			var skipped []enrichSkip
-			var proposalErrs []error
+			// A plain preview fills the cache so the apply run that follows
+			// is cheap; an explicit --dry-run promises no writes at all, so
+			// it only reads.
+			cacheMode := enrichCacheModeOn
+			switch {
+			case flags.noCache, flags.dryRun && flagRefresh:
+				cacheMode = enrichCacheModeOff
+			case flags.dryRun:
+				cacheMode = enrichCacheModeReadOnly
+			case flagRefresh:
+				cacheMode = enrichCacheModeRefresh
+			}
+			var warnings []string
+			lookupCache, cacheErr := newEnrichLookupCache(cacheMode)
+			if cacheErr != nil {
+				warnings = append(warnings, fmt.Sprintf("lookup cache unavailable, every provider is asked again: %v", cacheErr))
+			}
+			run := newEnrichSession(enrichSessionOptions{httpClient: httpClient, email: contactEmail, match: matchRule, cache: lookupCache, providers: providerFilter})
 
-			// Thread collection scope through every selected enrichment category.
-			if flagMissingDOI {
-				p, s, buildErr := buildEnrichProposals(cmd.Context(), db, httpClient, "missing_doi", flagLimit, flagCollection, keyFilter, flagEmail, useOpenAlex, useSemanticScholar, "linked-url", "")
-				proposals, skipped = append(proposals, p...), append(skipped, s...)
-				if buildErr != nil {
-					proposalErrs = append(proposalErrs, buildErr)
+			var proposals []enrichProposal
+			var skipped []enrichOutcome
+			var proposalErrs []error
+			// Thread collection scope through every selected enrichment
+			// category, in the order the categories have always run.
+			for _, category := range []struct {
+				selected   bool
+				name       string
+				attachMode string
+				pdfDir     string
+			}{
+				{flagMissingDOI, "missing_doi", "linked-url", ""},
+				{flagMissingAbstract, "missing_abstract", "linked-url", ""},
+				{flagMissingPDF, "missing_pdf", attachMode, pdfDir},
+				{flagRepairPDF, "repair_pdf", attachMode, pdfDir},
+				{flagMissingCitation, "missing_citation", "linked-url", ""},
+				{flagMissingSubjects, "missing_subjects", "linked-url", ""},
+				{flagMissingMesh, "missing_mesh", "linked-url", ""},
+				{flagStripProvenance, enrichCategoryStripProvenance, "linked-url", ""},
+			} {
+				if !category.selected {
+					continue
 				}
-			}
-			if flagMissingAbstract {
-				p, s, buildErr := buildEnrichProposals(cmd.Context(), db, httpClient, "missing_abstract", flagLimit, flagCollection, keyFilter, flagEmail, useOpenAlex, useSemanticScholar, "linked-url", "")
-				proposals, skipped = append(proposals, p...), append(skipped, s...)
-				if buildErr != nil {
-					proposalErrs = append(proposalErrs, buildErr)
-				}
-			}
-			if flagMissingPDF {
-				p, s, buildErr := buildEnrichProposals(cmd.Context(), db, httpClient, "missing_pdf", flagLimit, flagCollection, keyFilter, flagEmail, useOpenAlex, useSemanticScholar, attachMode, pdfDir)
-				proposals, skipped = append(proposals, p...), append(skipped, s...)
-				if buildErr != nil {
-					proposalErrs = append(proposalErrs, buildErr)
-				}
-			}
-			if flagRepairPDF {
-				p, s, buildErr := buildEnrichProposals(cmd.Context(), db, httpClient, "repair_pdf", flagLimit, flagCollection, keyFilter, flagEmail, useOpenAlex, useSemanticScholar, attachMode, pdfDir)
-				proposals, skipped = append(proposals, p...), append(skipped, s...)
-				if buildErr != nil {
-					proposalErrs = append(proposalErrs, buildErr)
-				}
-			}
-			if flagMissingCitation {
-				p, s, buildErr := buildEnrichProposals(cmd.Context(), db, httpClient, "missing_citation", flagLimit, flagCollection, keyFilter, flagEmail, useOpenAlex, useSemanticScholar, "linked-url", "")
-				proposals, skipped = append(proposals, p...), append(skipped, s...)
-				if buildErr != nil {
-					proposalErrs = append(proposalErrs, buildErr)
-				}
-			}
-			if flagMissingSubjects {
-				p, s, buildErr := buildEnrichProposals(cmd.Context(), db, httpClient, "missing_subjects", flagLimit, flagCollection, keyFilter, flagEmail, useOpenAlex, useSemanticScholar, "linked-url", "")
-				proposals, skipped = append(proposals, p...), append(skipped, s...)
-				if buildErr != nil {
-					proposalErrs = append(proposalErrs, buildErr)
-				}
-			}
-			if flagMissingMesh {
-				p, s, buildErr := buildEnrichProposals(cmd.Context(), db, httpClient, "missing_mesh", flagLimit, flagCollection, keyFilter, flagEmail, useOpenAlex, useSemanticScholar, "linked-url", "")
+				p, s, buildErr := buildEnrichProposals(cmd.Context(), db, run, category.name, flagLimit, flagCollection, keyFilter, flagEmail, useOpenAlex, useSemanticScholar, category.attachMode, category.pdfDir)
 				proposals, skipped = append(proposals, p...), append(skipped, s...)
 				if buildErr != nil {
 					proposalErrs = append(proposalErrs, buildErr)
@@ -380,6 +528,9 @@ Applied field changes record provenance in the item's Extra field.`,
 				}
 				mutator = c
 			}
+			for i := range proposals {
+				proposals[i].provenanceExtra = flagProvenance == enrichProvenanceModeExtra
+			}
 			ops := enrichPlannedOps(cmd.Context(), proposals, mutator, flags, httpClient)
 			restoreContinue := flags.continueOnError
 			if wantsPDF && attachMode != "linked-url" {
@@ -387,22 +538,45 @@ Applied field changes record provenance in the item's Extra field.`,
 				defer func() { flags.continueOnError = restoreContinue }()
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "items.enrich", ops)
+			// Merge, never replace: runMutation has already put the applied
+			// run's run_id here, and journal undo needs it. Only benign skips
+			// live in skipped (no match, guarded, nothing to fill); a failed
+			// provider lookup is an error, reported below. outcomes classes
+			// every queued item, providers and lookup_cache summarise the run.
+			journal, _ := env.Journal.(map[string]any)
+			if journal == nil {
+				journal = map[string]any{}
+			}
 			if len(skipped) > 0 {
-				// Merge, never replace: runMutation has already put the
-				// applied run's run_id here, and journal undo needs it.
-				// Only benign skips live here (no match, nothing to fill);
-				// a failed provider lookup is an error, reported below.
-				journal, _ := env.Journal.(map[string]any)
-				if journal == nil {
-					journal = map[string]any{}
-				}
 				journal["skipped"] = skipped
-				env.Journal = journal
 			}
-			if len(proposalErrs) > 0 {
-				runErr = enrichLookupFailure(&env, runErr, proposalErrs)
+			outcomes := run.allOutcomes()
+			providers := run.providerSummary()
+			cacheSummary := lookupCache.summary()
+			journal["outcomes"] = outcomes
+			journal["providers"] = providers
+			journal["lookup_cache"] = cacheSummary
+			env.Journal = journal
+			warnings = append(warnings, run.unavailableWarnings()...)
+			if w := lookupCache.warning(); w != "" {
+				warnings = append(warnings, w)
 			}
-			return renderMutationResult(cmd, flags, env, runErr, nil)
+			env.Warnings = append(env.Warnings, warnings...)
+			if len(proposalErrs) > 0 || enrichOutcomeCounts(outcomes)[enrichOutcomeIncomplete] > 0 {
+				runErr = enrichLookupFailure(&env, runErr, proposalErrs, outcomes)
+			}
+			// A run stopped by its caller reports the cancellation (exit 1),
+			// not the lookups it cut short as an upstream failure, unless
+			// part of the plan already landed.
+			if ctxErr := cmd.Context().Err(); ctxErr != nil && (env.Result == nil || env.Result.Summary.Applied == 0) {
+				env.OK = false
+				runErr = fmt.Errorf("enrichment interrupted: %w", ctxErr)
+			}
+			err = renderMutationResult(cmd, flags, env, runErr, nil)
+			if out := cmd.OutOrStdout(); !flags.quiet && !flags.asJSON && isTerminal(out) {
+				renderEnrichOutcomes(out, outcomes, providers, cacheSummary)
+			}
+			return err
 		},
 	}
 	cmd.Flags().BoolVar(&flagMissingDOI, "missing-doi", false, "Resolve and add a DOI from CrossRef, OpenAlex, or Semantic Scholar")
@@ -424,58 +598,87 @@ Applied field changes record provenance in the item's Extra field.`,
 	cmd.Flags().StringVar(&flagCollection, "collection", "", "Scope the work queue to items in a collection key")
 	cmd.Flags().StringVar(&keys, "keys", "", "Comma-separated exact item keys to enrich")
 	cmd.Flags().StringVar(&keysFrom, "keys-from", "", "Read exact item keys from a file or '-' for stdin, then enrich only matching queued items")
-	cmd.Flags().StringVar(&flagEmail, "email", "", "Contact email for Unpaywall (required for --missing-pdf), the OpenAlex polite pool and NCBI PubMed for --missing-mesh (both optional); or set UNPAYWALL_EMAIL")
+	cmd.Flags().StringVar(&flagEmail, "email", "", "Contact email for Unpaywall (required for --missing-pdf), the CrossRef and OpenAlex polite pools and NCBI PubMed for --missing-mesh (optional for those); or set UNPAYWALL_EMAIL")
 	cmd.Flags().BoolVar(&flagNoOpenAlex, "no-openalex", false, "Disable the OpenAlex fallback for --missing-doi/--missing-abstract")
 	cmd.Flags().BoolVar(&flagNoSemanticScholar, "no-semantic-scholar", false, "Disable the Semantic Scholar fallback for --missing-doi/--missing-abstract")
 	cmd.Flags().BoolVar(&flagValidate, "validate", false, "Read-only DOI discrepancy report against CrossRef and OpenCitations")
+	cmd.Flags().StringVar(&flagMatch, "match", enrichMatchGuarded, "DOI match rule for --missing-doi: guarded (exact title plus first-creator, year and work-type checks) or title (exact title only, the older rule)")
+	cmd.Flags().BoolVar(&flagRefresh, "refresh", false, "Ask every provider again instead of using cached answers; new answers are still cached (the global --no-cache skips the lookup cache entirely)")
+	cmd.Flags().StringVar(&flagProviders, "providers", "", "Comma-separated providers to consult (crossref, openalex, semantic_scholar, unpaywall, pubmed, opencitations); default: every provider the selected modes use")
+	cmd.Flags().StringVar(&flagProvenance, "provenance", enrichProvenanceModeNone, "Where to record provenance besides the run journal: none (default; Extra is exported into the note field of BibTeX, BibLaTeX and CSL JSON) or extra (append a provenance line to Extra, the older behaviour)")
+	cmd.Flags().BoolVar(&flagStripProvenance, "strip-provenance", false, "Remove the provenance lines earlier runs appended to Extra (\"zotio: ... added via ... on YYYY-MM-DD\") from the items in scope; asks no provider")
 
 	return cmd
 }
 
-// enrichLookupFailure folds failed provider lookups (and unreadable local
-// rows) into the envelope: ok:false with an error entry, and the same
-// non-zero exit the process returns. Benign skips never reach here; they stay
-// in journal.skipped with ok:true. An engine error already on the envelope (a
-// gate refusal) keeps its own entry and exit code, and so does the journal
-// barrier (exit 9, isJournalBarrier). A run that applied part of
-// its plan before the failures exits 13 (partial). Otherwise the exit code
-// follows what the providers said: auth failures (401/403) exit 4, other
-// client errors (400, ...) exit 2, transport failures, 429 and 5xx exit 5,
-// and an unreadable local row exits 1.
-func enrichLookupFailure(env *mutation.Envelope, runErr error, lookupErrs []error) error {
+// enrichLookupFailure folds failed and incomplete lookups (and unreadable
+// local rows) into the envelope: ok:false with an error entry, and the same
+// non-zero exit the process returns. The message groups the items by
+// category and reason, one clause per group; per-item detail stays in
+// journal.outcomes. Benign skips never reach here; they stay in
+// journal.skipped with ok:true.
+//
+// When the apply itself failed (a conflict, a gate refusal, the journal
+// barrier, a missing write key), its exit code stands: the lookup problems
+// are added beside it in the envelope and as one warning on stderr.
+// Otherwise a run in which any item was answered (an incomplete item was) or
+// part of the plan applied exits 13 (partial), and a run with no answer at
+// all exits by what the providers said: every failure a rate limit exits 7,
+// auth failures (401/403) exit 4, other client errors (400, ...) exit 2,
+// transport failures and 5xx exit 5, and an unreadable local row exits 1.
+func enrichLookupFailure(env *mutation.Envelope, runErr error, lookupErrs []error, outcomes []enrichOutcome) error {
 	joined := errors.Join(lookupErrs...)
-	if env.Error != nil {
-		return errors.Join(runErr, joined)
+	summary := enrichOutcomeSummary(outcomes)
+	if summary == "" && joined != nil {
+		summary = joined.Error()
+	}
+	message := errors.New(summary)
+	code := "enrich_lookup_failed"
+	if joined == nil {
+		code = "enrich_lookup_incomplete"
 	}
 	env.OK = false
-	env.Error = &mutation.Error{Code: "enrich_lookup_failed", Message: joined.Error()}
-	if isJournalBarrier(runErr) {
-		return errors.Join(runErr, joined)
+	if runErr != nil {
+		if env.Error == nil {
+			env.Error = &mutation.Error{Code: code, Message: summary}
+		}
+		env.Warnings = append(env.Warnings, "provider lookups were also incomplete: "+summary)
+		return errors.Join(runErr, message)
 	}
-	if env.Result != nil && env.Result.Summary.Applied > 0 {
-		return degradedErr(errors.Join(runErr, joined))
+	if env.Error == nil {
+		env.Error = &mutation.Error{Code: code, Message: summary}
 	}
-	var typed error
+	if enrichAnswered(outcomes) || (env.Result != nil && env.Result.Summary.Applied > 0) {
+		return degradedErr(message)
+	}
+	return enrichNoAnswerExit(joined, message)
+}
+
+// enrichNoAnswerExit gives message the exit class of a run in which no
+// provider answered anything, read from the failed lookups in joined.
+func enrichNoAnswerExit(joined, message error) error {
 	switch enrichLookupExitCode(joined) {
+	case 7:
+		return rateLimitErr(message)
 	case 4:
-		typed = authErr(joined)
+		return authErr(message)
 	case 2:
-		typed = usageErr(joined)
+		return usageErr(message)
 	case 5:
-		typed = apiErr(joined)
+		return apiErr(message)
 	default:
-		typed = joined
+		return message
 	}
-	return errors.Join(runErr, typed)
 }
 
 var enrichProviderStatusRE = regexp.MustCompile(`\bHTTP (\d{3})\b`)
 
-// enrichLookupExitCode ranks the failed lookups in err and returns the exit
-// code of the most specific class: auth (4) over client error (2) over
-// upstream failure (5) over everything else (1). A provider status is read
-// from the lookup's own message; a lookup with no status is a transport,
-// decode or cancellation failure, which counts as upstream.
+// enrichLookupExitCode ranks the failed lookups in err. When every failure
+// is a rate limit (a 429, or a provider skipped after its 429 wait budget)
+// it returns 7. Otherwise it returns the most specific class: auth (4) over
+// client error (2) over upstream failure (5, rate limits included) over
+// everything else (1). A lookup with no status is a transport, decode or
+// cancellation failure, which counts as upstream.
 func enrichLookupExitCode(err error) int {
 	rank := map[int]int{4: 4, 2: 3, 5: 2, 1: 1}
 	best := 1
@@ -484,6 +687,7 @@ func enrichLookupExitCode(err error) int {
 			best = code
 		}
 	}
+	rateOnly, sawFailure := true, false
 	var walk func(error)
 	walk = func(e error) {
 		if e == nil {
@@ -495,28 +699,38 @@ func enrichLookupExitCode(err error) int {
 			}
 			return
 		}
+		sawFailure = true
 		var providerErr *enrichProviderError
 		if !errors.As(e, &providerErr) {
+			rateOnly = false
 			return
 		}
-		match := enrichProviderStatusRE.FindStringSubmatch(providerErr.Error())
-		if match == nil {
-			consider(5)
-			return
-		}
-		status, _ := strconv.Atoi(match[1])
-		switch {
-		case status == http.StatusUnauthorized || status == http.StatusForbidden:
-			consider(4)
-		case status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500:
-			consider(5)
-		case status >= 400:
-			consider(2)
-		default:
-			consider(5)
-		}
+		walkEnrichErrors(providerErr.err, func(leaf error) {
+			var lookup *enrichLookupError
+			status := enrichFailureStatus(leaf)
+			if (errors.As(leaf, &lookup) && lookup.RateLimited) || status == http.StatusTooManyRequests {
+				consider(5)
+				return
+			}
+			rateOnly = false
+			switch {
+			case status == 0:
+				consider(5)
+			case status == http.StatusUnauthorized || status == http.StatusForbidden:
+				consider(4)
+			case status == http.StatusRequestTimeout || status >= 500:
+				consider(5)
+			case status >= 400:
+				consider(2)
+			default:
+				consider(5)
+			}
+		})
 	}
 	walk(err)
+	if sawFailure && rateOnly {
+		return 7
+	}
 	return best
 }
 
@@ -569,8 +783,9 @@ func filterEnrichRowsByKeys(rows []map[string]any, allow map[string]bool) []map[
 // queue. It loads each candidate's full payload from the local store so the
 // provider has title/creators/DOI/version, then dispatches to the resolver.
 // Carry collection and exact key scopes into the work queue, filtering before
-// provider lookups so remediation stays bounded and cheap.
-func buildEnrichProposals(ctx context.Context, db localQueryStore, httpClient *http.Client, category string, limit int, collection string, keyFilter map[string]bool, email string, useOpenAlex bool, useSemanticScholar bool, attachMode string, pdfDir string) ([]enrichProposal, []enrichSkip, error) {
+// provider lookups so remediation stays bounded and cheap. Every queued item's
+// outcome is recorded on the session, in queue order.
+func buildEnrichProposals(ctx context.Context, db localQueryStore, s *enrichSession, category string, limit int, collection string, keyFilter map[string]bool, email string, useOpenAlex bool, useSemanticScholar bool, attachMode string, pdfDir string) ([]enrichProposal, []enrichOutcome, error) {
 	rows, err := enrichWorkQueueForKeys(db, category, limit, collection, keyFilter)
 	if err != nil {
 		return nil, nil, fmt.Errorf("querying %s work queue: %w", category, err)
@@ -578,68 +793,103 @@ func buildEnrichProposals(ctx context.Context, db localQueryStore, httpClient *h
 
 	// Each candidate triggers an independent
 	// CrossRef/Unpaywall lookup, so resolve them through a bounded fan-out
-	// instead of sequentially. FanoutRun preserves source order, so proposal
-	// ordering is unchanged; the apply step stays sequential to avoid hammering
-	// the Zotero write API.
-	type outcome struct {
-		prop    enrichProposal
-		skip    enrichSkip
-		skipped bool
+	// instead of sequentially. The session's per-provider limiters pace the
+	// workers together. FanoutRun preserves source order, so proposal
+	// ordering is unchanged; the apply step stays sequential to avoid
+	// hammering the Zotero write API.
+	type result struct {
+		prop     enrichProposal
+		outcome  enrichOutcome
+		resolved bool
+		failure  error
 	}
 	results, fanoutErrs := cliutil.FanoutRun(ctx, rows,
 		func(row map[string]any) string { return sqlStringValue(row["key"]) },
-		func(ctx context.Context, row map[string]any) (outcome, error) {
+		func(ctx context.Context, row map[string]any) (result, error) {
 			key := sqlStringValue(row["key"])
 			raw, gerr := db.Get("items", key)
 			if errors.Is(gerr, store.ErrNotFound) {
-				return outcome{skip: enrichSkip{Key: key, Category: category, Reason: "item not found in local store"}, skipped: true}, nil
+				return result{outcome: enrichOutcome{Key: key, Category: category, Outcome: enrichOutcomeSkipped, Reason: "item not found in local store"}}, nil
 			}
 			if gerr != nil {
-				return outcome{}, &enrichLocalReadError{err: gerr}
+				return result{}, &enrichLocalReadError{err: gerr}
 			}
 			version, data := enrichItemFields(raw)
 			title := stringFromMap(data, "title")
-			prop, reason, resolveErr := resolveEnrichment(ctx, httpClient, category, key, version, data, email, useOpenAlex, useSemanticScholar, attachMode, pdfDir)
+			prop, miss, resolveErr := resolveEnrichment(ctx, s, category, key, version, data, email, useOpenAlex, useSemanticScholar, attachMode, pdfDir)
 			if resolveErr != nil {
-				return outcome{}, &enrichProviderError{err: resolveErr}
+				fallback := ""
+				if category == "missing_mesh" {
+					fallback = "PubMed"
+				}
+				return result{
+					failure: &enrichProviderError{err: resolveErr},
+					outcome: enrichOutcome{
+						Key: key, Title: title, Category: category, Outcome: enrichOutcomeLookupFailed,
+						Reason: resolveErr.Error(), Failures: enrichFailuresFrom(resolveErr, fallback),
+					},
+				}, nil
 			}
-			if reason != "" {
-				return outcome{skip: enrichSkip{Key: key, Title: title, Category: category, Reason: reason}, skipped: true}, nil
+			if miss.Reason != "" {
+				miss.Key, miss.Title, miss.Category = key, title, category
+				return result{outcome: miss}, nil
 			}
-			return outcome{prop: prop}, nil
+			return result{prop: prop, resolved: true, outcome: enrichOutcome{Key: key, Title: title, Category: category, Outcome: enrichOutcomeResolved, Source: prop.Source, Reason: prop.Note}}, nil
 		})
 
-	var proposals []enrichProposal
-	var skipped []enrichSkip
+	bySource := make(map[string]result, len(results))
 	for _, r := range results {
-		if r.Value.skipped {
-			skipped = append(skipped, r.Value.skip)
-		} else {
-			proposals = append(proposals, r.Value.prop)
-		}
+		bySource[r.Source] = r.Value
 	}
-	// A failed provider lookup or an unreadable local row is not a "no match":
-	// it becomes a command error (and an error entry on the envelope), so the
-	// run cannot exit clean after an outage. Only a cancelled lookup, which
-	// carries neither error type, stays a skip.
-	var buildErrs []error
+	failedBySource := make(map[string]error, len(fanoutErrs))
 	for _, fanoutErr := range fanoutErrs {
-		var localReadErr *enrichLocalReadError
-		if errors.As(fanoutErr.Err, &localReadErr) {
-			buildErrs = append(buildErrs, fmt.Errorf("loading enrichment item %s: %w", fanoutErr.Source, fanoutErr.Err))
-			continue
-		}
-		var providerErr *enrichProviderError
-		if errors.As(fanoutErr.Err, &providerErr) {
-			buildErrs = append(buildErrs, fmt.Errorf("enriching item %s (%s): %w", fanoutErr.Source, category, fanoutErr.Err))
-			continue
-		}
-		skipped = append(skipped, enrichSkip{
-			Key:      fanoutErr.Source,
-			Category: category,
-			Reason:   fmt.Sprintf("resolving enrichment: %v", fanoutErr.Err),
-		})
+		failedBySource[fanoutErr.Source] = fanoutErr.Err
 	}
+
+	var proposals []enrichProposal
+	var skipped []enrichOutcome
+	var buildErrs []error
+	outcomes := make([]enrichOutcome, 0, len(rows))
+	for _, row := range rows {
+		key := sqlStringValue(row["key"])
+		if r, ok := bySource[key]; ok {
+			outcomes = append(outcomes, r.outcome)
+			switch {
+			case r.resolved:
+				proposals = append(proposals, r.prop)
+			case r.failure != nil:
+				// A failed provider lookup is not a "no match": it becomes a
+				// command error (and an error entry on the envelope), so the
+				// run cannot exit clean after an outage.
+				buildErrs = append(buildErrs, fmt.Errorf("enriching item %s (%s): %w", key, category, r.failure))
+			case r.outcome.Outcome == enrichOutcomeIncomplete:
+				// Partial, not benign: it stays out of the skip list and
+				// makes the run exit 13 (see enrichLookupFailure).
+			default:
+				skipped = append(skipped, r.outcome)
+			}
+			continue
+		}
+		fanoutErr, ok := failedBySource[key]
+		if !ok {
+			continue
+		}
+		var localReadErr *enrichLocalReadError
+		if errors.As(fanoutErr, &localReadErr) {
+			buildErrs = append(buildErrs, fmt.Errorf("loading enrichment item %s: %w", key, fanoutErr))
+			outcomes = append(outcomes, enrichOutcome{
+				Key: key, Category: category, Outcome: enrichOutcomeLookupFailed, Reason: fanoutErr.Error(),
+				Failures: []enrichFailure{{Provider: "local store", Error: fanoutErr.Error()}},
+			})
+			continue
+		}
+		// Only a cancelled lookup (or a recovered panic), which carries
+		// neither error type, stays a skip.
+		skip := enrichOutcome{Key: key, Category: category, Outcome: enrichOutcomeSkipped, Reason: fmt.Sprintf("resolving enrichment: %v", fanoutErr)}
+		outcomes = append(outcomes, skip)
+		skipped = append(skipped, skip)
+	}
+	s.addOutcomes(outcomes)
 	return proposals, skipped, errors.Join(buildErrs...)
 }
 
@@ -650,6 +900,9 @@ const enrichKeyChunkSize = 900
 // key selections run as separately ordered chunks before applying the global
 // result limit.
 func enrichWorkQueueForKeys(db localQueryStore, category string, limit int, collection string, keyFilter map[string]bool) ([]map[string]any, error) {
+	if category == enrichCategoryStripProvenance {
+		return queryEnrichProvenanceItems(db, limit, collection, keyFilter)
+	}
 	if keyFilter == nil {
 		return enrichWorkQueue(db, category, limit, collection)
 	}
@@ -817,6 +1070,10 @@ type enrichValidationReport struct {
 	// Incomplete lists the checks no provider answered, so an outage cannot
 	// read as a clean pass.
 	Incomplete []enrichValidationIncomplete `json:"incomplete"`
+	// answered counts the checks a provider answered; the exit code reads it.
+	answered int
+	// failures are the unanswered checks as lookup errors, for the exit class.
+	failures []error
 }
 
 // Validation mode uses the local enrichment selection path but narrows it to DOI-bearing items.
@@ -839,7 +1096,7 @@ ORDER BY date_added DESC`
 }
 
 // Read-only discrepancy pass for stored DOI metadata without building mutation operations.
-func validateEnrichItems(ctx context.Context, db localQueryStore, httpClient *http.Client, limit int, collection string, keyFilter map[string]bool) (enrichValidationReport, error) {
+func validateEnrichItems(ctx context.Context, db localQueryStore, s *enrichSession, limit int, collection string, keyFilter map[string]bool) (enrichValidationReport, error) {
 	report := enrichValidationReport{
 		Findings:       []Finding{},
 		UnverifiedDOIs: []string{},
@@ -863,6 +1120,8 @@ func validateEnrichItems(ctx context.Context, db localQueryStore, httpClient *ht
 		findings      []Finding
 		unverifiedDOI string
 		incomplete    []enrichValidationIncomplete
+		answered      int
+		failures      []error
 	}
 	results, fanoutErrs := cliutil.FanoutRun(ctx, rows,
 		func(row map[string]any) string { return sqlStringValue(row["key"]) },
@@ -886,9 +1145,19 @@ func validateEnrichItems(ctx context.Context, db localQueryStore, httpClient *ht
 			}
 
 			result := outcome{}
-			work, crossRefFound, crossRefErr := lookupCrossRefWork(ctx, httpClient, doi)
-			if crossRefErr != nil {
-				result.incomplete = append(result.incomplete, enrichValidationIncomplete{Key: key, DOI: doi, Provider: "crossref", Error: crossRefErr.Error()})
+			// --providers can leave one of the two checks out; an item is
+			// then validated against the provider that was consulted.
+			var work crossRefWork
+			var crossRefFound bool
+			var crossRefErr error
+			if s.uses(providerCrossRef) {
+				work, crossRefFound, crossRefErr = lookupCrossRefWork(ctx, s, doi, "validate", nil)
+				if crossRefErr != nil {
+					result.incomplete = append(result.incomplete, enrichValidationIncomplete{Key: key, DOI: doi, Provider: "crossref", Error: crossRefErr.Error()})
+					result.failures = append(result.failures, &enrichProviderError{err: crossRefErr})
+				} else {
+					result.answered++
+				}
 			}
 			// CrossRef answering "no such record" (404/410) leaves nothing to
 			// compare, but it is an answer, not an outage.
@@ -919,12 +1188,18 @@ func validateEnrichItems(ctx context.Context, db localQueryStore, httpClient *ht
 					}
 				}
 			}
-			registered, openCitationsErr := resolveDOIRegisteredViaOpenCitations(ctx, httpClient, doi)
-			if openCitationsErr != nil {
-				result.incomplete = append(result.incomplete, enrichValidationIncomplete{Key: key, DOI: doi, Provider: "opencitations", Error: openCitationsErr.Error()})
-			} else if !registered {
-				result.unverifiedDOI = key + ":" + doi
-				result.findings = append(result.findings, enrichValidationFinding(key, stringFromMap(data, "title"), "doi_registration", doi, "not_registered", "opencitations"))
+			if s.uses(enrichProviderOpenCitations) {
+				registered, openCitationsErr := resolveDOIRegisteredViaOpenCitations(ctx, s, doi)
+				if openCitationsErr != nil {
+					result.incomplete = append(result.incomplete, enrichValidationIncomplete{Key: key, DOI: doi, Provider: "opencitations", Error: openCitationsErr.Error()})
+					result.failures = append(result.failures, &enrichProviderError{err: openCitationsErr})
+				} else {
+					result.answered++
+					if !registered {
+						result.unverifiedDOI = key + ":" + doi
+						result.findings = append(result.findings, enrichValidationFinding(key, stringFromMap(data, "title"), "doi_registration", doi, "not_registered", "opencitations"))
+					}
+				}
 			}
 			// A lookup cut short by cancellation is the run being stopped, not
 			// a provider outage: surface it as the worker's error.
@@ -948,6 +1223,8 @@ func validateEnrichItems(ctx context.Context, db localQueryStore, httpClient *ht
 		if result.Value.validated {
 			report.Validated++
 		}
+		report.answered += result.Value.answered
+		report.failures = append(report.failures, result.Value.failures...)
 	}
 	return report, FanoutReportErrors(fanoutErrs)
 }
@@ -998,52 +1275,100 @@ func renderEnrichValidationReport(cmd *cobra.Command, flags *rootFlags, report e
 }
 
 // resolveEnrichment dispatches to the provider for a category and returns a
-// proposal, a non-empty skip reason, or an error. The skip reason means the
-// providers answered and have no usable metadata. The error means at least one
-// provider could not answer and none supplied a result, so the item's metadata
-// is unknown, not absent.
-func resolveEnrichment(ctx context.Context, httpClient *http.Client, category, key string, version any, data map[string]any, email string, useOpenAlex bool, useSemanticScholar bool, attachMode string, pdfDir string) (enrichProposal, string, error) {
+// proposal, an unresolved outcome (a non-empty Reason), or an error. The
+// outcome means at least one provider answered: not_found (every consulted
+// provider answered and none had usable metadata), incomplete (some answered,
+// others could not be consulted), guarded or ambiguous (a DOI candidate the
+// match rule refused), or skipped (the item has nothing to look up). The
+// error means no provider answered, so the item's metadata is unknown, not
+// absent.
+func resolveEnrichment(ctx context.Context, s *enrichSession, category, key string, version any, data map[string]any, email string, useOpenAlex bool, useSemanticScholar bool, attachMode string, pdfDir string) (enrichProposal, enrichOutcome, error) {
+	if category == enrichCategoryStripProvenance {
+		return resolveStripProvenance(key, version, data)
+	}
 	title := stringFromMap(data, "title")
-	// lookupErrs collects failed provider lookups. A later provider that finds
-	// a result still wins, but without one the failures decide the outcome.
+	useOpenAlex = useOpenAlex && s.uses(providerOpenAlex)
+	useSemanticScholar = useSemanticScholar && s.uses(providerSemanticScholar)
+	useCrossRef := s.uses(providerCrossRef)
+	// lookupErrs collects failed provider lookups and answeredBy the
+	// providers that did answer. A later provider that finds a result still
+	// wins; without one, the two together decide the outcome.
 	var lookupErrs []error
-	note := func(err error) {
+	var answeredBy []string
+	note := func(provider string, err error) {
 		if err != nil {
 			lookupErrs = append(lookupErrs, err)
+			return
 		}
+		answeredBy = append(answeredBy, provider)
 	}
-	// miss reports "no result": a provider error when any lookup failed,
-	// otherwise the genuine no-match reason.
-	miss := func(reason string) (enrichProposal, string, error) {
-		if err := errors.Join(lookupErrs...); err != nil {
-			return enrichProposal{}, "", err
+	skip := func(reason string) (enrichProposal, enrichOutcome, error) {
+		return enrichProposal{}, enrichOutcome{Outcome: enrichOutcomeSkipped, Reason: reason}, nil
+	}
+	// unanswered reports an item no provider resolved. Every consulted
+	// provider answered: the outcome stands. Some answered and others failed:
+	// incomplete, with the answer and the providers that were not consulted.
+	// None answered: the failures are the result.
+	unanswered := func(outcome enrichOutcome, answer string) (enrichProposal, enrichOutcome, error) {
+		failed := errors.Join(lookupErrs...)
+		if failed == nil {
+			return enrichProposal{}, outcome, nil
 		}
-		return enrichProposal{}, reason, nil
+		if len(answeredBy) == 0 {
+			return enrichProposal{}, enrichOutcome{}, failed
+		}
+		notConsulted := enrichNotConsultedFrom(failed)
+		reason := enrichIncompleteReason(answer, answeredBy, notConsulted)
+		if outcome.Outcome == enrichOutcomeGuarded || outcome.Outcome == enrichOutcomeAmbiguous {
+			reason = outcome.Reason + "; " + reason
+		}
+		return enrichProposal{}, enrichOutcome{
+			Outcome: enrichOutcomeIncomplete, Reason: reason, CandidateDOI: outcome.CandidateDOI,
+			AnsweredBy: answeredBy, NotConsulted: notConsulted,
+		}, nil
+	}
+	miss := func(reason, answer string) (enrichProposal, enrichOutcome, error) {
+		return unanswered(enrichOutcome{Outcome: enrichOutcomeNotFound, Reason: reason}, answer)
 	}
 	switch category {
 	case "missing_doi":
 		if title == "" {
-			return enrichProposal{}, "no title to search for a DOI", nil
+			return skip("no title to search for a DOI")
 		}
-		doi, _, ok, err := resolveDOIViaCrossRef(ctx, httpClient, data)
-		note(err)
-		source := "CrossRef"
-		if !ok && useOpenAlex {
-			d, ok2, err := resolveDOIViaOpenAlex(ctx, httpClient, data, email)
-			note(err)
-			if ok2 {
-				doi, ok, source = d, true, "OpenAlex"
+		// The decision carries every provider's rejected DOIs and any
+		// ambiguity forward, so a later provider cannot accept a DOI an
+		// earlier one's evidence refused.
+		decision := newEnrichDOIDecision(s.match)
+		doi, source := "", ""
+		consider := func(provider string, m enrichDOIMatch, err error) bool {
+			note(provider, err)
+			if err != nil {
+				return false
 			}
+			if accepted := decision.consider(m); accepted != "" {
+				doi, source = accepted, provider
+				return true
+			}
+			return false
+		}
+		ok := false
+		if useCrossRef {
+			m, err := resolveDOIViaCrossRef(ctx, s, data)
+			ok = consider("CrossRef", m, err)
+		}
+		if !ok && useOpenAlex {
+			m, err := resolveDOIViaOpenAlex(ctx, s, data, email)
+			ok = consider("OpenAlex", m, err)
 		}
 		if !ok && useSemanticScholar {
-			d, ok2, err := resolveDOIViaSemanticScholar(ctx, httpClient, data)
-			note(err)
-			if ok2 {
-				doi, ok, source = d, true, "Semantic Scholar"
-			}
+			m, err := resolveDOIViaSemanticScholar(ctx, s, data)
+			ok = consider("Semantic Scholar", m, err)
 		}
 		if !ok {
-			return miss("no confident CrossRef/OpenAlex/Semantic Scholar title match")
+			if refused := decision.refusal(); refused != nil {
+				return unanswered(enrichOutcome{Outcome: refused.Outcome, Reason: refused.Reason, CandidateDOI: refused.CandidateDOI}, "no accepted match")
+			}
+			return miss("no confident CrossRef/OpenAlex/Semantic Scholar title match", "no match")
 		}
 		return enrichProposal{
 			Key: key, Title: title, Category: category, Action: enrichActionPatch,
@@ -1051,32 +1376,35 @@ func resolveEnrichment(ctx context.Context, httpClient *http.Client, category, k
 			Fields:  map[string]any{"DOI": doi},
 			version: version,
 			extra:   stringFromMap(data, "extra"),
-		}, "", nil
+		}, enrichOutcome{}, nil
 
 	case "missing_abstract":
 		doi := normalizeDOI(stringFromMap(data, "DOI"))
 		if doi == "" {
-			return enrichProposal{}, "no DOI to look up abstract", nil
+			return skip("no DOI to look up abstract")
 		}
-		abstract, ok, err := resolveAbstractViaCrossRef(ctx, httpClient, doi)
-		note(err)
-		source := "CrossRef"
+		abstract, ok, source := "", false, ""
+		if useCrossRef {
+			a, found, err := resolveAbstractViaCrossRef(ctx, s, doi)
+			note("CrossRef", err)
+			abstract, ok, source = a, found, "CrossRef"
+		}
 		if !ok && useOpenAlex {
-			a, ok2, err := resolveAbstractViaOpenAlex(ctx, httpClient, doi, email)
-			note(err)
+			a, ok2, err := resolveAbstractViaOpenAlex(ctx, s, doi, email)
+			note("OpenAlex", err)
 			if ok2 {
 				abstract, ok, source = a, true, "OpenAlex"
 			}
 		}
 		if !ok && useSemanticScholar {
-			a, ok2, err := resolveAbstractViaSemanticScholar(ctx, httpClient, doi)
-			note(err)
+			a, ok2, err := resolveAbstractViaSemanticScholar(ctx, s, doi)
+			note("Semantic Scholar", err)
 			if ok2 {
 				abstract, ok, source = a, true, "Semantic Scholar"
 			}
 		}
 		if !ok {
-			return miss("no abstract on CrossRef, OpenAlex, or Semantic Scholar for this DOI")
+			return miss("no abstract on CrossRef, OpenAlex, or Semantic Scholar for this DOI", "no abstract")
 		}
 		return enrichProposal{
 			Key: key, Title: title, Category: category, Action: enrichActionPatch,
@@ -1084,28 +1412,30 @@ func resolveEnrichment(ctx context.Context, httpClient *http.Client, category, k
 			Fields:  map[string]any{"abstractNote": abstract},
 			version: version,
 			extra:   stringFromMap(data, "extra"),
-		}, "", nil
+		}, enrichOutcome{}, nil
 
 	case "missing_citation":
 		// A DOI is the only safe identity anchor here. The --missing-doi
-		// resolver matches on an exact title, but a citation-incomplete item
-		// may lack creators AND date AND venue, so a title match has far less
+		// resolver matches on a title, but a citation-incomplete item may
+		// lack creators AND date AND venue, so a title match has far less
 		// corroboration and a wrong match writes a wrong reference — the very
 		// failure this check exists to catch.
 		doi := normalizeDOI(stringFromMap(data, "DOI"))
 		if doi == "" {
-			return enrichProposal{}, "no DOI to look up citation fields; run --missing-doi first", nil
+			return skip("no DOI to look up citation fields; run --missing-doi first")
 		}
-		work, found, err := lookupCrossRefWork(ctx, httpClient, doi)
+		// A record that carries none of the fields this item lacks is a
+		// short-lived answer: CrossRef may add them later.
+		work, found, err := lookupCrossRefWork(ctx, s, doi, "citation", func(w crossRefWork) bool { return len(citationEnrichFields(data, w)) > 0 })
 		if err != nil {
-			return enrichProposal{}, "", err
+			return enrichProposal{}, enrichOutcome{}, err
 		}
 		if !found {
-			return enrichProposal{}, "no CrossRef record for this DOI", nil
+			return miss("no CrossRef record for this DOI", "no answer")
 		}
 		fields := citationEnrichFields(data, work)
 		if len(fields) == 0 {
-			return enrichProposal{}, "CrossRef supplied none of the citation fields this item lacks", nil
+			return miss("CrossRef supplied none of the citation fields this item lacks", "no answer")
 		}
 		return enrichProposal{
 			Key: key, Title: title, Category: category, Action: enrichActionPatch,
@@ -1113,7 +1443,7 @@ func resolveEnrichment(ctx context.Context, httpClient *http.Client, category, k
 			Fields:  fields,
 			version: version,
 			extra:   stringFromMap(data, "extra"),
-		}, "", nil
+		}, enrichOutcome{}, nil
 
 	case "missing_subjects":
 		// OpenAlex only. CrossRef carries no subject vocabulary, and the
@@ -1122,17 +1452,17 @@ func resolveEnrichment(ctx context.Context, httpClient *http.Client, category, k
 		// missing_mesh category below.
 		doi := normalizeDOI(stringFromMap(data, "DOI"))
 		if doi == "" {
-			return enrichProposal{}, "no DOI to look up subject terms; run --missing-doi first", nil
+			return skip("no DOI to look up subject terms; run --missing-doi first")
 		}
 		if !useOpenAlex {
-			return enrichProposal{}, "subject terms come from OpenAlex, which --no-openalex disabled", nil
+			return skip("subject terms come from OpenAlex, which --no-openalex disabled")
 		}
-		tags, ok, err := resolveSubjectsViaOpenAlex(ctx, httpClient, doi, email)
+		tags, ok, err := resolveSubjectsViaOpenAlex(ctx, s, doi, email)
 		if err != nil {
-			return enrichProposal{}, "", err
+			return enrichProposal{}, enrichOutcome{}, err
 		}
 		if !ok {
-			return enrichProposal{}, fmt.Sprintf("OpenAlex has no concepts scoring at least %.2f for this DOI", minOpenAlexConceptScore), nil
+			return miss(fmt.Sprintf("OpenAlex has no concepts scoring at least %.2f for this DOI", minOpenAlexConceptScore), "no answer")
 		}
 		return enrichProposal{
 			Key: key, Title: title, Category: category, Action: enrichActionTag,
@@ -1140,15 +1470,21 @@ func resolveEnrichment(ctx context.Context, httpClient *http.Client, category, k
 			Tags:    tags,
 			version: version,
 			extra:   stringFromMap(data, "extra"),
-		}, "", nil
+		}, enrichOutcome{}, nil
 
 	case "missing_mesh":
-		tags, source, reason, err := resolveMeshViaPubMed(ctx, httpClient, data, email)
+		tags, source, reason, err := resolveMeshViaPubMed(ctx, s, data, email)
 		if err != nil {
-			return enrichProposal{}, "", err
+			return enrichProposal{}, enrichOutcome{}, err
 		}
 		if reason != "" {
-			return enrichProposal{}, reason, nil
+			switch reason {
+			case pubmedNoIdentifierReason, pubmedAllTagsPresentReason:
+				return skip(reason)
+			case pubmedAmbiguousDOIReason:
+				return enrichProposal{}, enrichOutcome{Outcome: enrichOutcomeAmbiguous, Reason: reason}, nil
+			}
+			return miss(reason, "no answer")
 		}
 		return enrichProposal{
 			Key: key, Title: title, Category: category, Action: enrichActionTag,
@@ -1156,7 +1492,7 @@ func resolveEnrichment(ctx context.Context, httpClient *http.Client, category, k
 			Tags:    tags,
 			version: version,
 			extra:   stringFromMap(data, "extra"),
-		}, "", nil
+		}, enrichOutcome{}, nil
 
 	// repair_pdf resolves and attaches exactly as missing_pdf does; only the
 	// work queue differs, because the item already HAS a PDF child whose file
@@ -1166,27 +1502,27 @@ func resolveEnrichment(ctx context.Context, httpClient *http.Client, category, k
 	case "missing_pdf", "repair_pdf":
 		doi := normalizeDOI(stringFromMap(data, "DOI"))
 		if doi == "" {
-			return enrichProposal{}, "no DOI to look up open-access PDF", nil
+			return skip("no DOI to look up open-access PDF")
 		}
 		if email == "" {
 			email = enrichUnpaywallEmail()
 		}
 		if email == "" {
-			return enrichProposal{}, "Unpaywall requires a contact email (--email or UNPAYWALL_EMAIL)", nil
+			return skip("Unpaywall requires a contact email (--email or UNPAYWALL_EMAIL)")
 		}
 		var pdfURL string
 		var ok bool
 		var err error
 		if attachMode == "linked-file" {
-			pdfURL, ok, err = resolveDownloadPDFViaUnpaywall(ctx, httpClient, doi, email)
+			pdfURL, ok, err = resolveDownloadPDFViaUnpaywall(ctx, s, doi, email)
 		} else {
-			pdfURL, ok, err = resolvePDFViaUnpaywall(ctx, httpClient, doi, email)
+			pdfURL, ok, err = resolvePDFViaUnpaywall(ctx, s, doi, email)
 		}
 		if err != nil {
-			return enrichProposal{}, "", err
+			return enrichProposal{}, enrichOutcome{}, err
 		}
 		if !ok {
-			return enrichProposal{}, "no open-access PDF found on Unpaywall", nil
+			return miss("no open-access PDF found on Unpaywall", "no answer")
 		}
 		p := enrichProposal{
 			Key: key, Title: title, Category: category, Action: enrichActionAttach,
@@ -1196,7 +1532,7 @@ func resolveEnrichment(ctx context.Context, httpClient *http.Client, category, k
 		case "linked-file":
 			p.PDFPath = filepath.Join(pdfDir, key+".pdf")
 			p.Note = fmt.Sprintf("linked-file -> %s (download %q)", p.PDFPath, pdfURL)
-			return p, "", nil
+			return p, enrichOutcome{}, nil
 		default:
 			p.AttachMode = "linked-url"
 			p.Attachment = map[string]any{
@@ -1207,10 +1543,10 @@ func resolveEnrichment(ctx context.Context, httpClient *http.Client, category, k
 				"parentItem":  key,
 				"contentType": "application/pdf",
 			}
-			return p, "", nil
+			return p, enrichOutcome{}, nil
 		}
 	}
-	return enrichProposal{}, "unknown category", nil
+	return skip("unknown category")
 }
 
 // citationEnrichFields returns the citation-core fields the STORED item lacks
@@ -1442,12 +1778,18 @@ func applyEnrichProposalWithContext(ctx context.Context, downloader enrichPDFDow
 			return "failed", err.Error(), err
 		}
 		return applyEnrichSubjectTags(ctx, writeClient, p, flags)
+	case enrichActionStripProvenance:
+		if c == nil {
+			err := errors.New("missing API client")
+			return "failed", err.Error(), err
+		}
+		return applyEnrichStripProvenance(ctx, c, p)
 	}
 	return "no_op", "unknown enrichment action", nil
 }
 
-// applyEnrichSubjectTags merges subject tags into an item and records
-// provenance in the same PATCH.
+// applyEnrichSubjectTags merges subject tags into an item and, with
+// --provenance extra, records provenance in the same PATCH.
 //
 // It cannot reuse applyItemTagAdd: that helper reads the current tags with a
 // plain GET, which under hybrid routing hits the DESKTOP plane while the PATCH
@@ -1455,11 +1797,10 @@ func applyEnrichProposalWithContext(ctx context.Context, downloader enrichPDFDow
 // built by newWriteClient; enrich builds its client with newClient, so the
 // read must be pinned to the write plane here (write_precondition.go:16-33).
 //
-// It also writes Extra. Every other enrich category records where a change
-// came from, and the help promises it; the automatic tag type and the
+// With --provenance extra it also writes Extra: the automatic tag type and the
 // `concept/` prefix mark a tag as managed but name neither the provider nor
 // the date. Tags and Extra go in ONE patch so a partial apply cannot leave a
-// tag with no provenance.
+// tag with no provenance line. Without it the journal alone names them.
 func applyEnrichSubjectTags(ctx context.Context, c *client.Client, p *enrichProposal, flags *rootFlags) (string, any, error) {
 	path := replacePathParam("/items/{itemKey}", "itemKey", p.Key)
 	currentData, version, err := c.GetFromWriteBaseWithVersionContext(ctx, path, nil)
@@ -1485,18 +1826,24 @@ func applyEnrichSubjectTags(ctx context.Context, c *client.Client, p *enrichProp
 		// for a write that did not happen.
 		return "no_op", map[string]any{"tags": "already present"}, nil
 	}
-	// Extra is a wholesale replace, so the provenance line must be appended
-	// to the LIVE value. `p.extra` came from the mirror, which can be older
-	// than the item; using it would delete anything written to Extra since
-	// the last sync, such as a Better BibTeX "Citation Key:" line.
-	live := *p
-	_, liveData := enrichItemFields(currentData)
-	live.extra = stringFromMap(liveData, "extra")
-	// Name only the terms this write added, so a term that landed on the live
-	// item since the last sync is not credited to the provider.
-	live.Tags = added
-	extra, line := enrichProvenanceExtra(&live)
-	body := map[string]any{"tags": nextTags, "extra": extra}
+	body := map[string]any{"tags": nextTags}
+	line := ""
+	if p.provenanceExtra {
+		// Extra is a wholesale replace, so the provenance line must be
+		// appended to the LIVE value. `p.extra` came from the mirror, which
+		// can be older than the item; using it would delete anything written
+		// to Extra since the last sync, such as a Better BibTeX "Citation
+		// Key:" line.
+		live := *p
+		_, liveData := enrichItemFields(currentData)
+		live.extra = stringFromMap(liveData, "extra")
+		// Name only the terms this write added, so a term that landed on the
+		// live item since the last sync is not credited to the provider.
+		live.Tags = added
+		var extra string
+		extra, line = enrichProvenanceExtra(&live)
+		body["extra"] = extra
+	}
 	// Journal undo needs the inverse of exactly this write: the terms it added,
 	// not every proposed term, and the provenance line only if this write put
 	// it there.
@@ -1619,14 +1966,18 @@ func applyEnrichFieldPatch(ctx context.Context, c apiMutator, p *enrichProposal,
 		liveData = inner
 	}
 
-	live := *p
-	live.extra = stringFromMap(liveData, "extra")
 	body := make(map[string]any, len(p.Fields)+1)
 	for k, v := range p.Fields {
 		body[k] = v
 	}
-	extra, line := enrichProvenanceExtra(&live)
-	body["extra"] = extra
+	line := ""
+	if p.provenanceExtra {
+		live := *p
+		live.extra = stringFromMap(liveData, "extra")
+		var extra string
+		extra, line = enrichProvenanceExtra(&live)
+		body["extra"] = extra
+	}
 	// Journal undo restores each field to what the live item held a moment
 	// ago, not to what the possibly stale mirror said it held.
 	p.revert = enrichFieldRevert(p.Fields, liveData, line)
@@ -1645,7 +1996,7 @@ func applyEnrichFieldPatch(ctx context.Context, c apiMutator, p *enrichProposal,
 func enrichNeedsAPIMutator(proposals []enrichProposal) bool {
 	for _, proposal := range proposals {
 		switch proposal.Action {
-		case enrichActionPatch, enrichActionAttach, enrichActionTag:
+		case enrichActionPatch, enrichActionAttach, enrichActionTag, enrichActionStripProvenance:
 			return true
 		}
 	}
@@ -1656,6 +2007,7 @@ func enrichNeedsAPIMutator(proposals []enrichProposal) bool {
 func enrichPlannedOps(ctx context.Context, proposals []enrichProposal, c apiMutator, flags *rootFlags, httpClient *http.Client) []mutation.Op {
 	ops := make([]mutation.Op, 0, len(proposals))
 	downloader := enrichPDFDownloaderFactory(httpClient)
+	date := time.Now().UTC().Format("2006-01-02")
 	for i := range proposals {
 		proposal := proposals[i]
 		ops = append(ops, mutation.Op{
@@ -1664,12 +2016,17 @@ func enrichPlannedOps(ctx context.Context, proposals []enrichProposal, c apiMuta
 			Kind:            proposal.Category,
 			ExpectedVersion: mutationExpectedVersion(proposal.version),
 			Changes:         enrichProposalChanges(proposal),
+			Detail:          enrichOpDetail(proposal, date),
 			Apply: func() (string, any, error) {
 				return applyEnrichProposalWithContext(ctx, downloader, c, &proposal, flags)
 			},
-			// Apply fills proposal.revert for the two actions that write
-			// Extra; every other action leaves it nil and is not reversible.
+			// Apply fills proposal.revert for the actions that write fields,
+			// tags or Extra; every other action leaves it nil and is not
+			// reversible.
 			Revert: func() []mutation.Change { return proposal.revert },
+			// A strip write records the lines it removed from the live
+			// Extra; nil (every other action) means the planned changes.
+			Effective: func() []mutation.Change { return proposal.effective },
 		})
 	}
 	return ops
@@ -1715,6 +2072,11 @@ func enrichProposalChanges(p enrichProposal) []mutation.Change {
 		// replay the mirror-derived p.extra; the next sync supplies the
 		// authoritative value.
 		return changes
+	case enrichActionStripProvenance:
+		// One removal per provenance line the mirror's Extra holds; Apply
+		// recomputes them from the live Extra and records what it removed
+		// (see proposal.effective).
+		return enrichStripChanges(enrichProvenanceLines(p.extra))
 	default:
 		return nil
 	}
@@ -2166,81 +2528,94 @@ func (e *enrichProviderError) Unwrap() error {
 	return e.err
 }
 
-// getProviderJSON performs getJSON and separates the three outcomes a resolver
-// must not conflate: the record exists and decoded (found, nil), the provider
-// answered that no such record exists, HTTP 404 or 410 (not found, nil), and
-// the provider could not answer (not found, error naming the provider).
-func getProviderJSON(ctx context.Context, httpClient *http.Client, provider, rawURL string, out any) (bool, error) {
-	err := getJSON(ctx, httpClient, rawURL, out)
-	switch {
-	case err == nil:
-		return true, nil
-	case isRegistryRecordAbsent(err):
-		return false, nil
-	default:
-		return false, fmt.Errorf("%s: %w", provider, err)
+// lookupCrossRefWork fetches a CrossRef work by DOI through the session:
+// (work, true, nil) when the record exists, (zero, false, nil) when CrossRef
+// answers that it does not (HTTP 404/410), and an error when CrossRef could
+// not answer. field names what the caller reads; has reports whether a work
+// carries it, which decides the cache lifetime (a work without the field is a
+// negative answer for that field). A nil has means the record itself is the
+// answer.
+func lookupCrossRefWork(ctx context.Context, s *enrichSession, doi, field string, has func(crossRefWork) bool) (crossRefWork, bool, error) {
+	rawURL := enrichCrossRefBase + "/works/" + url.PathEscape(doi)
+	key := enrichQueryKey(providerCrossRef, "work/"+field, rawURL)
+	var work crossRefWork
+	if found, hit := s.cached(providerCrossRef, key, &work); hit {
+		return work, found, nil
 	}
-}
-
-// lookupCrossRefWork fetches a CrossRef work by DOI with the same three-way
-// outcome as getProviderJSON.
-func lookupCrossRefWork(ctx context.Context, httpClient *http.Client, doi string) (crossRefWork, bool, error) {
-	work, err := fetchCrossRefWork(ctx, httpClient, doi, nil)
-	switch {
-	case err == nil:
-		return work, true, nil
-	case isRegistryRecordAbsent(err):
-		return crossRefWork{}, false, nil
-	default:
+	if s.email != "" {
+		rawURL += "?" + url.Values{"mailto": {s.email}}.Encode()
+	}
+	var resp crossRefWorkResponse
+	status, err := s.fetchJSON(ctx, providerCrossRef, "work lookup", rawURL, &resp)
+	if err != nil {
 		return crossRefWork{}, false, err
 	}
+	found := status >= 200 && status < 300
+	if !found {
+		resp.Message = crossRefWork{}
+	}
+	// Enrichment never reads the reference list; leave it out of the cache.
+	resp.Message.Reference = nil
+	s.remember(key, found, found && (has == nil || has(resp.Message)), resp.Message)
+	return resp.Message, found, nil
 }
 
-// resolveDOIViaCrossRef searches CrossRef by bibliographic query and returns the
-// DOI of the candidate whose title matches the item's title exactly (after
-// normalization), guarding against attaching a wrong DOI. A provider failure is
-// returned as an error, never as a missing match.
-func resolveDOIViaCrossRef(ctx context.Context, httpClient *http.Client, data map[string]any) (string, crossRefWork, bool, error) {
+// resolveDOIViaCrossRef searches CrossRef by bibliographic query and matches
+// the hits against the item under the session's match rule. A provider
+// failure is returned as an error, never as a missing match.
+func resolveDOIViaCrossRef(ctx context.Context, s *enrichSession, data map[string]any) (enrichDOIMatch, error) {
 	title := stringFromMap(data, "title")
 	if title == "" {
-		return "", crossRefWork{}, false, nil
+		return enrichDOIMatch{Outcome: enrichOutcomeNotFound, Provider: "CrossRef"}, nil
 	}
 	q := title
 	if author := firstCreatorFamily(data); author != "" {
 		q += " " + author
 	}
-	u := enrichCrossRefBase + "/works?" + url.Values{
-		"query.bibliographic": {q},
-		"rows":                {"5"},
-	}.Encode()
+	query := url.Values{"query.bibliographic": {q}, "rows": {"5"}}
+	rawURL := enrichCrossRefBase + "/works?" + query.Encode()
+	key := enrichQueryKey(providerCrossRef, "doi-search", rawURL)
+	var candidates []enrichCandidate
+	if _, hit := s.cached(providerCrossRef, key, &candidates); !hit {
+		if s.email != "" {
+			query.Set("mailto", s.email) // CrossRef "polite pool"
+			rawURL = enrichCrossRefBase + "/works?" + query.Encode()
+		}
+		var resp crossRefSearchResponse
+		status, err := s.fetchJSON(ctx, providerCrossRef, "DOI search", rawURL, &resp)
+		if err != nil {
+			return enrichDOIMatch{}, err
+		}
+		if status >= 200 && status < 300 {
+			candidates = crossRefCandidates(resp.Message.Items)
+		}
+		s.remember(key, true, enrichHasTitleMatch(data, candidates), candidates)
+	}
+	return matchEnrichCandidates(data, "CrossRef", candidates, s.match), nil
+}
 
-	var resp crossRefSearchResponse
-	found, err := getProviderJSON(ctx, httpClient, "CrossRef", u, &resp)
-	if err != nil || !found {
-		return "", crossRefWork{}, false, err
-	}
-	want := normalizeTitleForMatch(title)
-	// Empty-equals-empty must never count as an exact match: punctuation-only
-	// or (pre-fix) non-Latin titles all collapsed to "" and would otherwise
-	// accept the first provider hit as a false exact match.
-	if want == "" {
-		return "", crossRefWork{}, false, nil
-	}
-	for _, w := range resp.Message.Items {
+func crossRefCandidates(works []crossRefWork) []enrichCandidate {
+	candidates := make([]enrichCandidate, 0, len(works))
+	for _, w := range works {
 		if len(w.Title) == 0 || w.DOI == "" {
 			continue
 		}
-		if cand := normalizeTitleForMatch(w.Title[0]); cand != "" && cand == want {
-			return normalizeDOI(w.DOI), w, true, nil
+		doi := normalizeDOI(w.DOI)
+		c := enrichCandidate{DOI: doi, Title: w.Title[0], RawType: w.Type}
+		c.WorkType = enrichDOIWorkType(doi, crossRefWorkType(w.Type))
+		if len(w.Author) > 0 {
+			c.Family = w.Author[0].Family
 		}
+		c.Year, _ = strconv.Atoi(crossRefYear(w.Published))
+		candidates = append(candidates, c)
 	}
-	return "", crossRefWork{}, false, nil
+	return candidates
 }
 
 // resolveAbstractViaCrossRef fetches a work by DOI and returns its abstract with
 // JATS XML markup stripped.
-func resolveAbstractViaCrossRef(ctx context.Context, httpClient *http.Client, doi string) (string, bool, error) {
-	work, found, err := lookupCrossRefWork(ctx, httpClient, doi)
+func resolveAbstractViaCrossRef(ctx context.Context, s *enrichSession, doi string) (string, bool, error) {
+	work, found, err := lookupCrossRefWork(ctx, s, doi, "abstract", func(w crossRefWork) bool { return stripJATS(w.Abstract) != "" })
 	if err != nil || !found {
 		return "", false, err
 	}
@@ -2258,43 +2633,70 @@ type unpaywallResponse struct {
 	} `json:"best_oa_location"`
 }
 
-// resolvePDFViaUnpaywall returns the best open-access PDF URL for a DOI.
-func resolvePDFViaUnpaywall(ctx context.Context, httpClient *http.Client, doi, email string) (string, bool, error) {
+// lookupUnpaywall fetches Unpaywall's record for a DOI. kind names the
+// attach mode and pick the URL that mode can use; the cache lifetime follows
+// that usable result, so a record with only a link the mode refuses is a
+// 7-day answer.
+func lookupUnpaywall(ctx context.Context, s *enrichSession, doi, email, kind string, pick func(unpaywallResponse) string) (unpaywallResponse, bool, error) {
 	u := enrichUnpaywallBase + "/" + url.PathEscape(doi) + "?" + url.Values{"email": {email}}.Encode()
+	key := enrichQueryKey(enrichProviderUnpaywall, "oa-location/"+kind, u)
 	var resp unpaywallResponse
-	found, err := getProviderJSON(ctx, httpClient, "Unpaywall", u, &resp)
-	if err != nil || !found {
-		return "", false, err
+	if found, hit := s.cached(enrichProviderUnpaywall, key, &resp); hit {
+		return resp, found, nil
 	}
-	if resp.BestOA.URLForPDF != "" {
-		// Unpaywall data becomes a
-		// Zotero linked-url attachment, so only HTTPS public URLs are accepted.
-		if err := validateExternalHTTPURL(resp.BestOA.URLForPDF, true); err == nil {
-			return resp.BestOA.URLForPDF, true, nil
-		}
+	status, err := s.fetchJSON(ctx, enrichProviderUnpaywall, "open-access lookup", u, &resp)
+	if err != nil {
+		return unpaywallResponse{}, false, err
 	}
-	if resp.BestOA.URL != "" {
-		if err := validateExternalHTTPURL(resp.BestOA.URL, true); err == nil {
-			return resp.BestOA.URL, true, nil
-		}
+	found := status >= 200 && status < 300
+	if !found {
+		resp = unpaywallResponse{}
 	}
-	return "", false, nil
+	s.remember(key, found, found && pick(resp) != "", resp)
+	return resp, found, nil
 }
 
-func resolveDownloadPDFViaUnpaywall(ctx context.Context, httpClient *http.Client, doi, email string) (string, bool, error) {
-	u := enrichUnpaywallBase + "/" + url.PathEscape(doi) + "?" + url.Values{"email": {email}}.Encode()
-	var resp unpaywallResponse
-	found, err := getProviderJSON(ctx, httpClient, "Unpaywall", u, &resp)
-	if err != nil || !found {
-		return "", false, err
+// unpaywallLinkURL is the URL a linked-url attachment may use: Unpaywall
+// data becomes a Zotero linked-url attachment, so only HTTPS public URLs are
+// accepted.
+func unpaywallLinkURL(resp unpaywallResponse) string {
+	for _, candidate := range []string{resp.BestOA.URLForPDF, resp.BestOA.URL} {
+		if candidate != "" && validateExternalHTTPURL(candidate, true) == nil {
+			return candidate
+		}
 	}
+	return ""
+}
+
+// unpaywallDownloadURL is the URL a linked-file download may start from;
+// the downloader applies its own guards.
+func unpaywallDownloadURL(resp unpaywallResponse) string {
 	for _, candidate := range []string{resp.BestOA.URLForPDF, resp.BestOA.URL} {
 		parsed, err := url.Parse(strings.TrimSpace(candidate))
 		if err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Hostname() != "" {
-			return candidate, true, nil
+			return candidate
 		}
 	}
-	return "", false, nil
+	return ""
+}
+
+// resolvePDFViaUnpaywall returns the best open-access PDF URL for a DOI.
+func resolvePDFViaUnpaywall(ctx context.Context, s *enrichSession, doi, email string) (string, bool, error) {
+	resp, found, err := lookupUnpaywall(ctx, s, doi, email, "linked-url", unpaywallLinkURL)
+	if err != nil || !found {
+		return "", false, err
+	}
+	link := unpaywallLinkURL(resp)
+	return link, link != "", nil
+}
+
+func resolveDownloadPDFViaUnpaywall(ctx context.Context, s *enrichSession, doi, email string) (string, bool, error) {
+	resp, found, err := lookupUnpaywall(ctx, s, doi, email, "linked-file", unpaywallDownloadURL)
+	if err != nil || !found {
+		return "", false, err
+	}
+	link := unpaywallDownloadURL(resp)
+	return link, link != "", nil
 }
 
 // --- Semantic Scholar (fallback for DOI + abstract). ---
@@ -2302,48 +2704,83 @@ func resolveDownloadPDFViaUnpaywall(ctx context.Context, httpClient *http.Client
 type semanticScholarPaper struct {
 	Title       string `json:"title"`
 	ExternalIDs struct {
-		DOI string `json:"DOI"`
+		DOI   string `json:"DOI"`
+		ArXiv string `json:"ArXiv"`
 	} `json:"externalIds"`
-	Abstract string `json:"abstract"`
+	Abstract         string                  `json:"abstract"`
+	Year             int                     `json:"year"`
+	Authors          []semanticScholarAuthor `json:"authors"`
+	PublicationTypes []string                `json:"publicationTypes"`
+}
+
+type semanticScholarAuthor struct {
+	Name string `json:"name"`
 }
 
 type semanticScholarSearchResponse struct {
 	Data []semanticScholarPaper `json:"data"`
 }
 
-// Semantic Scholar title-search DOI fallback with the same exact-title guard as CrossRef/OpenAlex.
-func resolveDOIViaSemanticScholar(ctx context.Context, httpClient *http.Client, data map[string]any) (string, bool, error) {
+// Semantic Scholar title-search DOI fallback, matched under the same rule as
+// CrossRef/OpenAlex.
+func resolveDOIViaSemanticScholar(ctx context.Context, s *enrichSession, data map[string]any) (enrichDOIMatch, error) {
 	title := stringFromMap(data, "title")
 	if title == "" {
-		return "", false, nil
+		return enrichDOIMatch{Outcome: enrichOutcomeNotFound, Provider: "Semantic Scholar"}, nil
 	}
-	u := enrichSemanticScholarBase + "/paper/search?fields=title,externalIds&limit=5&query=" + url.QueryEscape(title)
-	var resp semanticScholarSearchResponse
-	found, err := getProviderJSON(ctx, httpClient, "Semantic Scholar", u, &resp)
-	if err != nil || !found {
-		return "", false, err
+	u := enrichSemanticScholarBase + "/paper/search?fields=title,externalIds,year,authors,publicationTypes&limit=5&query=" + url.QueryEscape(title)
+	key := enrichQueryKey(providerSemanticScholar, "doi-search", u)
+	var candidates []enrichCandidate
+	if _, hit := s.cached(providerSemanticScholar, key, &candidates); !hit {
+		var resp semanticScholarSearchResponse
+		status, err := s.fetchJSON(ctx, providerSemanticScholar, "DOI search", u, &resp)
+		if err != nil {
+			return enrichDOIMatch{}, err
+		}
+		if status >= 200 && status < 300 {
+			candidates = semanticScholarCandidates(resp.Data)
+		}
+		s.remember(key, true, enrichHasTitleMatch(data, candidates), candidates)
 	}
-	want := normalizeTitleForMatch(title)
-	if want == "" {
-		return "", false, nil
-	}
-	for _, paper := range resp.Data {
+	return matchEnrichCandidates(data, "Semantic Scholar", candidates, s.match), nil
+}
+
+func semanticScholarCandidates(papers []semanticScholarPaper) []enrichCandidate {
+	candidates := make([]enrichCandidate, 0, len(papers))
+	for _, paper := range papers {
 		if paper.Title == "" || paper.ExternalIDs.DOI == "" {
 			continue
 		}
-		if cand := normalizeTitleForMatch(paper.Title); cand != "" && cand == want {
-			return normalizeDOI(paper.ExternalIDs.DOI), true, nil
+		doi := normalizeDOI(paper.ExternalIDs.DOI)
+		workType, label := semanticScholarWorkType(paper)
+		c := enrichCandidate{DOI: doi, Title: paper.Title, Year: paper.Year, WorkType: enrichDOIWorkType(doi, workType), RawType: label}
+		if len(paper.Authors) > 0 {
+			c.AuthorName = paper.Authors[0].Name
 		}
+		candidates = append(candidates, c)
 	}
-	return "", false, nil
+	return candidates
 }
 
 // Semantic Scholar DOI lookup fallback for abstracts.
-func resolveAbstractViaSemanticScholar(ctx context.Context, httpClient *http.Client, doi string) (string, bool, error) {
+func resolveAbstractViaSemanticScholar(ctx context.Context, s *enrichSession, doi string) (string, bool, error) {
+	u := enrichSemanticScholarBase + "/paper/DOI:" + url.PathEscape(doi) + "?fields=abstract"
+	key := enrichQueryKey(providerSemanticScholar, "abstract", u)
 	var resp semanticScholarPaper
-	found, err := getProviderJSON(ctx, httpClient, "Semantic Scholar", enrichSemanticScholarBase+"/paper/DOI:"+url.PathEscape(doi)+"?fields=abstract", &resp)
-	if err != nil || !found {
-		return "", false, err
+	found, hit := s.cached(providerSemanticScholar, key, &resp)
+	if !hit {
+		status, err := s.fetchJSON(ctx, providerSemanticScholar, "abstract lookup", u, &resp)
+		if err != nil {
+			return "", false, err
+		}
+		found = status >= 200 && status < 300
+		if !found {
+			resp = semanticScholarPaper{}
+		}
+		s.remember(key, found, found && strings.TrimSpace(resp.Abstract) != "", semanticScholarPaper{Abstract: resp.Abstract})
+	}
+	if !found {
+		return "", false, nil
 	}
 	abstract := strings.TrimSpace(resp.Abstract)
 	if abstract == "" {
@@ -2368,10 +2805,14 @@ func fetchCrossRefWorkByDOI(ctx context.Context, httpClient *http.Client, doi st
 // of the DOI. Anything that is not an answer (transport failure, non-2xx, an
 // undecodable or null body) is an error, never a "not registered" verdict, so
 // the caller can report the check as incomplete.
-func resolveDOIRegisteredViaOpenCitations(ctx context.Context, httpClient *http.Client, doi string) (bool, error) {
+func resolveDOIRegisteredViaOpenCitations(ctx context.Context, s *enrichSession, doi string) (bool, error) {
 	var resp []map[string]any
-	if err := getJSON(ctx, httpClient, enrichOpenCitationsBase+"/metadata/"+url.PathEscape(doi), &resp); err != nil {
-		return false, fmt.Errorf("OpenCitations: %w", err)
+	status, err := s.fetchJSON(ctx, enrichProviderOpenCitations, "registration lookup", enrichOpenCitationsBase+"/metadata/"+url.PathEscape(doi), &resp)
+	if err != nil {
+		return false, err
+	}
+	if status < 200 || status >= 300 {
+		return false, fmt.Errorf("OpenCitations: %w", &httpStatusError{Code: status})
 	}
 	if resp == nil {
 		return false, errors.New("OpenCitations: response body was null, not a list")
@@ -2386,6 +2827,9 @@ type openAlexWork struct {
 	ID                    string               `json:"id"`
 	DOI                   string               `json:"doi"`
 	Title                 string               `json:"title"`
+	PublicationYear       int                  `json:"publication_year,omitempty"`
+	Type                  string               `json:"type,omitempty"`
+	TypeCrossref          string               `json:"type_crossref,omitempty"`
 	AbstractInvertedIndex map[string][]int     `json:"abstract_inverted_index"`
 	Authorships           []openAlexAuthorship `json:"authorships"`
 	Concepts              []openAlexConcept    `json:"concepts"`
@@ -2426,45 +2870,79 @@ func openAlexFilterLiteral(value string) string {
 	return strings.ReplaceAll(value, ",", "%2C")
 }
 
-// resolveDOIViaOpenAlex searches OpenAlex by title and returns the DOI of the
-// candidate whose title matches exactly (same guard as the CrossRef resolver).
-func resolveDOIViaOpenAlex(ctx context.Context, httpClient *http.Client, data map[string]any, email string) (string, bool, error) {
+// resolveDOIViaOpenAlex searches OpenAlex by title and matches the hits under
+// the same rule as the CrossRef resolver.
+func resolveDOIViaOpenAlex(ctx context.Context, s *enrichSession, data map[string]any, email string) (enrichDOIMatch, error) {
 	title := stringFromMap(data, "title")
 	if title == "" {
-		return "", false, nil
+		return enrichDOIMatch{Outcome: enrichOutcomeNotFound, Provider: "OpenAlex"}, nil
 	}
-	var resp openAlexSearchResponse
-	found, err := getProviderJSON(ctx, httpClient, "OpenAlex", openAlexWorksURL("title.search:"+openAlexFilterLiteral(title), email), &resp)
-	if err != nil || !found {
-		return "", false, err
+	u := openAlexWorksURL("title.search:"+openAlexFilterLiteral(title), email)
+	key := enrichQueryKey(providerOpenAlex, "doi-search", u)
+	var candidates []enrichCandidate
+	if _, hit := s.cached(providerOpenAlex, key, &candidates); !hit {
+		var resp openAlexSearchResponse
+		status, err := s.fetchJSON(ctx, providerOpenAlex, "DOI search", u, &resp)
+		if err != nil {
+			return enrichDOIMatch{}, err
+		}
+		if status >= 200 && status < 300 {
+			candidates = openAlexCandidates(resp.Results)
+		}
+		s.remember(key, true, enrichHasTitleMatch(data, candidates), candidates)
 	}
-	want := normalizeTitleForMatch(title)
-	if want == "" {
-		return "", false, nil
-	}
-	for _, w := range resp.Results {
+	return matchEnrichCandidates(data, "OpenAlex", candidates, s.match), nil
+}
+
+func openAlexCandidates(works []openAlexWork) []enrichCandidate {
+	candidates := make([]enrichCandidate, 0, len(works))
+	for _, w := range works {
 		if w.DOI == "" || w.Title == "" {
 			continue
 		}
-		if cand := normalizeTitleForMatch(w.Title); cand != "" && cand == want {
-			return normalizeDOI(w.DOI), true, nil
+		doi := normalizeDOI(w.DOI)
+		workType, label := openAlexWorkType(w)
+		c := enrichCandidate{DOI: doi, Title: w.Title, Year: w.PublicationYear, WorkType: enrichDOIWorkType(doi, workType), RawType: label}
+		if len(w.Authorships) > 0 {
+			c.AuthorName = w.Authorships[0].Author.DisplayName
 		}
+		candidates = append(candidates, c)
 	}
-	return "", false, nil
+	return candidates
+}
+
+// lookupOpenAlexWork fetches OpenAlex's work for a DOI. field names what the
+// caller reads and has whether a work carries it, which decides the cache
+// lifetime (a work without the field is a negative answer for that field).
+func lookupOpenAlexWork(ctx context.Context, s *enrichSession, doi, email, field string, has func(openAlexWork) bool) (openAlexWork, bool, error) {
+	u := openAlexWorksURL("doi:"+openAlexFilterLiteral(strings.ToLower(doi)), email)
+	key := enrichQueryKey(providerOpenAlex, "work/"+field, u)
+	var work openAlexWork
+	if found, hit := s.cached(providerOpenAlex, key, &work); hit {
+		return work, found, nil
+	}
+	var resp openAlexSearchResponse
+	status, err := s.fetchJSON(ctx, providerOpenAlex, "work lookup", u, &resp)
+	if err != nil {
+		return openAlexWork{}, false, err
+	}
+	found := status >= 200 && status < 300 && len(resp.Results) > 0
+	if found {
+		first := resp.Results[0]
+		work = openAlexWork{ID: first.ID, DOI: first.DOI, Title: first.Title, AbstractInvertedIndex: first.AbstractInvertedIndex, Concepts: first.Concepts}
+	}
+	s.remember(key, found, found && has(work), work)
+	return work, found, nil
 }
 
 // resolveAbstractViaOpenAlex fetches a work by DOI and reconstructs its abstract
 // from OpenAlex's inverted index.
-func resolveAbstractViaOpenAlex(ctx context.Context, httpClient *http.Client, doi, email string) (string, bool, error) {
-	var resp openAlexSearchResponse
-	found, err := getProviderJSON(ctx, httpClient, "OpenAlex", openAlexWorksURL("doi:"+openAlexFilterLiteral(strings.ToLower(doi)), email), &resp)
+func resolveAbstractViaOpenAlex(ctx context.Context, s *enrichSession, doi, email string) (string, bool, error) {
+	work, found, err := lookupOpenAlexWork(ctx, s, doi, email, "abstract", func(w openAlexWork) bool { return reconstructAbstract(w.AbstractInvertedIndex) != "" })
 	if err != nil || !found {
 		return "", false, err
 	}
-	if len(resp.Results) == 0 {
-		return "", false, nil
-	}
-	abstract := reconstructAbstract(resp.Results[0].AbstractInvertedIndex)
+	abstract := reconstructAbstract(work.AbstractInvertedIndex)
 	if abstract == "" {
 		return "", false, nil
 	}
@@ -2487,16 +2965,20 @@ const (
 
 // resolveSubjectsViaOpenAlex returns namespaced subject tags for a DOI, keeping
 // only concepts OpenAlex is confident about, strongest first.
-func resolveSubjectsViaOpenAlex(ctx context.Context, httpClient *http.Client, doi, email string) ([]string, bool, error) {
-	var resp openAlexSearchResponse
-	found, err := getProviderJSON(ctx, httpClient, "OpenAlex", openAlexWorksURL("doi:"+openAlexFilterLiteral(strings.ToLower(doi)), email), &resp)
+func resolveSubjectsViaOpenAlex(ctx context.Context, s *enrichSession, doi, email string) ([]string, bool, error) {
+	work, found, err := lookupOpenAlexWork(ctx, s, doi, email, "subjects", func(w openAlexWork) bool { return len(openAlexSubjectTags(w.Concepts)) > 0 })
 	if err != nil || !found {
 		return nil, false, err
 	}
-	if len(resp.Results) == 0 {
+	tags := openAlexSubjectTags(work.Concepts)
+	if len(tags) == 0 {
 		return nil, false, nil
 	}
-	concepts := append([]openAlexConcept(nil), resp.Results[0].Concepts...)
+	return tags, true, nil
+}
+
+func openAlexSubjectTags(all []openAlexConcept) []string {
+	concepts := append([]openAlexConcept(nil), all...)
 	// OpenAlex documents no ordering guarantee, and the cap keeps only the
 	// leading entries, so sort before truncating or the cap would drop
 	// stronger terms in favour of whatever arrived first.
@@ -2521,10 +3003,7 @@ func resolveSubjectsViaOpenAlex(ctx context.Context, httpClient *http.Client, do
 			break
 		}
 	}
-	if len(tags) == 0 {
-		return nil, false, nil
-	}
-	return tags, true, nil
+	return tags
 }
 
 const (

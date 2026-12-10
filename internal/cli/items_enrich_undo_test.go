@@ -126,9 +126,19 @@ func (p *enrichUndoPlane) lastPatch() map[string]any {
 }
 
 // applyEnrichJournaled applies proposals through the same planning path
-// `items enrich --yes` uses, with the journal recorder installed, and returns
-// the run id the journal assigned.
+// `items enrich --yes --provenance extra` uses, with the journal recorder
+// installed, and returns the run id the journal assigned. The tests in this
+// file cover the opt-in Extra line and its undo.
 func applyEnrichJournaled(t *testing.T, plane *enrichUndoPlane, proposals ...enrichProposal) string {
+	t.Helper()
+	for i := range proposals {
+		proposals[i].provenanceExtra = true
+	}
+	return applyEnrichJournaledAs(t, plane, proposals...)
+}
+
+// applyEnrichJournaledAs applies proposals exactly as given.
+func applyEnrichJournaledAs(t *testing.T, plane *enrichUndoPlane, proposals ...enrichProposal) string {
 	t.Helper()
 	mutationJournalRecorder = recordMutationJournal
 	t.Cleanup(func() { mutationJournalRecorder = nil })
@@ -657,7 +667,7 @@ func TestItemsEnrichMissingDOIThenJournalUndoRestoresLiveExtra(t *testing.T) {
 	mutationJournalRecorder = recordMutationJournal
 	t.Cleanup(func() { mutationJournalRecorder = nil })
 
-	env, err := runMeshEnrich(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--missing-doi", "--no-openalex", "--no-semantic-scholar")
+	env, err := runMeshEnrich(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--missing-doi", "--no-openalex", "--no-semantic-scholar", "--provenance", "extra")
 	if err != nil || env.Result == nil || env.Result.Summary.Applied != 1 {
 		t.Fatalf("enrich apply: err=%v env=%+v, want one applied write", err, env)
 	}
@@ -685,7 +695,7 @@ func TestItemsEnrichMissingMeshThenJournalUndoRestoresLiveExtra(t *testing.T) {
 	mutationJournalRecorder = recordMutationJournal
 	t.Cleanup(func() { mutationJournalRecorder = nil })
 
-	env, err := runMeshEnrich(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--missing-mesh")
+	env, err := runMeshEnrich(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--missing-mesh", "--provenance", "extra")
 	if err != nil || env.Result == nil || env.Result.Summary.Applied != 1 {
 		t.Fatalf("enrich apply: err=%v env=%+v, want one applied write", err, env)
 	}
@@ -795,7 +805,7 @@ func TestJournalUndoMirrorReplaysOnlyWhatTheUndoSent(t *testing.T) {
 				mutationJournalRecorder = nil
 			})
 
-			env, err := runMeshEnrich(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--missing-doi", "--no-openalex", "--no-semantic-scholar")
+			env, err := runMeshEnrich(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--missing-doi", "--no-openalex", "--no-semantic-scholar", "--provenance", "extra")
 			if err != nil || env.Result == nil || env.Result.Summary.Applied != 1 {
 				t.Fatalf("enrich apply: err=%v env=%+v, want one applied write", err, env)
 			}

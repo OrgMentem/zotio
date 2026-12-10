@@ -149,7 +149,8 @@ func TestResolveDOIViaCrossRef_ExactTitleMatch(t *testing.T) {
 	withBase(t, &enrichCrossRefBase, srv.URL)
 
 	data := map[string]any{"title": "attention is all you need", "creators": []any{map[string]any{"lastName": "Vaswani"}}}
-	doi, _, ok, _ := resolveDOIViaCrossRef(context.Background(), http.DefaultClient, data)
+	m, _ := resolveDOIViaCrossRef(context.Background(), testEnrichSession(http.DefaultClient), data)
+	doi, ok := m.DOI, m.DOI != ""
 	if !ok {
 		t.Fatal("expected a confident match")
 	}
@@ -163,7 +164,7 @@ func TestResolveDOIViaCrossRef_NoConfidentMatch(t *testing.T) {
 	withBase(t, &enrichCrossRefBase, srv.URL)
 
 	data := map[string]any{"title": "a title that matches nothing returned"}
-	if _, _, ok, _ := resolveDOIViaCrossRef(context.Background(), http.DefaultClient, data); ok {
+	if m, _ := resolveDOIViaCrossRef(context.Background(), testEnrichSession(http.DefaultClient), data); m.DOI != "" {
 		t.Error("expected no match for a non-matching title")
 	}
 }
@@ -175,7 +176,7 @@ func TestResolveAbstractViaCrossRef_StripsJATS(t *testing.T) {
 	defer srv.Close()
 	withBase(t, &enrichCrossRefBase, srv.URL)
 
-	abstract, ok, _ := resolveAbstractViaCrossRef(context.Background(), http.DefaultClient, "10.1/x")
+	abstract, ok, _ := resolveAbstractViaCrossRef(context.Background(), testEnrichSession(http.DefaultClient), "10.1/x")
 	if !ok {
 		t.Fatal("expected an abstract")
 	}
@@ -194,7 +195,7 @@ func TestResolvePDFViaUnpaywall(t *testing.T) {
 	defer srv.Close()
 	withBase(t, &enrichUnpaywallBase, srv.URL)
 
-	pdf, ok, _ := resolvePDFViaUnpaywall(context.Background(), http.DefaultClient, "10.1/x", "me@example.com")
+	pdf, ok, _ := resolvePDFViaUnpaywall(context.Background(), testEnrichSession(http.DefaultClient), "10.1/x", "me@example.com")
 	if !ok || pdf != "https://oa.example/p.pdf" {
 		t.Errorf("pdf = %q ok=%v, want url_for_pdf", pdf, ok)
 	}
@@ -229,9 +230,9 @@ func TestResolveEnrichmentCitationFillsOnlyBlankFields(t *testing.T) {
 		"DOI":      "10.1/x",
 		"creators": []any{map[string]any{"lastName": "Babbage", "creatorType": "author"}},
 	}
-	p, skip, _ := resolveEnrichment(context.Background(), http.DefaultClient, "missing_citation", "K1", 7, data, "", true, true, "linked-url", "")
-	if skip != "" {
-		t.Fatalf("skip = %q, want a proposal", skip)
+	p, skip, _ := resolveEnrichment(context.Background(), testEnrichSession(http.DefaultClient), "missing_citation", "K1", 7, data, "", true, true, "linked-url", "")
+	if skip.Reason != "" {
+		t.Fatalf("skip = %q, want a proposal", skip.Reason)
 	}
 	want := map[string]any{"date": "1843", "publicationTitle": "Provider Venue"}
 	if !reflect.DeepEqual(p.Fields, want) {
@@ -265,9 +266,9 @@ func TestResolveEnrichmentCitationVenueFieldFollowsItemType(t *testing.T) {
 				"DOI":      "10.1/x",
 				"creators": []any{map[string]any{"lastName": "B", "creatorType": "author"}},
 			}
-			p, skip, _ := resolveEnrichment(context.Background(), http.DefaultClient, "missing_citation", "K1", 1, data, "", true, true, "linked-url", "")
-			if skip != "" {
-				t.Fatalf("skip = %q, want a proposal", skip)
+			p, skip, _ := resolveEnrichment(context.Background(), testEnrichSession(http.DefaultClient), "missing_citation", "K1", 1, data, "", true, true, "linked-url", "")
+			if skip.Reason != "" {
+				t.Fatalf("skip = %q, want a proposal", skip.Reason)
 			}
 			if got := p.Fields[tc.wantField]; got != tc.wantValue {
 				t.Fatalf("%s = %v, want %q (fields %#v)", tc.wantField, got, tc.wantValue, p.Fields)
@@ -287,7 +288,7 @@ func TestResolveEnrichmentCitationVenueFieldFollowsItemType(t *testing.T) {
 		"DOI":      "10.1/x",
 		"creators": []any{map[string]any{"lastName": "B", "creatorType": "author"}},
 	}
-	if _, skip, _ := resolveEnrichment(context.Background(), http.DefaultClient, "missing_citation", "K1", 1, data, "", true, true, "linked-url", ""); skip == "" {
+	if _, skip, _ := resolveEnrichment(context.Background(), testEnrichSession(http.DefaultClient), "missing_citation", "K1", 1, data, "", true, true, "linked-url", ""); skip.Reason == "" {
 		t.Fatal("preprint repository resolved to a value, want a skip")
 	}
 }
@@ -305,9 +306,9 @@ func TestResolveEnrichmentCitationNeverProposesExtra(t *testing.T) {
 		"title":    "T",
 		"date":     "2020",
 	}
-	p, skip, _ := resolveEnrichment(context.Background(), http.DefaultClient, "missing_citation", "K1", 1, data, "", true, true, "linked-url", "")
-	if skip != "" {
-		t.Fatalf("skip = %q, want a creators-only proposal", skip)
+	p, skip, _ := resolveEnrichment(context.Background(), testEnrichSession(http.DefaultClient), "missing_citation", "K1", 1, data, "", true, true, "linked-url", "")
+	if skip.Reason != "" {
+		t.Fatalf("skip = %q, want a creators-only proposal", skip.Reason)
 	}
 	if _, bad := p.Fields["extra"]; bad {
 		t.Fatalf("proposal carries an extra field, which apply would drop: %#v", p.Fields)
@@ -323,9 +324,9 @@ func TestResolveEnrichmentCitationRequiresDOI(t *testing.T) {
 	// A citation-incomplete item may lack creators, date and venue at once, so
 	// the title-match anchor used by --missing-doi has too little to confirm.
 	data := map[string]any{"itemType": "journalArticle", "title": "Operator Title"}
-	_, skip, _ := resolveEnrichment(context.Background(), http.DefaultClient, "missing_citation", "K1", 1, data, "", true, true, "linked-url", "")
-	if !strings.Contains(skip, "--missing-doi") {
-		t.Fatalf("skip = %q, want it to name --missing-doi as the prior step", skip)
+	_, skip, _ := resolveEnrichment(context.Background(), testEnrichSession(http.DefaultClient), "missing_citation", "K1", 1, data, "", true, true, "linked-url", "")
+	if !strings.Contains(skip.Reason, "--missing-doi") {
+		t.Fatalf("skip = %q, want it to name --missing-doi as the prior step", skip.Reason)
 	}
 }
 
@@ -337,8 +338,8 @@ func TestResolveEnrichmentCitationSkipsWhenProviderAddsNothing(t *testing.T) {
 	withBase(t, &enrichCrossRefBase, srv.URL)
 
 	data := map[string]any{"itemType": "journalArticle", "title": "Operator Title", "DOI": "10.1/x", "date": "2020", "publicationTitle": "J"}
-	_, skip, _ := resolveEnrichment(context.Background(), http.DefaultClient, "missing_citation", "K1", 1, data, "", true, true, "linked-url", "")
-	if skip == "" {
+	_, skip, _ := resolveEnrichment(context.Background(), testEnrichSession(http.DefaultClient), "missing_citation", "K1", 1, data, "", true, true, "linked-url", "")
+	if skip.Reason == "" {
 		t.Fatal("expected a skip when CrossRef supplies none of the blank fields")
 	}
 }
@@ -369,9 +370,9 @@ func TestResolveEnrichmentCitationFillsRenderFieldsOnlyWhenProviderHasThem(t *te
 
 	withBase(t, &enrichCrossRefBase, full.URL)
 	data := clone(map[string]any{"publicationTitle": "J"})
-	p, skip, _ := resolveEnrichment(context.Background(), http.DefaultClient, "missing_citation", "K1", 1, data, "", true, true, "linked-url", "")
-	if skip != "" {
-		t.Fatalf("skip = %q, want a proposal", skip)
+	p, skip, _ := resolveEnrichment(context.Background(), testEnrichSession(http.DefaultClient), "missing_citation", "K1", 1, data, "", true, true, "linked-url", "")
+	if skip.Reason != "" {
+		t.Fatalf("skip = %q, want a proposal", skip.Reason)
 	}
 	want := map[string]any{"volume": "12", "issue": "3", "pages": "45-67"}
 	if !reflect.DeepEqual(p.Fields, want) {
@@ -380,7 +381,7 @@ func TestResolveEnrichmentCitationFillsRenderFieldsOnlyWhenProviderHasThem(t *te
 
 	// An operator's own value is never replaced by the provider's.
 	data = clone(map[string]any{"publicationTitle": "J", "volume": "99", "issue": "9", "pages": "1-2"})
-	if _, skip, _ = resolveEnrichment(context.Background(), http.DefaultClient, "missing_citation", "K1", 1, data, "", true, true, "linked-url", ""); skip == "" {
+	if _, skip, _ = resolveEnrichment(context.Background(), testEnrichSession(http.DefaultClient), "missing_citation", "K1", 1, data, "", true, true, "linked-url", ""); skip.Reason == "" {
 		t.Fatal("proposed a change for an item whose render fields are all populated")
 	}
 
@@ -393,7 +394,7 @@ func TestResolveEnrichmentCitationFillsRenderFieldsOnlyWhenProviderHasThem(t *te
 	t.Cleanup(bare.Close)
 	withBase(t, &enrichCrossRefBase, bare.URL)
 	data = clone(map[string]any{"publicationTitle": "J"})
-	if _, skip, _ = resolveEnrichment(context.Background(), http.DefaultClient, "missing_citation", "K1", 1, data, "", true, true, "linked-url", ""); skip == "" {
+	if _, skip, _ = resolveEnrichment(context.Background(), testEnrichSession(http.DefaultClient), "missing_citation", "K1", 1, data, "", true, true, "linked-url", ""); skip.Reason == "" {
 		t.Fatal("invented a volume the provider does not have")
 	}
 }
@@ -425,15 +426,15 @@ func TestResolveEnrichmentCitationRenderFieldsFollowTheSchema(t *testing.T) {
 				return ""
 			}(),
 		}
-		p, skip, _ := resolveEnrichment(context.Background(), http.DefaultClient, "missing_citation", "K1", 1, data, "", true, true, "linked-url", "")
+		p, skip, _ := resolveEnrichment(context.Background(), testEnrichSession(http.DefaultClient), "missing_citation", "K1", 1, data, "", true, true, "linked-url", "")
 		if want == nil {
-			if skip == "" {
+			if skip.Reason == "" {
 				t.Fatalf("%s: proposed %#v, want a skip: the type defines no render field", itemType, p.Fields)
 			}
 			continue
 		}
-		if skip != "" {
-			t.Fatalf("%s: skip = %q, want a proposal", itemType, skip)
+		if skip.Reason != "" {
+			t.Fatalf("%s: skip = %q, want a proposal", itemType, skip.Reason)
 		}
 		if got := sortedFieldNames(p.Fields); !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s: fields = %v, want %v", itemType, got, want)
@@ -457,7 +458,7 @@ func TestValidateEnrichItemsReportsRenderGapsAndRoutesThemToTheFixer(t *testing.
 		json.RawMessage(`{"key":"VGAP","version":1,"data":{"key":"VGAP","itemType":"journalArticle","title":"Stored Title","creators":[{"lastName":"A","creatorType":"author"}],"date":"2020","publicationTitle":"J","DOI":"10.1/v"}}`),
 	})
 
-	report, err := validateEnrichItems(context.Background(), db, http.DefaultClient, 0, "", nil)
+	report, err := validateEnrichItems(context.Background(), db, testEnrichSession(http.DefaultClient), 0, "", nil)
 	if err != nil {
 		t.Fatalf("validate: %v", err)
 	}
@@ -492,12 +493,12 @@ func TestResolveEnrichmentLinkedPDFDeclaresPDFContentType(t *testing.T) {
 	t.Cleanup(srv.Close)
 	withBase(t, &enrichUnpaywallBase, srv.URL)
 
-	proposal, reason, _ := resolveEnrichment(context.Background(), http.DefaultClient, "missing_pdf", "K1", nil, map[string]any{
+	proposal, reason, _ := resolveEnrichment(context.Background(), testEnrichSession(http.DefaultClient), "missing_pdf", "K1", nil, map[string]any{
 		"title": "Paper",
 		"DOI":   "10.1/x",
 	}, "me@example.com", false, false, "linked-url", "")
-	if reason != "" {
-		t.Fatalf("resolveEnrichment skipped: %s", reason)
+	if reason.Reason != "" {
+		t.Fatalf("resolveEnrichment skipped: %s", reason.Reason)
 	}
 	if proposal.Attachment["contentType"] != "application/pdf" {
 		t.Fatalf("contentType = %#v, want application/pdf", proposal.Attachment["contentType"])
@@ -510,7 +511,7 @@ func TestResolvePDFViaUnpaywall_NoOA(t *testing.T) {
 	}))
 	defer srv.Close()
 	withBase(t, &enrichUnpaywallBase, srv.URL)
-	if _, ok, _ := resolvePDFViaUnpaywall(context.Background(), http.DefaultClient, "10.1/x", "me@example.com"); ok {
+	if _, ok, _ := resolvePDFViaUnpaywall(context.Background(), testEnrichSession(http.DefaultClient), "10.1/x", "me@example.com"); ok {
 		t.Error("expected no OA PDF")
 	}
 }
@@ -1038,7 +1039,7 @@ func TestApplyEnrichProposal_PatchIncludesVersionAndProvenance(t *testing.T) {
 	f := &fakeMutator{writeVersion: 42}
 	p := enrichProposal{
 		Key: "ABC", Category: "missing_doi", Action: enrichActionPatch,
-		Source: "CrossRef", Fields: map[string]any{"DOI": "10.1/x"}, version: float64(7),
+		Source: "CrossRef", Fields: map[string]any{"DOI": "10.1/x"}, version: float64(7), provenanceExtra: true,
 	}
 	status, reason, err := applyEnrichProposalWithContext(context.Background(), enrichPDFDownloaderFactory(http.DefaultClient), f, &p, &rootFlags{})
 	if err != nil || reason != nil || status != "applied" {
@@ -1453,7 +1454,7 @@ func TestBuildEnrichProposals_DOIFromStore(t *testing.T) {
 	withBase(t, &enrichCrossRefBase, srv.URL)
 	db := seedEnrichStore(t)
 
-	proposals, skipped, err := buildEnrichProposals(context.Background(), db, http.DefaultClient, "missing_doi", 25, "", nil, "", false, false, "linked-url", "")
+	proposals, skipped, err := buildEnrichProposals(context.Background(), db, testEnrichSession(http.DefaultClient), "missing_doi", 25, "", nil, "", false, false, "linked-url", "")
 	if err != nil {
 		t.Fatalf("build proposals: %v", err)
 	}
@@ -1483,7 +1484,7 @@ func TestBuildEnrichProposals_CitationQueueRoutesAndScopes(t *testing.T) {
 		json.RawMessage(`{"key":"CDONE","version":2,"data":{"key":"CDONE","itemType":"journalArticle","title":"Done","creators":[{"lastName":"C","creatorType":"author"}],"date":"2020","publicationTitle":"J"}}`),
 	})
 
-	proposals, skipped, err := buildEnrichProposals(context.Background(), db, http.DefaultClient, "missing_citation", 25, "", nil, "", false, false, "linked-url", "")
+	proposals, skipped, err := buildEnrichProposals(context.Background(), db, testEnrichSession(http.DefaultClient), "missing_citation", 25, "", nil, "", false, false, "linked-url", "")
 	if err != nil {
 		t.Fatalf("build proposals: %v", err)
 	}
@@ -1499,7 +1500,7 @@ func TestBuildEnrichProposals_CitationQueueRoutesAndScopes(t *testing.T) {
 
 	// An exact key scope filters the queue in Go, so assert it narrows rather
 	// than widening back to every queued candidate.
-	proposals, _, err = buildEnrichProposals(context.Background(), db, http.DefaultClient, "missing_citation", 25, "", map[string]bool{"CNODOI": true}, "", false, false, "linked-url", "")
+	proposals, _, err = buildEnrichProposals(context.Background(), db, testEnrichSession(http.DefaultClient), "missing_citation", 25, "", map[string]bool{"CNODOI": true}, "", false, false, "linked-url", "")
 	if err != nil {
 		t.Fatalf("build proposals with key scope: %v", err)
 	}
@@ -1556,7 +1557,7 @@ func TestBuildEnrichProposals_DOIFromSemanticScholarFallback(t *testing.T) {
 	withBase(t, &enrichSemanticScholarBase, ss.URL)
 	db := seedEnrichStore(t)
 
-	proposals, skipped, err := buildEnrichProposals(context.Background(), db, http.DefaultClient, "missing_doi", 25, "", nil, "", true, true, "linked-url", "")
+	proposals, skipped, err := buildEnrichProposals(context.Background(), db, testEnrichSession(http.DefaultClient), "missing_doi", 25, "", nil, "", true, true, "linked-url", "")
 	if err != nil {
 		t.Fatalf("build proposals: %v", err)
 	}
@@ -1619,8 +1620,14 @@ func TestItemsEnrichMissingDOICollectionScope(t *testing.T) {
 	if env.Plan.Operations[0].Key != "KCOL" {
 		t.Errorf("proposal key = %q, want KCOL", env.Plan.Operations[0].Key)
 	}
-	if env.Journal != nil {
+	// The out-of-collection item is neither skipped nor looked up: the run's
+	// outcomes name only the scoped item.
+	journal, _ := env.Journal.(map[string]any)
+	if journal["skipped"] != nil {
 		t.Errorf("unexpected skipped journal from out-of-collection item: %+v", env.Journal)
+	}
+	if outcomes, _ := journal["outcomes"].([]any); len(outcomes) != 1 || !strings.Contains(fmt.Sprint(outcomes[0]), "KCOL") {
+		t.Errorf("outcomes = %+v, want only KCOL", journal["outcomes"])
 	}
 }
 
@@ -1892,7 +1899,7 @@ func TestBuildEnrichProposalsKeysApplyLimit(t *testing.T) {
 		json.RawMessage(`{"key":"KOUT","version":1,"data":{"key":"KOUT","itemType":"journalArticle","title":"Outside Selection","dateAdded":"2026-01-04T00:00:00Z"}}`),
 	})
 
-	proposals, skipped, err := buildEnrichProposals(context.Background(), db, http.DefaultClient, "missing_doi", 1, "", map[string]bool{"KOLD": true, "KNEW": true}, "", false, false, "linked-url", "")
+	proposals, skipped, err := buildEnrichProposals(context.Background(), db, testEnrichSession(http.DefaultClient), "missing_doi", 1, "", map[string]bool{"KOLD": true, "KNEW": true}, "", false, false, "linked-url", "")
 	if err != nil {
 		t.Fatalf("build proposals: %v", err)
 	}
@@ -1950,7 +1957,7 @@ func TestBuildEnrichProposalsReportsCancelledFanoutItems(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	proposals, skipped, err := buildEnrichProposals(ctx, db, http.DefaultClient, "missing_doi", 25, "", nil, "", false, false, "linked-url", "")
+	proposals, skipped, err := buildEnrichProposals(ctx, db, testEnrichSession(http.DefaultClient), "missing_doi", 25, "", nil, "", false, false, "linked-url", "")
 	if err != nil {
 		t.Fatalf("build proposals: %v", err)
 	}
@@ -2183,7 +2190,7 @@ func TestResolveSubjectsViaOpenAlexKeepsConfidentTermsOnly(t *testing.T) {
 	t.Cleanup(srv.Close)
 	withBase(t, &enrichOpenAlexBase, srv.URL)
 
-	tags, ok, _ := resolveSubjectsViaOpenAlex(context.Background(), http.DefaultClient, "10.1/x", "me@example.com")
+	tags, ok, _ := resolveSubjectsViaOpenAlex(context.Background(), testEnrichSession(http.DefaultClient), "10.1/x", "me@example.com")
 	if !ok {
 		t.Fatal("want concepts resolved")
 	}
@@ -2220,7 +2227,7 @@ func TestResolveSubjectsViaOpenAlexKeepsConfidentTermsOnly(t *testing.T) {
 	}))
 	t.Cleanup(weak.Close)
 	withBase(t, &enrichOpenAlexBase, weak.URL)
-	if tags, ok, _ := resolveSubjectsViaOpenAlex(context.Background(), http.DefaultClient, "10.1/x", ""); ok {
+	if tags, ok, _ := resolveSubjectsViaOpenAlex(context.Background(), testEnrichSession(http.DefaultClient), "10.1/x", ""); ok {
 		t.Fatalf("tags = %v, want no proposal below the score threshold", tags)
 	}
 }
@@ -2330,7 +2337,7 @@ func TestItemsEnrichMissingSubjectsApplyMergesLiveTags(t *testing.T) {
 	t.Setenv("ZOTERO_BASE_URL", zsrv.URL)
 
 	cmd := newItemsEnrichCmd(&rootFlags{asJSON: true, yes: true, maxChanges: -1})
-	cmd.SetArgs([]string{"--missing-subjects"})
+	cmd.SetArgs([]string{"--missing-subjects", "--provenance", "extra"})
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&bytes.Buffer{})
@@ -2419,7 +2426,7 @@ func TestApplyEnrichSubjectTagsReadsFromTheWritePlane(t *testing.T) {
 	p := enrichProposal{
 		Key: "K1", Category: "missing_subjects", Action: enrichActionTag,
 		Source: "OpenAlex", Tags: []string{"concept/Computer science"},
-		extra: "stale mirror extra",
+		extra: "stale mirror extra", provenanceExtra: true,
 	}
 	status, detail, err := applyEnrichSubjectTags(context.Background(), c, &p, &rootFlags{})
 	if err != nil || status != "applied" {
@@ -2767,7 +2774,7 @@ func captureItemsEnrichApplyPatch(t *testing.T, localExtra, liveExtra string) (m
 
 	flags := &rootFlags{asJSON: true, yes: true, maxChanges: -1}
 	cmd := newItemsEnrichCmd(flags)
-	cmd.SetArgs([]string{"--missing-doi", "--no-openalex", "--no-semantic-scholar"})
+	cmd.SetArgs([]string{"--missing-doi", "--no-openalex", "--no-semantic-scholar", "--provenance", "extra"})
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
 	if err := cmd.Execute(); err != nil {
@@ -2839,7 +2846,7 @@ func TestItemsEnrichWriteThroughDoesNotReplayMirrorExtra(t *testing.T) {
 	t.Cleanup(func() { mirrorWriteThrough = oldMirror })
 
 	cmd := newItemsEnrichCmd(&rootFlags{asJSON: true, yes: true, maxChanges: -1})
-	cmd.SetArgs([]string{"--missing-doi", "--no-openalex", "--no-semantic-scholar"})
+	cmd.SetArgs([]string{"--missing-doi", "--no-openalex", "--no-semantic-scholar", "--provenance", "extra"})
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
 	if err := cmd.Execute(); err != nil {
@@ -2961,7 +2968,7 @@ func TestReconstructAbstractRejectsTooManyPositions(t *testing.T) {
 func TestResolveAbstractViaOpenAlex(t *testing.T) {
 	srv := openAlexWorkServer(t, `{"results":[{"doi":"https://doi.org/10.1/x","title":"T","abstract_inverted_index":{"We":[0],"propose":[1],"Transformer":[2]}}]}`)
 	withBase(t, &enrichOpenAlexBase, srv.URL)
-	abstract, ok, _ := resolveAbstractViaOpenAlex(context.Background(), http.DefaultClient, "10.1/x", "")
+	abstract, ok, _ := resolveAbstractViaOpenAlex(context.Background(), testEnrichSession(http.DefaultClient), "10.1/x", "")
 	if !ok || abstract != "We propose Transformer" {
 		t.Errorf("abstract = %q ok=%v, want 'We propose Transformer'", abstract, ok)
 	}
@@ -2971,7 +2978,8 @@ func TestResolveDOIViaOpenAlex(t *testing.T) {
 	srv := openAlexWorkServer(t, `{"results":[{"doi":"https://doi.org/10.9/match","title":"Attention Is All You Need"}]}`)
 	withBase(t, &enrichOpenAlexBase, srv.URL)
 	data := map[string]any{"title": "attention is all you need"}
-	doi, ok, _ := resolveDOIViaOpenAlex(context.Background(), http.DefaultClient, data, "")
+	m, _ := resolveDOIViaOpenAlex(context.Background(), testEnrichSession(http.DefaultClient), data, "")
+	doi, ok := m.DOI, m.DOI != ""
 	if !ok || doi != "10.9/match" {
 		t.Errorf("doi = %q ok=%v, want 10.9/match", doi, ok)
 	}
@@ -2990,9 +2998,9 @@ func TestEnrichOpenAlexAbstractFallback(t *testing.T) {
 	withBase(t, &enrichOpenAlexBase, oa.URL)
 
 	data := map[string]any{"title": "T", "DOI": "10.1/x"}
-	prop, reason, _ := resolveEnrichment(context.Background(), http.DefaultClient, "missing_abstract", "K1", float64(1), data, "", true, false, "linked-url", "")
-	if reason != "" {
-		t.Fatalf("unexpected skip: %s", reason)
+	prop, reason, _ := resolveEnrichment(context.Background(), testEnrichSession(http.DefaultClient), "missing_abstract", "K1", float64(1), data, "", true, false, "linked-url", "")
+	if reason.Reason != "" {
+		t.Fatalf("unexpected skip: %s", reason.Reason)
 	}
 	if prop.Source != "OpenAlex" {
 		t.Errorf("source = %q, want OpenAlex", prop.Source)
@@ -3001,7 +3009,7 @@ func TestEnrichOpenAlexAbstractFallback(t *testing.T) {
 		t.Errorf("abstract = %v, want 'From OpenAlex'", prop.Fields["abstractNote"])
 	}
 
-	if _, reason, _ := resolveEnrichment(context.Background(), http.DefaultClient, "missing_abstract", "K1", float64(1), data, "", false, false, "linked-url", ""); reason == "" {
+	if _, reason, _ := resolveEnrichment(context.Background(), testEnrichSession(http.DefaultClient), "missing_abstract", "K1", float64(1), data, "", false, false, "linked-url", ""); reason.Reason == "" {
 		t.Error("expected a skip when the OpenAlex fallback is disabled")
 	}
 }
@@ -3130,7 +3138,8 @@ func TestResolveDOIVia_NonLatinMismatchReturnsNoMatch(t *testing.T) {
 			name: "crossref", base: &enrichCrossRefBase,
 			body: `{"message":{"items":[{"title":["量子物理基础"],"DOI":"10.9/wrong"}]}}`,
 			resolve: func(ctx context.Context, c *http.Client, data map[string]any) (string, bool) {
-				_, _, ok, _ := resolveDOIViaCrossRef(ctx, c, data)
+				m, _ := resolveDOIViaCrossRef(ctx, testEnrichSession(c), data)
+				ok := m.DOI != ""
 				return "", ok
 			},
 		},
@@ -3138,7 +3147,8 @@ func TestResolveDOIVia_NonLatinMismatchReturnsNoMatch(t *testing.T) {
 			name: "semantic_scholar", base: &enrichSemanticScholarBase,
 			body: `{"data":[{"title":"量子物理基础","externalIds":{"DOI":"10.9/wrong"}}]}`,
 			resolve: func(ctx context.Context, c *http.Client, data map[string]any) (string, bool) {
-				_, ok, _ := resolveDOIViaSemanticScholar(ctx, c, data)
+				m, _ := resolveDOIViaSemanticScholar(ctx, testEnrichSession(c), data)
+				ok := m.DOI != ""
 				return "", ok
 			},
 		},
@@ -3146,7 +3156,8 @@ func TestResolveDOIVia_NonLatinMismatchReturnsNoMatch(t *testing.T) {
 			name: "openalex", base: &enrichOpenAlexBase,
 			body: `{"results":[{"doi":"https://doi.org/10.9/wrong","title":"量子物理基础"}]}`,
 			resolve: func(ctx context.Context, c *http.Client, data map[string]any) (string, bool) {
-				_, ok, _ := resolveDOIViaOpenAlex(ctx, c, data, "")
+				m, _ := resolveDOIViaOpenAlex(ctx, testEnrichSession(c), data, "")
+				ok := m.DOI != ""
 				return "", ok
 			},
 		},
@@ -3171,7 +3182,8 @@ func TestResolveDOIVia_NonLatinIdenticalMatches(t *testing.T) {
 			name: "crossref", base: &enrichCrossRefBase, wantDOI: "10.9/match",
 			body: `{"message":{"items":[{"title":["机器学习导论"],"DOI":"10.9/match"}]}}`,
 			resolve: func(ctx context.Context, c *http.Client, data map[string]any) (string, bool) {
-				doi, _, ok, _ := resolveDOIViaCrossRef(ctx, c, data)
+				m, _ := resolveDOIViaCrossRef(ctx, testEnrichSession(c), data)
+				doi, ok := m.DOI, m.DOI != ""
 				return doi, ok
 			},
 		},
@@ -3179,7 +3191,8 @@ func TestResolveDOIVia_NonLatinIdenticalMatches(t *testing.T) {
 			name: "semantic_scholar", base: &enrichSemanticScholarBase, wantDOI: "10.9/ssmatch",
 			body: `{"data":[{"title":"机器学习导论","externalIds":{"DOI":"10.9/ssmatch"}}]}`,
 			resolve: func(ctx context.Context, c *http.Client, data map[string]any) (string, bool) {
-				doi, ok, _ := resolveDOIViaSemanticScholar(ctx, c, data)
+				m, _ := resolveDOIViaSemanticScholar(ctx, testEnrichSession(c), data)
+				doi, ok := m.DOI, m.DOI != ""
 				return doi, ok
 			},
 		},
@@ -3187,7 +3200,8 @@ func TestResolveDOIVia_NonLatinIdenticalMatches(t *testing.T) {
 			name: "openalex", base: &enrichOpenAlexBase, wantDOI: "10.9/oamatch",
 			body: `{"results":[{"doi":"https://doi.org/10.9/oamatch","title":"机器学习导论"}]}`,
 			resolve: func(ctx context.Context, c *http.Client, data map[string]any) (string, bool) {
-				doi, ok, _ := resolveDOIViaOpenAlex(ctx, c, data, "")
+				m, _ := resolveDOIViaOpenAlex(ctx, testEnrichSession(c), data, "")
+				doi, ok := m.DOI, m.DOI != ""
 				return doi, ok
 			},
 		},
@@ -3211,7 +3225,8 @@ func TestResolveDOIVia_PunctuationOnlyLocalTitleReturnsNoMatch(t *testing.T) {
 			name: "crossref", base: &enrichCrossRefBase,
 			body: `{"message":{"items":[{"title":["!!!"],"DOI":"10.9/wrong"}]}}`,
 			resolve: func(ctx context.Context, c *http.Client, data map[string]any) (string, bool) {
-				_, _, ok, _ := resolveDOIViaCrossRef(ctx, c, data)
+				m, _ := resolveDOIViaCrossRef(ctx, testEnrichSession(c), data)
+				ok := m.DOI != ""
 				return "", ok
 			},
 		},
@@ -3219,7 +3234,8 @@ func TestResolveDOIVia_PunctuationOnlyLocalTitleReturnsNoMatch(t *testing.T) {
 			name: "semantic_scholar", base: &enrichSemanticScholarBase,
 			body: `{"data":[{"title":"...!!!","externalIds":{"DOI":"10.9/wrong"}}]}`,
 			resolve: func(ctx context.Context, c *http.Client, data map[string]any) (string, bool) {
-				_, ok, _ := resolveDOIViaSemanticScholar(ctx, c, data)
+				m, _ := resolveDOIViaSemanticScholar(ctx, testEnrichSession(c), data)
+				ok := m.DOI != ""
 				return "", ok
 			},
 		},
@@ -3227,7 +3243,8 @@ func TestResolveDOIVia_PunctuationOnlyLocalTitleReturnsNoMatch(t *testing.T) {
 			name: "openalex", base: &enrichOpenAlexBase,
 			body: `{"results":[{"doi":"https://doi.org/10.9/wrong","title":"...!!!"}]}`,
 			resolve: func(ctx context.Context, c *http.Client, data map[string]any) (string, bool) {
-				_, ok, _ := resolveDOIViaOpenAlex(ctx, c, data, "")
+				m, _ := resolveDOIViaOpenAlex(ctx, testEnrichSession(c), data, "")
+				ok := m.DOI != ""
 				return "", ok
 			},
 		},
@@ -3454,7 +3471,7 @@ func TestValidateEnrichItemsAppliesLimitAfterCohortFilter(t *testing.T) {
 		keyFilter[key] = true
 	}
 
-	report, err := validateEnrichItems(context.Background(), db, srv.Client(), 1, "", keyFilter)
+	report, err := validateEnrichItems(context.Background(), db, testEnrichSession(srv.Client()), 1, "", keyFilter)
 	if err != nil {
 		t.Fatalf("validateEnrichItems: %v", err)
 	}
@@ -3549,7 +3566,7 @@ func TestEnrichValidationProviderFailures(t *testing.T) {
 			withBase(t, &enrichOpenCitationsBase, openCitationsSrv.URL)
 			httpClient := &http.Client{Timeout: 200 * time.Millisecond}
 
-			report, err := validateEnrichItems(context.Background(), db, httpClient, 0, "", nil)
+			report, err := validateEnrichItems(context.Background(), db, testEnrichSession(httpClient), 0, "", nil)
 			if err != nil {
 				t.Fatalf("validateEnrichItems: %v", err)
 			}
@@ -3615,8 +3632,8 @@ func TestItemsEnrichValidateExitsDegradedWhileProvidersAreDown(t *testing.T) {
 	}
 
 	report, err := run()
-	if ExitCode(err) != 13 {
-		t.Fatalf("exit = %d (err %v), want 13 while neither provider answers", ExitCode(err), err)
+	if ExitCode(err) != 5 {
+		t.Fatalf("exit = %d (err %v), want 5: neither provider answered (503)", ExitCode(err), err)
 	}
 	if report.Validated != 0 || len(report.Incomplete) != 2 {
 		t.Fatalf("report = %+v, want nothing validated and two incomplete checks", report)
@@ -3765,39 +3782,42 @@ func TestEnrichResolversDistinguishProviderErrorFromNoMatch(t *testing.T) {
 	data := map[string]any{"title": "Attention Is All You Need"}
 	resolvers := map[string]func() (bool, error){
 		"crossref doi": func() (bool, error) {
-			_, _, ok, err := resolveDOIViaCrossRef(ctx, http.DefaultClient, data)
+			m, err := resolveDOIViaCrossRef(ctx, testEnrichSession(http.DefaultClient), data)
+			ok := m.DOI != ""
 			return ok, err
 		},
 		"crossref abstract": func() (bool, error) {
-			_, ok, err := resolveAbstractViaCrossRef(ctx, http.DefaultClient, "10.1/x")
+			_, ok, err := resolveAbstractViaCrossRef(ctx, testEnrichSession(http.DefaultClient), "10.1/x")
 			return ok, err
 		},
 		"unpaywall link": func() (bool, error) {
-			_, ok, err := resolvePDFViaUnpaywall(ctx, http.DefaultClient, "10.1/x", "me@example.com")
+			_, ok, err := resolvePDFViaUnpaywall(ctx, testEnrichSession(http.DefaultClient), "10.1/x", "me@example.com")
 			return ok, err
 		},
 		"unpaywall download": func() (bool, error) {
-			_, ok, err := resolveDownloadPDFViaUnpaywall(ctx, http.DefaultClient, "10.1/x", "me@example.com")
+			_, ok, err := resolveDownloadPDFViaUnpaywall(ctx, testEnrichSession(http.DefaultClient), "10.1/x", "me@example.com")
 			return ok, err
 		},
 		"openalex doi": func() (bool, error) {
-			_, ok, err := resolveDOIViaOpenAlex(ctx, http.DefaultClient, data, "")
+			m, err := resolveDOIViaOpenAlex(ctx, testEnrichSession(http.DefaultClient), data, "")
+			ok := m.DOI != ""
 			return ok, err
 		},
 		"openalex abstract": func() (bool, error) {
-			_, ok, err := resolveAbstractViaOpenAlex(ctx, http.DefaultClient, "10.1/x", "")
+			_, ok, err := resolveAbstractViaOpenAlex(ctx, testEnrichSession(http.DefaultClient), "10.1/x", "")
 			return ok, err
 		},
 		"openalex subjects": func() (bool, error) {
-			_, ok, err := resolveSubjectsViaOpenAlex(ctx, http.DefaultClient, "10.1/x", "")
+			_, ok, err := resolveSubjectsViaOpenAlex(ctx, testEnrichSession(http.DefaultClient), "10.1/x", "")
 			return ok, err
 		},
 		"semantic scholar doi": func() (bool, error) {
-			_, ok, err := resolveDOIViaSemanticScholar(ctx, http.DefaultClient, data)
+			m, err := resolveDOIViaSemanticScholar(ctx, testEnrichSession(http.DefaultClient), data)
+			ok := m.DOI != ""
 			return ok, err
 		},
 		"semantic scholar abstract": func() (bool, error) {
-			_, ok, err := resolveAbstractViaSemanticScholar(ctx, http.DefaultClient, "10.1/x")
+			_, ok, err := resolveAbstractViaSemanticScholar(ctx, testEnrichSession(http.DefaultClient), "10.1/x")
 			return ok, err
 		},
 	}
@@ -3850,21 +3870,21 @@ func TestResolveEnrichmentReportsProviderErrorNotSkip(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name+"/500", func(t *testing.T) {
 			setEnrichProviderBases(t, providerStatusServer(t, http.StatusInternalServerError).URL)
-			_, reason, err := resolveEnrichment(ctx, http.DefaultClient, tc.category, "K1", 1, data, "me@example.com", true, true, "linked-url", "")
+			_, reason, err := resolveEnrichment(ctx, testEnrichSession(http.DefaultClient), tc.category, "K1", 1, data, "me@example.com", true, true, "linked-url", "")
 			if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
 				t.Fatalf("err = %v, want the provider's HTTP 500", err)
 			}
-			if reason != "" {
-				t.Fatalf("reason = %q, want no skip reason alongside a provider error", reason)
+			if reason.Reason != "" {
+				t.Fatalf("reason = %q, want no skip reason alongside a provider error", reason.Reason)
 			}
 		})
 		t.Run(tc.name+"/404", func(t *testing.T) {
 			setEnrichProviderBases(t, providerStatusServer(t, http.StatusNotFound).URL)
-			_, reason, err := resolveEnrichment(ctx, http.DefaultClient, tc.category, "K1", 1, data, "me@example.com", true, true, "linked-url", "")
+			_, reason, err := resolveEnrichment(ctx, testEnrichSession(http.DefaultClient), tc.category, "K1", 1, data, "me@example.com", true, true, "linked-url", "")
 			if err != nil {
 				t.Fatalf("err = %v, want a clean no-match for 404", err)
 			}
-			if reason == "" {
+			if reason.Reason == "" {
 				t.Fatal("404 produced neither a proposal nor a skip reason")
 			}
 		})
@@ -3872,28 +3892,30 @@ func TestResolveEnrichmentReportsProviderErrorNotSkip(t *testing.T) {
 }
 
 // A fallback provider that does answer still wins over a failed primary, but a
-// fallback that merely reports "no match" must not erase the primary's failure.
+// fallback that merely reports "no match" must not erase the primary's
+// failure: the item is incomplete, not "not found".
 func TestResolveEnrichmentFallbackAfterProviderError(t *testing.T) {
 	ctx := context.Background()
 	data := map[string]any{"title": "Attention Is All You Need"}
 	withBase(t, &enrichCrossRefBase, providerStatusServer(t, http.StatusServiceUnavailable).URL)
 
 	withBase(t, &enrichOpenAlexBase, openAlexWorkServer(t, `{"results":[{"doi":"https://doi.org/10.9/oa","title":"Attention Is All You Need"}]}`).URL)
-	prop, reason, err := resolveEnrichment(ctx, http.DefaultClient, "missing_doi", "K1", 1, data, "", true, false, "linked-url", "")
-	if err != nil || reason != "" {
-		t.Fatalf("reason = %q, err = %v, want the OpenAlex proposal", reason, err)
+	prop, reason, err := resolveEnrichment(ctx, testEnrichSession(http.DefaultClient), "missing_doi", "K1", 1, data, "", true, false, "linked-url", "")
+	if err != nil || reason.Reason != "" {
+		t.Fatalf("reason = %q, err = %v, want the OpenAlex proposal", reason.Reason, err)
 	}
 	if prop.Source != "OpenAlex" || prop.Fields["DOI"] != "10.9/oa" {
 		t.Fatalf("proposal = %+v, want OpenAlex DOI 10.9/oa", prop)
 	}
 
 	withBase(t, &enrichOpenAlexBase, openAlexWorkServer(t, `{"results":[]}`).URL)
-	_, reason, err = resolveEnrichment(ctx, http.DefaultClient, "missing_doi", "K1", 1, data, "", true, false, "linked-url", "")
-	if err == nil || !strings.Contains(err.Error(), "CrossRef") || !strings.Contains(err.Error(), "HTTP 503") {
-		t.Fatalf("err = %v, want the CrossRef outage to survive an empty OpenAlex answer", err)
+	_, reason, err = resolveEnrichment(ctx, testEnrichSession(http.DefaultClient), "missing_doi", "K1", 1, data, "", true, false, "linked-url", "")
+	if err != nil {
+		t.Fatalf("err = %v, want an incomplete answer, OpenAlex did answer", err)
 	}
-	if reason != "" {
-		t.Fatalf("reason = %q, want no skip reason", reason)
+	if reason.Outcome != enrichOutcomeIncomplete || len(reason.AnsweredBy) != 1 || reason.AnsweredBy[0] != "OpenAlex" ||
+		len(reason.NotConsulted) != 1 || reason.NotConsulted[0].Provider != "CrossRef" || !strings.Contains(reason.NotConsulted[0].Reason, "HTTP 503") {
+		t.Fatalf("outcome = %+v, want incomplete: answered by OpenAlex, CrossRef not consulted (HTTP 503)", reason)
 	}
 }
 
@@ -3904,7 +3926,7 @@ func TestBuildEnrichProposalsProviderOutageIsAnErrorNotASkip(t *testing.T) {
 	db := seedEnrichStore(t)
 
 	withBase(t, &enrichCrossRefBase, providerStatusServer(t, http.StatusInternalServerError).URL)
-	proposals, skipped, err := buildEnrichProposals(context.Background(), db, http.DefaultClient, "missing_doi", 25, "", nil, "", false, false, "linked-url", "")
+	proposals, skipped, err := buildEnrichProposals(context.Background(), db, testEnrichSession(http.DefaultClient), "missing_doi", 25, "", nil, "", false, false, "linked-url", "")
 	if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
 		t.Fatalf("err = %v, want the CrossRef HTTP 500 reported", err)
 	}
@@ -3921,7 +3943,7 @@ func TestBuildEnrichProposalsProviderOutageIsAnErrorNotASkip(t *testing.T) {
 	}
 
 	withBase(t, &enrichCrossRefBase, providerStatusServer(t, http.StatusNotFound).URL)
-	proposals, skipped, err = buildEnrichProposals(context.Background(), db, http.DefaultClient, "missing_doi", 25, "", nil, "", false, false, "linked-url", "")
+	proposals, skipped, err = buildEnrichProposals(context.Background(), db, testEnrichSession(http.DefaultClient), "missing_doi", 25, "", nil, "", false, false, "linked-url", "")
 	if err != nil {
 		t.Fatalf("404 build err = %v, want a clean no-match", err)
 	}
@@ -3935,7 +3957,8 @@ func TestBuildEnrichProposalsProviderOutageIsAnErrorNotASkip(t *testing.T) {
 	}
 }
 
-// Provider status decides the exit class: auth 4, client error 2, upstream 5.
+// Provider status decides the exit class: rate limits only 7, auth 4, client
+// error 2, upstream 5.
 func TestEnrichLookupExitCodeFollowsProviderStatus(t *testing.T) {
 	lookup := func(msg string) error {
 		return fmt.Errorf("enriching item K1 (missing_doi): %w", &enrichProviderError{err: errors.New(msg)})
@@ -3946,7 +3969,8 @@ func TestEnrichLookupExitCodeFollowsProviderStatus(t *testing.T) {
 		want int
 	}{
 		{"5xx", lookup("CrossRef: HTTP 503"), 5},
-		{"429", lookup("CrossRef: HTTP 429: slow down"), 5},
+		{"429", lookup("CrossRef: HTTP 429: slow down"), 7},
+		{"429 beside an outage", errors.Join(lookup("A: HTTP 429"), lookup("B: HTTP 503")), 5},
 		{"transport", lookup("CrossRef: dial tcp: connection refused"), 5},
 		{"400", lookup("CrossRef: HTTP 400: bad query"), 2},
 		{"401", lookup("Unpaywall: HTTP 401"), 4},
@@ -3961,28 +3985,47 @@ func TestEnrichLookupExitCodeFollowsProviderStatus(t *testing.T) {
 	}
 }
 
-// A lookup failure alongside other run errors still lands on the envelope; a
+// A failed apply keeps its own exit code with the lookup failure beside it; a
 // gate refusal keeps its own error; a run that applied something exits 13.
 func TestEnrichLookupFailureEnvelopeAndExit(t *testing.T) {
 	lookupErrs := []error{fmt.Errorf("enriching item K1 (missing_doi): %w", &enrichProviderError{err: errors.New("CrossRef: HTTP 400")})}
+	// answered: another item of the run resolved.
+	answered := []enrichOutcome{{Key: "K2", Outcome: enrichOutcomeResolved}}
 
 	env := mutation.Envelope{OK: true}
-	err := enrichLookupFailure(&env, errors.New("mutation incomplete"), lookupErrs)
-	if env.OK || env.Error == nil || env.Error.Code != "enrich_lookup_failed" || ExitCode(err) != 2 {
-		t.Errorf("other run error: env ok=%v error=%+v exit=%d, want ok:false, lookup error entry, exit 2", env.OK, env.Error, ExitCode(err))
+	err := enrichLookupFailure(&env, &cliError{code: 9, err: errors.New("no write key")}, lookupErrs, answered)
+	if env.OK || env.Error == nil || env.Error.Code != "enrich_lookup_failed" || ExitCode(err) != 9 {
+		t.Errorf("apply error: env ok=%v error=%+v exit=%d, want ok:false, lookup error entry, the apply's exit 9", env.OK, env.Error, ExitCode(err))
+	}
+	if len(env.Warnings) != 1 || !strings.Contains(env.Warnings[0], "HTTP 400") {
+		t.Errorf("warnings = %v, want the lookup failure on stderr", env.Warnings)
+	}
+
+	env = mutation.Envelope{OK: true}
+	err = enrichLookupFailure(&env, nil, lookupErrs, nil)
+	if env.OK || env.Error == nil || ExitCode(err) != 2 {
+		t.Errorf("no answer: env ok=%v error=%+v exit=%d, want ok:false and the provider's exit 2", env.OK, env.Error, ExitCode(err))
 	}
 
 	gate := &mutation.Error{Code: "max_changes_exceeded", Message: "too many"}
 	env = mutation.Envelope{Error: gate}
-	err = enrichLookupFailure(&env, gate, lookupErrs)
-	if env.Error != gate || err == nil {
-		t.Errorf("gate refusal: env error = %+v, want the gate error kept", env.Error)
+	err = enrichLookupFailure(&env, &cliError{code: 2, err: errors.New("gate")}, lookupErrs, nil)
+	if env.Error != gate || ExitCode(err) != 2 {
+		t.Errorf("gate refusal: env error = %+v exit = %d, want the gate error and its exit kept", env.Error, ExitCode(err))
 	}
 
 	env = mutation.Envelope{OK: true, Result: &mutation.Result{Summary: mutation.ResultSummary{Applied: 1}}}
-	err = enrichLookupFailure(&env, nil, lookupErrs)
+	err = enrichLookupFailure(&env, nil, lookupErrs, nil)
 	if ExitCode(err) != 13 || env.OK {
 		t.Errorf("partial apply: exit=%d ok=%v, want 13 and ok:false", ExitCode(err), env.OK)
+	}
+
+	// Other items answered while this one failed: a partial read, exit 13,
+	// whatever the failed provider said.
+	env = mutation.Envelope{OK: true}
+	err = enrichLookupFailure(&env, nil, lookupErrs, answered)
+	if ExitCode(err) != 13 || env.OK || env.Error == nil {
+		t.Errorf("partial read: exit=%d ok=%v error=%+v, want 13, ok:false and the lookup error", ExitCode(err), env.OK, env.Error)
 	}
 }
 

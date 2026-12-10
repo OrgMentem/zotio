@@ -43,7 +43,11 @@ type Op struct {
 	// with the same result as apply: Run counts the op in plan.summary.invalid,
 	// returns ok:false with error code "invalid_input", and never applies.
 	InvalidReason string `json:"invalid_reason,omitempty"`
-	NoOpReason    any    `json:"-"`
+	// Detail, when set, describes where the op's values came from (for
+	// example the provider and date of an enrichment). It is recorded in the
+	// journal as JournalOp.Detail; an op without it serialises as before.
+	Detail     map[string]any `json:"detail,omitempty"`
+	NoOpReason any            `json:"-"`
 	// Dispatched, when set, reports whether this op's write already left the
 	// process inside an earlier op's Apply (a shared save session or batch
 	// request). After the run stops, for cancellation or a failure limit, such

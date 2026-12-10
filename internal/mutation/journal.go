@@ -44,6 +44,8 @@ type JournalOp struct {
 	Connector       bool     `json:"connector,omitempty"`
 	CreatedChild    string   `json:"created_child,omitempty"`
 	Reason          any      `json:"reason,omitempty"`
+	// Detail is the op's own description of its values (see Op.Detail).
+	Detail map[string]any `json:"detail,omitempty"`
 }
 
 // JournalEntry records one applied mutation run. WorkflowRunID groups the
@@ -173,6 +175,7 @@ func journalOp(op Op, item ResultItem) JournalOp {
 		Changes:     changes,
 		Revert:      revert,
 		Reason:      reason,
+		Detail:      op.Detail,
 	}
 }
 

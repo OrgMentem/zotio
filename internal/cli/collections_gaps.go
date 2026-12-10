@@ -13,7 +13,7 @@ import (
 )
 
 // expose an overridable COCI references base URL for tests and provider swaps.
-var collectionGapsOpenCitationsBase = "https://opencitations.net/index/coci/api/v1"
+var collectionGapsOpenCitationsBase = openCitationsIndexBase
 
 type collectionGapItem struct {
 	Key   string

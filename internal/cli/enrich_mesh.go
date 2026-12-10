@@ -9,14 +9,10 @@ package cli
 
 import (
 	"context"
-	"encoding/xml"
 	"fmt"
-	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
-
-	"zotio/internal/cliutil"
 )
 
 const (
@@ -25,14 +21,19 @@ const (
 	enrichMeshTagPrefix = "mesh/"
 
 	// NCBI asks anonymous E-utilities clients to stay at or below three
-	// requests per second. The limiter is shared by every lookup the command
-	// runs, so the bounded fan-out cannot exceed it.
+	// requests per second. The run's PubMed limiter (see enrichSession) is
+	// shared by every lookup, so the bounded fan-out cannot exceed it.
 	enrichPubMedRatePerSec = 3
 )
 
-// enrichPubMedLimiter paces every ESearch and EFetch call. Tests replace it
-// with nil, which disables pacing.
-var enrichPubMedLimiter = cliutil.NewAdaptiveLimiter(enrichPubMedRatePerSec)
+// Skip reasons the enrich run classes by identity: an item with nothing to
+// look up and an item that already has every term are skipped, a DOI that
+// matches several records is ambiguous. Every other reason is not_found.
+const (
+	pubmedNoIdentifierReason   = "no PMID or DOI to look up MeSH terms"
+	pubmedAmbiguousDOIReason   = "this DOI matches more than one PubMed record; add a PMID to disambiguate"
+	pubmedAllTagsPresentReason = "item already carries every MeSH tag PubMed lists"
+)
 
 var (
 	pubmedDigitsRE     = regexp.MustCompile(`^[0-9]+$`)
@@ -109,29 +110,39 @@ func pubmedEtiquette(email string) url.Values {
 //
 // It returns an empty PMID with a reason when PubMed has no record or more
 // than one, because tagging the wrong paper is worse than tagging none.
-func pubmedPMIDForDOI(ctx context.Context, httpClient *http.Client, doi, email string) (pmid, reason string, err error) {
+func pubmedPMIDForDOI(ctx context.Context, s *enrichSession, doi, email string) (pmid, reason string, err error) {
 	q := pubmedEtiquette(email)
 	q.Set("db", "pubmed")
 	q.Set("retmode", "json")
 	q.Set("retmax", "2")
 	q.Set("term", `"`+doi+`"[AID]`)
-	enrichPubMedLimiter.WaitContext(ctx)
-	var resp pubmedESearchResponse
-	found, err := getProviderJSON(ctx, httpClient, "PubMed", importPubMedBase+"/esearch.fcgi?"+q.Encode(), &resp)
-	if err != nil {
-		return "", "", err
+	u := importPubMedBase + "/esearch.fcgi?" + q.Encode()
+	key := enrichQueryKey(enrichProviderPubMed, "esearch", u)
+	var ids []string
+	found, hit := s.cached(enrichProviderPubMed, key, &ids)
+	if !hit {
+		var resp pubmedESearchResponse
+		status, err := s.fetchJSON(ctx, enrichProviderPubMed, "ESearch", u, &resp)
+		if err != nil {
+			return "", "", err
+		}
+		found = status >= 200 && status < 300
+		if found {
+			// NCBI reports some failures inside a 200 body; they are errors
+			// and never cached.
+			if msg := strings.TrimSpace(resp.Error + resp.ESearchResult.Error); msg != "" {
+				return "", "", fmt.Errorf("PubMed: ESearch: %s", msg)
+			}
+			for _, id := range resp.ESearchResult.IDList {
+				if id = strings.TrimSpace(id); pubmedDigitsRE.MatchString(id) {
+					ids = append(ids, id)
+				}
+			}
+		}
+		s.remember(key, found, len(ids) == 1, ids)
 	}
 	if !found {
 		return "", "PubMed has no record for this DOI", nil
-	}
-	if msg := strings.TrimSpace(resp.Error + resp.ESearchResult.Error); msg != "" {
-		return "", "", fmt.Errorf("PubMed: ESearch: %s", msg)
-	}
-	ids := make([]string, 0, len(resp.ESearchResult.IDList))
-	for _, id := range resp.ESearchResult.IDList {
-		if id = strings.TrimSpace(id); pubmedDigitsRE.MatchString(id) {
-			ids = append(ids, id)
-		}
 	}
 	switch len(ids) {
 	case 0:
@@ -139,7 +150,7 @@ func pubmedPMIDForDOI(ctx context.Context, httpClient *http.Client, doi, email s
 	case 1:
 		return ids[0], "", nil
 	default:
-		return "", "this DOI matches more than one PubMed record; add a PMID to disambiguate", nil
+		return "", pubmedAmbiguousDOIReason, nil
 	}
 }
 
@@ -147,32 +158,48 @@ func pubmedPMIDForDOI(ctx context.Context, httpClient *http.Client, doi, email s
 // (HTTP 404, an empty set, or NCBI's "cannot get document summary") is a
 // clean no-match; transport failures, 429/5xx, undecodable bodies, and any
 // other NCBI error are provider errors.
-func pubmedFetchArticle(ctx context.Context, httpClient *http.Client, pmid, email string) (pubmedArticle, bool, error) {
+func pubmedFetchArticle(ctx context.Context, s *enrichSession, pmid, email string) (pubmedArticle, bool, error) {
 	q := pubmedEtiquette(email)
 	q.Set("db", "pubmed")
 	q.Set("retmode", "xml")
 	q.Set("id", pmid)
-	enrichPubMedLimiter.WaitContext(ctx)
+	u := importPubMedBase + "/efetch.fcgi?" + q.Encode()
+	key := enrichQueryKey(enrichProviderPubMed, "efetch", u)
+	var article pubmedArticle
+	if found, hit := s.cached(enrichProviderPubMed, key, &article); hit {
+		return article, found, nil
+	}
 	var result pubmedEFetchResult
-	found, err := getProviderXML(ctx, httpClient, "PubMed", importPubMedBase+"/efetch.fcgi?"+q.Encode(), &result)
-	if err != nil || !found {
+	status, err := s.fetch(ctx, enrichProviderPubMed, "EFetch", u, "application/xml, text/xml;q=0.9", enrichXMLDecoder(&result))
+	if err != nil {
 		return pubmedArticle{}, false, err
 	}
-	if len(result.Articles) == 0 {
+	found := status >= 200 && status < 300 && len(result.Articles) > 0
+	if status >= 200 && status < 300 && len(result.Articles) == 0 {
 		for _, msg := range result.Errors {
 			msg = strings.TrimSpace(msg)
 			if msg != "" && !pubmedMissingDocRE.MatchString(msg) {
 				return pubmedArticle{}, false, fmt.Errorf("PubMed: EFetch: %s", msg)
 			}
 		}
-		return pubmedArticle{}, false, nil
 	}
-	for _, article := range result.Articles {
-		if strings.TrimSpace(article.PMID) == pmid {
-			return article, true, nil
+	// Only the record for the PMID that was asked for is an answer. A reply
+	// that carries other records is "no record for this PMID", so another
+	// paper's MeSH terms never reach this item or the cache under its PMID.
+	if found {
+		found = false
+		for _, candidate := range result.Articles {
+			if strings.TrimSpace(candidate.PMID) == pmid {
+				article, found = candidate, true
+				break
+			}
 		}
 	}
-	return result.Articles[0], true, nil
+	if !found {
+		article = pubmedArticle{}
+	}
+	s.remember(key, found, found && len(article.Headings) > 0, article)
+	return article, found, nil
 }
 
 // pubmedArticleDOI returns the DOI PubMed lists for a record, normalized.
@@ -236,7 +263,7 @@ func storedItemTagNames(data map[string]any) map[string]bool {
 // Tags the stored item already carries are never proposed again. The result
 // is (tags, source, "", nil) on success, (nil, "", reason, nil) for a clean
 // no-match, and (nil, "", "", err) when PubMed could not answer.
-func resolveMeshViaPubMed(ctx context.Context, httpClient *http.Client, data map[string]any, email string) ([]string, string, string, error) {
+func resolveMeshViaPubMed(ctx context.Context, s *enrichSession, data map[string]any, email string) ([]string, string, string, error) {
 	if email == "" {
 		email = enrichUnpaywallEmail()
 	}
@@ -245,16 +272,16 @@ func resolveMeshViaPubMed(ctx context.Context, httpClient *http.Client, data map
 	if pmid == "" {
 		doi = normalizeDOI(stringFromMap(data, "DOI"))
 		if doi == "" {
-			return nil, "", "no PMID or DOI to look up MeSH terms", nil
+			return nil, "", pubmedNoIdentifierReason, nil
 		}
 		var reason string
 		var err error
-		pmid, reason, err = pubmedPMIDForDOI(ctx, httpClient, doi, email)
+		pmid, reason, err = pubmedPMIDForDOI(ctx, s, doi, email)
 		if err != nil || pmid == "" {
 			return nil, "", reason, err
 		}
 	}
-	article, found, err := pubmedFetchArticle(ctx, httpClient, pmid, email)
+	article, found, err := pubmedFetchArticle(ctx, s, pmid, email)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -278,41 +305,9 @@ func resolveMeshViaPubMed(ctx context.Context, httpClient *http.Client, data map
 		}
 	}
 	if len(tags) == 0 {
-		return nil, "", "item already carries every MeSH tag PubMed lists", nil
+		return nil, "", pubmedAllTagsPresentReason, nil
 	}
 	return tags, "PubMed (PMID " + pmid + ")", "", nil
-}
-
-// getProviderXML is getProviderJSON for XML replies: record found and
-// decoded, authoritative "no such record" (HTTP 404/410), or a provider
-// error. The body is capped before decoding.
-func getProviderXML(ctx context.Context, httpClient *http.Client, provider, rawURL string, out any) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return false, fmt.Errorf("%s: %w", provider, err)
-	}
-	req.Header.Set("Accept", "application/xml, text/xml;q=0.9")
-	req.Header.Set("User-Agent", "zotio/1.0.0")
-	resp, err := sameOriginExternalFetchHTTPClient(httpClient, false).Do(req)
-	if err != nil {
-		return false, fmt.Errorf("%s: %w", provider, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		statusErr := error(&httpStatusError{Code: resp.StatusCode})
-		if isRegistryRecordAbsent(statusErr) {
-			return false, nil
-		}
-		return false, fmt.Errorf("%s: %w", provider, statusErr)
-	}
-	body, err := readCappedExternalBody(resp.Body, maxEnrichProviderResponseBytes)
-	if err != nil {
-		return false, fmt.Errorf("%s: %w", provider, err)
-	}
-	if err := xml.Unmarshal(body, out); err != nil {
-		return false, fmt.Errorf("%s: parsing XML: %w", provider, err)
-	}
-	return true, nil
 }
 
 // meshQueueSQL selects the --missing-mesh work queue: top-level items that

@@ -22,15 +22,6 @@ import (
 	"zotio/internal/store"
 )
 
-// disablePubMedPacing removes the 3 requests/second limiter so stub-server
-// tests do not sleep, and restores it afterwards.
-func disablePubMedPacing(t *testing.T) {
-	t.Helper()
-	saved := enrichPubMedLimiter
-	enrichPubMedLimiter = nil
-	t.Cleanup(func() { enrichPubMedLimiter = saved })
-}
-
 // meshArticleXML renders an EFetch reply for one record. A nested PMID inside
 // CommentsCorrections is included so a decoder that matched PMID at any depth
 // would pick the wrong identifier.
@@ -70,7 +61,6 @@ type pubmedStub struct {
 
 func newPubMedStub(t *testing.T) *pubmedStub {
 	t.Helper()
-	disablePubMedPacing(t)
 	s := &pubmedStub{esearch: map[string]string{}, efetch: map[string]string{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -277,7 +267,7 @@ func TestItemsEnrichMissingMeshAppliesOnlyWithYes(t *testing.T) {
 		{asJSON: true, maxChanges: -1},
 		{asJSON: true, yes: true, dryRun: true, maxChanges: -1},
 	} {
-		env, err := runMeshEnrich(t, flags, "--missing-mesh")
+		env, err := runMeshEnrich(t, flags, "--missing-mesh", "--provenance", "extra")
 		if err != nil {
 			t.Fatalf("preview: %v", err)
 		}
@@ -291,7 +281,7 @@ func TestItemsEnrichMissingMeshAppliesOnlyWithYes(t *testing.T) {
 	}
 	mu.Unlock()
 
-	env, err := runMeshEnrich(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--missing-mesh")
+	env, err := runMeshEnrich(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--missing-mesh", "--provenance", "extra")
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
@@ -355,12 +345,17 @@ func TestItemsEnrichMissingMeshProviderFailureIsAnError(t *testing.T) {
 				t.Errorf("plan = %+v, want no proposal for a failed lookup", env.Plan.Operations)
 			}
 			// The failure is an error entry on the envelope (ok:false) and the
-			// upstream exit code, not a benign journal skip.
+			// upstream exit code (7 when the only failure is a rate limit),
+			// not a benign journal skip.
 			if env.OK || env.Error == nil || !strings.Contains(env.Error.Message, fmt.Sprintf("HTTP %d", status)) {
 				t.Errorf("envelope ok=%v error=%+v, want ok:false with the provider failure", env.OK, env.Error)
 			}
-			if ExitCode(err) != 5 {
-				t.Errorf("ExitCode = %d, want 5 (upstream)", ExitCode(err))
+			wantExit := 5
+			if status == http.StatusTooManyRequests {
+				wantExit = 7
+			}
+			if ExitCode(err) != wantExit {
+				t.Errorf("ExitCode = %d, want %d", ExitCode(err), wantExit)
 			}
 			if journal, _ := env.Journal.(map[string]any); journal["skipped"] != nil {
 				t.Errorf("journal = %+v, want the failure out of the benign skip list", env.Journal)
@@ -398,7 +393,7 @@ func TestResolveMeshViaPubMedOutcomes(t *testing.T) {
 		{name: "unknown PMID is a no-match", data: map[string]any{"PMID": "999999"}, wantReason: "no record for PMID 999999"},
 		{name: "cannot get document summary is a no-match", data: map[string]any{"PMID": "113"}, wantReason: "no record for PMID 113"},
 		{name: "other NCBI error is an error", data: map[string]any{"PMID": "114"}, wantErr: "Backend failed"},
-		{name: "undecodable body is an error", data: map[string]any{"PMID": "115"}, wantErr: "parsing XML"},
+		{name: "undecodable body is an error", data: map[string]any{"PMID": "115"}, wantErr: "EFetch: invalid response"},
 		{name: "no identifiers", data: map[string]any{"title": "x"}, wantReason: "no PMID or DOI"},
 		{name: "non-numeric PMID falls back to DOI", data: map[string]any{"PMID": "abc"}, wantReason: "no PMID or DOI"},
 		{name: "DOI with no PubMed record", data: map[string]any{"DOI": "10.1/missing"}, wantReason: "no record for this DOI"},
@@ -409,7 +404,7 @@ func TestResolveMeshViaPubMedOutcomes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			tags, _, reason, err := resolveMeshViaPubMed(ctx, http.DefaultClient, tc.data, "")
+			tags, _, reason, err := resolveMeshViaPubMed(ctx, testEnrichSession(http.DefaultClient), tc.data, "")
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
@@ -439,11 +434,11 @@ func TestResolveMeshViaPubMedTransportAndStatusErrors(t *testing.T) {
 	for _, status := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable, http.StatusTooManyRequests} {
 		stub := newPubMedStub(t)
 		stub.status = status
-		if _, _, reason, err := resolveMeshViaPubMed(ctx, http.DefaultClient, data, ""); err == nil || reason != "" {
+		if _, _, reason, err := resolveMeshViaPubMed(ctx, testEnrichSession(http.DefaultClient), data, ""); err == nil || reason != "" {
 			t.Errorf("HTTP %d: err=%v reason=%q, want an error and no skip reason", status, err, reason)
 		}
 		// The DOI route fails the same way at ESearch.
-		if _, _, reason, err := resolveMeshViaPubMed(ctx, http.DefaultClient, map[string]any{"DOI": "10.1/x"}, ""); err == nil || reason != "" {
+		if _, _, reason, err := resolveMeshViaPubMed(ctx, testEnrichSession(http.DefaultClient), map[string]any{"DOI": "10.1/x"}, ""); err == nil || reason != "" {
 			t.Errorf("HTTP %d via DOI: err=%v reason=%q, want an error and no skip reason", status, err, reason)
 		}
 	}
@@ -452,7 +447,7 @@ func TestResolveMeshViaPubMedTransportAndStatusErrors(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
 		stub := newPubMedStub(t)
 		stub.status = status
-		tags, _, reason, err := resolveMeshViaPubMed(ctx, http.DefaultClient, data, "")
+		tags, _, reason, err := resolveMeshViaPubMed(ctx, testEnrichSession(http.DefaultClient), data, "")
 		if err != nil || len(tags) != 0 || reason == "" {
 			t.Errorf("HTTP %d: tags=%v reason=%q err=%v, want a clean no-match", status, tags, reason, err)
 		}
@@ -460,14 +455,14 @@ func TestResolveMeshViaPubMedTransportAndStatusErrors(t *testing.T) {
 
 	// A refused connection and a cancelled context cannot answer either.
 	withBase(t, &importPubMedBase, "http://127.0.0.1:1")
-	if _, _, _, err := resolveMeshViaPubMed(ctx, http.DefaultClient, data, ""); err == nil {
+	if _, _, _, err := resolveMeshViaPubMed(ctx, testEnrichSession(http.DefaultClient), data, ""); err == nil {
 		t.Error("refused connection: want an error")
 	}
 	stub := newPubMedStub(t)
 	stub.efetch["111"] = meshArticleXML("111", "", "Humans")
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, _, _, err := resolveMeshViaPubMed(cancelled, http.DefaultClient, data, ""); err == nil {
+	if _, _, _, err := resolveMeshViaPubMed(cancelled, testEnrichSession(http.DefaultClient), data, ""); err == nil {
 		t.Error("cancelled context: want an error")
 	}
 }
@@ -557,5 +552,29 @@ func TestItemsEnrichMissingMeshIsAnAcceptedCategory(t *testing.T) {
 	}
 	if !strings.Contains(cmd.Long, "--missing-mesh") {
 		t.Error("items enrich help does not describe --missing-mesh")
+	}
+}
+
+// An EFetch reply that does not carry the requested PMID is no record for
+// it: another paper's MeSH terms are neither proposed nor cached under it.
+func TestPubMedEFetchMustMatchTheRequestedPMID(t *testing.T) {
+	t.Setenv("ZOTERO_HOME", t.TempDir())
+	stub := newPubMedStub(t)
+	stub.efetch["222"] = meshArticleXML("999", "", "Neoplasms")
+	cache, err := newEnrichLookupCache(enrichCacheModeOn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := testEnrichSession(http.DefaultClient)
+	s.cache = cache
+	tags, _, reason, err := resolveMeshViaPubMed(context.Background(), s, map[string]any{"PMID": "222"}, "")
+	if err != nil || len(tags) != 0 || !strings.Contains(reason, "no record for PMID 222") {
+		t.Fatalf("tags=%v reason=%q err=%v, want no record for PMID 222", tags, reason, err)
+	}
+	if article, found, err := pubmedFetchArticle(context.Background(), s, "222", ""); err != nil || found || len(article.Headings) != 0 {
+		t.Fatalf("cached answer: found=%v headings=%v err=%v, want a negative answer", found, article.Headings, err)
+	}
+	if ids := stub.efetchIDs(); len(ids) != 1 {
+		t.Fatalf("EFetch requests = %v, want one: the second lookup reads the negative cache entry", ids)
 	}
 }
