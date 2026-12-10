@@ -4,6 +4,25 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Added
+
+- **`export snapshot` archives collections and saved searches, and names its
+  source.** The manifest is now version 3: it records the source library by
+  its numeric identity, the plane the data came from (Web API, Zotero desktop,
+  or the local mirror) and the library version or sync time, and it embeds the
+  collections and saved searches with their own count and digest. An archive
+  now describes a library, not only its items. Version-2 manifests still
+  verify.
+
+- **`export snapshot` works offline.** `--data-source local` reads the synced
+  mirror, and the default falls back to it, with a note, when Zotero is not
+  reachable. A mirror that has not completed a sync is refused (exit 9). The
+  BibTeX and CSL-JSON formats still need Zotero to render them.
+
+- **`export snapshot verify` checks collections and saved searches.** It
+  reports their drift next to the items, and it refuses a manifest that names
+  another library (exit 2).
+
 ### Fixed
 
 - **`items create` creates more than 50 items in one run.** It sent every
@@ -50,6 +69,19 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 - **`sync` names every resource that failed.** When items and tags both
   failed, the error named only one of them.
+
+- **A collection snapshot holds the same items on every plane.** The Web API,
+  Zotero desktop and the mirror each returned a different set for
+  `collection:KEY`; all three now return the members and their direct children.
+
+- **`export snapshot` reads one library version.** Collections and saved
+  searches are read at the version of the item walk, a change during the run
+  stops it (exit 9), and a checkpoint from another scope, format, plane or
+  library is not resumed into a mixed archive.
+
+- **`export snapshot` refuses a tag scope that Zotero reads as a search
+  expression.** A tag that starts with `-` or contains `||` selected other
+  items; it is now a usage error (exit 2).
 
 ## [0.34.0] — 2026-12-06
 

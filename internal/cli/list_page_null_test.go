@@ -160,7 +160,7 @@ func TestSnapshotVerifyRefusesNullPage(t *testing.T) {
 	c, _ := nullTestClient(t, pageOrNull(100, 100, func(i int) string {
 		return fmt.Sprintf(`{"key":"IT%06d","version":1,"data":{"key":"IT%06d","version":1}}`, i, i)
 	}))
-	items, err := fetchSnapshotItemsForVerify(context.Background(), c, "/items", nil, &rootFlags{})
+	items, _, err := fetchSnapshotItemsForVerify(context.Background(), c, "/items", nil, &rootFlags{})
 	requireNullRefusal(t, err)
 	if items != nil {
 		t.Fatalf("items = %d, want no partial snapshot", len(items))

@@ -161,35 +161,60 @@ func resumablePaginatedFetch(ctx context.Context, c *client.Client, path string,
 	pageSize = normalizedExportPageSize(pageSize)
 	source := exportReadSource(c, profile)
 	scope := exportCheckpointScope(source, path, params, pageSize, limit)
-	snapshotFormat := format
-	start := 0
-	var libraryVersion string
-	var totalResults *int
-	versionPinned := false
+	cp := exportCheckpoint{Path: path, Scope: scope, Source: source, Format: format}
 	if checkpointFile != "" {
-		if cp, ok := readExportCheckpoint(checkpointFile); ok && !cp.Done {
-			if cp.Path != path || cp.Source != source || cp.Scope != scope || checkpointFormat(cp) != snapshotFormat {
+		if saved, ok := readExportCheckpoint(checkpointFile); ok && !saved.Done {
+			if saved.Path != path || saved.Source != source || saved.Scope != scope || checkpointFormat(saved) != format {
 				return 0, fmt.Errorf("checkpoint scope does not match this export; remove the checkpoint or rerun without --resume")
 			}
-			start = cp.NextStart
-			fetched = cp.Fetched
-			if start > 0 {
-				versionPinned = true
-				libraryVersion = cp.LibraryVersion
-				totalResults = cp.TotalResults
-			}
+			cp = saved
+			cp.Format = format
 		}
 	}
-	for {
+	err = walkExportPages(ctx, c, &rootFlags{}, path, params, pageSize, limit, &cp, nil, func(page []json.RawMessage, cursor *exportCheckpoint) error {
+		if len(page) > 0 {
+			if err := onPage(page); err != nil {
+				return err
+			}
+		}
+		return persistExportCursor(checkpointFile, cursor, committedBytes)
+	})
+	return cp.Fetched, err
+}
+
+func persistExportCursor(file string, cp *exportCheckpoint, committedBytes func() (int64, error)) error {
+	if file == "" {
+		return nil
+	}
+	if committedBytes != nil {
+		offset, err := committedBytes()
+		if err != nil {
+			return err
+		}
+		cp.DataBytes = &offset
+	}
+	return writeExportCheckpoint(file, *cp)
+}
+
+// walkExportPages validates each page before the caller stages it. The
+// caller owns checkpoint selection and decides whether to persist the cursor.
+func walkExportPages(ctx context.Context, c *client.Client, flags *rootFlags, path string, params map[string]string, pageSize, limit int, cp *exportCheckpoint, pinnedVersion *string, visit func([]json.RawMessage, *exportCheckpoint) error) error {
+	pageSize = normalizedExportPageSize(pageSize)
+	versionPinned := cp.NextStart > 0
+	if pinnedVersion != nil {
+		versionPinned = true
+		cp.LibraryVersion = *pinnedVersion
+	}
+	for !cp.Done {
 		if err := ctx.Err(); err != nil {
-			return fetched, err
+			return err
 		}
 
 		thisLimit := pageSize
 		if limit > 0 {
-			remaining := limit - fetched
+			remaining := limit - cp.Fetched
 			if remaining <= 0 {
-				return fetched, nil
+				return nil
 			}
 			if remaining < thisLimit {
 				thisLimit = remaining
@@ -200,12 +225,13 @@ func resumablePaginatedFetch(ctx context.Context, c *client.Client, path string,
 		for key, value := range params {
 			params2[key] = value
 		}
+		start := cp.NextStart
 		params2["start"] = strconv.Itoa(start)
 		params2["limit"] = strconv.Itoa(thisLimit)
 
 		data, headers, err := c.GetWithResponseHeadersContext(ctx, path, params2)
 		if err != nil {
-			return fetched, fmt.Errorf("fetching %s page at start %d: %w", path, start, classifyAPIError(err, &rootFlags{}))
+			return fmt.Errorf("fetching %s page at start %d: %w", path, start, classifyAPIError(err, flags))
 		}
 
 		// A null body is a malformed answer, never an empty page: json.Unmarshal
@@ -213,11 +239,11 @@ func resumablePaginatedFetch(ctx context.Context, c *client.Client, path string,
 		// and let a truncated traversal replace the previous snapshot. Only an
 		// actual [] ends a traversal early.
 		if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-			return fetched, apiErr(fmt.Errorf("%s page at start %d returned JSON null instead of an array; refusing to treat it as the end of the library", path, start))
+			return apiErr(fmt.Errorf("%s page at start %d returned JSON null instead of an array; refusing to treat it as the end of the library", path, start))
 		}
 		var page []json.RawMessage
 		if err := json.Unmarshal(data, &page); err != nil {
-			return fetched, fmt.Errorf("decoding %s page at start %d: %w", path, start, err)
+			return apiErr(fmt.Errorf("decoding %s page at start %d: %w", path, start, err))
 		}
 		// Offsets are only stable while the library is. Every page, and a
 		// resumed run, must report the version the traversal started at, or an
@@ -225,50 +251,40 @@ func resumablePaginatedFetch(ctx context.Context, c *client.Client, path string,
 		pageVersion := strings.TrimSpace(headers.Get("Last-Modified-Version"))
 		if !versionPinned {
 			versionPinned = true
-			libraryVersion = pageVersion
-		} else if pageVersion != libraryVersion {
-			return fetched, preconditionErr(fmt.Errorf("the library changed during the export (Last-Modified-Version %s, then %s at start %d); offsets into a changing library skip and repeat records; rerun without --resume to start over", describeLibraryVersion(libraryVersion), describeLibraryVersion(pageVersion), start))
+			cp.LibraryVersion = pageVersion
+		} else if pageVersion != cp.LibraryVersion {
+			return preconditionErr(fmt.Errorf("the library changed during the export (%s Last-Modified-Version %s, then %s at start %d); rerun without --resume to start over", path, describeLibraryVersion(cp.LibraryVersion), describeLibraryVersion(pageVersion), start))
 		}
 		n, present, err := parseTotalResults(headers.Get("Total-Results"))
 		if err != nil {
-			return fetched, apiErr(fmt.Errorf("%s page at start %d: %w", path, start, err))
+			return apiErr(fmt.Errorf("%s page at start %d: %w", path, start, err))
 		}
 		if present {
-			if totalResults == nil {
-				totalResults = new(int)
-				*totalResults = n
-			} else if *totalResults != n {
-				return fetched, preconditionErr(fmt.Errorf("the library changed during the export (Total-Results %d, then %d at start %d); rerun without --resume to start over", *totalResults, n, start))
+			if cp.TotalResults == nil {
+				cp.TotalResults = &n
+			} else if *cp.TotalResults != n {
+				return preconditionErr(fmt.Errorf("the library changed during the export (Total-Results %d, then %d at start %d); rerun without --resume to start over", *cp.TotalResults, n, start))
 			}
 		}
-		if len(page) > 0 {
-			if err := onPage(page); err != nil {
-				return fetched, err
+		next := start + len(page)
+		capped := limit > 0 && cp.Fetched+len(page) >= limit
+		done := len(page) < thisLimit
+		if cp.TotalResults != nil {
+			total := *cp.TotalResults
+			if next > total || (len(page) == 0 && start < total) {
+				return apiErr(fmt.Errorf("%s page at start %d disagrees with Total-Results %d", path, start, total))
 			}
+			done = next >= total
 		}
-
-		fetched += len(page)
-		start += len(page)
-		done := len(page) < thisLimit || (limit > 0 && fetched >= limit)
-		if checkpointFile != "" {
-			cp := exportCheckpoint{Path: path, Scope: scope, Source: source, Format: snapshotFormat, NextStart: start, Fetched: fetched, Done: done, LibraryVersion: libraryVersion, TotalResults: totalResults}
-			if committedBytes != nil {
-				offset, err := committedBytes()
-				if err != nil {
-					return fetched, err
-				}
-				cp.DataBytes = &offset
-			}
-			if err := writeExportCheckpoint(checkpointFile, cp); err != nil {
-				return fetched, err
-			}
-		}
-		if done {
-			break
+		cp.Fetched += len(page)
+		cp.NextStart = next
+		cp.Done = done || capped
+		if err := visit(page, cp); err != nil {
+			return err
 		}
 	}
 
-	return fetched, nil
+	return nil
 }
 
 func describeLibraryVersion(version string) string {

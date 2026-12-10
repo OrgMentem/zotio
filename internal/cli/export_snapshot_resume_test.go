@@ -29,10 +29,16 @@ func TestExportSnapshotJSONLResumeDiscardsUncommittedPage(t *testing.T) {
 			var starts []int
 			failed := false
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/users/0/collections" || r.URL.Path == "/users/0/searches" {
+					_, _ = w.Write([]byte(`[]`))
+					return
+				}
 				start, _ := strconv.Atoi(r.URL.Query().Get("start"))
 				limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 				mu.Lock()
-				starts = append(starts, start)
+				if limit != 1 { // Do not count the one-item resume identity probe.
+					starts = append(starts, start)
+				}
 				if start == 2 && !failed {
 					failed = true
 					mu.Unlock()
@@ -78,6 +84,7 @@ func TestExportSnapshotJSONLResumeDiscardsUncommittedPage(t *testing.T) {
 					extra = append(extra, '\n')
 				}
 				cp.DataBytes = nil // checkpoint written by an older zotio
+				cp.Source.Library = "users:0"
 				if err := writeExportCheckpoint(checkpointPath, cp); err != nil {
 					t.Fatal(err)
 				}
@@ -162,13 +169,17 @@ func TestExportSnapshotResumeRefusesCorruptCheckpoint(t *testing.T) {
 	}
 }
 
-func snapshotTestServer(t *testing.T, requests *int) {
+func snapshotPublicationTestServer(t *testing.T, requests *int) {
 	t.Helper()
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		*requests++
 		mu.Unlock()
+		if r.URL.Path == "/users/0/collections" || r.URL.Path == "/users/0/searches" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
 		start, _ := strconv.Atoi(r.URL.Query().Get("start"))
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		var page []map[string]any
@@ -190,7 +201,7 @@ func TestExportSnapshotInterruptedPublicationIsRecoverable(t *testing.T) {
 	for _, format := range []string{"jsonl", "csljson"} {
 		t.Run(format, func(t *testing.T) {
 			requests := 0
-			snapshotTestServer(t, &requests)
+			snapshotPublicationTestServer(t, &requests)
 			output := filepath.Join(t.TempDir(), "library."+format)
 			manifest := output + ".manifest.json"
 			if err := os.WriteFile(output, []byte("OLD DATA"), 0o600); err != nil {
@@ -226,8 +237,8 @@ func TestExportSnapshotInterruptedPublicationIsRecoverable(t *testing.T) {
 			if err := runSnapshotFormat(output, format, true); err != nil {
 				t.Fatalf("resume of interrupted publication: %v", err)
 			}
-			if requests != fetchedBefore {
-				t.Fatalf("resume refetched: %d requests, want %d", requests, fetchedBefore)
+			if requests != fetchedBefore+1 {
+				t.Fatalf("resume made %d requests, want one library identity probe", requests-fetchedBefore)
 			}
 			if format == "jsonl" {
 				items, err := readJSONLItems(output)
@@ -257,7 +268,7 @@ func TestExportSnapshotRefusesSymlinkedStagingFile(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			requests := 0
-			snapshotTestServer(t, &requests)
+			snapshotPublicationTestServer(t, &requests)
 			dir := t.TempDir()
 			output := filepath.Join(dir, "library.jsonl")
 			victim := filepath.Join(dir, "victim.txt")

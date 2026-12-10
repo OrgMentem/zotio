@@ -27,6 +27,16 @@ type snapshotServer struct {
 func newSnapshotServer(t *testing.T, s *snapshotServer) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/users/0/collections", "/users/0/searches":
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.version != "" {
+				w.Header().Set("Last-Modified-Version", s.version)
+			}
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
 		start, _ := strconv.Atoi(r.URL.Query().Get("start"))
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		s.mu.Lock()

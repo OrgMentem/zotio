@@ -10,32 +10,32 @@ import (
 	"os"
 	"strings"
 
-	"zotio/internal/client"
-
 	"github.com/spf13/cobra"
 )
 
 // The companion file retains the structured API items until the manifest is
 // published. Translator output alone cannot reconstruct their content hashes.
-func exportTranslatorSnapshot(cmd *cobra.Command, flags *rootFlags, c *client.Client, outputFile, displayOutput, path string, params map[string]string, scopeLabel string, pageSize, limit int, checkpointFile string, resume bool, format string, replaced []string) error {
+func exportTranslatorSnapshot(cmd *cobra.Command, flags *rootFlags, live *snapshotLiveSource, outputFile, displayOutput string, r snapshotRequest, checkpointFile string, saved *exportCheckpoint, replaced []string) error {
+	format := r.format
+	cp := r.cursor(live.route)
 	itemsFile := checkpointFile + ".items.jsonl"
 	if err := checkSnapshotStagingFile(itemsFile); err != nil {
 		return err
 	}
 	var items []json.RawMessage
-	if resume {
-		cp, _ := readExportCheckpoint(checkpointFile)
+	if saved != nil {
+		cp = *saved
 		var err error
 		items, err = checkpointSnapshotItems(itemsFile, cp.Fetched)
 		if err != nil {
-			return fmt.Errorf("resuming snapshot: %w", err)
+			return preconditionErr(fmt.Errorf("resuming snapshot: %w; if the companion cannot be recovered, remove %q and %q and rerun the same export command without --resume", err, checkpointFile, itemsFile))
 		}
 	} else {
 		_ = os.Remove(checkpointFile)
 	}
 
 	metadataFlags := os.O_CREATE | os.O_WRONLY
-	if resume {
+	if saved != nil {
 		metadataFlags |= os.O_APPEND
 	} else {
 		metadataFlags |= os.O_TRUNC
@@ -51,7 +51,6 @@ func exportTranslatorSnapshot(cmd *cobra.Command, flags *rootFlags, c *client.Cl
 	// non-bibliographic items are fetched and manifested but never written, so
 	// the CSL-JSON separator must follow what the file actually holds.
 	entries, skipped := 0, 0
-	var fetched int
 	// The data file is rebuilt from the committed items on every run (an
 	// interrupted page may have written bytes before the engine advanced the
 	// checkpoint), so it is staged in a temporary file and renamed into place
@@ -102,10 +101,14 @@ func exportTranslatorSnapshot(cmd *cobra.Command, flags *rootFlags, c *client.Cl
 			items = append(items, page...)
 			return nil
 		}
-		var fetchErr error
-		fetched, fetchErr = resumablePaginatedFetch(cmd.Context(), c, path, params, pageSize, limit, checkpointFile, flags.profileName, onPage, format, nil)
-		if fetchErr != nil {
-			return fetchErr
+		err := live.walkItems(cmd.Context(), r.params, r.pageSize, r.limit, &cp, func(page []json.RawMessage, cursor *exportCheckpoint) error {
+			if err := onPage(page); err != nil {
+				return err
+			}
+			return persistExportCursor(checkpointFile, cursor, nil)
+		})
+		if err != nil {
+			return err
 		}
 		if format == "csljson" {
 			if _, err := io.WriteString(output, "]"); err != nil {
@@ -120,11 +123,19 @@ func exportTranslatorSnapshot(cmd *cobra.Command, flags *rootFlags, c *client.Cl
 	if err := metadata.Close(); err != nil {
 		return err
 	}
-	lf, err := buildExportLockfile(scopeLabel, format, items)
+	if saved != nil {
+		if err := observeSnapshotLibrary(&live.library, items); err != nil {
+			return err
+		}
+	}
+	lf, err := buildExportLockfile(r.scope, format, items)
 	if err != nil {
 		return err
 	}
-	lf.Truncated = limit > 0 && lf.Count >= limit
+	lf.Truncated = r.limit > 0 && lf.Count >= r.limit
+	lf.Source = live.sourceVersion(cp.LibraryVersion)
+	// Translator formats are rendered citations, not restorable archives.
+	// Their manifests do not capture collections or saved searches.
 	// Stage the manifest beside the staged data and publish both as one
 	// generation (see commitSnapshot), so --resume can finish an interrupted
 	// publication without refetching.
@@ -137,8 +148,8 @@ func exportTranslatorSnapshot(cmd *cobra.Command, flags *rootFlags, c *client.Cl
 	_ = os.Remove(checkpointFile)
 	_ = os.Remove(itemsFile)
 	report, _ := json.Marshal(map[string]any{
-		"scope": scopeLabel, "output": displayOutput, "manifest": snapshotManifestPath(displayOutput),
-		"fetched": fetched, "count": lf.Count, "content_sha256": lf.ContentSHA256,
+		"scope": r.scope, "output": displayOutput, "manifest": snapshotManifestPath(displayOutput),
+		"fetched": cp.Fetched, "count": lf.Count, "content_sha256": lf.ContentSHA256,
 		"entries": entries, "skipped_non_bibliographic": skipped,
 		"replaced": replaced,
 	})

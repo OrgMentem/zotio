@@ -8,6 +8,7 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,16 +35,19 @@ func newExportSnapshotCmd(flags *rootFlags) *cobra.Command {
 		Use:   "snapshot [scope]",
 		Short: "Reproducible, resumable paginated export with a content manifest",
 		Long: `Export every page of a library, collection, or tag scope as JSONL, BibTeX,
-RIS, or CSL-JSON. A sidecar manifest (<output>.manifest.json) records each
-item's key, version, and canonical data hash for drift detection. An
-interrupted run continues with --resume using <output>.checkpoint.json.
-Translator formats need Zotero to return the requested include field.
+RIS, or CSL-JSON. The manifest records item keys, versions, hashes, and the
+source library when known. JSONL also records in-scope collections and saved
+searches, or says when the source cannot provide them.
 
-Scope uses the shared --scope grammar: library (default), collection:KEY,
-tag:NAME, or collection:KEY AND tag:NAME. The data file and the manifest are
-each published atomically (a temporary file renamed into place), so a failed
-run keeps the previous snapshot. A JSONL run keeps its in-progress data in
-<output>.partial until it finishes.`,
+JSONL uses the synced mirror with --data-source local. In auto mode, it can
+use the mirror if the live API is unreachable before it stages data.
+BibTeX, RIS, and CSL-JSON need Zotero to render them.
+
+Use library (default), collection:KEY, tag:NAME, or collection:KEY AND tag:NAME.
+Collection scopes hold direct members and their direct children. Use a library
+snapshot to include annotations nested under attachments.
+Use --resume to continue on the same plane and library. Each output file is
+published by rename, with the manifest published last.`,
 		Example: `  zotio export snapshot --output backup.jsonl
   zotio export snapshot --format bibtex --output library.bib
   zotio export snapshot collection:ABCD2345 --format ris --output coll.ris
@@ -60,10 +64,16 @@ run keeps the previous snapshot. A JSONL run keeps its in-progress data in
 			if err != nil {
 				return err
 			}
+			if err := validateSnapshotTag(params["tag"]); err != nil {
+				return err
+			}
 			switch format {
 			case "jsonl", "bibtex", "ris", "csljson":
 			default:
 				return usageErr(fmt.Errorf("unknown snapshot format %q: use jsonl, bibtex, ris, or csljson", format))
+			}
+			if format != "jsonl" && flags.dataSource == "local" {
+				return usageErr(fmt.Errorf("%s snapshots need Zotero to render them; use --data-source live or --format jsonl", format))
 			}
 			if strings.TrimSpace(outputFile) == "" {
 				return usageErr(fmt.Errorf("--output is required for export snapshot (it writes a data file and a .manifest.json sidecar)"))
@@ -134,7 +144,7 @@ func snapshotPartialPath(outputFile string) string {
 // collection that exists. The Zotero local API answers
 // /collections/<missing>/items with the whole library, so the item listing
 // alone cannot tell a typo from a real collection.
-func verifySnapshotCollection(c *client.Client, flags *rootFlags, path string) error {
+func verifySnapshotCollection(ctx context.Context, c *client.Client, flags *rootFlags, path string) error {
 	rest, ok := strings.CutPrefix(path, "/collections/")
 	if !ok {
 		return nil
@@ -144,8 +154,8 @@ func verifySnapshotCollection(c *client.Client, flags *rootFlags, path string) e
 	if err != nil {
 		return usageErr(fmt.Errorf("invalid collection key %q: %w", escaped, err))
 	}
-	if _, err := c.Get("/collections/"+escaped, nil); err != nil {
-		if apiStatus(err) == 404 {
+	if _, err := c.GetWithHeadersContext(ctx, "/collections/"+escaped, nil, nil); err != nil {
+		if apiStatus(err) == 404 && !isNoEndpointError(err) {
 			return notFoundErr(fmt.Errorf("collection %s not found", key))
 		}
 		return classifyAPIError(err, flags)
@@ -273,10 +283,9 @@ func commitSnapshot(outputFile string) error {
 }
 
 // recoverPendingSnapshot handles a manifest .partial left by a run that died
-// after staging a generation. With --resume it finishes publishing that
-// generation without fetching anything. Without --resume it refuses: a fresh
-// run could leave newly published data beside an older manifest.
-func recoverPendingSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, displayOutput, checkpointFile, scopeLabel, format string, resume bool) (bool, error) {
+// after staging a generation. Without --resume, a fresh run could leave newly
+// published data beside an older manifest, so refuse before changing files.
+func recoverPendingSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, displayOutput, checkpointFile string, r snapshotRequest, resume, preview bool) (bool, error) {
 	manifestPartial := snapshotManifestPartialPath(outputFile)
 	if _, err := os.Lstat(manifestPartial); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -291,23 +300,36 @@ func recoverPendingSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, di
 	if err != nil {
 		return true, fmt.Errorf("pending snapshot manifest %s is unreadable: %w; remove the .partial files and rerun without --resume", manifestPartial, err)
 	}
-	if lf.Scope != scopeLabel || lf.Format != format {
-		return true, fmt.Errorf("pending snapshot publication is for scope %q format %q, not scope %q format %q; rerun with matching arguments or remove the .partial files", lf.Scope, lf.Format, scopeLabel, format)
+	if lf.Scope != r.scope || lf.Format != r.format {
+		return true, fmt.Errorf("pending snapshot publication is for scope %q format %q, not scope %q format %q; rerun with matching arguments or remove the .partial files", lf.Scope, lf.Format, r.scope, r.format)
+	}
+	if err := checkPendingSnapshotTarget(cmd.Context(), flags, r, lf, checkpointFile); err != nil {
+		return true, err
+	}
+	if preview {
+		return true, nil
 	}
 	if err := commitSnapshot(outputFile); err != nil {
 		return true, err
 	}
-	_ = os.Remove(checkpointFile)
-	_ = os.Remove(checkpointFile + ".items.jsonl")
+	return true, finishSnapshotRecovery(cmd, flags, displayOutput, checkpointFile, lf)
+}
+
+func finishSnapshotRecovery(cmd *cobra.Command, flags *rootFlags, displayOutput, checkpointFile string, lf exportLockfile) error {
+	for _, sidecar := range []string{checkpointFile, checkpointFile + ".items.jsonl"} {
+		if err := os.Remove(sidecar); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("removing completed snapshot sidecar %s: %w", sidecar, err)
+		}
+	}
 	report, _ := json.Marshal(map[string]any{
-		"scope":          scopeLabel,
+		"scope":          lf.Scope,
 		"output":         displayOutput,
 		"manifest":       snapshotManifestPath(displayOutput),
 		"count":          lf.Count,
 		"content_sha256": lf.ContentSHA256,
 		"recovered":      true,
 	})
-	return true, printOutputWithFlags(cmd.OutOrStdout(), json.RawMessage(report), flags)
+	return printOutputWithFlags(cmd.OutOrStdout(), json.RawMessage(report), flags)
 }
 
 func exportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, displayOutput, path string, params map[string]string, scopeLabel string, pageSize, limit int, resume bool, format string) error {
@@ -322,86 +344,64 @@ func exportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, displayOut
 			return err
 		}
 	}
-	if handled, err := recoverPendingSnapshot(cmd, flags, outputFile, displayOutput, checkpointFile, scopeLabel, format, resume); handled || err != nil {
+	if format != "jsonl" {
+		params["format"] = "json"
+		params["include"] = "data," + format
+	}
+	r := snapshotRequest{path: path, scope: scopeLabel, format: format, params: params, pageSize: pageSize, limit: limit}
+	if handled, err := recoverPendingSnapshot(cmd, flags, outputFile, displayOutput, checkpointFile, r, resume, false); handled {
 		return err
 	}
-	c, resumable, resumeCheckpoint, err := resolveSnapshotResume(flags, checkpointFile, path, params, pageSize, limit, resume, format)
+	saved, err := snapshotResumeCheckpoint(checkpointFile, resume)
 	if err != nil {
 		return err
+	}
+	completed, err := completedSnapshotManifest(cmd.Context(), flags, outputFile, checkpointFile, r, saved)
+	if err != nil {
+		return err
+	}
+	if completed != nil {
+		return finishSnapshotRecovery(cmd, flags, displayOutput, checkpointFile, *completed)
+	}
+	var recordedPlane string
+	if saved != nil {
+		recordedPlane = checkpointSnapshotPlane(saved.Source)
 	}
 	for i, p := range replaced {
 		replaced[i] = displayOutput + strings.TrimPrefix(p, outputFile)
 	}
-	if format != "jsonl" {
-		return exportTranslatorSnapshot(cmd, flags, c, outputFile, displayOutput, path, params, scopeLabel, pageSize, limit, checkpointFile, resumable, format, replaced)
-	}
-	partialFile := snapshotPartialPath(outputFile)
-	var committedOffset int64
-	if resumable {
-		committedOffset, err = checkpointJSONLOffset(partialFile, resumeCheckpoint)
-		if err != nil {
-			return fmt.Errorf("resuming JSONL snapshot: %w; rerun without --resume to start over", err)
-		}
+	partial := snapshotPartialPath(outputFile)
+	var lf exportLockfile
+	if usesSnapshotMirror(flags, recordedPlane) {
+		lf, err = captureMirrorSnapshotJSONL(cmd.Context(), flags, r, saved, partial, checkpointFile)
 	} else {
-		_ = os.Remove(checkpointFile)
-	}
-	openFlags := os.O_WRONLY | os.O_APPEND
-	if !resumable {
-		openFlags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
-	}
-	f, err := openSnapshotStagingFile(partialFile, openFlags)
-	if err != nil {
-		return fmt.Errorf("opening output: %w", err)
-	}
-	if resumable {
-		if err := f.Truncate(committedOffset); err != nil {
-			_ = f.Close()
-			return fmt.Errorf("truncating uncommitted JSONL data: %w", err)
+		live, clientErr := newSnapshotLiveSource(flags)
+		if clientErr != nil {
+			return clientErr
+		}
+		if format != "jsonl" {
+			if err := live.checkResume(cmd.Context(), r, saved); err != nil {
+				return err
+			}
+			if err := verifySnapshotCollection(cmd.Context(), live.client, flags, path); err != nil {
+				return err
+			}
+			return exportTranslatorSnapshot(cmd, flags, live, outputFile, displayOutput, r, checkpointFile, saved, replaced)
+		}
+		var staged bool
+		lf, staged, err = captureLiveSnapshotJSONL(cmd.Context(), r, live, saved, partial, checkpointFile)
+		if err != nil && !staged && saved == nil && flags.dataSource != "live" && snapshotFallbackEligible(err) {
+			liveErr := err
+			lf, err = captureMirrorSnapshotJSONL(context.WithoutCancel(cmd.Context()), flags, r, nil, partial, checkpointFile)
+			if err != nil {
+				if ExitCode(err) == 3 {
+					return err
+				}
+				return preconditionErr(fmt.Errorf("Zotero API unreachable and the local mirror cannot answer (%w). Run 'zotio sync' to enable offline access.\n\nOriginal error: %w", err, liveErr))
+			}
+			announceSnapshotFallback(cmd, flags, lf.Source)
 		}
 	}
-	w := bufio.NewWriter(f)
-
-	onPage := func(page []json.RawMessage) error {
-		for _, item := range page {
-			var buf bytes.Buffer
-			if err := json.Compact(&buf, item); err != nil {
-				return err
-			}
-			if _, err := w.Write(buf.Bytes()); err != nil {
-				return err
-			}
-			if err := w.WriteByte('\n'); err != nil {
-				return err
-			}
-		}
-		// flush each page to the OS before the engine
-		// advances the checkpoint, so an abrupt interrupt cannot leave the
-		// checkpoint ahead of the data file (a later --resume would skip the tail).
-		return w.Flush()
-	}
-
-	fetched, fetchErr := resumablePaginatedFetch(cmd.Context(), c, path, params, pageSize, limit, checkpointFile, flags.profileName, onPage, format, func() (int64, error) {
-		return f.Seek(0, 1)
-	})
-	flushErr := w.Flush()
-	closeErr := f.Close()
-	if fetchErr != nil {
-		return fetchErr
-	}
-	if flushErr != nil {
-		return flushErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-
-	// Build the manifest from the complete data file so --resume runs
-	// produce a correct full-set fingerprint, not just the new pages.
-	items, err := readJSONLItems(partialFile)
-	if err != nil {
-		return err
-	}
-	lf, err := buildExportLockfile(scopeLabel, "jsonl", items)
 	if err != nil {
 		return err
 	}
@@ -422,7 +422,7 @@ func exportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, displayOut
 		"scope":          scopeLabel,
 		"output":         displayOutput,
 		"manifest":       snapshotManifestPath(displayOutput),
-		"fetched":        fetched,
+		"fetched":        lf.Count,
 		"count":          lf.Count,
 		"content_sha256": lf.ContentSHA256,
 		"replaced":       replaced,
@@ -430,51 +430,64 @@ func exportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, displayOut
 	return printOutputWithFlags(cmd.OutOrStdout(), json.RawMessage(report), flags)
 }
 
-// resolveSnapshotResume builds the client, sets the translator request
-// parameters, and decides whether --resume continues an incomplete
-// checkpoint. It only reads, so a run and its --dry-run preview share it and
-// reach the same answer.
-func resolveSnapshotResume(flags *rootFlags, checkpointFile, path string, params map[string]string, pageSize, limit int, resume bool, format string) (*client.Client, bool, exportCheckpoint, error) {
-	c, err := flags.newClient()
-	if err != nil {
-		return nil, false, exportCheckpoint{}, err
-	}
-	if err := verifySnapshotCollection(c, flags, path); err != nil {
-		return nil, false, exportCheckpoint{}, err
-	}
+// previewExportSnapshot reports the output paths without editing the files.
+// It validates an existing checkpoint or staged manifest before reporting
+// that the run would resume it.
+func previewExportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, path string, params map[string]string, scopeLabel string, pageSize, limit int, resume bool, format string) error {
+	checkpointFile := snapshotCheckpointPath(outputFile)
+	manifestPath := snapshotManifestPath(outputFile)
 	if format != "jsonl" {
 		params["format"] = "json"
 		params["include"] = "data," + format
 	}
-	if !resume {
-		return c, false, exportCheckpoint{}, nil
-	}
-	source := exportReadSource(c, flags.profileName)
-	expectedScope := exportCheckpointScope(source, path, params, normalizedExportPageSize(pageSize), limit)
-	// Append only when every request and library identity field matches.
-	// Reject legacy or foreign incomplete checkpoints before opening the output.
-	cp, exists, cpErr := readExportCheckpointStatus(checkpointFile)
-	if cpErr != nil {
-		return nil, false, exportCheckpoint{}, fmt.Errorf("export checkpoint %q is corrupt: %w; remove it or rerun without --resume (existing output left intact)", checkpointFile, cpErr)
-	}
-	if !exists || cp.Done {
-		return c, false, exportCheckpoint{}, nil
-	}
-	if cp.Path != path || cp.Source != source || cp.Scope != expectedScope || checkpointFormat(cp) != format {
-		return nil, false, exportCheckpoint{}, fmt.Errorf("checkpoint scope does not match this export; remove the checkpoint or rerun without --resume")
-	}
-	return c, true, cp, nil
-}
-
-// previewExportSnapshot is `export snapshot --dry-run`: it reports the files a
-// run would write, replace, and delete, and whether --resume would continue,
-// without taking the output lock, fetching, or touching any file.
-func previewExportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, path string, params map[string]string, scopeLabel string, pageSize, limit int, resume bool, format string) error {
-	checkpointFile := snapshotCheckpointPath(outputFile)
-	manifestPath := snapshotManifestPath(outputFile)
-	_, resumable, _, err := resolveSnapshotResume(flags, checkpointFile, path, params, pageSize, limit, resume, format)
+	r := snapshotRequest{path: path, scope: scopeLabel, format: format, params: params, pageSize: pageSize, limit: limit}
+	pending, err := recoverPendingSnapshot(cmd, flags, outputFile, outputFile, checkpointFile, r, resume, true)
 	if err != nil {
 		return err
+	}
+	resumable := pending
+	if !pending {
+		saved, err := snapshotResumeCheckpoint(checkpointFile, resume)
+		if err != nil {
+			return err
+		}
+		if saved != nil {
+			resumable = true
+			completed, err := completedSnapshotManifest(cmd.Context(), flags, outputFile, checkpointFile, r, saved)
+			if err != nil {
+				return err
+			}
+			if completed != nil {
+				saved = nil
+			}
+		}
+		if saved != nil {
+			if usesSnapshotMirror(flags, checkpointSnapshotPlane(saved.Source)) {
+				if err := matchSnapshotCursor(r, saved, mirrorSnapshotRoute(flags), ""); err != nil {
+					return err
+				}
+				collections, searches := snapshotOwnedResources(path, params)
+				key, _, _, _ := parseItemListPath(path)
+				mirror, err := readSnapshotMirror(cmd.Context(), flags, snapshotMirrorRead{
+					path: path, params: params, limit: limit, collections: collections, searches: searches,
+					requireCollections: key != "", probeIdentity: true,
+				})
+				if err != nil {
+					return err
+				}
+				if err := requireSnapshotLibrary("checkpoint", checkpointSnapshotLibrary(saved.Source), mirror.source.Library); err != nil {
+					return err
+				}
+			} else {
+				live, err := newSnapshotLiveSource(flags)
+				if err != nil {
+					return err
+				}
+				if err := live.checkResume(cmd.Context(), r, saved); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	// The run removes its checkpoint sidecars: at the start when it does not
 	// resume, and on success either way. A fresh run also discards a stale
@@ -494,10 +507,6 @@ func previewExportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, pat
 	if err != nil {
 		return err
 	}
-	pending, err := existingSnapshotPaths(snapshotManifestPartialPath(outputFile))
-	if err != nil {
-		return err
-	}
 	report, err := json.Marshal(map[string]any{
 		"dry_run":       true,
 		"scope":         scopeLabel,
@@ -509,7 +518,7 @@ func previewExportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, pat
 		"would_delete":  wouldDelete,
 		// A manifest .partial means an earlier run died while publishing: --resume
 		// finishes it, and a run without --resume is refused.
-		"pending_publication": len(pending) > 0,
+		"pending_publication": pending,
 	})
 	if err != nil {
 		return err
@@ -678,6 +687,13 @@ func snapshotScopePath(scopeArg string) (path string, params map[string]string, 
 	default:
 		return "", nil, "", unsupported()
 	}
+}
+
+func validateSnapshotTag(tag string) error {
+	if strings.HasPrefix(tag, "-") || strings.Contains(tag, "||") {
+		return usageErr(fmt.Errorf("snapshot tag %q uses a search operator; use a literal tag without a leading '-' or '||'", tag))
+	}
+	return nil
 }
 
 // readJSONLItems reads a JSONL data file back into raw item objects, used to

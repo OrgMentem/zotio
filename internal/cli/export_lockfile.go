@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const exportLockfileSchemaVersion = 2
+const exportLockfileSchemaVersion = 3
 
 type exportLockItem struct {
 	Key           string `json:"key"`

@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -38,13 +37,14 @@ type exportVerifyItem struct {
 }
 
 type exportVerifyReport struct {
-	Lockfile             string              `json:"lockfile"`
-	GeneratedAt          string              `json:"generated_at"`
-	Scope                string              `json:"scope,omitempty"`
-	AddedDetection       string              `json:"added_detection"`
-	AddedDetectionReason string              `json:"added_detection_reason,omitempty"`
-	Summary              exportVerifySummary `json:"summary"`
-	Items                []exportVerifyItem  `json:"items"`
+	Lockfile             string                 `json:"lockfile"`
+	GeneratedAt          string                 `json:"generated_at"`
+	Scope                string                 `json:"scope,omitempty"`
+	AddedDetection       string                 `json:"added_detection"`
+	AddedDetectionReason string                 `json:"added_detection_reason,omitempty"`
+	Summary              exportVerifySummary    `json:"summary"`
+	Items                []exportVerifyItem     `json:"items"`
+	Resources            *exportVerifyResources `json:"resources,omitempty"`
 }
 
 func newExportSnapshotVerifyCmd(flags *rootFlags) *cobra.Command {
@@ -55,10 +55,13 @@ func newExportSnapshotVerifyCmd(flags *rootFlags) *cobra.Command {
 		Short: "Verify a snapshot manifest against the current library",
 		Long: `Verify a snapshot manifest against the current Zotero library.
 
-The verifier re-resolves the manifest scope when possible, recomputes the same
-content hash as export snapshot, and separates semantic drift (added, removed,
-changed) from Zotero version churn (touched). Touched items have a newer version
-but identical normalized content and never fail --fail-on-drift.`,
+Use --data-source local to verify against the synced mirror without contacting
+Zotero. Live verification does not require a mirror. Version 3 manifests must
+match the selected library when they record its identity.
+
+The report lists added, removed, and changed items and any verified collection
+or saved search changes. It marks incomplete sections as not verified.
+Version-only changes are reported as touched and do not fail --fail-on-drift.`,
 		Example: `  zotio export snapshot verify backup.jsonl.manifest.json
   zotio export snapshot verify library.bib.manifest.json --fail-on-drift
   zotio export snapshot verify backup.jsonl.manifest.json --json`,
@@ -71,109 +74,119 @@ but identical normalized content and never fail --fail-on-drift.`,
 				return err
 			}
 
-			c, err := flags.newClient()
+			current, err := readSnapshotVerify(cmd, flags, lf)
 			if err != nil {
 				return err
 			}
 
-			currentItems, addedDetection, addedReason, err := resolveExportVerifyCurrentItems(cmd.Context(), c, flags, lf)
+			// A mirror may have changed feeds since export. Its manifest
+			// does not identify those feeds, so versions cannot prove churn.
+			compareVersions := current.plane != snapshotPlaneMirror && (lf.SchemaVersion < 3 || lf.Source.Plane == current.plane)
+			report, err := buildExportVerifyReport(lockPath, lf, current.items, current.added, current.reason, compareVersions)
 			if err != nil {
 				return err
 			}
-
-			report, err := buildExportVerifyReport(lockPath, lf, currentItems, addedDetection, addedReason)
-			if err != nil {
-				return err
+			if lf.SchemaVersion >= 3 {
+				report.Resources, err = compareSnapshotResources(lf.Resources, current.resources, compareVersions)
+				if err != nil {
+					return err
+				}
 			}
 			if err := renderExportVerifyReport(cmd.OutOrStdout(), report, flags); err != nil {
 				return err
 			}
 
-			if failOnDrift && report.Summary.Added+report.Summary.Removed+report.Summary.Changed > 0 {
-				return gateErr(fmt.Errorf("export snapshot drift detected: added=%d removed=%d changed=%d", report.Summary.Added, report.Summary.Removed, report.Summary.Changed))
+			added, removed, changed := report.drift()
+			if failOnDrift && added+removed+changed > 0 {
+				return gateErr(fmt.Errorf("export snapshot drift detected: added=%d removed=%d changed=%d", added, removed, changed))
 			}
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&failOnDrift, "fail-on-drift", false, "Exit 11 when added, removed, or changed items are detected (touched never fails)")
+	cmd.Flags().BoolVar(&failOnDrift, "fail-on-drift", false, "Exit 11 for added, removed, or changed items, collections, or searches (touched never fails)")
 	return cmd
 }
 
-func resolveExportVerifyCurrentItems(ctx context.Context, c *client.Client, flags *rootFlags, lf exportLockfile) ([]json.RawMessage, string, string, error) {
-	if strings.TrimSpace(lf.Scope) != "" {
-		path, params, _, err := snapshotScopePath(lf.Scope)
-		if err == nil {
-			// The local API answers /collections/<missing>/items with the
-			// whole library, so a deleted collection must be caught before
-			// its item listing is trusted as the scope's members.
-			if err := verifySnapshotCollection(c, flags, path); err != nil {
-				return nil, "skipped", "", err
+func resolveExportVerifyCurrentItems(ctx context.Context, live *snapshotLiveSource, lf exportLockfile, path string, params map[string]string) (snapshotVerificationRead, *string, error) {
+	if path != "" {
+		// The desktop API may answer a missing collection's item list with
+		// the whole library. Do not read its members before proving it exists.
+		if err := verifySnapshotCollection(ctx, live.client, live.flags, path); err != nil {
+			if lf.SchemaVersion >= 3 && ExitCode(err) == 3 && !isNoEndpointError(err) {
+				return snapshotVerificationRead{added: "resolved"}, nil, nil
 			}
-			// A limited snapshot holds an unspecified prefix of the scope;
-			// every other member would read as an addition, so check only the
-			// recorded keys.
-			if lf.Truncated {
-				return fetchExportVerifyRecordedItems(ctx, c, flags, lf, fmt.Sprintf("snapshot of scope %q was capped by --limit; verified only the recorded keys", lf.Scope))
-			}
-			items, err := fetchSnapshotItemsForVerify(ctx, c, path, params, flags)
-			return items, "resolved", "", err
+			return snapshotVerificationRead{}, nil, err
 		}
 	}
-	return fetchExportVerifyRecordedItems(ctx, c, flags, lf, fmt.Sprintf("lockfile scope %q cannot be re-resolved; verified only the recorded keys", lf.Scope))
+	if reason := snapshotRecordedKeysReason(lf, path); reason != "" {
+		items, version, err := fetchExportVerifyRecordedItems(ctx, live, lf)
+		return snapshotVerificationRead{items: items, added: "skipped", reason: reason}, version, err
+	}
+	items, version, err := fetchSnapshotItemsForVerify(ctx, live.client, path, params, live.flags)
+	return snapshotVerificationRead{items: items, added: "resolved"}, version, err
 }
 
-func fetchExportVerifyRecordedItems(ctx context.Context, c *client.Client, flags *rootFlags, lf exportLockfile, reason string) ([]json.RawMessage, string, string, error) {
+func fetchExportVerifyRecordedItems(ctx context.Context, live *snapshotLiveSource, lf exportLockfile) ([]json.RawMessage, *string, error) {
+	var version *string
+	if lf.SchemaVersion >= 3 {
+		// Item detail 404 responses provide no version. Pin the listing
+		// before reading keys and check it again if any key is absent.
+		library, pinned, err := live.probeLibrary(ctx, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		live.library = library
+		version = &pinned
+	}
+	missing := false
 	items := make([]json.RawMessage, 0, len(lf.Items))
 	for _, lockItem := range lf.Items {
 		if err := ctx.Err(); err != nil {
-			return nil, "skipped", "", err
+			return nil, nil, err
 		}
 		if strings.TrimSpace(lockItem.Key) == "" {
 			continue
 		}
-		raw, err := c.Get("/items/"+url.PathEscape(lockItem.Key), nil)
+		path := "/items/" + url.PathEscape(lockItem.Key)
+		raw, got, err := live.client.GetWithHeaderContext(ctx, path, nil, "Last-Modified-Version")
 		if err != nil {
-			if apiStatus(err) == 404 {
+			if apiStatus(err) == 404 && !isNoEndpointError(err) {
+				missing = true
 				continue
 			}
-			return nil, "skipped", "", fmt.Errorf("fetching item %s: %w", lockItem.Key, classifyAPIError(err, flags))
+			return nil, nil, fmt.Errorf("fetching item %s: %w", lockItem.Key, classifyAPIError(err, live.flags))
+		}
+		if err := requireSnapshotReadVersion(path, version, got); err != nil {
+			return nil, nil, err
 		}
 		items = append(items, raw)
 	}
-	return items, "skipped", reason, nil
-}
-
-func fetchSnapshotItemsForVerify(ctx context.Context, c *client.Client, path string, params map[string]string, flags *rootFlags) ([]json.RawMessage, error) {
-	const pageSize = 100
-	items := make([]json.RawMessage, 0)
-	for start := 0; ; {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		pageParams := make(map[string]string, len(params)+2)
-		for key, value := range params {
-			pageParams[key] = value
-		}
-		pageParams["start"] = strconv.Itoa(start)
-		pageParams["limit"] = strconv.Itoa(pageSize)
-
-		data, err := c.Get(path, pageParams)
+	if version != nil && missing {
+		library, _, err := live.probeLibrary(ctx, version)
 		if err != nil {
-			return nil, fmt.Errorf("fetching %s page at start %d: %w", path, start, classifyAPIError(err, flags))
+			return nil, nil, err
 		}
-		page, err := decodeListPage[json.RawMessage](data, fmt.Sprintf("%s page at start %d", path, start))
-		if err != nil {
-			return nil, err
+		if err := requireSnapshotLibrary("recorded-key probe", live.library, library); err != nil {
+			return nil, nil, err
 		}
-		items = append(items, page...)
-		if len(page) < pageSize {
-			return items, nil
-		}
-		start += len(page)
 	}
+	return items, version, nil
 }
 
-func buildExportVerifyReport(lockPath string, lf exportLockfile, currentRaw []json.RawMessage, addedDetection, addedReason string) (exportVerifyReport, error) {
+func fetchSnapshotItemsForVerify(ctx context.Context, c *client.Client, path string, params map[string]string, flags *rootFlags) ([]json.RawMessage, *string, error) {
+	var items []json.RawMessage
+	var cursor exportCheckpoint
+	err := walkExportPages(ctx, c, flags, path, params, 100, 0, &cursor, nil, func(page []json.RawMessage, _ *exportCheckpoint) error {
+		items = append(items, page...)
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return items, &cursor.LibraryVersion, nil
+}
+
+func buildExportVerifyReport(lockPath string, lf exportLockfile, currentRaw []json.RawMessage, addedDetection, addedReason string, compareVersions bool) (exportVerifyReport, error) {
 	currentLock, err := buildExportLockfile(lf.Scope, lf.Format, currentRaw)
 	if err != nil {
 		return exportVerifyReport{}, err
@@ -222,7 +235,7 @@ func buildExportVerifyReport(lockPath string, lf exportLockfile, currentRaw []js
 		case lockItem.ContentSHA256 != currentItem.ContentSHA256:
 			item.Class = "changed"
 			report.Summary.Changed++
-		case lockItem.Version != currentItem.Version:
+		case compareVersions && lockItem.Version != currentItem.Version:
 			item.Class = "touched"
 			report.Summary.Touched++
 		default:
@@ -302,6 +315,32 @@ func renderExportVerifyHuman(w io.Writer, report exportVerifyReport) error {
 	}
 	if _, err := fmt.Fprintf(w, "Summary: added=%d removed=%d changed=%d touched=%d unchanged=%d\n", report.Summary.Added, report.Summary.Removed, report.Summary.Changed, report.Summary.Touched, report.Summary.Unchanged); err != nil {
 		return err
+	}
+
+	if report.Resources != nil {
+		for _, resource := range []struct {
+			name string
+			diff *exportVerifyResource
+		}{{"Collections", report.Resources.Collections}, {"Saved searches", report.Resources.Searches}} {
+			if resource.diff.Summary == nil {
+				if _, err := fmt.Fprintf(w, "%s: not verified (%s)\n", resource.name, resource.diff.Reason); err != nil {
+					return err
+				}
+				continue
+			}
+			s := resource.diff.Summary
+			if _, err := fmt.Fprintf(w, "%s: added=%d removed=%d changed=%d\n", resource.name, s.Added, s.Removed, s.Changed); err != nil {
+				return err
+			}
+			for _, object := range resource.diff.Objects {
+				if object.Class == "touched" || object.Class == "unchanged" {
+					continue
+				}
+				if _, err := fmt.Fprintf(w, "  - %s\t%s\n", object.Class, object.Key); err != nil {
+					return err
+				}
+			}
+		}
 	}
 
 	groups := []struct {

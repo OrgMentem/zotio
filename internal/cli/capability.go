@@ -198,7 +198,8 @@ var capabilityOverrides = map[string]capabilityEntry{
 	"creators audit fix":     {Operation: "write", WriteTarget: "web_api", Destructive: true, Requires: []string{preconditionSyncedStore, preconditionWebAPIKey}},
 	"tags audit":             {Requires: []string{preconditionSyncedStore}},
 	"tags inventory":         {Requires: []string{preconditionSyncedStore}},
-	"export snapshot verify": {Requires: []string{preconditionSyncedStore}},
+	"export snapshot":        {WriteTarget: "local_file", Routes: []capabilityRoute{{Via: "default"}, {Via: "local", Requires: []string{preconditionSyncedStore}}, {Via: "live"}}},
+	"export snapshot verify": {Routes: []capabilityRoute{{Via: "default"}, {Via: "local", Requires: []string{preconditionSyncedStore}}, {Via: "live"}}},
 	// Mirror readers that used to print prose or an empty result on an
 	// unsynced library. Declaring the precondition sends them through the
 	// central preflight, which exits 9 with the precondition_unmet envelope.

@@ -74,6 +74,7 @@ func snapshotFormatItem(i int) map[string]any {
 	key := fmt.Sprintf("K%03d", i)
 	return map[string]any{
 		"key": key, "version": i + 1,
+		"library": map[string]any{"type": "user", "id": 123},
 		"data":    map[string]any{"key": key, "version": i + 1, "title": fmt.Sprintf("Title %d", i)},
 		"bibtex":  fmt.Sprintf("@book{%s, title={Title %d}}\n", key, i),
 		"ris":     fmt.Sprintf("TY  - BOOK\nID  - %s\nER  - \n", key),
@@ -239,8 +240,11 @@ func TestExportSnapshotCSLJSONInterruptedResume(t *testing.T) {
 	failed := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start, _ := strconv.Atoi(r.URL.Query().Get("start"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		mu.Lock()
-		starts = append(starts, start)
+		if limit != 1 { // Do not count the one-item resume identity probe.
+			starts = append(starts, start)
+		}
 		if start == 2 && !failed {
 			failed = true
 			mu.Unlock()
@@ -249,7 +253,7 @@ func TestExportSnapshotCSLJSONInterruptedResume(t *testing.T) {
 		}
 		mu.Unlock()
 		items := make([]map[string]any, 0)
-		for i := start; i < start+2 && i < 5; i++ {
+		for i := start; i < start+limit && i < 5; i++ {
 			items = append(items, snapshotFormatItem(i))
 		}
 		_ = json.NewEncoder(w).Encode(items)

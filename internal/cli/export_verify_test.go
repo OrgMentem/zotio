@@ -182,6 +182,7 @@ func writeExportVerifyTestLockfile(t *testing.T, scope string, items []json.RawM
 		_ = file.Close()
 		t.Fatalf("build lockfile: %v", err)
 	}
+	lockfile.SchemaVersion = 2
 	if err := writeExportLockfile(file, lockfile); err != nil {
 		_ = file.Close()
 		t.Fatalf("write lockfile: %v", err)
@@ -266,6 +267,7 @@ func TestExportSnapshotVerifyLimitedSnapshotChecksOnlyRecordedKeys(t *testing.T)
 	if err != nil {
 		t.Fatalf("build lockfile: %v", err)
 	}
+	lf.SchemaVersion = 2
 	lf.Truncated = true
 	lockPath := filepath.Join(t.TempDir(), "limited.jsonl.manifest.json")
 	file, err := os.Create(lockPath)

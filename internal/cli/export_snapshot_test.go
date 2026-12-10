@@ -285,7 +285,11 @@ func TestExportSnapshotSameOutputReturnsBusyBeforeSecondRequest(t *testing.T) {
 	firstRequest := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	var once sync.Once
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/users/0/collections" || r.URL.Path == "/users/0/searches" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
 		once.Do(func() {
 			close(firstRequest)
 			<-releaseFirst
@@ -342,6 +346,7 @@ func TestExportSnapshotHoldsEveryPublicationTargetThroughRecovery(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	manifest.SchemaVersion = 2
 	if err := stageSnapshotManifest(output, manifest); err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +377,11 @@ func TestExportSnapshotHoldsEveryPublicationTargetThroughRecovery(t *testing.T) 
 func TestExportSnapshotDifferentOutputsRunConcurrently(t *testing.T) {
 	arrived := make(chan struct{}, 2)
 	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/users/0/collections" || r.URL.Path == "/users/0/searches" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
 		arrived <- struct{}{}
 		<-release
 		_, _ = w.Write([]byte(`[{"key":"K1","version":1}]`))
