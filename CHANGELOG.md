@@ -28,6 +28,13 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   the request failure. A request that Zotero refused with a rate limit and that
   was then cancelled reports its items as failed, not as never sent.
 
+- **`--agent` and `--compact` keep a text answer.** Compaction removed the
+  `content` field from every single-object response, so `items cite`,
+  `items note-template`, `annotations export --format markdown` and
+  `collections export` printed only `{"format": ...}` with exit 0, also through
+  MCP `command_run`. A `{"format", "content"}` result now passes through
+  `--compact` unchanged; item records keep the old compaction.
+
 ## [0.34.0] — 2026-12-06
 
 ### Changed

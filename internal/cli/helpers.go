@@ -799,6 +799,12 @@ func applyFieldFlags(data json.RawMessage, flags *rootFlags) (json.RawMessage, e
 // compactFields keeps only the most important fields for agent consumption.
 // For arrays: allowlist of high-gravity fields (no descriptions).
 // For single objects: blocklist that strips known-verbose fields (descriptions, comments, etc.).
+//
+// --compact never removes a command's payload. A text-payload envelope (see
+// isTextPayload) is returned unchanged: its content IS the answer, and the
+// blocklist used to strip it, so `items cite --agent` printed {"format":"bib"}
+// and exited 0. The rule is on the shape, not on command names, so a new
+// command that renders text through printTextPayload is covered on arrival.
 func compactFields(data json.RawMessage) json.RawMessage {
 	// Try array first
 	var items []map[string]any
@@ -809,10 +815,25 @@ func compactFields(data json.RawMessage) json.RawMessage {
 	// Single object — use blocklist
 	var obj map[string]any
 	if err := json.Unmarshal(data, &obj); err == nil {
+		if isTextPayload(obj) {
+			return data
+		}
 		return compactObjectFields(obj)
 	}
 
 	return data
+}
+
+// isTextPayload reports whether a top-level response object is the text-payload
+// envelope {"format": ..., "content": ...} that text renderers (citations,
+// BibTeX/RIS/CSL-JSON exports, Markdown note templates and annotation exports)
+// emit under --json. Both fields must be strings; other sibling fields do not
+// change the answer. Only the top level is checked: the nested data of a
+// resource envelope in a list keeps the blocklist.
+func isTextPayload(obj map[string]any) bool {
+	_, formatIsString := obj["format"].(string)
+	_, contentIsString := obj["content"].(string)
+	return formatIsString && contentIsString
 }
 
 // compactListFields keeps only high-gravity fields for array responses.
