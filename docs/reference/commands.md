@@ -2045,19 +2045,45 @@ zotio items duplicates [flags]
 
 #### `zotio items duplicates resolve`
 
-Resolve duplicate items by merging metadata onto a master and trashing duplicates
+Merge duplicate items and move notes and attachments before trashing duplicates
 
-Resolve duplicate items by merging metadata onto a master and trashing duplicates.
+Resolve duplicate items in the synced mirror.
 
-By default, resolve only matches duplicate DOI groups. Items share a DOI when
-their DOI fields name the same 10.&lt;registrant&gt;/&lt;suffix&gt;, ignoring case and a
-doi: or doi.org wrapper; other text repeated in the DOI field, such as an item
-type or a date, never groups items. A shared DOI is merged only when every item
-carrying it has the same title (ignoring case, spacing and punctuation
-variants): a chapter that carries its book's DOI is not its book. 'items
-duplicates' lists the DOIs held back for that reason.
-Title matching can group distinct items that share generic titles; pass --title
-only when you are ready to review the preview carefully before applying.
+By default, resolve matches only DOI groups with the same normalized title.
+It ignores case and DOI wrappers such as doi: and doi.org.
+A value that is not a DOI never makes a DOI group.
+Use 'items duplicates' to see DOIs that resolve skips because titles differ.
+The --title flag matches equal titles, not near matches. It can group distinct
+items that share a title. Review the preview before applying.
+
+The keep-most-complete strategy ranks items by field completeness first.
+Ties favor more child notes and annotations, then a DOI, then a PDF, then
+the lowest item key.
+
+For each duplicate, the preview lists field fills, collection and tag additions,
+relation changes, child moves, children left with the duplicate, and the trash
+change. Apply checks the current items and children on the Web API again.
+
+Resolve moves notes and attachments with annotations or notes to the kept item.
+Annotations stay with their attachment. Resolve also moves attachments without a
+matching copy on the kept item. Stored files match only by a non-empty MD5 hash.
+Linked attachments match by their link details, or by path for linked files.
+Matching attachments stay with the duplicate only if neither source shows notes
+or annotations. Resolve moves the attachment when it cannot verify both sources.
+Resolve never copies or deletes file bytes.
+
+Resolve fills empty fields and creators only when both items have the same type.
+It does not copy the duplicate's citation key. It adds collections and tags.
+It records the duplicate's URI in dc:replaces and carries over older replacement
+links. It drops related-item links within the merge group.
+Resolve does not rewrite links from other items to a merged duplicate.
+Apply requires a known Zotero library ID and an API key that can read its notes.
+
+Apply moves children first, updates the kept item, and trashes the duplicate last.
+Resolve checks the children again before trashing. A new child can stop the merge.
+A conflict stops that merge. Review its result before retrying.
+Every merge requires --allow-destructive. Use --yes to apply.
+Use 'zotio sync' after Zotero desktop catches up to refresh the local mirror.
 
 ```
 zotio items duplicates resolve [flags]
