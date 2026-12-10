@@ -2111,7 +2111,8 @@ Fill or validate item metadata (DOI, abstract, open-access PDF attachment) from 
 Resolve missing metadata for locally synced items and apply it back to Zotero.
 
 Work queues come from the same checks as 'items audit':
-  --missing-doi       resolve a DOI by title from CrossRef, then OpenAlex/Semantic Scholar (exact title match)
+  --missing-doi       resolve a DOI by title from CrossRef, then OpenAlex/Semantic Scholar
+                      (exact title plus the match checks below; see --match)
   --missing-abstract  fill the abstract from CrossRef, then OpenAlex/Semantic Scholar (requires the item's DOI)
   --missing-pdf       attach an open-access PDF from Unpaywall (requires DOI)
   --repair-pdf        re-attach an open-access PDF for items whose EXISTING attachment
@@ -2140,7 +2141,8 @@ Work queues come from the same checks as 'items audit':
                       a term the item already has is never proposed twice. A
                       record PubMed has not indexed yet is skipped, so a later
                       run picks it up. PubMed calls send tool=zotio and the
-                      --email contact, paced to 3 requests per second.
+                      --email contact, paced to 3 requests per second with the
+                      same retry, budget and cache as the other providers.
 
 PDF attachment modes:
   linked-url   create a linked_url attachment (default; no download)
@@ -2157,7 +2159,96 @@ PDF bytes. Pass --scope to select the cohort through the shared grammar
 is the older spelling of --scope collection:KEY and still works. Pass
 --keys/--keys-from to scope to exact item keys. Pass --yes to apply via the
 Zotero API; --dry-run always previews.
-Applied field changes record provenance in the item's Extra field.
+
+Provenance: the run journal records, for each applied item, the fields written,
+the provider and the date ('zotio journal show &lt;run-id&gt;'). By default (--provenance
+none) nothing is added to the item itself: Zotero exports an Extra line it does
+not recognise as the note field of BibTeX, BibLaTeX and CSL JSON, so a
+provenance line in Extra ends up in reference lists. --provenance extra also
+appends "zotio: &lt;fields&gt; added via &lt;provider&gt; on &lt;date&gt;" to Extra, as older
+versions did. --strip-provenance removes those lines (and only those) from the
+items in scope without asking any provider; preview first, apply with --yes,
+undo with 'zotio journal undo'.
+
+DOI match rule (--missing-doi):
+  --match guarded  (default) a candidate must have the item's exact title
+                   (word boundaries kept: "Re-sign" is not "Resign") AND agree
+                   with the item wherever both sides carry the data: the first
+                   creator's complete family name (accents, hyphens and
+                   particles such as "van" ignored), the year (within one), and
+                   the work type (preprint with a posted preprint,
+                   journalArticle with journal-article, conferencePaper with
+                   proceedings-article or book-chapter, book, bookSection with
+                   book-chapter, thesis with dissertation, report, dataset). A
+                   preprint takes a DOI only when the candidate is shown to be
+                   a preprint (its type, or a preprint server's DOI prefix such
+                   as arXiv's 10.48550 or bioRxiv's 10.1101). A candidate that
+                   fails a check is reported as guarded, with its DOI and the
+                   reason, and is never applied, not even when a later provider
+                   returns the same DOI. Several passing candidates with
+                   different DOIs are reported as ambiguous unless a later
+                   provider confirms one of them on every check.
+  --match title    exact title only, the older rule.
+
+Providers, partial results and the lookup cache:
+  Each provider host is paced for the whole run. CrossRef starts at 1 request
+  per second, then at half the rate it advertises (kept between 0.2 and 50
+  per second) with at most as many requests in flight as its
+  X-Concurrency-Limit; OpenAlex and Unpaywall at 5 per second; Semantic
+  Scholar at 1 per second; OpenCitations and PubMed at 3. Every 429 or 503
+  halves a provider's pace for the rest of the run (down to 1/16), and a
+  streak of answers speeds it up again step by step. A 429 or 503 is retried
+  up to 3 times, after the provider's Retry-After or an exponential backoff.
+  A provider that would make the run wait more than one minute in total
+  beyond its normal pace (slowdowns, Retry-After, backoff) is skipped for the
+  rest of the run, at once when one Retry-After alone asks for longer; each
+  skipped provider is named once on stderr.
+
+  API keys, read from the environment and sent as headers only:
+    OPENALEX_API_KEY          OpenAlex, as Authorization: Bearer. Without it
+                              requests draw on a free daily budget shared by
+                              everyone on your network address; when that is
+                              spent, OpenAlex is skipped and the warning says
+                              when the budget resets.
+    SEMANTIC_SCHOLAR_API_KEY  Semantic Scholar, as x-api-key. Without it
+                              Semantic Scholar is best effort: one attempt
+                              per lookup, no retry waits, and skipped after
+                              3 refusals (HTTP 429) in a row.
+  Errors never quote request URLs or headers, so the --email contact and the
+  keys stay out of the output.
+
+  --providers limits a run to the named providers, for example
+  --providers crossref; naming a provider the selected modes do not use, or
+  leaving a mode with none, is a usage error.
+
+  A provider failure for one item never discards the others. The plan lists
+  every item that resolved; journal.outcomes classes every queued item as
+  resolved, not_found (every consulted provider answered, none had it),
+  incomplete (some answered without a match, others could not be consulted:
+  answered_by and not_consulted name them), lookup_failed (no provider
+  answered; names the provider and status), guarded, ambiguous, or skipped
+  (nothing to look up), and journal.providers counts requests, retries, 429s
+  and cache hits per provider. Exit codes:
+    0   no item is incomplete or failed
+    13  some items are incomplete or failed and at least one item was
+        answered; with --yes the resolved items are still applied, each on
+        its own
+    7   no item was answered and every failure was a rate limit
+    4   no item was answered and a provider refused authorisation (401/403)
+    2   no item was answered and a provider rejected the request (other 4xx)
+    5   no item was answered for any other provider failure
+  When the apply itself fails (a conflict, a refused gate, a missing write
+  key), its own exit code stands and the lookup problems are listed beside it.
+
+  Provider answers, found and not found, are cached under the zotio data
+  directory (enrich-cache), keyed by the query sent. An answer that carries
+  what the mode can use (a match, an abstract, a missing citation field,
+  subject terms, an open-access link the attach mode accepts) is kept 30
+  days; an answer without it, 7 days. Errors and 429s are never cached. A
+  plain preview (no --yes) fills the cache, so the apply run that follows
+  asks nothing new; an explicit --dry-run reads the cache but writes
+  nothing. --refresh asks every provider again and still saves the answers;
+  the global --no-cache neither reads nor writes the lookup cache.
 
 ```
 zotio items enrich [flags]
@@ -2167,10 +2258,11 @@ zotio items enrich [flags]
 | --- | --- | --- | --- |
 | `--attach-mode` | `string` | `linked-url` | PDF attachment handling: linked-url or linked-file; stored retro-attachment is handled by `zotio attachments add` |
 | `--collection` | `string` |  | Scope the work queue to items in a collection key |
-| `--email` | `string` |  | Contact email for Unpaywall (required for --missing-pdf), the OpenAlex polite pool and NCBI PubMed for --missing-mesh (both optional); or set UNPAYWALL_EMAIL |
+| `--email` | `string` |  | Contact email for Unpaywall (required for --missing-pdf), the CrossRef and OpenAlex polite pools and NCBI PubMed for --missing-mesh (optional for those); or set UNPAYWALL_EMAIL |
 | `--keys` | `string` |  | Comma-separated exact item keys to enrich |
 | `--keys-from` | `string` |  | Read exact item keys from a file or '-' for stdin, then enrich only matching queued items |
 | `--limit` | `int` | `25` | Maximum items to process per category (0 = no limit) |
+| `--match` | `string` | `guarded` | DOI match rule for --missing-doi: guarded (exact title plus first-creator, year and work-type checks) or title (exact title only, the older rule) |
 | `--missing-abstract` | `bool` | `false` | Fill the abstract from CrossRef, OpenAlex, or Semantic Scholar (uses the item's DOI) |
 | `--missing-citation` | `bool` | `false` | Fill the core citation fields from CrossRef: creators, title, date, venue, plus volume/issue/pages when the provider has them and the item does not (uses the item's DOI) |
 | `--missing-doi` | `bool` | `false` | Resolve and add a DOI from CrossRef, OpenAlex, or Semantic Scholar |
@@ -2180,8 +2272,12 @@ zotio items enrich [flags]
 | `--no-openalex` | `bool` | `false` | Disable the OpenAlex fallback for --missing-doi/--missing-abstract |
 | `--no-semantic-scholar` | `bool` | `false` | Disable the Semantic Scholar fallback for --missing-doi/--missing-abstract |
 | `--pdf-dir` | `string` |  | Directory for linked-file PDF downloads; responses must be PDF/octet-stream/unspecified Content-Type plus %PDF- magic |
+| `--provenance` | `string` | `none` | Where to record provenance besides the run journal: none (default; Extra is exported into the note field of BibTeX, BibLaTeX and CSL JSON) or extra (append a provenance line to Extra, the older behaviour) |
+| `--providers` | `string` |  | Comma-separated providers to consult (crossref, openalex, semantic_scholar, unpaywall, pubmed, opencitations); default: every provider the selected modes use |
+| `--refresh` | `bool` | `false` | Ask every provider again instead of using cached answers; new answers are still cached (the global --no-cache skips the lookup cache entirely) |
 | `--repair-pdf` | `bool` | `false` | Re-attach an open-access PDF for named items whose existing attachment file is broken or missing on disk (uses the item's DOI; requires --keys/--keys-from/--scope/--collection) |
 | `--scope` | `string` |  | Item cohort: library \| collection:KEY \| tag:NAME \| item:KEY \| query:TEXT \| saved-search:KEY; combine arms with AND to intersect, e.g. collection:KEY AND tag:NAME (default: the whole library) |
+| `--strip-provenance` | `bool` | `false` | Remove the provenance lines earlier runs appended to Extra ("zotio: ... added via ... on YYYY-MM-DD") from the items in scope; asks no provider |
 | `--validate` | `bool` | `false` | Read-only DOI discrepancy report against CrossRef and OpenCitations |
 
 ### `zotio items file`
