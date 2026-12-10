@@ -400,7 +400,7 @@ func (b *itemsCreateBatch) attachWebChunk(flags *rootFlags, c itemsCreateWebPost
 			if failure, ok := failed[index]; ok {
 				detail := failure.detail(itemsCreateIndex(start+i, clientKey))
 				if failure.Malformed {
-					return reportUnknown(unknownRefusal("item at "+location, fmt.Errorf("batch response carried a malformed failure entry")))
+					return reportUnknown(unknownRefusal("item at "+location, fmt.Errorf("batch response carried a malformed failure entry, so its outcome is unknown")))
 				}
 				return "failed", itemsCreateFailureReason(detail, clientKey), nil
 			}
