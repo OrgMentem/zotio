@@ -2790,6 +2790,9 @@ Reverses what one journal entry recorded, as one new run that is itself journale
 Without --yes it only previews the reversal; add --yes to apply it.
 A run with an earlier recorded undo cannot be undone again. This also protects
 interrupted undo runs: inspect the earlier undo before you recover its writes.
+Undo checks the current library against the recorded identity of each change it reverses.
+If the entry has no library identity, confirm the target account before you undo it.
+Undo leaves a created item live if it has children that do not belong to the run.
 
 What it reverses:
   - tag and collection additions and removals: each one is inverted
