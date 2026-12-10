@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -49,12 +50,82 @@ func parseTotalResults(header string) (total int, present bool, err error) {
 //   - a page must not run past the total;
 //   - a pass that ends must end exactly at the total.
 //
-// A pass whose pages all lack the header proves nothing either way. Callers
-// that need the evidence before a destructive step read verified().
+// A pass whose pages all lack the header proves nothing either way.
 type pageTotals struct {
 	total   int
 	known   bool // at least one page carried a usable Total-Results
 	missing bool // at least one page carried none
+}
+
+func isTagListing(path string) bool { return strings.HasSuffix(path, "/tags") }
+
+func zeroTagTotal(header string) bool {
+	total, present, err := parseTotalResults(header)
+	return err == nil && present && total == 0
+}
+
+func tagIdentity(row json.RawMessage) (string, bool) {
+	var obj map[string]any
+	if json.Unmarshal(row, &obj) != nil {
+		return "", false
+	}
+	name, _ := obj["tag"].(string)
+	_, keyed := obj["key"]
+	if name == "" || keyed {
+		return "", false
+	}
+	if data, ok := obj["data"].(map[string]any); ok {
+		if _, keyed := data["key"]; keyed {
+			return "", false
+		}
+	}
+	return extractID("tags", obj), true
+}
+
+func validateTagRows(rows []json.RawMessage, start int, seen map[string]json.RawMessage) error {
+	for i, row := range rows {
+		id, ok := tagIdentity(row)
+		if !ok {
+			return fmt.Errorf("invalid tag identity at offset %d: expected a non-empty tag string and no key", start+i)
+		}
+		if seen != nil {
+			if _, exists := seen[id]; exists {
+				return fmt.Errorf("duplicate tag identity at offset %d", start+i)
+			}
+			seen[id] = row
+		}
+	}
+	return nil
+}
+
+// zeroTotalTagWalk verifies a tag listing that cannot use Total-Results.
+// A short non-empty page is never terminal. Even a full page can be followed
+// by an empty one. An empty first page needs a repeat at its starting offset.
+type zeroTotalTagWalk struct {
+	version      int
+	seen         map[string]json.RawMessage
+	observedPage bool
+}
+
+func (w *zeroTotalTagWalk) observe(header string, version, start, limit int, rows []json.RawMessage) (bool, error) {
+	if !zeroTagTotal(header) {
+		return false, fmt.Errorf("tag page at offset %d did not report the same zero Total-Results", start)
+	}
+	if version <= 0 || version != w.version {
+		return false, fmt.Errorf("cannot verify tag listing at offset %d: Last-Modified-Version started at %d and this page reported %d (a stable positive version is required)", start, w.version, version)
+	}
+	if len(rows) > limit {
+		return false, fmt.Errorf("tag page at offset %d returned %d objects, past the requested limit %d", start, len(rows), limit)
+	}
+	if err := validateTagRows(rows, start, w.seen); err != nil {
+		return false, err
+	}
+	first := !w.observedPage
+	w.observedPage = true
+	if first && len(rows) == 0 {
+		return false, nil
+	}
+	return len(rows) == 0, nil
 }
 
 // observe records one page that began at offset start and returned n objects.
@@ -74,7 +145,7 @@ func (p *pageTotals) observe(header string, start, n int) error {
 		return fmt.Errorf("page at offset %d carries Total-Results although earlier pages did not", start)
 	}
 	if p.known && total != p.total {
-		return fmt.Errorf("%w: from %d to %d", errTotalResultsChanged, p.total, total)
+		return fmt.Errorf("%w at offset %d: from %d to %d", errTotalResultsChanged, start, p.total, total)
 	}
 	p.known, p.total = true, total
 	if start+n > total {

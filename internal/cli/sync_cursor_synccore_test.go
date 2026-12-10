@@ -513,7 +513,7 @@ func TestSyncItemPlaneSwitchInvalidatesForeignCheckpoints(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, resource := range tc.scheduled {
-				res := syncResourcePass(ctx, clientB, db, resource, 0, true, 0, false)
+				res := syncResourcePass(ctx, clientB, db, resource, 0, true, 0, false, false)
 				if failed := res.Err != nil || res.Incomplete != ""; failed != (resource == "items") {
 					t.Fatalf("plane B %s pass: %+v", resource, res)
 				}

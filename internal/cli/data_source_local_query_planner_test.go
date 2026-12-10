@@ -1078,23 +1078,20 @@ func TestTagsListLiveClientFilterHonorsQueryMode(t *testing.T) {
 }
 
 func TestCollectionsTagsLiveLocalParity(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/collections/COL1" {
+	routeLocalAPIToHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/users/0/collections/COL1" {
 			// The existence check every collection-scoped command runs first.
 			_, _ = w.Write([]byte(`{"key":"COL1","version":1,"data":{"key":"COL1","name":"One"}}`))
 			return
 		}
-		if r.URL.Path != "/collections/COL1/tags" {
-			t.Errorf("path = %q, want /collections/COL1/tags", r.URL.Path)
+		if r.URL.Path != "/api/users/0/collections/COL1/tags" {
+			t.Errorf("path = %q, want /api/users/0/collections/COL1/tags", r.URL.Path)
 		}
 		if r.URL.Query().Get("q") != "Al" || r.URL.Query().Get("qmode") != "startsWith" {
 			t.Errorf("query = %q, want q=Al&qmode=startsWith", r.URL.RawQuery)
 		}
 		_, _ = w.Write([]byte(`[` + string(tagParityTags[0]) + `,` + string(tagParityTags[1]) + `]`))
 	}))
-	defer srv.Close()
-	t.Setenv("ZOTERO_BASE_URL", srv.URL)
-	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
 	args := []string{"COL1", "--query", "Al", "--query-mode", "startsWith"}
 	liveNames, _ := runCollectionsTagsCommand(t, &rootFlags{asJSON: true, dataSource: "live", noCache: true, timeout: time.Second}, args)
 

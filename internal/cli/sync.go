@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -126,8 +127,8 @@ func runSyncWorker(ctx context.Context, work <-chan string, results chan<- syncR
 // content, or removed. A row the plane re-sends unchanged is not a change:
 // tags and schema rows carry no version, so a plane without a usable cursor
 // refetches them whole on every pass. Deleted counts rows reaped because
-// their objects no longer exist upstream (incremental collection and trash
-// reconciliation, or a full pass's sweep).
+// their objects no longer exist upstream (incremental reconciliation or a
+// full pass's sweep).
 //
 // Complete is true only when sync returned success, no selected resource
 // failed, and incremental reconciliation completed without repair failures.
@@ -373,6 +374,9 @@ Exit codes & warnings:
 			// a complete pass reaches its terminal page.
 			if full {
 				for _, resource := range resources {
+					if resource == "tags" {
+						continue // The tag pass retains snapshot evidence until it starts.
+					}
 					if err := db.RestartSyncCursorContext(cmd.Context(), resource, ""); err != nil {
 						return fmt.Errorf("restarting sync cursor for %s (--full): %w", resource, err)
 					}
@@ -398,6 +402,9 @@ Exit codes & warnings:
 					// the goal of --latest-only is "refresh the top" not
 					// "resume from wherever I left off".
 					for _, resource := range resources {
+						if resource == "tags" {
+							continue // The tag pass starts from zero without dropping evidence.
+						}
 						existing, _, _, gerr := db.GetSyncState(resource)
 						if gerr != nil {
 							return fmt.Errorf("reading sync cursor for %s (--latest-only): %w", resource, gerr)
@@ -432,6 +439,15 @@ Exit codes & warnings:
 				}()
 			}
 			started := time.Now()
+			// Before an empty Web tag snapshot can replace the mirror, it must
+			// see item evidence from this run. Keep desktop scheduling as-is.
+			postponeTags := !isLocalZoteroAPI(c.Plane()) && slices.Contains(resources, "tags") &&
+				(slices.Contains(resources, "items") || slices.Contains(resources, "items-top") ||
+					slices.Contains(resources, "items-trash"))
+			workerResources := resources
+			if postponeTags {
+				workerResources = slices.DeleteFunc(slices.Clone(resources), func(r string) bool { return r == "tags" })
+			}
 			work := make(chan string, len(resources))
 			results := make(chan syncResult, len(resources))
 
@@ -441,7 +457,7 @@ Exit codes & warnings:
 				go func() {
 					defer wg.Done()
 					runSyncWorker(ctx, work, results, func(resource string) syncResult {
-						return syncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, concurrency == 1)
+						return syncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, concurrency == 1, headRefresh)
 					})
 				}()
 			}
@@ -449,7 +465,7 @@ Exit codes & warnings:
 			// Enqueue all resources, stopping promptly if the command is canceled.
 			enqueued := 0
 		enqueue:
-			for _, resource := range resources {
+			for _, resource := range workerResources {
 				select {
 				case <-ctx.Done():
 					break enqueue
@@ -462,8 +478,13 @@ Exit codes & warnings:
 			// Collect results in a separate goroutine
 			go func() {
 				wg.Wait()
-				reportUnrunSyncResources(ctx, work, resources[enqueued:], results)
-				close(results)
+				defer close(results)
+				reportUnrunSyncResources(ctx, work, workerResources[enqueued:], results)
+				if postponeTags {
+					processDequeuedSyncResource(ctx, "tags", results, func(resource string) syncResult {
+						return syncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, concurrency == 1, headRefresh)
+					})
+				}
 			}()
 
 			var totalSynced int
@@ -487,6 +508,8 @@ Exit codes & warnings:
 					failedResources = append(failedResources, detail)
 					if isCriticalSyncResource(res.Resource) {
 						criticalFailed = append(criticalFailed, detail)
+					} else if ExitCode(res.Err) == 13 {
+						degradedResources = append(degradedResources, detail)
 					}
 					if humanFriendly {
 						fmt.Fprintf(os.Stderr, "  %s: error: %v\n", res.Resource, res.Err)
@@ -494,9 +517,6 @@ Exit codes & warnings:
 					errCount++
 					if full {
 						fullIncompleteResources = append(fullIncompleteResources, detail)
-					}
-					if ExitCode(res.Err) == 13 {
-						degradedResources = append(degradedResources, detail)
 					}
 				} else if res.Warn != nil {
 					detail := fmt.Sprintf("%s: %v", res.Resource, res.Warn)
@@ -529,11 +549,9 @@ Exit codes & warnings:
 				return ctx.Err()
 			}
 
-			// Incremental passes never sweep, so a collection deleted upstream,
-			// its member links, or a purged trash row would outlive the plane
-			// until --full. Reconcile those on incremental runs only (a full
-			// pass already swept everything); it warns and keeps the mirror
-			// on any problem, never failing the sync.
+			// Unlike tags, incremental collections and trash need a separate
+			// reconciliation step after the resource passes. It warns and
+			// keeps the mirror on any problem, never failing the sync.
 			reconciliationIncomplete := false
 			if !full {
 				reaped := reconcileIncrementalSync(ctx, c, db, resources, cleanSync)
@@ -620,13 +638,17 @@ Exit codes & warnings:
 			if fulltextErr != nil {
 				return degradedErr(fmt.Errorf("fulltext sync incomplete: %w", fulltextErr))
 			}
-			if len(degradedResources) > 0 {
-				return degradedErr(fmt.Errorf("%d resource(s) produced partial results: %s",
-					len(degradedResources), strings.Join(degradedResources, "; ")))
-			}
-			if len(criticalFailed) > 0 {
-				return degradedErr(fmt.Errorf("%d critical resource(s) failed to sync: %s",
-					len(criticalFailed), strings.Join(criticalFailed, "; ")))
+			if len(criticalFailed) > 0 || len(degradedResources) > 0 {
+				var err error
+				if len(criticalFailed) > 0 {
+					err = fmt.Errorf("%d critical resource(s) failed to sync: %s",
+						len(criticalFailed), strings.Join(criticalFailed, "; "))
+				}
+				if len(degradedResources) > 0 {
+					err = errors.Join(err, fmt.Errorf("%d resource(s) produced partial results: %s",
+						len(degradedResources), strings.Join(degradedResources, "; ")))
+				}
+				return degradedErr(err)
 			}
 			if full && len(fullIncompleteResources) > 0 {
 				return fmt.Errorf("%d resource(s) incomplete during full sync: %s",
@@ -659,11 +681,11 @@ Exit codes & warnings:
 
 	cmd.Flags().StringSliceVar(&resources, "resources", nil, "Comma-separated resource types to sync (items also syncs items-trash; per-item-type schema resources are explicit and cost one request per item type)")
 	cmd.Flags().BoolVar(&full, "full", false, "Full resync (ignore previous checkpoint)")
-	cmd.Flags().IntVar(&sinceVersion, "since-version", 0, "Only sync objects modified since this Zotero library version (0 = use stored checkpoint). Get versions from a prior sync or 'items list --since-version'.")
+	cmd.Flags().IntVar(&sinceVersion, "since-version", 0, "Only sync objects modified since this Zotero library version (0 = use stored checkpoint). Get versions from a prior sync or 'items list --since-version'. If the tags endpoint reports an unusable total, sync reads all tags.")
 	cmd.Flags().IntVar(&concurrency, "concurrency", 4, "Number of parallel sync workers")
 	cmd.Flags().StringVar(&dbFlag, "db", "", "Database path (default: ~/.local/share/zotio/data.db)")
-	cmd.Flags().IntVar(&maxPages, "max-pages", 100, "Maximum pages to fetch per resource (0 = unlimited; cap-hit emits a sync_warning event, saves the resume cursor, and exits 13)")
-	cmd.Flags().BoolVar(&latestOnly, "latest-only", false, "Refresh head of each resource only; resets resume offset and caps pages at 1. Mutually exclusive with --since-version (--since-version wins).")
+	cmd.Flags().IntVar(&maxPages, "max-pages", 100, "Maximum data pages per resource (0 = unlimited). Tag snapshots can use an extra request to confirm the end. An incomplete tag snapshot restarts from the first page.")
+	cmd.Flags().BoolVar(&latestOnly, "latest-only", false, "Refresh the head only; reset the resume offset and cap data pages at 1. Keep the previous tag snapshot if the new one does not fit. --since-version takes precedence.")
 	cmd.Flags().BoolVar(&strict, "strict", false, "Exit non-zero on any per-resource failure (partial per-item-type schema fan-out always exits 13).")
 	cmd.Flags().BoolVar(&fulltext, "fulltext", false, "Also sync PDF full-text content (slower; one request per attachment)")
 
@@ -1358,12 +1380,12 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 	if err := prepareSyncItemVersions(ctx, db, c.Plane(), full, resource); err != nil {
 		return syncResult{Resource: resource, Err: err}
 	}
-	return syncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, inlineProgress)
+	return syncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, inlineProgress, false)
 }
 
 // syncResourcePass handles one complete or resumable paginated resource pass.
 // Resumption requires exact plane, mode, and since-filter provenance.
-func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, resource string, sinceVersion int, full bool, maxPages int, inlineProgress bool) syncResult {
+func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, resource string, sinceVersion int, full bool, maxPages int, inlineProgress, headRefresh bool) syncResult {
 	started := time.Now()
 
 	if !humanFriendly {
@@ -1406,12 +1428,65 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 			effectiveSince = v
 		}
 	}
+	tagHeaderClient, canReadTagHeaders := requestClient.(syncVersionHeaderHTTPClient)
+	tagListing := resource == "tags"
+	pageSize := determinePaginationDefaults()
+	if tagListing && canReadTagHeaders {
+		snapshotVersion, unfinished, err := db.TagSnapshotCheckpointContext(ctx, c.Plane())
+		if err != nil {
+			return failTagSnapshot(ctx, db, err, started)
+		}
+		// Existing evidence lets us skip an unchanged snapshot without ever
+		// asking a tag-version since question. Use an unfiltered first page
+		// for an explicit threshold or when bootstrapping an older checkpoint.
+		if snapshotVersion > 0 || (effectiveSince > 0 && !isLocalZoteroAPI(c.Plane())) {
+			limit := pageSize.limit
+			if snapshotVersion > 0 && !unfinished && !full && sinceVersion == 0 && !headRefresh {
+				limit = 1
+			}
+			first, err := fetchTagSyncPage(ctx, tagHeaderClient, path, 0, limit)
+			if err != nil {
+				if warning, ok := isSyncAccessWarning(err); ok {
+					if !humanFriendly {
+						emitSyncEvent(ctx, map[string]any{"event": "sync_warning", "resource": resource, "status": warning.Status, "reason": warning.Reason, "message": warning.Message})
+					}
+					return syncResult{Resource: resource, Warn: fmt.Errorf("skipped %s: %s", resource, warning.Reason), Duration: time.Since(started)}
+				}
+				return failTagSnapshot(ctx, db, err, started)
+			}
+			if zeroTagTotal(first.total) {
+				if limit == 1 {
+					if first.version == snapshotVersion {
+						rows, err := decodeListPage[json.RawMessage](first.body, "tag version probe")
+						if err == nil {
+							err = validateTagRows(rows, 0, nil)
+						}
+						if err != nil {
+							return failTagSnapshot(ctx, db, err, started)
+						}
+						if err := db.ConfirmTagSnapshotContext(ctx); err != nil {
+							return failTagSnapshot(ctx, db, err, started)
+						}
+						return completeTagSnapshot(ctx, 0, started)
+					}
+					first, err = fetchTagSyncPage(ctx, tagHeaderClient, path, 0, pageSize.limit)
+					if err != nil {
+						return failTagSnapshot(ctx, db, err, started)
+					}
+				}
+				if zeroTagTotal(first.total) {
+					return syncTagSnapshot(ctx, tagHeaderClient, db, c.Plane(), path, first, pageSize.limit, maxPages, headRefresh, started)
+				}
+			}
+		}
+	}
 	storeResource := canonicalStoreResource(resource)
 	itemResource := isCriticalSyncResource(storeResource)
 	// The item pair already invalidated versions together. Resetting here
 	// would leave the first worker free to arbitrate against stale versions.
+	clearVersions := false
 	if !itemResource {
-		clearVersions := full
+		clearVersions = full
 		if !clearVersions {
 			planeChanged, planeErr := db.PlaneChanged(resource, c.Plane())
 			if planeErr != nil {
@@ -1419,7 +1494,7 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 			}
 			clearVersions = planeChanged
 		}
-		if clearVersions {
+		if clearVersions && !tagListing {
 			if clearErr := db.ClearResourceVersionsContext(ctx, storeResource); clearErr != nil {
 				return syncResult{Resource: resource, Err: fmt.Errorf("clearing stale-plane versions for %s: %w", resource, clearErr), Duration: time.Since(started)}
 			}
@@ -1434,7 +1509,7 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 	listingVersionFixed := false
 	listingVersionStable := true
 	pagesObserved := 0
-	if !full {
+	if !full && (!tagListing || !headRefresh) {
 		savedCursor, savedScope, _, _, stateErr := db.GetSyncResumeState(resource)
 		if stateErr != nil {
 			return syncResult{Resource: resource, Err: fmt.Errorf("reading sync cursor for %s: %w", resource, stateErr), Duration: time.Since(started)}
@@ -1458,7 +1533,6 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 	zoteroSchemaVersion := ""
 
 	cursor := existingCursor
-	pageSize := determinePaginationDefaults()
 
 	var progressCount int64
 	pagesFetched := 0
@@ -1506,7 +1580,7 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 		return syncResult{Resource: resource, Err: err, Duration: time.Since(started)}
 	}
 
-	// Keys the plane reported during a full pass; drives the sweep below.
+	// Keys the plane reported during an unfiltered walk; drives the sweep.
 	seenKeys := map[string]bool{}
 	// observedEveryObject reports whether every request in this pass could
 	// witness the resource's WHOLE key set, which is what the sweep needs and
@@ -1524,7 +1598,7 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 	stableOrder := full && itemResource
 	stableOrderSupported := true
 	failPass := func(err error) syncResult {
-		// Any rejected count leaves an unfinished pass. Discard the offset
+		// Any rejected listing leaves an unfinished pass. Discard the offset
 		// without clearing that fact: the first pass may have stored only a
 		// prefix, which import, health, and PRISMA must not treat as complete.
 		scope := syncCursorScope(c.Plane(), full, effectiveSince, libraryVersion, listingVersion, totals)
@@ -1662,6 +1736,9 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 
 		// Decode pages before deciding whether a response is a singleton record.
 		items, nextCursor, hasMore, isPage, extractErr := extractPageItemsWithError(data, pageSize.cursorParam)
+		if extractErr == nil && tagListing && !isPage {
+			extractErr = errors.New("expected a tag list")
+		}
 		if extractErr != nil {
 			err := fmt.Errorf("decoding page for %s: %w", resource, extractErr)
 			if !humanFriendly {
@@ -1682,6 +1759,28 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 		// listing it claims to be: refuse the pass without sweeping or
 		// checkpointing instead of reading a partial array as complete.
 		pageStart, _ := strconv.Atoi(params[pageSize.cursorParam])
+		if tagListing && isPage {
+			if canReadTagHeaders && pagesObserved == 0 && zeroTagTotal(totalHeader) &&
+				(len(items) > 0 || !isLocalZoteroAPI(c.Plane())) {
+				first := tagSyncPage{data, respVersion, totalHeader}
+				if pageStart != 0 || effectiveSince > 0 {
+					first, err = fetchTagSyncPage(ctx, tagHeaderClient, path, 0, pageSize.limit)
+					if err != nil {
+						return failTagSnapshot(ctx, db, err, started)
+					}
+				}
+				return syncTagSnapshot(ctx, tagHeaderClient, db, c.Plane(), path, first, pageSize.limit, maxPages, headRefresh, started)
+			}
+			if err := validateTagRows(items, pageStart, nil); err != nil {
+				return failPass(fmt.Errorf("fetching %s: %w", resource, err))
+			}
+			if clearVersions {
+				if err := db.ClearResourceVersionsContext(ctx, storeResource); err != nil {
+					return failPass(fmt.Errorf("clearing stale-plane versions for %s: %w", resource, err))
+				}
+				clearVersions = false
+			}
+		}
 		if isPage {
 			pagesObserved++
 			if terr := totals.observe(totalHeader, pageStart, len(items)); terr != nil {
@@ -1727,7 +1826,7 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 					return failPass(fmt.Errorf("clearing regressed versions for %s: %w", resource, err))
 				}
 			}
-			return syncResourcePass(ctx, c, db, resource, 0, true, maxPages, inlineProgress)
+			return syncResourcePass(ctx, c, db, resource, 0, true, maxPages, inlineProgress, headRefresh)
 		}
 		if !versionFixed && libraryVersion == 0 && pageVersion > 0 {
 			libraryVersion = pageVersion
@@ -1794,10 +1893,7 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 		// "primary_key_unresolved" the first time any single item
 		// fails, and the F4b "stored_count_zero_after_extraction"
 		// probe when extraction succeeded but rows still didn't land.
-		// During a full pass, record every key the plane reported so the sweep
-		// below can reap rows for objects that no longer exist. The global
-		// item-type endpoint is also a complete snapshot on every unfiltered
-		// pass, so keep its keys current for dependent schema fan-out.
+		// Record the keys for a full pass or an unfiltered schema walk.
 		if full || resource == "schema" {
 			for _, entry := range items {
 				if key := pendingWriteID(canonicalStoreResource(resource), entry); key != "" {
@@ -2036,12 +2132,7 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 		// unreapable forever, because the live trash was legitimately empty on
 		// every pass.
 		observedEverything := completedNaturally && observedEveryObject
-		// A destructive pass needs the server's own count too: a short page
-		// whose Total-Results agrees is a complete listing, but a page with no
-		// header at all is missing evidence and must not read as "everything
-		// else was deleted" (the same rule as fetchPlaneKeySet). The global
-		// schema endpoints are one unpaginated response sent without
-		// Total-Results, so they are exempt.
+		// Global schema endpoints return one unpaginated response and are exempt.
 		countsVerified := isSchemaSyncResource(resource) || totals.verified()
 		shouldSweep := full || resource == "schema"
 		orderVerified := stableOrderSupported && (stableOrder || pagesObserved <= 1 || isSchemaSyncResource(resource))
@@ -2067,7 +2158,8 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 				}
 			}
 		}
-		if shouldSweep && observedEverything && sweepVerified && storeResource == resource {
+		readyToSweep := shouldSweep && observedEverything && sweepVerified
+		if readyToSweep && storeResource == resource {
 			// A top-level alias fetches a strict subset, so only the canonical
 			// resource can sweep. A sweep failure must not advance its checkpoint.
 			reaped, rerr := db.SweepMissingContext(ctx, storeResource, seenKeys)

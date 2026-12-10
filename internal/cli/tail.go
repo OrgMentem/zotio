@@ -577,11 +577,14 @@ func fetchTailWindow(ctx context.Context, c *client.Client, resource, path strin
 }
 
 // fetchTailWindowOnce walks the window once. Termination is judged by the
-// server's Total-Results when it sends one, and by a short page otherwise.
+// server's Total-Results when usable. Zero-total tag windows confirm the end.
+// Other endpoints that omit the count keep the short-page rule.
 func fetchTailWindowOnce(ctx context.Context, c *client.Client, resource, path string, since int) ([]json.RawMessage, int, error) {
 	var items []json.RawMessage
 	var windowVersion int
 	var totals pageTotals
+	tags := isTagListing(path)
+	var tagWalk *zeroTotalTagWalk
 	var previous json.RawMessage
 	for page := 0; ; page++ {
 		start := len(items)
@@ -596,21 +599,52 @@ func fetchTailWindowOnce(ctx context.Context, c *client.Client, resource, path s
 		if err != nil {
 			return nil, 0, err
 		}
-		if version <= 0 {
+		if version <= 0 && tagWalk == nil {
 			return nil, 0, fmt.Errorf("tail %s: %w: no positive Last-Modified-Version at offset %d. %s", resource, errTailVersionUnavailable, start, tailWebSetup)
 		}
 		if page == 0 {
 			windowVersion = version
-		} else if version != windowVersion {
+		} else if version != windowVersion && tagWalk == nil {
 			return nil, 0, fmt.Errorf("%w: page at offset %d is at version %d, the window began at %d", errTailWindowMoved, start, version, windowVersion)
 		}
 
-		pageItems, _, _, isPage, extractErr := extractPageItemsWithError(body, "")
+		var pageItems []json.RawMessage
+		var isPage bool
+		var extractErr error
+		if tags {
+			pageItems, extractErr = decodeListPage[json.RawMessage](body, "tag change page")
+			isPage = extractErr == nil
+		} else {
+			pageItems, _, _, isPage, extractErr = extractPageItemsWithError(body, "")
+		}
 		if extractErr != nil {
-			return nil, 0, fmt.Errorf("tail %s: decoding change page: %w", resource, extractErr)
+			err := fmt.Errorf("tail %s: decoding change page: %w", resource, extractErr)
+			if tagWalk != nil {
+				err = degradedErr(err)
+			}
+			return nil, 0, err
 		}
 		if !isPage {
 			return nil, 0, fmt.Errorf("tail %s: decoding change page: expected JSON array or object", resource)
+		}
+		if page == 0 && tags && zeroTagTotal(totalHeader) && (len(pageItems) > 0 || !isLocalZoteroAPI(c.Plane())) {
+			tagWalk = &zeroTotalTagWalk{version: version, seen: make(map[string]json.RawMessage)}
+		}
+		if tagWalk != nil {
+			done, err := tagWalk.observe(totalHeader, version, start, tailPageSize, pageItems)
+			if err != nil {
+				return nil, 0, degradedErr(fmt.Errorf("tail %s: %w", resource, err))
+			}
+			if done {
+				return items, windowVersion, nil
+			}
+			items = append(items, pageItems...)
+			continue
+		}
+		if tags {
+			if err := validateTagRows(pageItems, start, nil); err != nil {
+				return nil, 0, err
+			}
 		}
 		if err := totals.observe(totalHeader, start, len(pageItems)); err != nil {
 			if errors.Is(err, errTotalResultsChanged) {

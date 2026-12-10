@@ -12,7 +12,9 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"zotio/internal/client"
 	"zotio/internal/store"
@@ -265,6 +267,153 @@ func fetchPlaneKeySet(ctx context.Context, c syncHTTPClient, path, resource stri
 		return nil, false
 	}
 	return seen, true
+}
+
+// tagSyncPage is one versioned response, including the count evidence from
+// that same response. A version probe is never part of a later walk.
+type tagSyncPage struct {
+	body    json.RawMessage
+	version int
+	total   string
+}
+
+func fetchTagSyncPage(ctx context.Context, c syncVersionHeaderHTTPClient, path string, start, limit int) (tagSyncPage, error) {
+	body, version, total, err := c.GetWithVersionAndHeaderContext(ctx, path,
+		map[string]string{"start": strconv.Itoa(start), "limit": strconv.Itoa(limit)}, "Total-Results")
+	return tagSyncPage{body, version, total}, err
+}
+
+func fetchTagSnapshot(ctx context.Context, c syncVersionHeaderHTTPClient, path string, first tagSyncPage, limit, maxPages int) (map[string]json.RawMessage, error) {
+	walk := zeroTotalTagWalk{version: first.version, seen: make(map[string]json.RawMessage)}
+	page := first
+	for start, nonemptyPages := 0, 0; ; {
+		rows, err := decodeListPage[json.RawMessage](page.body, fmt.Sprintf("tag listing at offset %d", start))
+		if err != nil {
+			return nil, err
+		}
+		done, err := walk.observe(page.total, page.version, start, limit, rows)
+		if err != nil {
+			return nil, err
+		}
+		if done {
+			return walk.seen, nil
+		}
+		if len(rows) > 0 {
+			nonemptyPages++
+			if maxPages > 0 && nonemptyPages > maxPages {
+				return nil, errTagSnapshotPageCap
+			}
+		}
+		start += len(rows)
+		page, err = fetchTagSyncPage(ctx, c, path, start, limit)
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+var errTagSnapshotPageCap = errors.New("tag listing exceeds the --max-pages cap; rerun with --max-pages 0 to verify it")
+
+func syncTagSnapshot(ctx context.Context, c syncVersionHeaderHTTPClient, db *store.Store, plane, path string, first tagSyncPage, limit, maxPages int, headRefresh bool, started time.Time) syncResult {
+	tags, err := fetchTagSnapshot(ctx, c, path, first, limit, maxPages)
+	if headRefresh && errors.Is(err, errTagSnapshotPageCap) {
+		const reason = "tag_snapshot_exceeds_head"
+		const message = "Tag sync kept the previous snapshot because the new listing does not fit a head-only pass. Run `zotio sync --resources tags` to refresh it."
+		if humanFriendly {
+			fmt.Fprintf(os.Stderr, "warning: %s\n", message)
+		} else {
+			emitSyncEvent(ctx, map[string]any{"event": "sync_warning", "resource": "tags", "reason": reason, "message": message})
+		}
+		return syncResult{Resource: "tags", Incomplete: message, Duration: time.Since(started)}
+	}
+	if err != nil {
+		return failTagSnapshot(ctx, db, err, started)
+	}
+	var emptyConfirmed bool
+	if len(tags) == 0 {
+		emptyConfirmed, err = confirmEmptyTagSnapshot(ctx, c, db, first.version)
+		if err != nil {
+			return failTagSnapshot(ctx, db, err, started)
+		}
+	}
+
+	var reaped int
+	err = trackSyncRowChanges(ctx, db, func() []syncRowRef {
+		refs := make([]syncRowRef, 0, len(tags))
+		for id := range tags {
+			refs = append(refs, syncRowRef{resource: "tags", id: id})
+		}
+		return refs
+	}, func(ctx context.Context) error {
+		var err error
+		reaped, err = db.PublishTagSnapshotContext(ctx, plane, first.version, tags, emptyConfirmed)
+		return err
+	})
+	if err != nil {
+		return failTagSnapshot(ctx, db, err, started)
+	}
+	syncChangeTrackerFrom(ctx).addDeleted(reaped)
+	if humanFriendly && reaped > 0 {
+		fmt.Fprintf(os.Stderr, "  reaped %d tags row(s) for tags that no longer exist\n", reaped)
+	}
+	return completeTagSnapshot(ctx, len(tags), started)
+}
+
+func confirmEmptyTagSnapshot(ctx context.Context, c syncVersionHeaderHTTPClient, db *store.Store, version int) (bool, error) {
+	names, err := db.TagSnapshotEmptyProbeNamesContext(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, name := range names {
+		// A name containing the OR operator cannot prove absence with this filter.
+		if strings.Contains(name, "||") {
+			return false, fmt.Errorf("cannot probe mirrored tag %q as a literal item filter", name)
+		}
+		body, probeVersion, header, err := c.GetWithVersionAndHeaderContext(ctx, "/items",
+			map[string]string{"tag": zoteroLiteralTagQuery(name), "limit": "1"}, "Total-Results")
+		if err != nil {
+			return false, fmt.Errorf("probing items for mirrored tag %q: %w", name, err)
+		}
+		if probeVersion != version {
+			return false, fmt.Errorf("probing items for mirrored tag %q: library version changed from %d to %d", name, version, probeVersion)
+		}
+		total, present, err := parseTotalResults(header)
+		if err != nil {
+			return false, fmt.Errorf("probing items for mirrored tag %q: %w", name, err)
+		}
+		if !present {
+			return false, fmt.Errorf("probing items for mirrored tag %q: missing Total-Results", name)
+		}
+		rows, err := decodeListPage[json.RawMessage](body, "tag item probe")
+		if err != nil {
+			return false, fmt.Errorf("probing items for mirrored tag %q: %w", name, err)
+		}
+		if total > 0 || len(rows) > 0 {
+			return false, fmt.Errorf("the tag listing is empty but live items carry mirrored tag %q", name)
+		}
+	}
+	return len(names) > 0, nil
+}
+
+func failTagSnapshot(ctx context.Context, db *store.Store, err error, started time.Time) syncResult {
+	if ctx.Err() == nil {
+		if stateErr := db.RestartTagSnapshotContext(ctx); stateErr != nil {
+			err = errors.Join(err, fmt.Errorf("marking tag sync incomplete: %w", stateErr))
+		}
+	}
+	err = degradedErr(fmt.Errorf("tag sync incomplete (no rows stored or reaped): %w", err))
+	if !humanFriendly {
+		emitSyncEvent(ctx, map[string]any{"event": "sync_error", "resource": "tags", "error": err.Error()})
+	}
+	return syncResult{Resource: "tags", Err: err, Duration: time.Since(started)}
+}
+
+func completeTagSnapshot(ctx context.Context, count int, started time.Time) syncResult {
+	elapsed := time.Since(started)
+	if !humanFriendly {
+		emitSyncEvent(ctx, map[string]any{"event": "sync_complete", "resource": "tags", "total": count, "duration_ms": elapsed.Milliseconds()})
+	}
+	return syncResult{Resource: "tags", Count: count, Duration: elapsed}
 }
 
 // readPlaneKeySet verifies one unfiltered, unpaginated key response. Its

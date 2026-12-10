@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -41,30 +42,11 @@ func newTagsListCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return usageErr(err)
 			}
-			// With --query the live branch below re-walks every tag, so the
-			// first read stays a single request there.
-			var data json.RawMessage
-			var prov DataProvenance
-			if flagQ != "" {
-				data, prov, err = resolveRead(cmd.Context(), c, flags, "tags", false, path, params, nil)
-			} else {
-				data, prov, err = resolveListRead(cmd.Context(), c, flags, "tags", false, path, params)
-			}
+			data, prov, err := resolveReadViaClient(cmd.Context(), c, flags, "tags", false, path, params, func() (json.RawMessage, error) {
+				return fetchTagList(cmd.Context(), c, path, params, flagQ, flagStart, flagLimit)
+			})
 			if err != nil {
 				return classifyAPIError(err, flags)
-			}
-			// The live Zotero API ignores ?q=, so filter client-side over every
-			// tag and then apply --start/--limit to the filtered list.
-			if flagQ != "" && prov.Source == "live" {
-				need := 0
-				if flagLimit > 0 {
-					need = flagStart + flagLimit
-				}
-				data, err = fetchLiveTagsMatching(c, path, flagQ, flagQMode, need)
-				if err != nil {
-					return classifyAPIError(err, flags)
-				}
-				data = windowJSONArray(data, flagStart, flagLimit)
 			}
 			// Honor --limit when the API accepts but ignores ?limit=N.
 			data = truncateJSONArray(data, flagLimit)
@@ -115,96 +97,30 @@ func newTagsListCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-// filterLiveTagsByQuery applies the --query substring filter client-side,
-// because the Zotero API ignores q on /tags. Matching is case-insensitive;
-// startsWith mode matches name prefixes.
-func filterLiveTagsByQuery(data json.RawMessage, query, queryMode string) (json.RawMessage, error) {
-	var tags []json.RawMessage
-	if err := json.Unmarshal(data, &tags); err != nil {
-		return data, nil
+// Desktop ignores q; apply the same match and window on either plane.
+func fetchTagList(ctx context.Context, c *client.Client, path string, params map[string]string, query string, start, limit int) (json.RawMessage, error) {
+	if query == "" {
+		return fetchLiveListPages(ctx, c, path, params)
 	}
 	needle := strings.ToLower(query)
-	kept := make([]json.RawMessage, 0, len(tags))
-	for _, raw := range tags {
+	prefix := params["qmode"] == "startsWith"
+	return walkLiveListPages(ctx, c, path, params, 0, limit, func(row json.RawMessage) bool {
 		var tag struct {
-			Tag string `json:"tag"`
+			Name string `json:"tag"`
 		}
-		if err := json.Unmarshal(raw, &tag); err != nil {
-			continue
+		if json.Unmarshal(row, &tag) != nil {
+			return false
 		}
-		name := strings.ToLower(tag.Tag)
-		if (strings.TrimSpace(queryMode) == "startsWith" && strings.HasPrefix(name, needle)) ||
-			(strings.TrimSpace(queryMode) != "startsWith" && strings.Contains(name, needle)) {
-			kept = append(kept, raw)
+		name := strings.ToLower(tag.Name)
+		if (prefix && !strings.HasPrefix(name, needle)) || (!prefix && !strings.Contains(name, needle)) {
+			return false
 		}
-	}
-	return json.Marshal(kept)
-}
-
-// fetchLiveTagsMatching pages through a tag-list path (/tags or
-// /collections/{key}/tags), filtering each page client-side
-// as it arrives. With need > 0 it stops as soon as that many matches have
-// been collected; need == 0 reads every page.
-func fetchLiveTagsMatching(c *client.Client, path, query, queryMode string, need int) (json.RawMessage, error) {
-	const pageSize = 100
-	var matched []json.RawMessage
-	for start := 0; ; start += pageSize {
-		// Send q/qmode too: the Web API honors them, the local API ignores
-		// them, and the client-side filter below is correct for both.
-		mode := strings.TrimSpace(queryMode)
-		if mode == "" {
-			mode = "contains"
+		if start > 0 {
+			start--
+			return false
 		}
-		page, err := c.Get(path, map[string]string{
-			"limit": strconv.Itoa(pageSize), "start": strconv.Itoa(start),
-			"q": query, "qmode": mode,
-		})
-		if err != nil {
-			return nil, err
-		}
-		rows, err := decodeListPage[json.RawMessage](page, fmt.Sprintf("tags page at start %d", start))
-		if err != nil {
-			return nil, err
-		}
-		kept, err := filterLiveTagsByQuery(page, query, queryMode)
-		if err != nil {
-			return nil, err
-		}
-		var keptRows []json.RawMessage
-		if err := json.Unmarshal(kept, &keptRows); err != nil {
-			return nil, err
-		}
-		matched = append(matched, keptRows...)
-		if need > 0 && len(matched) >= need {
-			break
-		}
-		if len(rows) < pageSize {
-			break
-		}
-	}
-	if matched == nil {
-		matched = []json.RawMessage{}
-	}
-	return json.Marshal(matched)
-}
-
-// windowJSONArray applies start then limit (0 = no limit) to a JSON array.
-func windowJSONArray(data json.RawMessage, start, limit int) json.RawMessage {
-	if start > 0 {
-		var rows []json.RawMessage
-		if err := json.Unmarshal(data, &rows); err != nil {
-			return data
-		}
-		if start > len(rows) {
-			start = len(rows)
-		}
-		out, err := json.Marshal(rows[start:])
-		if err != nil {
-			return data
-		}
-		data = out
-	}
-	return truncateJSONArray(data, limit)
+		return true
+	})
 }
 
 func tagListParams(limit, start int, query, queryMode string) (map[string]string, error) {

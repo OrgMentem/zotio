@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -19,19 +18,17 @@ import (
 func TestCollectionsTagsAutoWriteThroughTargetsTags(t *testing.T) {
 	collChildCacheIsolateMirror(t)
 	const tagPayload = `{"tag":"AutoTag","meta":{"type":0,"numItems":1}}`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	routeLocalAPIToHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/collections/CLCTAB23":
+		case "/api/users/0/collections/CLCTAB23":
 			// The existence check every collection-scoped command runs first.
 			_, _ = w.Write([]byte(`{"key":"CLCTAB23","version":1,"data":{"key":"CLCTAB23","name":"Mine","parentCollection":false}}`))
-		case "/collections/CLCTAB23/tags":
+		case "/api/users/0/collections/CLCTAB23/tags":
 			_, _ = w.Write([]byte(`[` + tagPayload + `]`))
 		default:
 			t.Errorf("path = %q, want the collection or its tags", r.URL.Path)
 		}
 	}))
-	defer srv.Close()
-	t.Setenv("ZOTERO_BASE_URL", srv.URL)
 
 	flags := &rootFlags{asJSON: true, dataSource: "auto", noCache: true, timeout: 5 * time.Second}
 	cmd := newCollectionsTagsCmd(flags)
@@ -78,19 +75,17 @@ func TestCollectionsTagsAutoWriteThroughTargetsTags(t *testing.T) {
 // filter client-side exactly like `tags list` does.
 func TestCollectionsTagsQueryFiltersClientSideOnLivePlane(t *testing.T) {
 	collChildCacheIsolateMirror(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	routeLocalAPIToHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/collections/CLCTAB23":
+		case "/api/users/0/collections/CLCTAB23":
 			_, _ = w.Write([]byte(`{"key":"CLCTAB23","version":1,"data":{"key":"CLCTAB23","name":"Mine","parentCollection":false}}`))
-		case "/collections/CLCTAB23/tags":
+		case "/api/users/0/collections/CLCTAB23/tags":
 			// Ignores q and qmode on purpose.
 			_, _ = w.Write([]byte(`[{"tag":"Ethics","meta":{"type":0,"numItems":1}},{"tag":"physics","meta":{"type":0,"numItems":2}},{"tag":"bioethics","meta":{"type":0,"numItems":1}}]`))
 		default:
 			t.Errorf("path = %q, want the collection or its tags", r.URL.Path)
 		}
 	}))
-	defer srv.Close()
-	t.Setenv("ZOTERO_BASE_URL", srv.URL)
 
 	flags := &rootFlags{asJSON: true, dataSource: "auto", noCache: true, timeout: 5 * time.Second}
 	cmd := newCollectionsTagsCmd(flags)

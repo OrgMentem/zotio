@@ -35,6 +35,22 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   MCP `command_run`. A `{"format", "content"}` result now passes through
   `--compact` unchanged; item records keep the old compaction.
 
+- **Tag commands work against the Zotero Web API.** The Web API reports a
+  total of 0 for every tag listing, so `sync` failed on tags, `tags list`
+  exited 5, and the mirror tag commands had no data. zotio now reads the tag
+  listing to its confirmed end at one library version, and `sync` stores it as
+  one snapshot: a renamed or removed tag leaves the mirror on the next sync.
+  An empty listing replaces a non-empty mirror only when the items confirm it.
+  `sync --latest-only` keeps the previous tags and says so when the listing
+  does not fit one page.
+
+- **`collections tags` returns a collection's tags on the Web API.** It used a
+  route that answers an empty list there: a collection with 217 tags printed
+  none, with exit 0.
+
+- **`sync` names every resource that failed.** When items and tags both
+  failed, the error named only one of them.
+
 ## [0.34.0] — 2026-12-06
 
 ### Changed

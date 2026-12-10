@@ -183,7 +183,7 @@ func validateJSONReadBody(data json.RawMessage, params map[string]string) error 
 //     reads on per-endpoint-versioned APIs silently get the wrong response shape
 //     (cal-com retro #334 F1).
 func resolveRead(ctx context.Context, c *client.Client, flags *rootFlags, resourceType string, isList bool, path string, params map[string]string, headers map[string]string) (json.RawMessage, DataProvenance, error) {
-	return resolveReadVia(ctx, flags, resourceType, isList, path, params, func() (json.RawMessage, error) {
+	return resolveReadViaClient(ctx, c, flags, resourceType, isList, path, params, func() (json.RawMessage, error) {
 		return c.GetWithHeadersContext(ctx, path, params, headers)
 	})
 }
@@ -192,6 +192,10 @@ func resolveRead(ctx context.Context, c *client.Client, flags *rootFlags, resour
 // a list read can walk pages (resolveListRead) while sharing the data-source
 // dispatch, validation, write-through cache and mirror fallback.
 func resolveReadVia(ctx context.Context, flags *rootFlags, resourceType string, isList bool, path string, params map[string]string, fetchLive func() (json.RawMessage, error)) (json.RawMessage, DataProvenance, error) {
+	return resolveReadViaClient(ctx, nil, flags, resourceType, isList, path, params, fetchLive)
+}
+
+func resolveReadViaClient(ctx context.Context, c *client.Client, flags *rootFlags, resourceType string, isList bool, path string, params map[string]string, fetchLive func() (json.RawMessage, error)) (json.RawMessage, DataProvenance, error) {
 	if raw := params["limit"]; raw != "" {
 		if n, convErr := strconv.Atoi(raw); convErr == nil {
 			if limitErr := validateLimitFlag("--limit", n); limitErr != nil {
@@ -221,7 +225,7 @@ func resolveReadVia(ctx context.Context, flags *rootFlags, resourceType string, 
 				return nil, DataProvenance{}, validationErr
 			}
 			if !flags.dryRun {
-				writeThroughCacheForPath(ctx, resourceType, path, data)
+				writeThroughCacheForPath(ctx, c, resourceType, path, data)
 			}
 			return data, attachFreshness(DataProvenance{Source: "live"}, flags), nil
 		}
@@ -299,7 +303,7 @@ func requireMirrorOnlySource(flags *rootFlags, cmdPath string) error {
 // Best-effort: the live result already succeeded, so a cache write failure is
 // non-fatal and only emits a stderr warning (it never fails the read path).
 func writeThroughCache(ctx context.Context, resourceType string, data json.RawMessage) {
-	writeThroughCacheForPath(ctx, resourceType, "", data)
+	writeThroughCacheForPath(ctx, nil, resourceType, "", data)
 }
 
 // writeThroughCacheForPath is writeThroughCache with the endpoint path, so the
@@ -308,14 +312,18 @@ func writeThroughCache(ctx context.Context, resourceType string, data json.RawMe
 // return item and tag rows while their commands label the read "collections";
 // upserting those rows under "collections" poisoned the mirror until the next
 // full collections sync, so the path decides the stored resource here.
-func writeThroughCacheForPath(ctx context.Context, resourceType, path string, data json.RawMessage) {
+func writeThroughCacheForPath(ctx context.Context, c *client.Client, resourceType, path string, data json.RawMessage) {
 	// schema/type lists (itemTypes, itemFields, …) are read-only reference
-	// data, not library content — skip the cache. Tags flow through: the
-	// store's ResourceIDFieldOverrides keys them by tag name.
+	// data, not library content — skip the cache.
 	if resourceType == "schema" {
 		return
 	}
 	target := cacheTargetResource(resourceType, path)
+	// Only verified sync snapshots may publish Web tag rows. A cached
+	// or scoped read can return a removed tag or a scope-specific count.
+	if target == "tags" && (c == nil || !isLocalZoteroAPI(c.Plane())) {
+		return
+	}
 	dbPath, err := defaultDBPath("zotio")
 	if err != nil {
 		return

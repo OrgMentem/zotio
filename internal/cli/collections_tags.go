@@ -3,6 +3,8 @@
 package cli
 
 import (
+	"encoding/json"
+
 	"github.com/spf13/cobra"
 )
 
@@ -35,22 +37,17 @@ func newCollectionsTagsCmd(flags *rootFlags) *cobra.Command {
 
 			path := "/collections/{collectionKey}/tags"
 			path = replacePathParam(path, "collectionKey", args[0])
-			data, prov, err := resolveListRead(cmd.Context(), c, flags, "collections", false, path, params)
+			livePath := path
+			// Desktop supports the collection tag route. On the Web API that
+			// route returns an empty list; the item-tag projection is scoped.
+			if !isLocalZoteroAPI(c.Plane()) {
+				livePath = replacePathParam("/collections/{collectionKey}/items/tags", "collectionKey", args[0])
+			}
+			data, prov, err := resolveReadViaClient(cmd.Context(), c, flags, "collections", false, path, params, func() (json.RawMessage, error) {
+				return fetchTagList(cmd.Context(), c, livePath, params, flagQ, flagStart, flagLimit)
+			})
 			if err != nil {
 				return classifyAPIError(err, flags)
-			}
-			// The live Zotero API ignores ?q=, so filter client-side over every
-			// tag and then apply --start/--limit to the filtered list.
-			if flagQ != "" && prov.Source == "live" {
-				need := 0
-				if flagLimit > 0 {
-					need = flagStart + flagLimit
-				}
-				data, err = fetchLiveTagsMatching(c, path, flagQ, flagQMode, need)
-				if err != nil {
-					return classifyAPIError(err, flags)
-				}
-				data = windowJSONArray(data, flagStart, flagLimit)
 			}
 			data = truncateJSONArray(data, flagLimit)
 			return printCollectionsRead(cmd, flags, data, prov)
