@@ -35,6 +35,10 @@ type exportLockfile struct {
 	Truncated     bool             `json:"truncated,omitempty"`
 	ContentSHA256 string           `json:"content_sha256"`
 	Items         []exportLockItem `json:"items"`
+	// Source and Resources are the schema version 3 additions; see
+	// snapshot_archive.go. Both are nil in a version 2 manifest.
+	Source    *snapshotSource    `json:"source,omitempty"`
+	Resources *snapshotResources `json:"resources,omitempty"`
 }
 
 func buildExportLockfile(scope, format string, items []json.RawMessage) (exportLockfile, error) {
@@ -101,6 +105,9 @@ func readExportLockfile(path string) (exportLockfile, error) {
 	}
 	var lf exportLockfile
 	if err := json.Unmarshal(raw, &lf); err != nil {
+		return exportLockfile{}, fmt.Errorf("decoding lockfile: %w", err)
+	}
+	if err := lf.validateSnapshotBlocks(); err != nil {
 		return exportLockfile{}, fmt.Errorf("decoding lockfile: %w", err)
 	}
 	sort.Slice(lf.Items, func(i, j int) bool {
