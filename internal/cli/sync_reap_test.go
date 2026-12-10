@@ -57,6 +57,9 @@ func TestSyncIncrementalReapsDeletedCollectionAndMembers(t *testing.T) {
 			version = "11"
 		}
 		w.Header().Set("Last-Modified-Version", version)
+		if serveTestDeletedFeed(w, r) {
+			return
+		}
 		switch r.URL.Path {
 		case "/users/0/collections":
 			if r.URL.Query().Get("format") == "keys" {
@@ -225,6 +228,9 @@ func TestSyncIncrementalSparesTrashedCollectionAndRestoreNeedsNoRepair(t *testin
 		trashed := phase.Load() == 1
 		restored := phase.Load() == 2
 		w.Header().Set("Last-Modified-Version", "10")
+		if serveTestDeletedFeed(w, r) {
+			return
+		}
 		switch r.URL.Path {
 		case "/users/0/collections":
 			if r.URL.Query().Get("format") == "keys" {
@@ -358,6 +364,9 @@ func TestSyncIncrementalReconciliationSkippedOnFull(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Last-Modified-Version", "11")
+		if serveTestDeletedFeed(w, r) {
+			return
+		}
 		switch {
 		case r.URL.Path == "/users/0/collections" && r.URL.Query().Get("format") == "keys":
 			keysListings.Add(1)
@@ -417,6 +426,9 @@ func TestSyncIncrementalSkipsSweepWithoutTotalResults(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Last-Modified-Version", "11")
+		if serveTestDeletedFeed(w, r) {
+			return
+		}
 		switch r.URL.Path {
 		case "/users/0/collections":
 			if r.URL.Query().Get("format") == "keys" {
@@ -536,6 +548,9 @@ func TestSyncIncrementalBatchesMemberRefetch(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		erased := phase.Load() == 1
 		w.Header().Set("Last-Modified-Version", "11")
+		if serveTestDeletedFeed(w, r) {
+			return
+		}
 		switch r.URL.Path {
 		case "/users/0/collections":
 			if r.URL.Query().Get("format") == "keys" {

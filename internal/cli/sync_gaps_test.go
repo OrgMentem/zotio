@@ -35,6 +35,9 @@ func TestSyncResourceVersionBasedIncremental(t *testing.T) {
 	version := "100"
 	body := `[{"id":"a"},{"id":"b"}]`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveTestDeletedFeed(w, r) {
+			return
+		}
 		sinceSeen = append(sinceSeen, r.URL.Query().Get("since"))
 		w.Header().Set("Last-Modified-Version", version)
 		w.Header().Set("Content-Type", "application/json")
@@ -147,6 +150,9 @@ func TestSyncResourceDoesNotResumePartialFullPassAsIncremental(t *testing.T) {
 
 	var queries []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveTestDeletedFeed(w, r) {
+			return
+		}
 		queries = append(queries, r.URL.RawQuery)
 		w.Header().Set("Content-Type", "application/json")
 		if len(queries) == 1 {
@@ -376,6 +382,9 @@ func TestSyncUsesBodyVersionWhenHeaderIsMissing(t *testing.T) {
 
 	var sinceSeen []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveTestDeletedFeed(w, r) {
+			return
+		}
 		sinceSeen = append(sinceSeen, r.URL.Query().Get("since"))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[
@@ -922,6 +931,9 @@ func TestSyncDependentSchemaPartialFanoutIsDegradedAndRetried(t *testing.T) {
 	journalHits := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if serveTestDeletedFeed(w, r) {
+			return
+		}
 		switch r.URL.Path {
 		case "/itemTypes":
 			w.Header().Set("Zotero-Schema-Version", "100")

@@ -36,6 +36,9 @@ type syncResult struct {
 	// fetched are stored; the resource is not fully mirrored.
 	Incomplete string
 	Duration   time.Duration
+	// Deferred is the completion stamp of a deletion-feed pass on the Web
+	// API plane, left for the run's deletion step to commit (sync_deleted.go).
+	Deferred *syncDeferredCheckpoint
 }
 
 type syncEventWriterContextKey struct{}
@@ -259,6 +262,24 @@ Supports resumable incremental sync (only fetches new data since the last sync)
 and full resync (--full, which also discards stored per-row versions).
 Once synced, use the 'search' command for instant full-text search.
 
+Against api.zotero.org, an incremental sync also reads the deletion feed
+(/deleted) once per run and removes the items, collections and saved searches
+deleted since the last sync, after a keyed read confirms each one is still
+gone (a restore can re-create an object under its old key). The checkpoints
+advance only together with those removals. A local write zotio had not seen
+confirmed for a deleted object is dropped and reported as deleted_upstream.
+The feed covers only changes after the stored version: objects deleted before
+this version of zotio first synced the mirror leave it on one
+'zotio sync --full', which also drops local writes for items no longer in the
+library. The desktop local API has no deletion feed; there, objects deleted
+elsewhere leave the mirror on the next 'zotio sync --full' (deleted
+collections and trash rows on any sync).
+
+--since-version needs a completed sync of each selected resource from the same
+API; without one, sync exits 9 before any request and asks for a plain
+'zotio sync' first. --max-pages and --latest-only cap a pass: a capped first
+pass keeps its resume point and does not count as a completed sync.
+
 Per-item-type schema resources are excluded from the default sync because each
 selected resource makes one request per cached item type. Select
 schema-item-type-fields or schema-item-type-creator-types explicitly after the
@@ -274,7 +295,11 @@ Exit codes & warnings:
   {"event":"sync_summary",...} aggregates the run.
 
   A dependent per-item-type schema resource exits 13 when any fan-out request
-  fails after another request succeeds. A full sync exits non-zero when any
+  fails after another request succeeds. An incremental sync whose deletion feed
+  fails or reports no library version exits 13 and keeps its checkpoints, so
+  the next run retries the same window. The sync_summary event reports
+  reaped (removed rows per resource) and deleted_upstream.
+  A full sync exits non-zero when any
   selected resource does not complete. The items and items-trash resources are
   critical: when either fails the run exits 13 and reports 'Sync incomplete',
   regardless of --strict. Exit 0 otherwise when at least one resource synced. Pass
@@ -320,12 +345,6 @@ Exit codes & warnings:
 				return err
 			}
 
-			db, err := store.OpenWithContext(cmd.Context(), dbPath)
-			if err != nil {
-				return fmt.Errorf("opening local database: %w", err)
-			}
-			defer db.Close()
-
 			// If no specific resources, sync top-level resources
 			if len(resources) == 0 {
 				resources = defaultSyncResources()
@@ -333,6 +352,19 @@ Exit codes & warnings:
 			// Keep live and trashed item state coupled before any cursor mutation
 			// or worker scheduling so an items sync can provide local parity.
 			resources = normalizeSyncResources(resources)
+
+			// A filtered first pass is refused before any request or write:
+			// the check reads the mirror read-only and creates or migrates
+			// nothing.
+			if err := checkSinceVersionBaseline(cmd.Context(), dbPath, c.Plane(), resources, sinceVersion); err != nil {
+				return err
+			}
+
+			db, err := store.OpenWithContext(cmd.Context(), dbPath)
+			if err != nil {
+				return fmt.Errorf("opening local database: %w", err)
+			}
+			defer db.Close()
 
 			// Resolve dependent schema prerequisites before any resource starts.
 			// A stale item-type snapshot is a setup failure, not a partial sync.
@@ -427,6 +459,19 @@ Exit codes & warnings:
 
 			ctx := context.WithValue(cmd.Context(), dependentSchemaPrerequisiteContextKey{}, dependentPrereqs)
 			ctx = context.WithValue(ctx, syncEventWriterContextKey{}, &syncEventWriter{w: cmd.OutOrStdout()})
+			reapTally := &syncReapTally{}
+			ctx = context.WithValue(ctx, syncReapTallyContextKey{}, reapTally)
+			// On the Web API plane an incremental pass leaves its completion
+			// stamp to the deletion step below; the desktop has no /deleted.
+			if !full && !isLocalZoteroAPI(c.Plane()) {
+				ctx = context.WithValue(ctx, syncDeletionDeferralContextKey{}, true)
+			}
+			// A --full run keeps the complete item listings its sweeps
+			// verified, to drop pending writes for keys in neither.
+			fullObservation := &syncFullObservation{}
+			if full {
+				ctx = context.WithValue(ctx, syncFullObservationContextKey{}, fullObservation)
+			}
 			var tracker *syncChangeTracker
 			if summary != nil {
 				tracker = &syncChangeTracker{}
@@ -501,8 +546,12 @@ Exit codes & warnings:
 			var warnedResources []string
 			var successCount int
 			var degradedResources []string
+			deferred := map[string]syncDeferredCheckpoint{}
 			for res := range results {
 				cleanSync[res.Resource] = res.Err == nil && res.Warn == nil
+				if cleanSync[res.Resource] && res.Deferred != nil {
+					deferred[res.Resource] = *res.Deferred
+				}
 				if res.Err != nil {
 					detail := fmt.Sprintf("%s: %v", res.Resource, res.Err)
 					failedResources = append(failedResources, detail)
@@ -528,7 +577,10 @@ Exit codes & warnings:
 					if full {
 						fullIncompleteResources = append(fullIncompleteResources, detail)
 					}
-				} else {
+				} else if res.Deferred == nil {
+					// A deferred pass is counted once its checkpoint commits
+					// with the deletion feed below; an unread feed leaves it
+					// incomplete instead.
 					if humanFriendly {
 						fmt.Fprintf(os.Stderr, "  %s: %d synced (done)\n", res.Resource, res.Count)
 					}
@@ -556,7 +608,38 @@ Exit codes & warnings:
 			if !full {
 				reaped := reconcileIncrementalSync(ctx, c, db, resources, cleanSync)
 				tracker.addDeleted(reaped.collectionsReaped + reaped.trashReaped)
+				recordSyncReaped(ctx, "collections", "key_listing", reaped.collectionsReaped)
+				recordSyncReaped(ctx, "items-trash", "key_listing", reaped.trashReaped)
 				reconciliationIncomplete = reaped.incomplete
+			}
+
+			// Objects deleted upstream, from the Web API deletion feed. The
+			// deferred checkpoints advance only with these reaps; a feed that
+			// cannot be read keeps them and leaves the run incomplete.
+			deletions := applyUpstreamDeletions(ctx, c, db, deferred)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			deletionIncomplete := upstreamDeletionIncomplete(deletions)
+			for _, resource := range deletions.committed {
+				count := deferred[resource].Count
+				if humanFriendly {
+					fmt.Fprintf(os.Stderr, "  %s: %d synced (done)\n", resource, count)
+				}
+				totalSynced += count
+				successCount++
+			}
+			deletedUpstream := deletions.deletedUpstream
+			if full {
+				dropped, dropErr := dropUnlistedPendingWrites(ctx, db, fullObservation)
+				if dropErr != nil {
+					reconciliationIncomplete = true
+					fmt.Fprintf(os.Stderr, "warning: could not drop pending writes for objects no longer listed: %v\n", dropErr)
+				}
+				deletedUpstream = append(deletedUpstream, dropped...)
+			}
+			if deletedUpstream == nil {
+				deletedUpstream = []store.UpstreamDeletedWrite{}
 			}
 
 			// The full-text pass runs after the core resource sync. It keeps a
@@ -568,7 +651,7 @@ Exit codes & warnings:
 			}
 
 			elapsed := time.Since(started)
-			totalResources := successCount + warnCount + errCount
+			totalResources := successCount + warnCount + errCount + len(deletions.held)
 			// Rows holding a write the read plane has not reported back yet. Sync
 			// preserves them rather than rolling them back, but the gap between
 			// the two planes is worth stating: it closes when Zotero syncs down.
@@ -585,9 +668,9 @@ Exit codes & warnings:
 				} else if len(fullIncompleteResources) > 0 {
 					fmt.Fprintf(os.Stderr, "Sync incomplete: %d records across %d resources (%d resource(s) incomplete, %.1fs)\n",
 						totalSynced, totalResources, len(fullIncompleteResources), elapsed.Seconds())
-				} else if len(incompleteResources) > 0 {
+				} else if len(incompleteResources) > 0 || len(deletionIncomplete) > 0 {
 					fmt.Fprintf(os.Stderr, "Sync incomplete: %d records across %d resources (%d resource(s) stopped early, %.1fs)\n",
-						totalSynced, totalResources, len(incompleteResources), elapsed.Seconds())
+						totalSynced, totalResources, len(incompleteResources)+len(deletionIncomplete), elapsed.Seconds())
 				} else if errCount > 0 {
 					fmt.Fprintf(os.Stderr, "Sync incomplete: %d records across %d resources (%d resource(s) failed, %.1fs)\n",
 						totalSynced, totalResources, errCount, elapsed.Seconds())
@@ -603,27 +686,31 @@ Exit codes & warnings:
 				}
 			} else {
 				emitSyncEvent(ctx, struct {
-					Event         string `json:"event"`
-					TotalRecords  int    `json:"total_records"`
-					Resources     int    `json:"resources"`
-					Success       int    `json:"success"`
-					Warned        int    `json:"warned"`
-					Errored       int    `json:"errored"`
-					Incomplete    int    `json:"incomplete"`
-					PendingWrites int    `json:"pending_writes"`
-					FulltextOK    bool   `json:"fulltext_ok"`
-					DurationMS    int64  `json:"duration_ms"`
+					Event           string                       `json:"event"`
+					TotalRecords    int                          `json:"total_records"`
+					Resources       int                          `json:"resources"`
+					Success         int                          `json:"success"`
+					Warned          int                          `json:"warned"`
+					Errored         int                          `json:"errored"`
+					Incomplete      int                          `json:"incomplete"`
+					PendingWrites   int                          `json:"pending_writes"`
+					Reaped          map[string]int               `json:"reaped"`
+					DeletedUpstream []store.UpstreamDeletedWrite `json:"deleted_upstream"`
+					FulltextOK      bool                         `json:"fulltext_ok"`
+					DurationMS      int64                        `json:"duration_ms"`
 				}{
-					Event:         "sync_summary",
-					TotalRecords:  totalSynced,
-					Resources:     totalResources,
-					Success:       successCount,
-					Warned:        warnCount,
-					Errored:       errCount,
-					Incomplete:    len(incompleteResources),
-					PendingWrites: pendingWrites,
-					FulltextOK:    fulltextErr == nil,
-					DurationMS:    elapsed.Milliseconds(),
+					Event:           "sync_summary",
+					TotalRecords:    totalSynced,
+					Resources:       totalResources,
+					Success:         successCount,
+					Warned:          warnCount,
+					Errored:         errCount,
+					Incomplete:      len(incompleteResources) + len(deletionIncomplete),
+					PendingWrites:   pendingWrites,
+					Reaped:          reapTally.snapshot(),
+					DeletedUpstream: deletedUpstream,
+					FulltextOK:      fulltextErr == nil,
+					DurationMS:      elapsed.Milliseconds(),
 				})
 			}
 
@@ -661,6 +748,11 @@ Exit codes & warnings:
 				return degradedErr(fmt.Errorf("%d resource(s) stopped before the end: %s; rerun `zotio sync` to resume (--max-pages 0 removes the page cap)",
 					len(incompleteResources), strings.Join(incompleteResources, "; ")))
 			}
+			if len(deletionIncomplete) > 0 {
+				// The checkpoints stayed, so the next run rereads the window.
+				return degradedErr(fmt.Errorf("%d resource(s) synced without their upstream deletions: %s; rerun `zotio sync` to retry",
+					len(deletionIncomplete), strings.Join(deletionIncomplete, "; ")))
+			}
 			if strict && errCount > 0 {
 				return fmt.Errorf("%d resource(s) failed to sync: %s", errCount, strings.Join(failedResources, "; "))
 			}
@@ -673,7 +765,7 @@ Exit codes & warnings:
 				}
 			}
 			if summary != nil {
-				summary.Complete = errCount == 0 && !reconciliationIncomplete
+				summary.Complete = errCount == 0 && !reconciliationIncomplete && deletions.err == nil
 			}
 			return nil
 		},
@@ -681,7 +773,7 @@ Exit codes & warnings:
 
 	cmd.Flags().StringSliceVar(&resources, "resources", nil, "Comma-separated resource types to sync (items also syncs items-trash; per-item-type schema resources are explicit and cost one request per item type)")
 	cmd.Flags().BoolVar(&full, "full", false, "Full resync (ignore previous checkpoint)")
-	cmd.Flags().IntVar(&sinceVersion, "since-version", 0, "Only sync objects modified since this Zotero library version (0 = use stored checkpoint). Get versions from a prior sync or 'items list --since-version'. If the tags endpoint reports an unusable total, sync reads all tags.")
+	cmd.Flags().IntVar(&sinceVersion, "since-version", 0, "Only sync objects modified since this Zotero library version (0 = use stored checkpoint). Needs a completed sync of each selected resource first (exit 9 otherwise). Get versions from a prior sync or 'items list --since-version'. If the tags endpoint reports an unusable total, sync reads all tags.")
 	cmd.Flags().IntVar(&concurrency, "concurrency", 4, "Number of parallel sync workers")
 	cmd.Flags().StringVar(&dbFlag, "db", "", "Database path (default: ~/.local/share/zotio/data.db)")
 	cmd.Flags().IntVar(&maxPages, "max-pages", 100, "Maximum data pages per resource (0 = unlimited). Tag snapshots can use an extra request to confirm the end. An incomplete tag snapshot restarts from the first page.")
@@ -1375,12 +1467,26 @@ func prepareSyncItemVersions(ctx context.Context, db *store.Store, plane string,
 }
 
 // syncResource runs a standalone pass. The command prepares its item passes
-// together instead, before any of its workers start.
+// together instead, before any of its workers start. On the Web API plane an
+// incremental pass commits its checkpoint only with the deletion feed that
+// covers its window, exactly as the command does.
 func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resource string, sinceVersion int, full bool, maxPages int, inlineProgress bool) syncResult {
 	if err := prepareSyncItemVersions(ctx, db, c.Plane(), full, resource); err != nil {
 		return syncResult{Resource: resource, Err: err}
 	}
-	return syncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, inlineProgress, false)
+	if !full && !isLocalZoteroAPI(c.Plane()) {
+		ctx = context.WithValue(ctx, syncDeletionDeferralContextKey{}, true)
+	}
+	res := syncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, inlineProgress, false)
+	if res.Deferred == nil || res.Err != nil {
+		return res
+	}
+	deletions := applyUpstreamDeletions(ctx, c, db, map[string]syncDeferredCheckpoint{resource: *res.Deferred})
+	res.Deferred = nil
+	if deletions.err != nil {
+		res.Incomplete = strings.Join(upstreamDeletionIncomplete(deletions), "; ")
+	}
+	return res
 }
 
 // syncResourcePass handles one complete or resumable paginated resource pass.
@@ -1419,12 +1525,16 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 	// on --full). Zotero's `since` is an integer library version, not a timestamp.
 	sinceParam := determineSinceParam()
 	effectiveSince := sinceVersion
-	if effectiveSince == 0 && !full {
+	// storedVersion is the checkpoint this pass would advance; the deletion
+	// feed must cover the window from it (sync_deleted.go).
+	storedVersion := 0
+	if !full {
 		v, versionErr := db.GetLibraryVersion(resource, c.Plane())
 		if versionErr != nil {
 			return syncResult{Resource: resource, Err: fmt.Errorf("reading library-version checkpoint for %s: %w", resource, versionErr), Duration: time.Since(started)}
 		}
-		if v > 0 {
+		storedVersion = v
+		if effectiveSince == 0 && v > 0 {
 			effectiveSince = v
 		}
 	}
@@ -2099,6 +2209,7 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 	// that never revisits them (finding zotio-a7e373e8cbd6a1aa). Incremental
 	// defensive exits keep their scoped resume cursor instead; full defensive
 	// exits keep a zero cursor because they also lack the earlier seen-key set.
+	var deferredCheckpoint *syncDeferredCheckpoint
 	if completedNaturally {
 		// Reap rows for objects that no longer exist upstream, and retire the
 		// deletion markers this pass confirmed (store.SweepMissing does both).
@@ -2167,6 +2278,10 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 				return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("reaping deleted %s rows: %w", storeResource, rerr), Duration: time.Since(started)}
 			}
 			syncChangeTrackerFrom(ctx).addDeleted(reaped)
+			recordSyncReaped(ctx, storeResource, "full_pass", reaped)
+			if storeResource == "items" || storeResource == "items-trash" {
+				recordSyncFullObservation(ctx, storeResource, seenKeys)
+			}
 			if reaped > 0 && humanFriendly {
 				fmt.Fprintf(os.Stderr, "  reaped %d %s row(s) for objects that no longer exist\n", reaped, storeResource)
 			}
@@ -2249,30 +2364,37 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 				}{"sync_anomaly", resource, "sweep_skipped_unverified_snapshot", message})
 			}
 		}
-		// Clear the resume cursor before advancing the version. If the version
-		// write then fails, the next run can safely repeat this pass; advancing
-		// it first could leave a stale cursor that skips rows on resume.
-		if serr := db.SaveSyncResumeStateContext(ctx, resource, "", "", totalCount); serr != nil {
-			return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("persisting sync checkpoint: %w", serr), Duration: time.Since(started)}
-		}
-		// Stamps converge with the pass they cover: the library-version
-		// checkpoint is what lets the next incremental pass skip this data, so
-		// it commits only once the sweep above has landed. Unconditional even
-		// when no page carried a usable Last-Modified-Version (the local API
-		// omits it for /items). Gating this on libraryVersion > 0 left
-		// cursor_source NULL forever for exactly that resource, so PlaneChanged
-		// stayed true and every sync re-wiped the stored row versions instead
-		// of doing it once — permanently voiding the version-monotonic guard
-		// and rewriting the whole table each run. library_version legitimately
-		// stays 0 here; only the plane converges.
-		saveVersion := db.SaveLibraryVersionContext
-		if full && observedEverything {
-			// A completed authoritative pass can repair a checkpoint from a
-			// restored library, even when the plane URL did not change.
-			saveVersion = db.ResetLibraryVersionContext
-		}
-		if serr := saveVersion(ctx, resource, c.Plane(), libraryVersion); serr != nil {
-			return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("persisting library-version checkpoint: %w", serr), Duration: time.Since(started)}
+		if syncDefersCheckpoint(ctx, resource, full, storedVersion) {
+			// The window this pass covered also owes its upstream deletions.
+			// Its stamp commits with them in the run's deletion step, and a
+			// feed that cannot be read keeps the checkpoint where it was.
+			deferredCheckpoint = &syncDeferredCheckpoint{Since: storedVersion, Version: libraryVersion, Count: totalCount}
+		} else {
+			// Clear the resume cursor before advancing the version. If the version
+			// write then fails, the next run can safely repeat this pass; advancing
+			// it first could leave a stale cursor that skips rows on resume.
+			if serr := db.SaveSyncResumeStateContext(ctx, resource, "", "", totalCount); serr != nil {
+				return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("persisting sync checkpoint: %w", serr), Duration: time.Since(started)}
+			}
+			// Stamps converge with the pass they cover: the library-version
+			// checkpoint is what lets the next incremental pass skip this data, so
+			// it commits only once the sweep above has landed. Unconditional even
+			// when no page carried a usable Last-Modified-Version (the local API
+			// omits it for /items). Gating this on libraryVersion > 0 left
+			// cursor_source NULL forever for exactly that resource, so PlaneChanged
+			// stayed true and every sync re-wiped the stored row versions instead
+			// of doing it once — permanently voiding the version-monotonic guard
+			// and rewriting the whole table each run. library_version legitimately
+			// stays 0 here; only the plane converges.
+			saveVersion := db.SaveLibraryVersionContext
+			if full && observedEverything {
+				// A completed authoritative pass can repair a checkpoint from a
+				// restored library, even when the plane URL did not change.
+				saveVersion = db.ResetLibraryVersionContext
+			}
+			if serr := saveVersion(ctx, resource, c.Plane(), libraryVersion); serr != nil {
+				return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("persisting library-version checkpoint: %w", serr), Duration: time.Since(started)}
+			}
 		}
 		if resource == "schema" && zoteroSchemaVersion != "" && observedEverything {
 			if serr := db.SaveZoteroSchemaVersionContext(ctx, resource, zoteroSchemaVersion); serr != nil {
@@ -2318,21 +2440,15 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 		}
 	}
 
-	if !humanFriendly {
-		emitSyncEvent(ctx, struct {
-			Event      string `json:"event"`
-			Resource   string `json:"resource"`
-			Total      int    `json:"total"`
-			DurationMS int64  `json:"duration_ms"`
-		}{
-			Event:      "sync_complete",
-			Resource:   resource,
-			Total:      totalCount,
-			DurationMS: time.Since(started).Milliseconds(),
-		})
+	if deferredCheckpoint != nil {
+		// sync_complete waits for the deletion transaction that commits
+		// this pass's checkpoint (applyUpstreamDeletions).
+		deferredCheckpoint.Duration = time.Since(started)
+	} else {
+		emitSyncComplete(ctx, resource, totalCount, time.Since(started))
 	}
 
-	result := syncResult{Resource: resource, Count: totalCount, Duration: time.Since(started)}
+	result := syncResult{Resource: resource, Count: totalCount, Duration: time.Since(started), Deferred: deferredCheckpoint}
 	if !completedNaturally {
 		// Only an incremental pass reaches here (a full one returned above).
 		// Its cursor is saved, but the mirror holds a prefix of the resource.
@@ -2628,6 +2744,12 @@ func upsertResourceBatch(ctx context.Context, db *store.Store, resource string, 
 	// A marker lookup failure is fatal to the page (finding
 	// zotio-331e9da9181eaed3): storing the raw page without suppression would
 	// resurrect a purged item the later passes never remove.
+	//
+	// A listed key confirms the create part of its marker first, so the
+	// reconciliation replays only the updates the listed row may still lack.
+	if err := confirmListedCreates(ctx, db, storeResource, items); err != nil {
+		return 0, 0, err
+	}
 	reconciled, _, rerr := reconcilePendingWrites(ctx, db, storeResource, items)
 	if rerr != nil {
 		return 0, 0, rerr
@@ -2644,7 +2766,135 @@ func upsertResourceBatch(ctx context.Context, db *store.Store, resource string, 
 		stored, extractFailures, werr = writeResourceBatch(ctx, db, resource, items)
 		return werr
 	})
-	return stored, extractFailures, err
+	if err != nil {
+		return stored, extractFailures, err
+	}
+	return stored, extractFailures, confirmLifecycleSiblingWrites(ctx, db, storeResource, items)
+}
+
+// itemLifecycleSibling names the other item state of an item resource, or ""
+// for any other resource.
+func itemLifecycleSibling(storeResource string) string {
+	switch storeResource {
+	case "items":
+		return "items-trash"
+	case "items-trash":
+		return "items"
+	}
+	return ""
+}
+
+// withoutCreateEntries removes the create entries (field "item") from a
+// marker's change list. hadCreate reports whether there were any; rest is the
+// remaining list, nil when nothing remains.
+func withoutCreateEntries(changes []byte) (rest []byte, hadCreate bool, err error) {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(changes, &entries); err != nil {
+		return nil, false, err
+	}
+	kept := make([]json.RawMessage, 0, len(entries))
+	for _, entry := range entries {
+		var head struct {
+			Field string `json:"field"`
+		}
+		if json.Unmarshal(entry, &head) == nil && head.Field == "item" {
+			hadCreate = true
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if !hadCreate || len(kept) == 0 {
+		return nil, hadCreate, nil
+	}
+	rest, err = json.Marshal(kept)
+	return rest, hadCreate, err
+}
+
+// confirmListedCreates confirms the create part of every pending marker whose
+// key the page lists, under the page's item resource or its lifecycle
+// sibling: the read plane has the object, under either state. Only the create
+// entries go; update entries recorded after the create stay for the replay
+// rule, so a listed copy that lacks an update keeps it pending. A marker that
+// was only a create clears. Deletion markers are untouched (ADR-0007).
+func confirmListedCreates(ctx context.Context, db *store.Store, storeResource string, items []json.RawMessage) error {
+	sibling := itemLifecycleSibling(storeResource)
+	if sibling == "" {
+		return nil
+	}
+	listed := make(map[string]bool, len(items))
+	for _, raw := range items {
+		if id := pendingWriteID(storeResource, raw); id != "" {
+			listed[id] = true
+		}
+	}
+	for _, resourceType := range []string{storeResource, sibling} {
+		pending, err := db.PendingWritesContext(ctx, resourceType)
+		if err != nil {
+			return fmt.Errorf("reading pending writes for %s: %w", resourceType, err)
+		}
+		for id, mark := range pending {
+			if !listed[id] || mark.Deleted {
+				continue
+			}
+			rest, hadCreate, err := withoutCreateEntries(mark.Changes)
+			if err != nil || !hadCreate {
+				continue // unreadable markers keep the reconciliation's rule
+			}
+			if rest == nil {
+				err = db.ClearPendingWrite(ctx, resourceType, id)
+			} else {
+				err = db.ReplacePendingWriteChanges(ctx, resourceType, id, rest)
+			}
+			if err != nil {
+				if ctx.Err() != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "warning: could not confirm the create of %s: %v\n", id, err)
+			}
+		}
+	}
+	return nil
+}
+
+// confirmLifecycleSiblingWrites confirms pending updates recorded under the
+// other item state. An item lives under items or items-trash, and a write
+// recorded under items (every create and update is) is confirmed when the
+// read plane shows the object under either: an item zotio created and then
+// moved to the trash is listed only by /items/trash, so the items
+// reconciliation never saw it and its marker outlived the write until the
+// TTL. Create entries were already confirmed (confirmListedCreates); the
+// rest clears when its changes are already on the listed row or cannot be
+// replayed onto it, the rule reconcilePendingWrites applies. Deletion markers
+// are untouched (ADR-0007).
+func confirmLifecycleSiblingWrites(ctx context.Context, db *store.Store, storeResource string, items []json.RawMessage) error {
+	sibling := itemLifecycleSibling(storeResource)
+	if sibling == "" {
+		return nil
+	}
+	pending, err := db.PendingWritesContext(ctx, sibling)
+	if err != nil {
+		return fmt.Errorf("reading pending writes for %s: %w", sibling, err)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	for _, raw := range items {
+		id := pendingWriteID(storeResource, raw)
+		mark, ok := pending[id]
+		if id == "" || !ok || mark.Deleted {
+			continue
+		}
+		if _, changed, replayable := replayPendingChanges(raw, mark.Changes); replayable && changed {
+			continue // the listed row still lacks the write
+		}
+		if err := db.ClearPendingWrite(ctx, sibling, id); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "warning: could not clear pending write for %s: %v\n", id, err)
+		}
+	}
+	return nil
 }
 
 // syncBatchRowRefs names the mirror rows a page write targets, keyed exactly

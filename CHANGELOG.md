@@ -75,6 +75,11 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   fields written, the provider and the date (`zotio journal show <run>`). Pass
   `--provenance extra` to keep the old line.
 
+- **`sync --since-version` needs a completed sync first.** On a resource that
+  never finished a plain sync, it now exits 9 before any request or mirror
+  change. It used to store only the recent objects and mark the mirror as
+  complete, and every offline command then trusted that mirror.
+
 ### Fixed
 
 - **`items create` creates more than 50 items in one run.** It sent every
@@ -180,6 +185,28 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **`collections gaps` and the enrich DOI-registration check work again.**
   OpenCitations moved its API to another host, and zotio refuses a redirect to
   another host, so every request failed.
+
+- **Incremental `sync` against api.zotero.org removes objects deleted
+  elsewhere.** Items, saved searches and collections that another client
+  deleted permanently stayed in the mirror until `sync --full`, and offline
+  commands kept returning them. Sync now reads the Web API deletion feed and
+  confirms each key before it removes the object with its full text, so an
+  object restored under its old key stays. If the feed cannot be read, the run
+  exits 13 and the next sync reads the same window. A local write that Zotero
+  had not confirmed for a deleted object is reported as `deleted_upstream`.
+  Objects deleted before this version first synced a mirror leave it on one
+  `zotio sync --full`.
+
+- **Local search and item lists no longer return items in the trash.** Local
+  search, MCP search, `--scope query:`, item lists and children lists returned
+  trashed items, the notes and attachments of a trashed parent, and items just
+  trashed through zotio. Local results now match live.
+
+- **Pending writes for deleted or trashed items clear.** A confirmed create
+  kept its pending write until the 7-day limit when the item was in the trash,
+  and a confirmation could drop a later update that Zotero had not shown yet.
+  `sync --full` drops pending writes for items that are no longer in the
+  library.
 
 ## [0.34.0] — 2026-12-06
 

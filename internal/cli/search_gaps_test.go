@@ -10,6 +10,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -487,5 +490,140 @@ func TestSearchLocalUnsyncedMirrorEmptyAnswerIsAPrecondition(t *testing.T) {
 	cmd.SetErr(&bytes.Buffer{})
 	if err := cmd.Execute(); err == nil || ExitCode(err) != 9 {
 		t.Fatalf("Execute() error = %v (exit %d), want precondition exit 9", err, ExitCode(err))
+	}
+}
+
+// trashParityPlane is a live item plane that lists only items outside the
+// trash, as /items does, with the Web API headers.
+func trashParityPlane(t *testing.T, live ...string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/users/0/items" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Last-Modified-Version", "20")
+		w.Header().Set("Total-Results", strconv.Itoa(len(live)))
+		_, _ = w.Write([]byte("[" + strings.Join(live, ",") + "]"))
+	}))
+	t.Cleanup(srv.Close)
+	setMutationCLIEndpoint(t, srv.URL+"/users/0")
+	t.Setenv("ZOTERO_HOME", t.TempDir())
+	return srv
+}
+
+// trashParityMirror opens the default mirror, seeds rows per resource, and
+// marks items and items-trash synced.
+func trashParityMirror(t *testing.T, rows map[string][]json.RawMessage, after func(*store.Store)) {
+	t.Helper()
+	path, err := defaultDBPathFor("", "zotio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenWithContext(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for resource, batch := range rows {
+		if _, _, err := db.UpsertBatch(resource, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, resource := range []string{"items", "items-trash"} {
+		if err := db.SaveSyncState(resource, "", len(rows[resource])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after != nil {
+		after(db)
+	}
+}
+
+// trashParityKeys runs one read and returns the sorted keys it listed.
+func trashParityKeys(t *testing.T, args ...string) []string {
+	t.Helper()
+	out, err := runWebTagCLI(t, args...)
+	if err != nil {
+		t.Fatalf("%v: %v\n%s", args, err, out)
+	}
+	var env struct {
+		Results []struct {
+			Key  string `json:"key"`
+			Data struct {
+				Key string `json:"key"`
+			} `json:"data"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("%v: decoding %s: %v", args, out, err)
+	}
+	keys := make([]string, 0, len(env.Results))
+	for _, r := range env.Results {
+		key := r.Key
+		if key == "" {
+			key = r.Data.Key
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+const (
+	trashParityLive    = `{"key":"LIVE2345","version":5,"data":{"key":"LIVE2345","version":5,"itemType":"journalArticle","title":"Lab synthetic article live"}}`
+	trashParityTrashed = `{"key":"TRSH2345","version":6,"data":{"key":"TRSH2345","version":6,"itemType":"journalArticle","title":"Lab synthetic article trashed","deleted":1}}`
+	trashParityNote    = `{"key":"NOTE2345","version":6,"data":{"key":"NOTE2345","version":6,"itemType":"note","parentItem":"TRSH2345","note":"Lab synthetic note"}}`
+)
+
+// Local search must agree with live: items in the trash are not results.
+// Before, every trashed item of the mirror matched, each with deleted: 1.
+func TestSearchLocalExcludesTrashedItemsLikeLive(t *testing.T) {
+	trashParityPlane(t, trashParityLive)
+	trashParityMirror(t, map[string][]json.RawMessage{
+		"items":       {json.RawMessage(trashParityLive), json.RawMessage(trashParityNote)},
+		"items-trash": {json.RawMessage(trashParityTrashed)},
+	}, nil)
+
+	want := []string{"LIVE2345"}
+	for _, args := range [][]string{
+		{"search", "Lab synthetic", "--data-source", "live"},
+		{"search", "Lab synthetic", "--data-source", "local"},
+		{"items", "list", "--data-source", "local", "--query", "Lab synthetic"},
+	} {
+		if got := trashParityKeys(t, args...); !slices.Equal(got, want) {
+			t.Errorf("%v keys = %v, want %v", args, got, want)
+		}
+	}
+}
+
+// An item just trashed through zotio keeps its live mirror row next to the
+// trash row until the next sync (mirrorTrashedItem). Local item lists and
+// search must already agree with the live plane, which lists it no longer.
+func TestLocalItemReadsExcludeItemTrashedThroughZotioBeforeSync(t *testing.T) {
+	const window = `{"key":"WIND2345","version":5,"data":{"key":"WIND2345","version":5,"itemType":"journalArticle","title":"Lab synthetic article window"}}`
+	trashParityPlane(t, trashParityLive)
+	trashParityMirror(t, map[string][]json.RawMessage{
+		"items": {json.RawMessage(trashParityLive), json.RawMessage(window)},
+	}, func(db *store.Store) {
+		mirrorTrashedItem(db, localQueryStore{Store: db}, "WIND2345")
+		if ids, _ := db.ResourceIDs("items"); !ids["WIND2345"] {
+			t.Fatal("fixture: the trash write-through no longer keeps the live row")
+		}
+	})
+
+	want := []string{"LIVE2345"}
+	for _, pair := range [][2][]string{
+		{{"items", "list", "--data-source", "live"}, {"items", "list", "--data-source", "local"}},
+		{{"search", "Lab synthetic", "--data-source", "live"}, {"search", "Lab synthetic", "--data-source", "local"}},
+	} {
+		live, local := trashParityKeys(t, pair[0]...), trashParityKeys(t, pair[1]...)
+		if !slices.Equal(live, want) || !slices.Equal(local, live) {
+			t.Errorf("live %v = %v, local %v = %v; want both %v", pair[0], live, pair[1], local, want)
+		}
 	}
 }

@@ -119,7 +119,8 @@ In live mode: uses the API search endpoint only.
 In local mode: searches locally synced data only.
 Use --fulltext to search synced PDF text and resolve hits to parent items.
 With --fulltext, --scope limits hits to one item cohort before ranking and
---limit apply, so a hit outside the cohort never takes a place in the limit.`,
+--limit apply, so a hit outside the cohort never takes a place in the limit.
+Items in the trash are not results on any data source, as in the live API.`,
 		Example: `  # Search (uses API endpoint if available, local FTS otherwise)
   zotio search "error timeout"
 

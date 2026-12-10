@@ -54,6 +54,9 @@ var itemSortColumns = map[string]string{
 // transient SQLITE_BUSY/LOCKED errors with the caller's context, honoring
 // cancellation and the bounded retry window instead of running to
 // migrationLockTimeout on context.Background().
+//
+// Items in the trash are excluded, as on the live item lists: see
+// itemNotTrashedSQL. The trash itself is QueryTrashContext.
 func (s *Store) QueryItemsContext(ctx context.Context, q ItemQuery) ([]json.RawMessage, error) {
 	var sb strings.Builder
 	var args []any
@@ -64,6 +67,7 @@ func (s *Store) QueryItemsContext(ctx context.Context, q ItemQuery) ([]json.RawM
 		sb.WriteString(" JOIN resources_fts f ON r.id = f.id AND r.resource_type = f.resource_type")
 	}
 	sb.WriteString(" WHERE r.resource_type = 'items'")
+	sb.WriteString(" AND " + itemNotTrashedSQL("r"))
 
 	if useFTS {
 		sb.WriteString(" AND resources_fts MATCH ?")
@@ -119,6 +123,59 @@ func (s *Store) QueryItemsContext(ctx context.Context, q ItemQuery) ([]json.RawM
 		results = append(results, json.RawMessage(data))
 	}
 	return results, rows.Err()
+}
+
+// itemNotTrashedSQL is the one trash predicate of the local item reads (lists,
+// children, collection members, search, full text, annotations, similarity).
+// The row aliased alias is in the trash when it, its parent, or its
+// grandparent sits under items-trash (zotio's trash write-through keeps the
+// live row next to the trash row until the next sync, and a trashed parent
+// takes its notes, attachments and annotations with it), or when it or its
+// parent carries the deleted flag without a trash row. Every lookup is by the
+// primary key (resource_type, id). QueryTrashContext and the collection
+// repair read the trash on purpose and do not use it.
+func itemNotTrashedSQL(alias string) string {
+	return strings.ReplaceAll(`COALESCE(json_extract(@.data, '$.data.deleted'), 0) IN (0, '0', '')
+	AND NOT EXISTS (
+		SELECT 1 FROM resources trashed
+		WHERE trashed.resource_type = 'items-trash'
+			AND trashed.id IN (@.id, COALESCE(@.parent_key, ''), COALESCE((
+				SELECT up.parent_key FROM resources up
+				WHERE up.resource_type = 'items' AND up.id = @.parent_key), ''))
+	)
+	AND NOT EXISTS (
+		SELECT 1 FROM resources up
+		WHERE up.resource_type = 'items' AND up.id = @.parent_key
+			AND COALESCE(json_extract(up.data, '$.data.deleted'), 0) NOT IN (0, '0', '')
+	)`, "@", alias)
+}
+
+// ReferencedCollectionKeys returns which of keys mirrored items name in
+// data.collections, in one query.
+func (s *Store) ReferencedCollectionKeys(ctx context.Context, keys []string) (map[string]bool, error) {
+	referenced := map[string]bool{}
+	if len(keys) == 0 {
+		return referenced, nil
+	}
+	keyJSON, err := json.Marshal(keys)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.queryWithBusyRetryContext(ctx,
+		`SELECT DISTINCT ce.value FROM resources r, json_each(r.data, '$.data.collections') ce
+		 WHERE r.resource_type = 'items' AND ce.value IN (SELECT value FROM json_each(?))`, string(keyJSON))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		referenced[key] = true
+	}
+	return referenced, rows.Err()
 }
 
 // CollectionQuery describes the children of a mirrored collection.
@@ -392,10 +449,7 @@ FROM resources r
 WHERE r.resource_type = 'items'
 	AND COALESCE(r.parent_key, '') = ''
 	AND COALESCE(r.item_type, '') NOT IN ('attachment', 'note', 'annotation')
-	AND NOT EXISTS (
-		SELECT 1 FROM resources t
-		WHERE t.resource_type = 'items-trash' AND t.id = r.id
-	)
+	AND `+itemNotTrashedSQL("r")+`
 ORDER BY r.id`)
 	if err != nil {
 		return nil, err
@@ -437,10 +491,7 @@ FROM resources ft
 JOIN resources att ON att.resource_type = 'items' AND att.id = ft.id
 WHERE ft.resource_type = 'fulltext'
 	AND COALESCE(att.parent_key, '') <> ''
-	AND NOT EXISTS (
-		SELECT 1 FROM resources t
-		WHERE t.resource_type = 'items-trash' AND t.id = att.parent_key
-	)
+	AND `+itemNotTrashedSQL("att")+`
 ORDER BY att.parent_key, ft.id`)
 	if err != nil {
 		return err
@@ -517,11 +568,7 @@ JOIN resources parent
 WHERE resources_fts MATCH ?
 	AND resources_fts.resource_type = 'fulltext'
 	AND COALESCE(parent.item_type, '') NOT IN ('attachment', 'note', 'annotation')
-	AND NOT EXISTS (
-		SELECT 1 FROM resources trashed
-		WHERE trashed.resource_type = 'items-trash'
-			AND trashed.id = parent.id
-	)`)
+	AND ` + itemNotTrashedSQL("attachment"))
 	args = append(args, "content : ("+ftsMatchQuery(q.Query)+")")
 	if q.ParentKeys != nil {
 		// One JSON-array parameter expanded by json_each keeps a large
@@ -579,7 +626,8 @@ JOIN resources attachment
 	AND attachment.id = ft.id
 WHERE ft.resource_type = 'fulltext'
 	AND attachment.parent_key IN (SELECT value FROM json_each(?))
-	AND trim(COALESCE(json_extract(ft.data, '$.content'), '')) <> ''`, string(keys))
+	AND trim(COALESCE(json_extract(ft.data, '$.content'), '')) <> ''
+	AND `+itemNotTrashedSQL("attachment"), string(keys))
 	if err != nil {
 		return nil, err
 	}
@@ -686,13 +734,7 @@ LEFT JOIN resources item
 	AND COALESCE(item.item_type, '') NOT IN ('attachment', 'note', 'annotation')
 WHERE a.resource_type = 'items'
 	AND a.item_type = 'annotation'
-	AND NOT EXISTS (
-		SELECT 1 FROM resources trashed
-		WHERE trashed.resource_type = 'items-trash'
-			-- A trashed row leaves resource_type 'items', so the parent
-			-- keys are checked, not the joined rows (which are then NULL).
-			AND trashed.id IN (a.id, COALESCE(a.parent_key, ''), COALESCE(att.parent_key, ''))
-	)`)
+	AND ` + itemNotTrashedSQL("a"))
 	if query != "" {
 		sb.WriteString("\n\tAND resources_fts MATCH ?")
 		args = append(args, "content : ("+ftsMatchQuery(query)+")")

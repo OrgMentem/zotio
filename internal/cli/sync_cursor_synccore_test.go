@@ -46,6 +46,9 @@ type synccoreResumeWorld struct {
 }
 
 func (world *synccoreResumeWorld) serve(w http.ResponseWriter, r *http.Request) {
+	if serveTestDeletedFeed(w, r) {
+		return
+	}
 	world.mu.Lock()
 	defer world.mu.Unlock()
 	start, _ := strconv.Atoi(r.URL.Query().Get("start"))

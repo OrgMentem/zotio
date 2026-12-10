@@ -1,6 +1,6 @@
 # ADR 0007 — Permanent deletes are tombstoned in `pending_writes`
 
-- **Status:** Accepted (2026-09-03); extended 2026-09-05 with the inverse propagation window.
+- **Status:** Accepted (2026-09-03); extended 2026-09-05 with the inverse propagation window; amended 2026-12-10 by ADR 0013 (a mirror fed by the Web API reads the `/deleted` feed; create and update markers gain three confirmation rules; delete markers are unchanged).
 - **Scope:** `Store.ReapMirroredItem`, `Store.SweepMissing`, `Store.PendingDeletion` and the `pending_writes` table in `internal/store/store.go`; `reconcilePendingWrites` in `internal/cli/pending_writes.go`; the `item_delete` write-through path and `classifyWritePlaneAbsence` in `internal/cli/write_through.go`; the write-plane 404 classification in `internal/cli/items_delete.go`.
 - **Deciders:** enieuwy.
 

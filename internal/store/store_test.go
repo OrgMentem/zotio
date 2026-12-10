@@ -96,13 +96,10 @@ func TestRestoreMirroredItem_Atomicity(t *testing.T) {
 	if cnt, _ := s.Count("items-trash"); cnt != 1 {
 		t.Fatalf("pre-call items-trash count = %d, want 1", cnt)
 	}
-	// Verify FTS for the trash row exists.
-	preSearch, err := s.Search("AtomicPayload", 10)
-	if err != nil {
-		t.Fatalf("pre-call search: %v", err)
-	}
-	if len(preSearch) == 0 {
-		t.Fatalf("pre-call search should find trash row, got 0 results")
+	// Verify FTS for the trash row exists. Search no longer returns trash
+	// rows, so the index document is read directly.
+	if !storeTestFTSDocument(t, s, "items-trash", "ATOMIC1") {
+		t.Fatalf("pre-call: the trash row has no FTS document")
 	}
 
 	// Inject a failure partway through the transaction: a trigger that
@@ -138,21 +135,13 @@ func TestRestoreMirroredItem_Atomicity(t *testing.T) {
 	if cnt, _ := s.Count("items-trash"); cnt != 1 {
 		t.Fatalf("items-trash count after failed restore = %d, want 1 (atomic rollback)", cnt)
 	}
-	// FTS must also be intact: the trash document should still be searchable
+	// FTS must also be intact: the trash document should still be indexed
 	// and no new live document should have been indexed.
-	postSearchTrash, err := s.Search("AtomicPayload", 10)
-	if err != nil {
-		t.Fatalf("post-failure search trash: %v", err)
+	if !storeTestFTSDocument(t, s, "items-trash", "ATOMIC1") {
+		t.Fatalf("post-failure: the trash FTS document is gone despite rollback")
 	}
-	if len(postSearchTrash) == 0 {
-		t.Fatalf("post-failure search should still find trash row via FTS, got 0")
-	}
-	postSearchLive, err := s.Search("RestoredAtomic", 10)
-	if err != nil {
-		t.Fatalf("post-failure search live: %v", err)
-	}
-	if len(postSearchLive) != 0 {
-		t.Fatalf("post-failure search should not find live row (rolled back), got %d results", len(postSearchLive))
+	if storeTestFTSDocument(t, s, "items", "ATOMIC1") {
+		t.Fatalf("post-failure: a live FTS document was indexed despite rollback")
 	}
 
 	// Remove the trigger and verify the happy path commits atomically to
@@ -224,8 +213,8 @@ func TestReapMirroredItem_Atomicity(t *testing.T) {
 	if got, err := s.Get("items-trash", "REAP1"); got == nil || err != nil {
 		t.Fatalf("atomicity violation: trash row = %s, err = %v; want it retained", got, err)
 	}
-	if hits, err := s.Search("ReapLive", 10); err != nil || len(hits) == 0 {
-		t.Fatalf("live FTS document = %d hits, err = %v; want the rollback to keep it", len(hits), err)
+	if !storeTestFTSDocument(t, s, "items", "REAP1") {
+		t.Fatal("live FTS document is gone; want the rollback to keep it")
 	}
 	pending, err := s.PendingWrites("items")
 	if err != nil {
@@ -1278,5 +1267,90 @@ func TestRestartSyncCursorContext(t *testing.T) {
 	}
 	if !synced.Equal(completed) {
 		t.Fatalf("restart changed last_synced_at: %v -> %v", completed, synced)
+	}
+}
+
+// storeTestFTSDocument reports whether a row's FTS document exists, read by
+// its rowid rather than through Search, which filters trashed items.
+func storeTestFTSDocument(t *testing.T, s *Store, resourceType, id string) bool {
+	t.Helper()
+	var n int
+	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM resources_fts WHERE rowid = ?`, ftsRowID(resourceType, id)).Scan(&n); err != nil {
+		t.Fatalf("reading FTS document %s/%s: %v", resourceType, id, err)
+	}
+	return n > 0
+}
+
+// Every local item read shares one trash predicate: once a parent is in the
+// trash, its children leave item lists, children lists and search alike, and
+// an attachment flagged deleted without a trash row leaves full-text search.
+// QueryTrashContext still lists the trash.
+func TestLocalItemReadsShareTheTrashPredicate(t *testing.T) {
+	ctx := context.Background()
+	s, err := OpenWithContext(ctx, filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+	if _, _, err := s.UpsertBatch("items", []json.RawMessage{
+		json.RawMessage(`{"key":"LIVE2345","version":5,"data":{"key":"LIVE2345","itemType":"book","title":"Okapi live"}}`),
+		json.RawMessage(`{"key":"NOTE2345","version":5,"data":{"key":"NOTE2345","itemType":"note","parentItem":"TRSH2345","note":"Okapi note"}}`),
+		json.RawMessage(`{"key":"ATTD2345","version":5,"data":{"key":"ATTD2345","itemType":"attachment","parentItem":"LIVE2345","title":"Okapi pdf","deleted":1}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.UpsertBatch("items-trash", []json.RawMessage{
+		json.RawMessage(`{"key":"TRSH2345","version":6,"data":{"key":"TRSH2345","itemType":"book","title":"Okapi trashed","deleted":1}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertFulltextContext(ctx, []string{"ATTD2345"}, []json.RawMessage{json.RawMessage(`{"content":"okapi full text"}`)}, "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	keys := func(rows []json.RawMessage) []string {
+		var out []string
+		for _, raw := range rows {
+			var obj struct {
+				Key string `json:"key"`
+			}
+			_ = json.Unmarshal(raw, &obj)
+			out = append(out, obj.Key)
+		}
+		return out
+	}
+	listed, err := s.QueryItemsContext(ctx, ItemQuery{Query: "okapi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(listed); len(got) != 1 || got[0] != "LIVE2345" {
+		t.Errorf("item list = %v, want [LIVE2345]", got)
+	}
+	children, err := s.QueryItemsContext(ctx, ItemQuery{Parent: "TRSH2345"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(children) != 0 {
+		t.Errorf("children of a trashed parent = %v, want none", keys(children))
+	}
+	hits, err := s.SearchContext(ctx, "okapi", -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(hits); len(got) != 1 || got[0] != "LIVE2345" {
+		t.Errorf("search = %v, want [LIVE2345]", got)
+	}
+	text, err := s.SearchFulltextContext(ctx, FulltextSearch{Query: "okapi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(text) != 0 {
+		t.Errorf("full-text search = %+v, want no hit for an attachment flagged deleted", text)
+	}
+	trash, err := s.QueryTrashContext(ctx, TrashQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(trash); len(got) != 1 || got[0] != "TRSH2345" {
+		t.Errorf("trash = %v, want [TRSH2345]", got)
 	}
 }

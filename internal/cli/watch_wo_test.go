@@ -70,6 +70,12 @@ func (l *woLibrary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/users/0/deleted" {
+		w.Header().Set("Last-Modified-Version", strconv.Itoa(l.version))
+		if serveTestDeletedFeed(w, r) {
+			return
+		}
+	}
 	switch r.URL.Path {
 	case "/users/0/items":
 		l.serveObjects(w, r, l.items)

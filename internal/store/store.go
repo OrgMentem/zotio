@@ -2065,6 +2065,11 @@ func (s *Store) Search(query string, limit int) ([]json.RawMessage, error) {
 
 // SearchContext is Search bound to a request context, so a cancelled caller
 // stops the SQLite read instead of running it to completion.
+//
+// Items in the trash are not results, as on the live item search: rows under
+// items-trash, and item or full-text rows whose item fails the shared trash
+// predicate (itemNotTrashedSQL). A full-text row whose attachment is not
+// mirrored is kept unless its own key sits in the trash.
 func (s *Store) SearchContext(ctx context.Context, query string, limit int) ([]json.RawMessage, error) {
 	if limit == 0 {
 		limit = 50
@@ -2072,7 +2077,15 @@ func (s *Store) SearchContext(ctx context.Context, query string, limit int) ([]j
 	rows, err := s.queryWithBusyRetryContext(ctx,
 		`SELECT r.data FROM resources r
 		 JOIN resources_fts f ON r.id = f.id AND r.resource_type = f.resource_type
+		 LEFT JOIN resources subject
+			ON r.resource_type IN ('items', 'fulltext')
+			AND subject.resource_type = 'items' AND subject.id = r.id
 		 WHERE resources_fts MATCH ?
+			AND r.resource_type != 'items-trash'
+			AND (r.resource_type NOT IN ('items', 'fulltext')
+				OR (subject.id IS NOT NULL AND `+itemNotTrashedSQL("subject")+`)
+				OR (subject.id IS NULL AND NOT EXISTS (
+					SELECT 1 FROM resources orphan WHERE orphan.resource_type = 'items-trash' AND orphan.id = r.id)))
 		 ORDER BY rank
 		 LIMIT ?`,
 		// ftsMatchQuery preserves documented boolean operators and phrases.
@@ -2583,6 +2596,28 @@ func (s *Store) GetSyncResumeStateContext(ctx context.Context, resourceType stri
 		return "", "", time.Time{}, 0, err
 	}
 	return rawCursor.String, rawScope.String, rawSynced.Time, int(rawCount.Int64), nil
+}
+
+// HasSyncBaselineContext reports whether resourceType has a completed pass on
+// the plane source: a completion stamp (last_synced_at) together with a
+// checkpoint issued by that plane. sync refuses a positive --since-version for
+// a resource without one, because a filtered first pass stores only recent
+// objects; with that refusal in place every completion stamp is evidence of an
+// unfiltered baseline. An unfinished pass on top of a baseline keeps it.
+func (s *Store) HasSyncBaselineContext(ctx context.Context, resourceType, source string) (bool, error) {
+	var synced sql.NullTime
+	var storedSource sql.NullString
+	err := s.QueryRowContext(ctx,
+		`SELECT last_synced_at, cursor_source FROM sync_state WHERE resource_type = ?`,
+		resourceType,
+	).Scan(&synced, &storedSource)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return synced.Valid && !synced.Time.IsZero() && storedSource.String == source, nil
 }
 
 // RecordPendingWrite marks a resource row as carrying a write that landed on the
@@ -3828,4 +3863,301 @@ func (s *Store) SweepMissingContext(ctx context.Context, resourceType string, se
 		return reaped, err
 	}
 	return reaped, nil
+}
+
+// UpstreamDeletions lists the keys a Web API deletion feed (GET /deleted)
+// reports as permanently deleted after a library version.
+type UpstreamDeletions struct {
+	Items       []string
+	Collections []string
+	Searches    []string
+}
+
+// SyncCheckpoint is the completion stamp of one resource pass whose commit
+// waits for the deletion feed that covers the same window.
+type SyncCheckpoint struct {
+	Resource string
+	Source   string
+	Version  int
+	Count    int
+}
+
+// UpstreamDeletedWrite names a pending local write (not a deletion) whose
+// object the deletion feed reports gone: the row and the write were dropped.
+type UpstreamDeletedWrite struct {
+	Resource string `json:"resource"`
+	Key      string `json:"key"`
+}
+
+// LibraryRef identifies the library a deletion feed describes, as the
+// Zotero object JSON names it: Type "user" or "group" and the numeric ID. A
+// zero LibraryRef identifies nothing and disables the identity check.
+type LibraryRef struct {
+	Type string
+	ID   string
+}
+
+// UpstreamDeletionResult reports what ApplyUpstreamDeletionsContext removed.
+// Reaped counts removed rows per resource type, full-text rows included.
+// Foreign counts rows left in place because another library owns them.
+type UpstreamDeletionResult struct {
+	Reaped          map[string]int
+	DeletedUpstream []UpstreamDeletedWrite
+	Foreign         int
+}
+
+// ApplyUpstreamDeletionsContext removes the objects a deletion feed reports
+// gone and commits the checkpoints that feed covers, in one durable
+// transaction: the checkpoints advance past the window only together with the
+// reaps that window owes, and a failure keeps both.
+//
+// It removes exactly the keys it is given; the caller passes only keys the
+// feed names and a keyed read confirmed absent. An item key goes from items,
+// items-trash and full text. Children are not reached through parent links:
+// a mirrored link can be stale, and the feed lists every erased descendant.
+// A collection in keepCollections stays: mirrored items still name it, and
+// its row is the only record that their links need a repair (see the
+// incremental collection reconciliation).
+//
+// A row whose recorded library differs from library belongs to another
+// library sharing this database and stays. Rows without a recorded library
+// (write-through creates) are taken as this library's.
+//
+// Deletion markers (ADR-0007) are left exactly as they are: they belong to
+// deletes this installation made and retire only on a total-observation pass.
+// A field-change or create marker for a reaped row is dropped and reported,
+// because the server says the object it would replay onto is gone.
+func (s *Store) ApplyUpstreamDeletionsContext(ctx context.Context, del UpstreamDeletions, keepCollections map[string]bool, checkpoints []SyncCheckpoint, library LibraryRef) (UpstreamDeletionResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	result := UpstreamDeletionResult{Reaped: map[string]int{}}
+	release, err := s.acquireWrite(ctx)
+	if err != nil {
+		return result, err
+	}
+	defer release()
+	err = s.withDurableTx(ctx, func(tx *sql.Tx) error {
+		// foreign reports a row that records a library other than library.
+		foreign := func(resourceType, id string) (bool, error) {
+			if library.Type == "" {
+				return false, nil
+			}
+			var libType, libID sql.NullString
+			err := tx.QueryRowContext(ctx,
+				`SELECT json_extract(data, '$.library.type'), CAST(json_extract(data, '$.library.id') AS TEXT)
+				 FROM resources WHERE resource_type = ? AND id = ?`, resourceType, id).Scan(&libType, &libID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
+			if err != nil {
+				return false, fmt.Errorf("reading library of %s/%s: %w", resourceType, id, err)
+			}
+			if !libType.Valid || libType.String == "" {
+				return false, nil
+			}
+			return libType.String != library.Type || libID.String != library.ID, nil
+		}
+		reap := func(resourceType, id string) error {
+			var deleted int
+			err := tx.QueryRowContext(ctx,
+				`SELECT deleted FROM pending_writes WHERE resource_type = ? AND id = ?`,
+				resourceType, id).Scan(&deleted)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+			case err != nil:
+				return fmt.Errorf("reading pending write for %s/%s: %w", resourceType, id, err)
+			case deleted == 0:
+				if _, err := tx.ExecContext(ctx,
+					`DELETE FROM pending_writes WHERE resource_type = ? AND id = ? AND deleted = 0`,
+					resourceType, id); err != nil {
+					return fmt.Errorf("dropping pending write for %s/%s: %w", resourceType, id, err)
+				}
+				result.DeletedUpstream = append(result.DeletedUpstream, UpstreamDeletedWrite{Resource: resourceType, Key: id})
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM resources_fts WHERE rowid = ?`, ftsRowID(resourceType, id)); err != nil {
+				return fmt.Errorf("fts cleanup for %s/%s: %w", resourceType, id, err)
+			}
+			res, err := tx.ExecContext(ctx, `DELETE FROM resources WHERE resource_type = ? AND id = ?`, resourceType, id)
+			if err != nil {
+				return fmt.Errorf("reaping %s/%s: %w", resourceType, id, err)
+			}
+			if n, err := res.RowsAffected(); err == nil && n > 0 {
+				result.Reaped[resourceType]++
+			}
+			return nil
+		}
+		reapOwned := func(id string, resourceTypes ...string) (bool, error) {
+			for _, resourceType := range resourceTypes {
+				other, err := foreign(resourceType, id)
+				if err != nil {
+					return false, err
+				}
+				if other {
+					result.Foreign++
+					return false, nil
+				}
+			}
+			for _, resourceType := range resourceTypes {
+				if err := reap(resourceType, id); err != nil {
+					return false, err
+				}
+			}
+			return true, nil
+		}
+		seen := map[string]bool{}
+		for _, id := range del.Items {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			owned, err := reapOwned(id, "items", "items-trash")
+			if err != nil {
+				return err
+			}
+			if !owned {
+				continue
+			}
+			if err := reap("fulltext", id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM resources WHERE resource_type = 'fulltext-versions' AND id = ?`, id,
+			); err != nil {
+				return fmt.Errorf("reaping fulltext resume metadata for %s: %w", id, err)
+			}
+		}
+		for _, id := range del.Collections {
+			if keepCollections[id] {
+				continue
+			}
+			if _, err := reapOwned(id, "collections"); err != nil {
+				return err
+			}
+		}
+		for _, id := range del.Searches {
+			if _, err := reapOwned(id, "searches"); err != nil {
+				return err
+			}
+		}
+		now := time.Now()
+		for _, cp := range checkpoints {
+			// The same stamp a completed pass writes: cleared cursor and
+			// scope, freshness, and a plane-bound checkpoint that never moves
+			// backwards within its plane (SaveLibraryVersionContext).
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO sync_state (resource_type, last_cursor, cursor_scope, last_synced_at, total_count, last_changed_at, library_version, cursor_source)
+				 VALUES (?, '', '', ?, ?, CASE WHEN ? > 0 THEN ? ELSE NULL END, ?, ?)
+				 ON CONFLICT(resource_type) DO UPDATE SET last_cursor = '', cursor_scope = '',
+				 last_synced_at = excluded.last_synced_at, total_count = excluded.total_count,
+				 last_changed_at = COALESCE(excluded.last_changed_at, sync_state.last_changed_at),
+				 library_version = CASE
+					WHEN COALESCE(sync_state.cursor_source, '') = excluded.cursor_source
+					THEN MAX(COALESCE(sync_state.library_version, 0), excluded.library_version)
+					ELSE excluded.library_version
+				 END,
+				 cursor_source = excluded.cursor_source`,
+				cp.Resource, now, cp.Count, cp.Count, now, cp.Version, cp.Source,
+			); err != nil {
+				return fmt.Errorf("persisting sync checkpoint for %s: %w", cp.Resource, err)
+			}
+		}
+		return ctx.Err()
+	})
+	if err != nil {
+		return UpstreamDeletionResult{Reaped: map[string]int{}}, err
+	}
+	return result, nil
+}
+
+// HeldKeysContext returns which of keys have a row under any of
+// resourceTypes, in one query. An empty key list costs nothing.
+func (s *Store) HeldKeysContext(ctx context.Context, resourceTypes []string, keys []string) (map[string]bool, error) {
+	held := map[string]bool{}
+	if len(keys) == 0 || len(resourceTypes) == 0 {
+		return held, nil
+	}
+	keyJSON, err := json.Marshal(keys)
+	if err != nil {
+		return nil, err
+	}
+	typeJSON, err := json.Marshal(resourceTypes)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.queryWithBusyRetryContext(ctx,
+		`SELECT DISTINCT id FROM resources
+		 WHERE resource_type IN (SELECT value FROM json_each(?)) AND id IN (SELECT value FROM json_each(?))`,
+		string(typeJSON), string(keyJSON))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		held[id] = true
+	}
+	return held, rows.Err()
+}
+
+// ReplacePendingWriteChanges rewrites the change list of one field-change
+// marker, keeping its clock. It never touches a deletion marker. The caller
+// uses it to drop the part of a marker the read plane has confirmed (a
+// create) while the rest still waits.
+func (s *Store) ReplacePendingWriteChanges(ctx context.Context, resourceType, id string, changes []byte) error {
+	_, err := s.ExecWrite(ctx,
+		`UPDATE pending_writes SET changes = ? WHERE resource_type = ? AND id = ? AND deleted = 0`,
+		string(changes), resourceType, id)
+	return err
+}
+
+// DropPendingWritesAbsentFromContext drops every create or update marker of
+// items and items-trash whose key is not in seen, and returns them. seen must
+// be the union of complete, verified listings of both resources (the evidence
+// a full sweep uses): a key in neither is not in the library, so a write for
+// it has nothing left to confirm. Deletion markers keep the ADR-0007 rule.
+func (s *Store) DropPendingWritesAbsentFromContext(ctx context.Context, seen map[string]bool) ([]UpstreamDeletedWrite, error) {
+	release, err := s.acquireWrite(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx,
+		`SELECT resource_type, id FROM pending_writes
+		 WHERE resource_type IN ('items', 'items-trash') AND deleted = 0 ORDER BY resource_type, id`)
+	if err != nil {
+		return nil, err
+	}
+	var dropped []UpstreamDeletedWrite
+	for rows.Next() {
+		var w UpstreamDeletedWrite
+		if err := rows.Scan(&w.Resource, &w.Key); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if !seen[w.Key] {
+			dropped = append(dropped, w)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for _, w := range dropped {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM pending_writes WHERE resource_type = ? AND id = ? AND deleted = 0`, w.Resource, w.Key); err != nil {
+			return nil, fmt.Errorf("dropping pending write for %s/%s: %w", w.Resource, w.Key, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return dropped, nil
 }

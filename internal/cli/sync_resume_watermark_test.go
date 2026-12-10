@@ -33,6 +33,9 @@ func resumeItemJSON(key string, version int, title string) string {
 
 func (w *resumeWorld) handler(t *testing.T) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
+		if serveTestDeletedFeed(rw, r) {
+			return
+		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		q := r.URL.Query()
