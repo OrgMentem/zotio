@@ -85,6 +85,11 @@ var whichIndex = []whichEntry{
 // curated or generic, so an alias works even for a command with no
 // curated write-up.
 var whichAliases = map[string][]string{
+	"import snapshot": {
+		"restore a snapshot",
+		"copy library to a group",
+		"migrate library to another account",
+	},
 	// items move and items add-to-collection own disjoint phrasings: filing
 	// into or out of a collection names add-to-collection or move, never both.
 	"items move": {

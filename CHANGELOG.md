@@ -23,6 +23,19 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   reports their drift next to the items, and it refuses a manifest that names
   another library (exit 2).
 
+- **`import snapshot` restores or copies a library from a snapshot.**
+  `zotio import snapshot <archive.jsonl>` is the inverse of `export snapshot`.
+  It reconciles a library with an archive by key over the Web API. An object
+  that is absent is created under its archived key: collections with parents
+  first, then items, child items and saved searches, at most 50 objects per
+  request. An object that differs is updated field by field, only with
+  `--allow-destructive`. An object that exists only in the target is never
+  touched. A copy into another library (another account, or a group) keeps
+  merge links (`dc:replaces`) and rewrites related-item links. Attachments
+  arrive as metadata without file bytes (`--attachments skip` leaves them
+  out), and a group target skips linked files. The command previews first;
+  `--yes` applies and `--max-changes` bounds the run.
+
 ### Fixed
 
 - **`items create` creates more than 50 items in one run.** It sent every

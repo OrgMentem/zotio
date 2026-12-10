@@ -296,6 +296,8 @@ var capabilityOverrides = map[string]capabilityEntry{
 	// actions add stronger runtime checks, but every connector create needs
 	// only the desktop_connector precondition at the registry level.
 	"import apply": connectorCreateCapability,
+	// Snapshot reconciliation can overwrite existing records without a safe inverse.
+	"import snapshot": {Operation: "write", WriteTarget: "web_api", Destructive: true, Requires: []string{preconditionWebAPIKey}},
 	// attachments add uploads stored files via the Zotero Web API file-upload
 	// protocol. That always targets Zotero's cloud storage, so the upload is
 	// refused when Zotero keeps its files elsewhere. `--via connector` bypasses

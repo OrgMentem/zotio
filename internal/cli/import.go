@@ -296,6 +296,7 @@ wins over --yes. Every parsed record counts against --max-changes.`,
 	cmd.AddCommand(newImportDoiCmd(flags))
 	cmd.AddCommand(newImportUrlCmd(flags))
 	cmd.AddCommand(newImportFileCmd(flags))
+	cmd.AddCommand(newImportSnapshotCmd(flags))
 	cmd.AddCommand(newImportScanCmd(flags))
 	cmd.AddCommand(newImportPmidCmd(flags))
 	cmd.AddCommand(newImportArxivCmd(flags))

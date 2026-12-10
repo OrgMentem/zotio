@@ -46,6 +46,12 @@ func resolveMutationMode(flags *rootFlags) mutation.Mode {
 // read-your-writes and records the run to the journal. tune adjusts the resolved
 // options for callers whose transport imposes its own semantics.
 func runMutation(ctx context.Context, flags *rootFlags, operation string, ops []mutation.Op, tune ...func(*mutation.Options)) (mutation.Envelope, error) {
+	return runMutationWithWriteThrough(ctx, flags, operation, ops, true, tune...)
+}
+
+// runMutationWithWriteThrough can leave the mirror alone when its account is
+// not bound to the write target. Journaling still tracks every landed write.
+func runMutationWithWriteThrough(ctx context.Context, flags *rootFlags, operation string, ops []mutation.Op, writeThrough bool, tune ...func(*mutation.Options)) (mutation.Envelope, error) {
 	opts := mutationOptions(flags)
 	opts.Context = ctx
 	for _, adjust := range tune {
@@ -54,7 +60,7 @@ func runMutation(ctx context.Context, flags *rootFlags, operation string, ops []
 	missingKey, restoreApply := watchMissingWriteKey(ops)
 	defer restoreApply()
 	var observe func(op mutation.Op, item mutation.ResultItem) error
-	recordOutcomes := resolveMutationMode(flags).Apply && (mutationOutcomeRecorder != nil || mirrorPermanentDelete != nil)
+	recordOutcomes := resolveMutationMode(flags).Apply && (mutationOutcomeRecorder != nil || writeThrough && mirrorPermanentDelete != nil)
 	if recordOutcomes {
 		// Record each landed write next to its side effect. A kill, a closed
 		// terminal or a panic in a later op would otherwise lose the journal
@@ -70,7 +76,7 @@ func runMutation(ctx context.Context, flags *rootFlags, operation string, ops []
 			// does: the delete has landed, and until the marker exists a sync
 			// inside the Web-API-write / local-read lag window re-inserts the
 			// item (ADR-0007).
-			if mirrorPermanentDelete != nil && op.Kind == "item_delete" && item.Status == "applied" && item.Key != "" {
+			if writeThrough && mirrorPermanentDelete != nil && op.Kind == "item_delete" && item.Status == "applied" && item.Key != "" {
 				mirrorPermanentDelete(item.Key)
 			}
 			if mutationOutcomeRecorder == nil {
@@ -98,7 +104,7 @@ func runMutation(ctx context.Context, flags *rootFlags, operation string, ops []
 		env.Undoes = ops[0].Undoes
 	}
 	recordWorkflowRunMutation(ctx, &env)
-	if mirrorWriteThrough != nil {
+	if writeThrough && mirrorWriteThrough != nil {
 		mirrorWriteThrough(&env)
 	}
 	if mutationJournalRecorder != nil {

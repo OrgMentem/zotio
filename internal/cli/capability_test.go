@@ -862,6 +862,7 @@ func TestCapabilityDestructiveSetIsTheUndoBoundary(t *testing.T) {
 		"collections delete",
 		"creators audit fix",
 		"creators rename",
+		"import snapshot",
 		"items delete",
 		"items duplicates resolve",
 		"items trash empty",
