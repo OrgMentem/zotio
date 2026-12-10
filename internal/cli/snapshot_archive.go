@@ -51,8 +51,10 @@ type snapshotSource struct {
 	// on, when the plane reports one. Versions are per plane and are not
 	// comparable across planes.
 	LibraryVersion int `json:"library_version,omitempty"`
-	// SyncedAt is set on the mirror plane only: the RFC 3339 time the mirror
-	// last completed an items sync, which bounds how stale the archive is.
+	// SyncedAt is set on the mirror plane only: the RFC 3339 time of the
+	// oldest completed sync among the archived resources, which bounds how
+	// stale the archive is. Sync commits resources separately, so the
+	// archive's items and collections can come from different passes.
 	SyncedAt string `json:"synced_at,omitempty"`
 }
 
