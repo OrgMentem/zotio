@@ -1512,6 +1512,56 @@
     }
   },
   {
+    "name": "import_snapshot",
+    "description": "Read a JSONL file from export snapshot and its adjacent .manifest.json file.\nUse the Web API to restore records to the source library or copy them to another\nlibrary. The preview names both libraries and lists the proposed writes.\n\nThe command keeps object keys. It leaves objects found only in the target\nuntouched. A snapshot contains no file bytes. The default --attachments metadata\nkeeps attachment records and annotations without copying files. Use\n--attachments skip to omit those records. Group copies omit linked-file\nattachments and their annotations.\nA copy adjusts only related-item links (dc:relation) and keeps merge links intact.\n\nThe command previews by default. Use --yes to apply. For a large snapshot,\nraise --max-changes to the number of creates and updates in the plan.\nUpdates to existing records require --allow-destructive.\nIn both modes, an approved update removes fields, tags, and memberships absent\nfrom the archive record; the command never writes objects found only in the target.\nChanging an item's trash state also hides or shows its children in the target.\n\nAfter an interruption, run the command again to read the target's current state.\nThe command uses the same keys and checks versions before writes. It leaves\nrecords that already match unchanged. Run zotio sync to refresh the local mirror.",
+    "inputSchema": {
+      "properties": {
+        "allow-destructive": {
+          "description": "Allow irreversible operations (merge, permanent delete, collection delete, creators rename/audit fix, vault resolve) to apply (default: false)",
+          "type": "boolean"
+        },
+        "allow-zotero-cloud": {
+          "description": "Allow stored attachment uploads into Zotero's cloud storage even when Zotero desktop keeps files elsewhere (for example WebDAV) (default: false)",
+          "type": "boolean"
+        },
+        "args": {
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "type": "string"
+        },
+        "attachments": {
+          "description": "Import attachment metadata without files, or skip attachments and their annotations (metadata or skip) (default: metadata)",
+          "type": "string"
+        },
+        "continue-on-error": {
+          "description": "On bulk mutations, continue past per-item failures/conflicts instead of stopping at the first (default: false)",
+          "type": "boolean"
+        },
+        "dry-run": {
+          "description": "Preview writes without sending them; read requests still run (default: false)",
+          "type": "boolean"
+        },
+        "max-changes": {
+          "description": "Max write operations a single mutation may apply before refusing (0 refuses all writes; -1 = default: 500, or 50 under --agent; values below -1 are invalid) (default: -1)",
+          "type": "integer"
+        },
+        "max-failures": {
+          "description": "With --continue-on-error, stop after this many failures (0 = unlimited; negative values are invalid) (default: 0)",
+          "type": "integer"
+        },
+        "source-library": {
+          "description": "Source library as users/\u003cid\u003e or groups/\u003cid\u003e if the archive does not identify it",
+          "type": "string"
+        },
+        "yes": {
+          "description": "Apply writes instead of previewing them (no prompt exists; mutating commands preview by default) (default: false)",
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
     "name": "import_targets",
     "description": "List Zotero desktop Connector save targets for connector-backed imports.\nUse the id column (for example C78) with --connector-target when --to is\nambiguous or the local Web API collection key cannot be mapped automatically.",
     "inputSchema": {

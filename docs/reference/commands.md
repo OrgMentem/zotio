@@ -1605,6 +1605,48 @@ zotio import scan ~/Downloads/papers
 | `--limit` | `int` | `0` | Scan at most N PDFs (0 = no limit) |
 | `--resolve` | `bool` | `false` | Fetch titles for 'new' PDFs from CrossRef, then DataCite (network) |
 
+### `zotio import snapshot`
+
+Restore or copy a JSONL snapshot by Zotero key
+
+Read a JSONL file from export snapshot and its adjacent .manifest.json file.
+Use the Web API to restore records to the source library or copy them to another
+library. The preview names both libraries and lists the proposed writes.
+
+The command keeps object keys. It leaves objects found only in the target
+untouched. A snapshot contains no file bytes. The default --attachments metadata
+keeps attachment records and annotations without copying files. Use
+--attachments skip to omit those records. Group copies omit linked-file
+attachments and their annotations.
+A copy adjusts only related-item links (dc:relation) and keeps merge links intact.
+
+The command previews by default. Use --yes to apply. For a large snapshot,
+raise --max-changes to the number of creates and updates in the plan.
+Updates to existing records require --allow-destructive.
+In both modes, an approved update removes fields, tags, and memberships absent
+from the archive record; the command never writes objects found only in the target.
+Changing an item's trash state also hides or shows its children in the target.
+
+After an interruption, run the command again to read the target's current state.
+The command uses the same keys and checks versions before writes. It leaves
+records that already match unchanged. Run zotio sync to refresh the local mirror.
+
+```
+zotio import snapshot <file> [flags]
+```
+
+Examples:
+
+```bash
+zotio import snapshot library.jsonl --max-changes 6000
+  zotio import snapshot library.jsonl --group 12345 --attachments skip --max-changes 6000 --yes
+```
+
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--attachments` | `string` | `metadata` | Import attachment metadata without files, or skip attachments and their annotations (metadata or skip) |
+| `--source-library` | `string` |  | Source library as users/&lt;id&gt; or groups/&lt;id&gt; if the archive does not identify it |
+
 ### `zotio import targets`
 
 List Zotero desktop Connector save targets

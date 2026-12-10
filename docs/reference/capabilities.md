@@ -53,6 +53,7 @@ The machine-readable registry classifies each command by operation, write target
 | `import pmid` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`connector`: `desktop_connector` |
 | `import resolve` | read |  |  | `synced_store` | `default`: `synced_store`<br>`manifest`:  |
 | `import scan` | read |  |  | `synced_store` |  |
+| `import snapshot` | write | `web_api` | yes | `web_api_key` |  |
 | `import targets` | read |  |  | `desktop_connector` |  |
 | `import translators` | read |  |  | `desktop_connector` |  |
 | `import url` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`connector`: `desktop_connector` |
