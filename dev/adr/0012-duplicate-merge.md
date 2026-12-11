@@ -59,8 +59,12 @@ Safety fences:
 - Links from other items to a merged duplicate are not rewritten. The
   duplicate stays in the trash, so they still resolve until the trash is
   emptied; the help says so.
-- The mirror shows the pre-merge state until the next `sync`. The run prints
-  that.
+- After each applied pair, the run reads the changed objects back from the
+  Web API (keyed, 50 per request) and writes them to the mirror with
+  pending-write markers (ADR 0007/0013), so a new preview no longer lists the
+  pair without a `sync`. A failed read, or a mirror of another library, leaves
+  the mirror as it was and the run warns. (Amended 2026-12-11; the first
+  version left the mirror at the pre-merge state until the next `sync`.)
 
 ## Alternatives rejected
 
