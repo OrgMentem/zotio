@@ -3380,6 +3380,7 @@ In local mode: searches locally synced data only.
 Use --fulltext to search synced PDF text and resolve hits to parent items.
 With --fulltext, --scope limits hits to one item cohort before ranking and
 --limit apply, so a hit outside the cohort never takes a place in the limit.
+Items in the trash are not results on any data source, as in the live API.
 
 ```
 zotio search <query> [flags]
@@ -3520,6 +3521,24 @@ Supports resumable incremental sync (only fetches new data since the last sync)
 and full resync (--full, which also discards stored per-row versions).
 Once synced, use the 'search' command for instant full-text search.
 
+Against api.zotero.org, an incremental sync also reads the deletion feed
+(/deleted) once per run and removes the items, collections and saved searches
+deleted since the last sync, after a keyed read confirms each one is still
+gone (a restore can re-create an object under its old key). The checkpoints
+advance only together with those removals. A local write zotio had not seen
+confirmed for a deleted object is dropped and reported as deleted_upstream.
+The feed covers only changes after the stored version: objects deleted before
+this version of zotio first synced the mirror leave it on one
+'zotio sync --full', which also drops local writes for items no longer in the
+library. The desktop local API has no deletion feed; there, objects deleted
+elsewhere leave the mirror on the next 'zotio sync --full' (deleted
+collections and trash rows on any sync).
+
+--since-version needs a completed sync of each selected resource from the same
+API; without one, sync exits 9 before any request and asks for a plain
+'zotio sync' first. --max-pages and --latest-only cap a pass: a capped first
+pass keeps its resume point and does not count as a completed sync.
+
 Per-item-type schema resources are excluded from the default sync because each
 selected resource makes one request per cached item type. Select
 schema-item-type-fields or schema-item-type-creator-types explicitly after the
@@ -3535,7 +3554,11 @@ Exit codes & warnings:
   {"event":"sync_summary",...} aggregates the run.
 
   A dependent per-item-type schema resource exits 13 when any fan-out request
-  fails after another request succeeds. A full sync exits non-zero when any
+  fails after another request succeeds. An incremental sync whose deletion feed
+  fails or reports no library version exits 13 and keeps its checkpoints, so
+  the next run retries the same window. The sync_summary event reports
+  reaped (removed rows per resource) and deleted_upstream.
+  A full sync exits non-zero when any
   selected resource does not complete. The items and items-trash resources are
   critical: when either fails the run exits 13 and reports 'Sync incomplete',
   regardless of --strict. Exit 0 otherwise when at least one resource synced. Pass
@@ -3580,7 +3603,7 @@ Examples:
 | `--latest-only` | `bool` | `false` | Refresh the head only; reset the resume offset and cap data pages at 1. Keep the previous tag snapshot if the new one does not fit. --since-version takes precedence. |
 | `--max-pages` | `int` | `100` | Maximum data pages per resource (0 = unlimited). Tag snapshots can use an extra request to confirm the end. An incomplete tag snapshot restarts from the first page. |
 | `--resources` | `stringSlice` | `[]` | Comma-separated resource types to sync (items also syncs items-trash; per-item-type schema resources are explicit and cost one request per item type) |
-| `--since-version` | `int` | `0` | Only sync objects modified since this Zotero library version (0 = use stored checkpoint). Get versions from a prior sync or 'items list --since-version'. If the tags endpoint reports an unusable total, sync reads all tags. |
+| `--since-version` | `int` | `0` | Only sync objects modified since this Zotero library version (0 = use stored checkpoint). Needs a completed sync of each selected resource first (exit 9 otherwise). Get versions from a prior sync or 'items list --since-version'. If the tags endpoint reports an unusable total, sync reads all tags. |
 | `--strict` | `bool` | `false` | Exit non-zero on any per-resource failure (partial per-item-type schema fan-out always exits 13). |
 
 ## `zotio tags`
