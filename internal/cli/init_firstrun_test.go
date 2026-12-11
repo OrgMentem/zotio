@@ -85,9 +85,10 @@ func TestInitFirstRunSyncsEmptyLibraryEndToEnd(t *testing.T) {
 			t.Errorf("resource %s status = %q (%q), want ok", res.Resource, res.Status, res.Error)
 		}
 	}
-	// The empty library skips one check (nothing to audit), which the verdict
-	// names explicitly.
-	if report.HealthVerdict != "quick health: no findings (1 check(s) skipped)" {
+	// The fake server is not the desktop local API (port 23119), so the
+	// quick preset's broken-attachment check is not applicable rather than
+	// skipped: the verdict reports no findings and no skipped check.
+	if report.HealthVerdict != "quick health: no findings" {
 		t.Fatalf("health verdict = %q, want the empty-library verdict", report.HealthVerdict)
 	}
 

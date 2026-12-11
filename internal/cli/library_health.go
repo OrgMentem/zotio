@@ -82,11 +82,20 @@ type healthSkip struct {
 	Remediation  []healthRemediation `json:"remediation"`
 }
 
+// healthNotApplicable names a selected check whose subject does not exist on
+// the plane this setup reads. Unlike a skip, nothing is left unverified, so it
+// never blocks a gate and offers no remediation.
+type healthNotApplicable struct {
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
+}
+
 type healthCheckRun struct {
-	Kind    string `json:"kind"`
-	Ran     bool   `json:"ran"`
-	Count   int    `json:"count"`
-	Skipped bool   `json:"skipped,omitempty"`
+	Kind          string `json:"kind"`
+	Ran           bool   `json:"ran"`
+	Count         int    `json:"count"`
+	Skipped       bool   `json:"skipped,omitempty"`
+	NotApplicable bool   `json:"not_applicable,omitempty"`
 }
 
 type healthScope struct {
@@ -163,6 +172,7 @@ type healthReport struct {
 	Checks          []healthCheckRun            `json:"checks"`
 	Findings        []Finding                   `json:"findings"`
 	Skipped         []healthSkip                `json:"skipped,omitempty"`
+	NotApplicable   []healthNotApplicable       `json:"not_applicable,omitempty"`
 	Summary         healthSummary               `json:"summary"`
 	RemediationPlan []healthRemediationPlanStep `json:"remediation_plan,omitempty"`
 	Gate            *healthGate                 `json:"gate,omitempty"`
@@ -335,6 +345,10 @@ type healthCheck struct {
 	kind     string
 	severity string
 	run      healthCheckRunner
+	// notApplicable, when set, returns why the check's subject does not
+	// exist on the plane in use ("" when it applies); the check then does
+	// not run and is reported under not_applicable instead of skipped.
+	notApplicable func(ctx *healthContext) string
 }
 
 // healthCheckRegistry is the single source of truth for the available checks,
@@ -368,7 +382,7 @@ func healthCheckRegistry() []healthCheck {
 			"missing_tags", sevInfo, true,
 			&RecommendedAction{Command: "zotio items enrich --missing-subjects --keys-from -"})},
 		{kind: "tag_drift", severity: sevHigh, run: runTagDrift},
-		{kind: "broken_attachment_file", severity: sevCritical, run: runBrokenAttachmentFile},
+		{kind: "broken_attachment_file", severity: sevCritical, run: runBrokenAttachmentFile, notApplicable: brokenAttachmentNotApplicable},
 		// gate DOI-bearing items against CrossRef retraction notices.
 		{kind: "retracted_item", severity: sevCritical, run: runRetractedItem},
 		// Local-mirror attachment storage checks. Both sit below high, so a
@@ -465,7 +479,10 @@ Gate CI with --fail-on critical|high|info (or legacy any) (exit 11 when the bar 
 The broken-attachment and retraction checks are live checks that need Zotero
 desktop or CrossRef network access respectively; pass --verify-files and/or
 --check-retractions to run them. When a gate-relevant check can't run because
-its precondition is unmet, the command refuses loudly (exit 9) rather than passing.`,
+its precondition is unmet, the command refuses loudly (exit 9) rather than passing.
+On a Web-only setup (the configured API is not the Zotero desktop local API)
+there are no local attachment files to verify, so the broken-attachment check
+is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 		Annotations: map[string]string{"mcp:read-only": "true", "mcp:writes-files": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := requireMirrorOnlySource(flags, cmd.CommandPath()); err != nil {
@@ -732,7 +749,7 @@ its precondition is unmet, the command refuses loudly (exit 9) rather than passi
 				writeLibrary := library
 				if writeBaselinePath != "" {
 					var err error
-					if writeLibrary, err = healthBaselineWriteLibrary(writeBaselinePath, library, report.Skipped); err != nil {
+					if writeLibrary, err = healthBaselineWriteLibrary(writeBaselinePath, library, healthUnobservedChecks(report)); err != nil {
 						return err
 					}
 					if writeLibrary == "" && newGateErr == nil {
@@ -793,7 +810,7 @@ its precondition is unmet, the command refuses loudly (exit 9) rather than passi
 					exitErr = newGateErr
 				}
 				if writeBaselinePath != "" && !flags.dryRun && newGateErr == nil {
-					return writeHealthBaseline(writeBaselinePath, preset, writeLibrary, healthCurrentFindings(report), report.Skipped)
+					return writeHealthBaseline(writeBaselinePath, preset, writeLibrary, healthCurrentFindings(report), healthUnobservedChecks(report))
 				}
 				return nil
 			}
@@ -865,6 +882,13 @@ func assembleHealthReport(db localQueryStore, ctx *healthContext, preset string,
 
 	gateBlockedBySkip := false
 	for _, chk := range selectHealthChecks(kinds) {
+		if chk.notApplicable != nil {
+			if reason := chk.notApplicable(ctx); reason != "" {
+				report.NotApplicable = append(report.NotApplicable, healthNotApplicable{Kind: chk.kind, Reason: reason})
+				report.Checks = append(report.Checks, healthCheckRun{Kind: chk.kind, NotApplicable: true})
+				continue
+			}
+		}
 		findings, skip, err := chk.run(db, ctx)
 		if err != nil {
 			return report, fmt.Errorf("health check %s: %w", chk.kind, err)
@@ -1265,6 +1289,23 @@ func runTagDrift(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip
 // Zotero was running and this check skipped forever.
 func brokenAttachmentProbe() string {
 	return "/items?limit=1"
+}
+
+// brokenAttachmentNotApplicable reports the broken-attachment check as not
+// applicable on the Web plane: attachment files live with a Zotero desktop,
+// and a setup whose configured API is not the desktop local API reads none.
+// An explicit --verify-files still runs the check, which then refuses (exit
+// 9) because the request cannot be honoured. A config that cannot be read
+// leaves the plane unknown, so the check keeps today's fail-closed skip.
+func brokenAttachmentNotApplicable(ctx *healthContext) string {
+	if ctx.verifyFiles || ctx.flags == nil {
+		return ""
+	}
+	cfg, err := ctx.flags.loadConfig()
+	if err != nil || isLocalZoteroAPI(cfg.BaseURL) {
+		return ""
+	}
+	return fmt.Sprintf("The configured API (%s) is not the Zotero desktop local API, so this setup reads no local attachment files to verify.", cliutil.RedactURL(cfg.BaseURL))
 }
 
 // runBrokenAttachmentFile is the one live_local_api check. It runs only when
@@ -1824,6 +1865,14 @@ func printHealthReport(cmd *cobra.Command, report healthReport) {
 					fmt.Fprintf(out, "    Fix: %s\n", r.Text)
 				}
 			}
+		}
+		fmt.Fprintln(out)
+	}
+
+	if len(report.NotApplicable) > 0 {
+		fmt.Fprintln(out, bold("Not applicable"))
+		for _, n := range report.NotApplicable {
+			fmt.Fprintf(out, "  %s — %s\n", n.Kind, n.Reason)
 		}
 		fmt.Fprintln(out)
 	}

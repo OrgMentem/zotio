@@ -230,6 +230,14 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **`library health` stops with exit 9 if the local mirror changes library
   during a run.** Run `zotio sync` and retry.
 
+- **`library health` gates work on Web-only setups.** When zotio talks to
+  api.zotero.org and not to Zotero desktop (every CI runner), the
+  broken-attachment check of `--for quick` and `--for systematic-review` is
+  reported as `not_applicable` with a reason, not skipped. `--fail-on` and
+  `--fail-on-new` then pass or fail on the findings (exit 0 or 11); before,
+  they always exited 9. With Zotero desktop configured, a check that cannot
+  run still exits 9, and `--verify-files` on the Web API still exits 9.
+
 ## [0.34.0] — 2026-12-06
 
 ### Changed

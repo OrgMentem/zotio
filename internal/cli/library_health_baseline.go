@@ -106,7 +106,7 @@ func applyHealthBaseline(report *healthReport, path, library string) error {
 		out.New = append(out.New, finding)
 		out.NewIDs[identity] = struct{}{}
 	}
-	skippedKinds := healthSkippedKinds(report.Skipped)
+	skippedKinds := healthSkippedKinds(healthUnobservedChecks(*report))
 	for identity := range baselineIDs {
 		if _, skipped := skippedKinds[healthIdentityKind(identity)]; skipped {
 			// A skipped check observed nothing; its known findings are not resolved.
@@ -197,6 +197,22 @@ func readHealthBaseline(path string) (healthBaselineFile, bool, error) {
 func healthIdentityKind(identity string) string {
 	kind, _, _ := strings.Cut(identity, "\x00")
 	return kind
+}
+
+// healthUnobservedChecks lists the checks that observed nothing this run: a
+// skipped check and a not-applicable one alike leave the baseline identities
+// of their kind neither resolved nor dropped, so a baseline written on one
+// plane keeps what a run on the other plane cannot see.
+func healthUnobservedChecks(report healthReport) []healthSkip {
+	if len(report.NotApplicable) == 0 {
+		return report.Skipped
+	}
+	out := make([]healthSkip, 0, len(report.Skipped)+len(report.NotApplicable))
+	out = append(out, report.Skipped...)
+	for _, n := range report.NotApplicable {
+		out = append(out, healthSkip{Kind: n.Kind})
+	}
+	return out
 }
 
 func healthSkippedKinds(skipped []healthSkip) map[string]struct{} {
