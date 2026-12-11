@@ -1273,13 +1273,26 @@ zotio groups list
 
 Import data from JSONL file via API create/upsert calls
 
-Import data from a JSONL file by issuing one POST request per record.
+Import data from a JSONL file, sending up to 50 records per POST request.
 Each line must be a valid JSON object. Failed records are logged to stderr
 but do not stop processing the import.
 Supported resources: items, collections, and searches.
 
+Records are sent parents first: a record whose parentItem (items) or
+parentCollection (collections) names the key of another input record goes in
+a later request than that record, wherever it appears in the file. A record
+in a parent cycle, or below one, fails without being sent; so does the child
+of a record Zotero rejected. A parent that is not in the input must already
+exist in the target library.
+
+An API object as export writes it ({key, version, ..., data}) is unwrapped to
+its data, as in items create. A keyed record with no version or version 0 is
+created with that key; a keyed record with a non-zero version updates the
+object at that version (an upsert guarded by it). Records with and without
+keys never share a request.
+
 The import previews by default and writes only under --yes; --dry-run always
-wins over --yes. Every parsed record counts against --max-changes.
+wins over --yes. Every record that would be sent counts against --max-changes.
 
 ```
 zotio import <resource> [flags]
@@ -2108,7 +2121,8 @@ Apply moves children first, updates the kept item, and trashes the duplicate las
 Resolve checks the children again before trashing. A new child can stop the merge.
 A conflict stops that merge. Review its result before retrying.
 Every merge requires --allow-destructive. Use --yes to apply.
-Use 'zotio sync' after Zotero desktop catches up to refresh the local mirror.
+After each merge, resolve reads the changed items back from the Web API and
+updates the local mirror. If it cannot, a warning tells you to run 'zotio sync'.
 
 ```
 zotio items duplicates resolve [flags]
@@ -2282,6 +2296,7 @@ zotio items enrich [flags]
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--attach-mode` | `string` | `linked-url` | PDF attachment handling: linked-url or linked-file; stored retro-attachment is handled by `zotio attachments add` |
+| `--batch` | `bool` | `false` | Send up to 50 field fills per request instead of one request per item (DOI, abstract, citation and --provenance extra writes; PDF attachments, tags and --strip-provenance stay per item). Each item keeps its own version guard and conflict; implies --continue-on-error and refuses --max-failures |
 | `--collection` | `string` |  | Scope the work queue to items in a collection key |
 | `--email` | `string` |  | Contact email for Unpaywall (required for --missing-pdf), the CrossRef and OpenAlex polite pools and NCBI PubMed for --missing-mesh (optional for those); or set UNPAYWALL_EMAIL |
 | `--keys` | `string` |  | Comma-separated exact item keys to enrich |
