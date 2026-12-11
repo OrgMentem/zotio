@@ -208,6 +208,28 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   `sync --full` drops pending writes for items that are no longer in the
   library.
 
+- **Health baselines, workflow checkpoints and import manifests record the
+  library they belong to.** `library health`, `workflow run` and
+  `import apply` refuse another library's file (exit 2) only when both
+  libraries are known and different, so `--fail-on-new` can no longer pass on
+  a baseline of another library. When the library is unknown, they proceed
+  with a warning on stderr. Each group keeps its own workflow checkpoint,
+  follow-up commands repeat `--group` as typed, and `workflow run` refuses a
+  `--group` that is not a positive group ID.
+
+- **`import apply` checks a manifest's Web API writes against the library its
+  write client writes to, before the first write.** Duplicate decisions are
+  checked against the library the command reads. Saves through the Zotero
+  desktop connector are not checked.
+
+- **`import resolve` no longer keeps a manifest's library binding when a
+  refresh reads another library or cannot tell which one it reads.** Another
+  known library is refused. An unknown library leaves the manifest unbound,
+  with a warning.
+
+- **`library health` stops with exit 9 if the local mirror changes library
+  during a run.** Run `zotio sync` and retry.
+
 ## [0.34.0] — 2026-12-06
 
 ### Changed

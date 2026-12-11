@@ -17,10 +17,13 @@ import (
 
 // healthBaselineFile is the persisted baseline identity schema used by CI delta gates.
 type healthBaselineFile struct {
-	SchemaVersion int      `json:"schema_version"`
-	GeneratedAt   string   `json:"generated_at"`
-	Preset        string   `json:"preset"`
-	Identities    []string `json:"identities"`
+	SchemaVersion int    `json:"schema_version"`
+	GeneratedAt   string `json:"generated_at"`
+	Preset        string `json:"preset"`
+	// Library is the users/<id> or groups/<id> library the identities were
+	// observed in. Files written before it existed have none.
+	Library    string   `json:"library,omitempty"`
+	Identities []string `json:"identities"`
 }
 
 // healthBaselineReport is the JSON report block for baseline-aware health runs.
@@ -35,11 +38,25 @@ type healthBaselineReport struct {
 	RecordedCount int                 `json:"-"`
 }
 
-// applyHealthBaseline diffs current findings against the watch --health stable identity key.
-func applyHealthBaseline(report *healthReport, path string) error {
+// applyHealthBaseline diffs current findings against the watch --health stable
+// identity key. library is the library this run checks ("" when it cannot be
+// identified offline). A baseline bound to another library is refused before
+// any comparison: its identities would hide this library's new findings and
+// count its own as resolved. An unbound baseline still works, with a warning
+// in report.Warnings.
+func applyHealthBaseline(report *healthReport, path, library string) error {
 	baseline, established, err := readHealthBaseline(path)
 	if err != nil {
 		return usageErr(fmt.Errorf("reading --baseline %s: %w", path, err))
+	}
+	if established {
+		warning, err := checkHealthBaselineLibrary(path, baseline.Library, library)
+		if err != nil {
+			return err
+		}
+		if warning != "" {
+			report.Warnings = append(report.Warnings, warning)
+		}
 	}
 
 	current := healthCurrentFindings(*report)
@@ -104,6 +121,59 @@ func applyHealthBaseline(report *healthReport, path string) error {
 	return nil
 }
 
+func checkHealthBaselineLibrary(path, recorded, current string) (string, error) {
+	switch {
+	case recorded == "":
+		target := "this library"
+		if current != "" {
+			target = current
+		}
+		return fmt.Sprintf("baseline %s is not bound to a library, so findings recorded in another library would pass as known; rebind it to %s with --write-baseline %s", path, target, path), nil
+	case current == "":
+		return fmt.Sprintf("--baseline %s belongs to library %s, but zotio cannot tell which library this run checks, so the baseline is used as is; %s", path, recorded, libraryIdentityUnknownHint), nil
+	case recorded != current:
+		return "", usageErr(fmt.Errorf("--baseline %s belongs to library %s, but this run checks library %s; pass the baseline written for %s, or create one with --write-baseline <new file>", path, recorded, current, current))
+	}
+	return "", nil
+}
+
+// healthBaselineWriteLibrary checks the --write-baseline destination before
+// anything is published and returns the library to bind the new file to. A
+// file of a proven different library is not replaced: there is no flag that
+// consents to that, so the run is refused and the message says to delete the
+// file. The new file stays unbound when this library is unknown (an unbound
+// or bound destination is then replaced as before), or when it would carry
+// identities forward for skipped checks from an unbound file, which may be
+// another library's.
+func healthBaselineWriteLibrary(path, library string, skipped []healthSkip) (string, error) {
+	prior, ok, err := readHealthBaseline(path)
+	if err != nil || !ok {
+		// Unreadable is replaced as before; missing is a new file.
+		return library, nil
+	}
+	switch {
+	case library == "":
+		return "", nil
+	case prior.Library != "" && prior.Library != library:
+		return "", usageErr(fmt.Errorf("--write-baseline %s belongs to library %s, but this run checks library %s; write this library's baseline to another file, or delete %s to replace it", path, prior.Library, library, path))
+	case prior.Library == "" && healthBaselineCarriesForward(prior, skipped):
+		return "", nil
+	}
+	return library, nil
+}
+
+// healthBaselineCarriesForward reports whether writing over prior keeps any
+// of its identities because their check was skipped this run.
+func healthBaselineCarriesForward(prior healthBaselineFile, skipped []healthSkip) bool {
+	skippedKinds := healthSkippedKinds(skipped)
+	for _, id := range prior.Identities {
+		if _, ok := skippedKinds[healthIdentityKind(id)]; ok && id != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func readHealthBaseline(path string) (healthBaselineFile, bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -143,10 +213,16 @@ func healthSkippedKinds(skipped []healthSkip) map[string]struct{} {
 // forward unchanged: a transient CrossRef failure must neither erase known
 // retractions (the next healthy run would re-alert them as new) nor count them
 // as resolved.
-func writeHealthBaseline(path string, preset string, findings []Finding, skipped []healthSkip) error {
+//
+// library binds the file to the library the identities were observed in. The
+// carried-forward identities come from the file being replaced unless it is
+// bound to a proven different library: another library's findings are not
+// this library's. When this library is unknown (library ""), the file is
+// carried over as a same-library rewrite would carry it.
+func writeHealthBaseline(path, preset, library string, findings []Finding, skipped []healthSkip) error {
 	identities := FindingIdentities(findings)
 	if len(skipped) > 0 {
-		if prior, ok, err := readHealthBaseline(path); err == nil && ok {
+		if prior, ok, err := readHealthBaseline(path); err == nil && ok && (prior.Library == "" || library == "" || prior.Library == library) {
 			skippedKinds := healthSkippedKinds(skipped)
 			set := make(map[string]struct{}, len(identities))
 			for _, id := range identities {
@@ -168,6 +244,7 @@ func writeHealthBaseline(path string, preset string, findings []Finding, skipped
 		SchemaVersion: 1,
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 		Preset:        preset,
+		Library:       library,
 		Identities:    identities,
 	}
 	data, err := json.Marshal(payload)

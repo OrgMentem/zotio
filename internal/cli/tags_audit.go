@@ -4,7 +4,6 @@ package cli
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -115,7 +114,7 @@ func newTagsAuditCmd(flags *rootFlags) *cobra.Command {
 				}
 				return printOutput(cmd.OutOrStdout(), wrapped, true)
 			}
-			return printTagAuditReport(cmd, res.TotalTags, res.Plans, policy)
+			return printTagAuditReport(cmd, flags, res.TotalTags, res.Plans, policy)
 		},
 	}
 	cmd.Flags().StringVar(&prefer, "prefer", string(tagAuditPreferFrequency),
@@ -167,7 +166,7 @@ func newTagsAuditFixCmd(flags *rootFlags) *cobra.Command {
 				return fmt.Errorf("opening database: %w", err)
 			}
 			if rawDB == nil {
-				return preconditionErr(errors.New("no local data. Run 'zotio sync' first"))
+				return preconditionErr(fmt.Errorf("no local data. Run '%s' first", libraryScopedCommand(flags, "zotio sync")))
 			}
 			defer rawDB.Close()
 			ops, err := buildTagAuditFixOps(localQueryStore{rawDB}, res.Plans, func(update tagRenameUpdate) (string, any, error) {
@@ -285,12 +284,26 @@ func readTagAudit(cmd *cobra.Command, flags *rootFlags, prefer tagAuditPrefer) (
 		}
 	}
 
-	plans := buildTagAuditPlans(tagRows, countRows, prefer, automaticTags)
+	plans := buildTagAuditPlansFor(flags.group, tagRows, countRows, prefer, automaticTags)
 	findings, err := tagAuditFindings(db, plans, FindingSource{Kind: prov.Source, SyncedAt: prov.SyncedAt})
 	if err != nil {
 		return tagAuditResult{}, fmt.Errorf("querying drifted tag items: %w", err)
 	}
+	scopeTagAuditFindingCommands(flags, findings)
 	return tagAuditResult{TotalTags: len(tagRows), Plans: plans, Findings: findings, Prov: prov}, nil
+}
+
+// scopeTagAuditFindingCommands renders the findings' fix command for the
+// library the audit read (see libraryScopedCommand).
+func scopeTagAuditFindingCommands(flags *rootFlags, findings []Finding) {
+	if flags == nil || flags.group == "" {
+		return
+	}
+	for i := range findings {
+		if action := findings[i].RecommendedAction; action != nil {
+			findings[i].RecommendedAction = &RecommendedAction{Command: libraryScopedCommand(flags, action.Command), Text: action.Text}
+		}
+	}
 }
 
 // tagAuditFindings restates the merge plan as the shared finding envelope,
@@ -438,6 +451,12 @@ func tagAuditFixUpdates(db localQueryStore, alias, canonical string) ([]tagRenam
 }
 
 func buildTagAuditPlans(tagRows, countRows []map[string]any, prefer tagAuditPrefer, automaticTags map[string]bool) []tagAuditPlan {
+	return buildTagAuditPlansFor("", tagRows, countRows, prefer, automaticTags)
+}
+
+// buildTagAuditPlansFor builds the plans with rename commands for group's
+// library ("" for the personal library).
+func buildTagAuditPlansFor(group string, tagRows, countRows []map[string]any, prefer tagAuditPrefer, automaticTags map[string]bool) []tagAuditPlan {
 	counts := make(map[string]int, len(countRows))
 	for _, row := range countRows {
 		name := sqlStringValue(row["tag_name"])
@@ -502,11 +521,9 @@ func buildTagAuditPlans(tagRows, countRows []map[string]any, prefer tagAuditPref
 			}
 			aliases = append(aliases, tag.name)
 			// Single-quote generated shell arguments and render line breaks inert.
-			commands = append(commands, fmt.Sprintf(
-				`zotio tags rename --from %s --to %s`,
-				quoteTagAuditCommandArg(tag.name),
-				quoteTagAuditCommandArg(canonical),
-			))
+			commands = append(commands, renderFollowUpCommand(group, quoteTagAuditCommandArg,
+				commandText("tags rename --from"), commandValue(tag.name),
+				commandText("--to"), commandValue(canonical)))
 		}
 		plans = append(plans, tagAuditPlan{
 			Canonical:        canonical,
@@ -598,7 +615,7 @@ func quoteTagAuditCommandArg(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
-func printTagAuditReport(cmd *cobra.Command, totalTags int, plans []tagAuditPlan, prefer tagAuditPrefer) error {
+func printTagAuditReport(cmd *cobra.Command, flags *rootFlags, totalTags int, plans []tagAuditPlan, prefer tagAuditPrefer) error {
 	fmt.Fprintln(cmd.OutOrStdout(), bold("Summary"))
 	fmt.Fprintf(cmd.OutOrStdout(), "%s  %d\n", dim("total tags:"), totalTags)
 	fmt.Fprintf(cmd.OutOrStdout(), "%s  %d\n\n", dim("duplicate groups:"), len(plans))
@@ -611,6 +628,7 @@ func printTagAuditReport(cmd *cobra.Command, totalTags int, plans []tagAuditPlan
 	if prefer != tagAuditPreferFrequency {
 		fixCommand += " --prefer " + string(prefer)
 	}
+	fixCommand = libraryScopedCommand(flags, fixCommand)
 	fmt.Fprintf(cmd.OutOrStdout(),
 		"Run %s to apply every rename below in one batch. `tags audit fix` previews by default and writes only with --yes. The individual commands below remain a manual escape hatch for renaming groups one at a time.\n\n",
 		bold(fixCommand))

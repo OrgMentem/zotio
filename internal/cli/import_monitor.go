@@ -27,7 +27,10 @@ var (
 )
 
 type importMonitorReport struct {
-	Out                          string `json:"output"`
+	Out string `json:"output"`
+	// libraryWarning says why the mirror's library differs from the
+	// configured one; it goes to stderr, not into the report.
+	libraryWarning               string
 	Replaced                     bool   `json:"replaced"`
 	DryRun                       bool   `json:"dry_run,omitempty"`
 	WorksSeen                    int    `json:"works_seen"`
@@ -172,6 +175,7 @@ func newImportMonitorCmd(flags *rootFlags) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				emitLibraryWarnings(cmd, flags, report.libraryWarning)
 				report.Replaced = exists
 				report.DryRun = flags.dryRun
 				if !flags.dryRun {
@@ -253,9 +257,13 @@ func buildImportMonitorManifest(ctx context.Context, flags *rootFlags, authors [
 		return manifest, report, fmt.Errorf("opening local store: %w", err)
 	}
 	if rawDB == nil {
-		return manifest, report, preconditionErr(fmt.Errorf("run 'zotio sync' first to enable literature monitoring"))
+		return manifest, report, preconditionErr(fmt.Errorf("run '%s' first to enable literature monitoring", libraryScopedCommand(flags, "zotio sync")))
 	}
 	defer rawDB.Close()
+	// Duplicate decisions come from this mirror's library.
+	if manifest.Library, report.libraryWarning, err = flags.targetLibraryIdentityWithMirror(localQueryStore{rawDB}); err != nil {
+		return manifest, report, err
+	}
 	libraryDOIs, err := buildLibraryDOIIndex(ctx, rawDB)
 	if err != nil {
 		return manifest, report, fmt.Errorf("indexing library DOIs: %w", err)

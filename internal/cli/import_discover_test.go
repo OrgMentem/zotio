@@ -71,7 +71,7 @@ func TestImportDiscoverBackwardManifestSkipsHeldAndTitleDuplicate(t *testing.T) 
 		}
 	}
 	dup := byDOI["10.1000/titledup"]
-	if dup.Action != "skip" || dup.Item != nil || dup.Note != "title already exists in library" {
+	if dup.Action != "skip" || dup.Item != nil || dup.Note != "title already exists in library" || dup.LibraryMatch != "title" {
 		t.Fatalf("title duplicate entry = %+v, want skip with note and no create item", dup)
 	}
 	if dup.Discovery == nil || dup.Discovery.Direction != "backward" || dup.Discovery.Count != 2 {
@@ -597,7 +597,7 @@ func TestImportDiscoverWithinManifestTitleDedup(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing entry for the duplicate in %+v", manifest.Entries)
 	}
-	if second.Action != "skip" || second.Item != nil || second.Note != "duplicate of another candidate in this manifest" {
+	if second.Action != "skip" || second.Item != nil || second.Note != "duplicate of another candidate in this manifest" || second.LibraryMatch != "" {
 		t.Fatalf("duplicate entry = %+v, want a skip with note and no create item: import apply would write a duplicate", second)
 	}
 }

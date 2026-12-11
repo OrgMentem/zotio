@@ -98,7 +98,7 @@ func TestLibraryHealthDryRunPublishesNoSidecar(t *testing.T) {
 		t.Fatalf("dir after dry run = %v, want %v: no report, temporary or lock file", after, before)
 	}
 
-	if line := hsLineContaining(stderr, baselinePath); !strings.Contains(line, "replacing the existing file") {
+	if line := hsLineContaining(stderr, "the health baseline to "+baselinePath); !strings.Contains(line, "replacing the existing file") {
 		t.Errorf("stderr = %q, want the baseline target reported as replacing an existing file", stderr)
 	}
 	if line := hsLineContaining(stderr, reportPath); !strings.Contains(line, "new file") {

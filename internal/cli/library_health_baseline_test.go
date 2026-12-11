@@ -258,6 +258,9 @@ func seedBaselineHealthCommandStore(t *testing.T) string {
 	t.Setenv("HOME", home)
 	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
 	t.Setenv("ZOTIO_DEMO", "")
+	t.Setenv("ZOTERO_DATA_DIR", "")
+	t.Setenv("ZOTERO_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
 	savedGroup := activeGroupIDLocked()
 	setActiveGroupID("")
 	t.Cleanup(func() { setActiveGroupID(savedGroup) })
@@ -605,6 +608,61 @@ func TestLibraryHealthSkippedCheckKeepsBaselineIdentities(t *testing.T) {
 	}
 }
 
+// A rewrite that cannot tell which library it checks carries the skipped
+// check's identities over from a bound file, as a same-library rewrite does:
+// unknown is not a different library.
+func TestLibraryHealthUnknownLibraryRewriteKeepsSkippedIdentities(t *testing.T) {
+	home := seedBaselineHealthCommandStore(t)
+	t.Setenv("ZOTERO_BASE_URL", "https://api.zotero.org/users/111")
+	t.Setenv("ZOTERO_USER_ID", "")
+	baselinePath := filepath.Join(home, "health-baseline.json")
+	if _, err := runLibraryHealthBaselineCmd(t, nil, "--for", "all", "--fail-on", "none", "--write-baseline", baselinePath); err != nil {
+		t.Fatalf("write baseline: %v", err)
+	}
+	prior, _, err := readHealthBaseline(baselinePath)
+	if err != nil || prior.Library != "users/111" {
+		t.Fatalf("baseline = %+v, %v; want it bound to users/111", prior, err)
+	}
+	retracted := "retracted_item\x00item\x00RET"
+	prior.Identities = append(prior.Identities, retracted)
+	data, err := json.Marshal(prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(baselinePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// --check-retractions is off, so retracted_item is skipped this run.
+	t.Setenv("ZOTERO_BASE_URL", "http://localhost:23119/api/users/0")
+	if _, err := runLibraryHealthBaselineCmd(t, nil, "--for", "all", "--fail-on", "none", "--write-baseline", baselinePath); err != nil {
+		t.Fatalf("rewrite with an unknown library: %v", err)
+	}
+	after, _, err := readHealthBaseline(baselinePath)
+	if err != nil || !slices.Contains(after.Identities, retracted) {
+		t.Fatalf("rewritten identities = %q, %v; want the skipped retracted_item identity carried over", after.Identities, err)
+	}
+}
+
+// The library is read before the checks and again after: a mirror that
+// changed library mid-run neither binds nor gates on the mix (exit 9).
+func TestLibraryHealthMirrorLibraryChangedDuringTheRun(t *testing.T) {
+	home := seedBaselineHealthCommandStore(t)
+	t.Setenv("ZOTERO_BASE_URL", "http://localhost:23119/api/users/0")
+	t.Setenv("ZOTERO_USER_ID", "")
+	healthAfterFindingsHook = func() {
+		upsertBaselineHealthItems(t, json.RawMessage(`{"key":"LIBR2345","version":1,"library":{"type":"user","id":555},"data":{"key":"LIBR2345","itemType":"book","title":"Other"}}`))
+	}
+	t.Cleanup(func() { healthAfterFindingsHook = nil })
+	baselinePath := filepath.Join(home, "health-baseline.json")
+	_, err := runLibraryHealthBaselineCmd(t, nil, "--for", "citation", "--fail-on", "none", "--write-baseline", baselinePath)
+	if ExitCode(err) != 9 || !strings.Contains(err.Error(), "zotio sync") || !strings.Contains(err.Error(), "users/555") {
+		t.Fatalf("run = %v, want precondition exit 9 naming both reads and zotio sync", err)
+	}
+	if _, err := os.Stat(baselinePath); !os.IsNotExist(err) {
+		t.Fatalf("baseline written from a mixed run: %v", err)
+	}
+}
+
 // A scope that resolves to no mirrored item inspected nothing, so a gated or
 // badge run must refuse instead of reporting a healthy library.
 func TestLibraryHealthScopeResolvingNoItemsRefusesGatedRuns(t *testing.T) {
@@ -639,4 +697,208 @@ func TestLibraryHealthScopeResolvingNoItemsRefusesGatedRuns(t *testing.T) {
 	if code := ExitCode(err); code != 11 {
 		t.Errorf("--scope tag:y exit = %d (%v), want gate exit 11", code, err)
 	}
+}
+
+func runLibraryHealthBaselineCmdStderr(t *testing.T, flags *rootFlags, args ...string) (string, string, error) {
+	t.Helper()
+	if flags == nil {
+		flags = &rootFlags{}
+	}
+	cmd := newLibraryHealthCmd(flags)
+	cmd.SilenceErrors = true
+	cmd.SilenceUsage = true
+	cmd.SetArgs(args)
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	err := cmd.Execute()
+	return out.String(), errOut.String(), err
+}
+
+// A baseline records the library its identities were observed in. Fed to a
+// run for another library, it would make every finding look known and pass
+// --fail-on-new; it is refused before any comparison instead.
+func TestLibraryHealthBaselineOfAnotherLibraryIsRefused(t *testing.T) {
+	home := seedBaselineHealthCommandStore(t)
+	baselinePath := filepath.Join(home, "health-baseline.json")
+	t.Setenv("ZOTERO_BASE_URL", "https://api.zotero.org/users/111")
+	t.Setenv("ZOTERO_USER_ID", "")
+	if _, err := runLibraryHealthBaselineCmd(t, nil, "--for", "citation", "--fail-on", "none", "--write-baseline", baselinePath); err != nil {
+		t.Fatalf("write baseline: %v", err)
+	}
+	before, err := os.ReadFile(baselinePath)
+	if err != nil {
+		t.Fatalf("read baseline: %v", err)
+	}
+	var written healthBaselineFile
+	if err := json.Unmarshal(before, &written); err != nil || written.Library != "users/111" {
+		t.Fatalf("baseline library = %q (%v), want users/111", written.Library, err)
+	}
+	// The same library still passes: every current finding is in the baseline.
+	if _, err := runLibraryHealthBaselineCmd(t, nil, "--for", "citation", "--fail-on", "none", "--baseline", baselinePath, "--fail-on-new", "high"); err != nil {
+		t.Fatalf("same-library gate: %v, want pass", err)
+	}
+
+	t.Setenv("ZOTERO_BASE_URL", "https://api.zotero.org/users/222")
+	stdout, err := runLibraryHealthBaselineCmd(t, nil, "--for", "citation", "--fail-on", "none", "--baseline", baselinePath, "--fail-on-new", "high", "--write-baseline", baselinePath)
+	if code := ExitCode(err); code != 2 {
+		t.Fatalf("foreign baseline gate exit = %d (%v), want usage exit 2, never a pass", code, err)
+	}
+	if !strings.Contains(err.Error(), "users/111") || !strings.Contains(err.Error(), "users/222") {
+		t.Fatalf("error = %v, want both libraries named", err)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q, want no report from a refused baseline", stdout)
+	}
+	if after, _ := os.ReadFile(baselinePath); !bytes.Equal(after, before) {
+		t.Fatal("a refused run rewrote the other library's baseline")
+	}
+
+	// Unknown is not different: the baseline is used as before, with a
+	// warning in the report and on stderr. ZOTERO_USER_ID names the Web write
+	// account, not the library desktop serves, so it does not identify it.
+	t.Setenv("ZOTERO_BASE_URL", "http://localhost:23119/api/users/0")
+	t.Setenv("ZOTERO_USER_ID", "111")
+	stdout, stderr, err := runLibraryHealthBaselineCmdStderr(t, nil, "--for", "citation", "--fail-on", "none", "--baseline", baselinePath, "--fail-on-new", "high")
+	if err != nil || !strings.Contains(stdout, "cannot tell which library this run checks") || !strings.Contains(stderr, "cannot tell which library this run checks") {
+		t.Fatalf("bound baseline with an unknown library = %v (stdout %q, stderr %q), want a pass with a warning in both", err, stdout, stderr)
+	}
+	if err := json.Unmarshal([]byte(stdout), &healthReport{}); err != nil {
+		t.Fatalf("stdout is not one JSON report: %v", err)
+	}
+}
+
+// A baseline from before the library field still gates, and says once how to
+// bind it; rewriting it binds it.
+func TestLibraryHealthLegacyBaselineWarnsAndStillGates(t *testing.T) {
+	home := seedBaselineHealthCommandStore(t)
+	baselinePath := filepath.Join(home, "health-baseline.json")
+	t.Setenv("ZOTERO_BASE_URL", "https://api.zotero.org/users/111")
+	t.Setenv("ZOTERO_USER_ID", "")
+	legacy, err := json.Marshal(healthBaselineFile{SchemaVersion: 1, GeneratedAt: "2026-01-01T00:00:00Z", Preset: "citation", Identities: expectedHealthBaselineIdentities(t, "citation")})
+	if err != nil {
+		t.Fatalf("marshal legacy baseline: %v", err)
+	}
+	if err := os.WriteFile(baselinePath, legacy, 0o600); err != nil {
+		t.Fatalf("write legacy baseline: %v", err)
+	}
+	// Structured output carries the warning; stderr repeats it and stdout
+	// stays one JSON document.
+	stdout, stderr, err := runLibraryHealthBaselineCmdStderr(t, nil, "--for", "citation", "--fail-on", "none", "--baseline", baselinePath, "--fail-on-new", "high")
+	if err != nil {
+		t.Fatalf("legacy baseline gate: %v, want pass; stderr=%s", err, stderr)
+	}
+	var report healthReport
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatalf("stdout is not one JSON report: %v\n%s", err, stdout)
+	}
+	if len(report.Warnings) != 1 || !strings.Contains(report.Warnings[0], "not bound to a library") || !strings.Contains(report.Warnings[0], "--write-baseline "+baselinePath) {
+		t.Fatalf("warnings = %q, want one unbound-baseline warning naming --write-baseline", report.Warnings)
+	}
+	if !strings.Contains(stderr, "not bound to a library") {
+		t.Fatalf("stderr = %q, want the warning repeated there", stderr)
+	}
+	upsertBaselineHealthItems(t, baselineNewIncompleteItem())
+	_, _, err = runLibraryHealthBaselineCmdStderr(t, nil, "--for", "citation", "--fail-on", "none", "--baseline", baselinePath, "--fail-on-new", "high", "--write-baseline", baselinePath)
+	if code := ExitCode(err); code != 11 {
+		t.Fatalf("legacy baseline with a new finding exit = %d (%v), want gate exit 11", code, err)
+	}
+	if _, _, err := runLibraryHealthBaselineCmdStderr(t, nil, "--for", "citation", "--fail-on", "none", "--write-baseline", baselinePath); err != nil {
+		t.Fatalf("rebind baseline: %v", err)
+	}
+	rebound, _, err := readHealthBaseline(baselinePath)
+	if err != nil || rebound.Library != "users/111" {
+		t.Fatalf("rebound baseline library = %q (%v), want users/111", rebound.Library, err)
+	}
+}
+
+// --write-baseline does not replace another library's baseline, and a file
+// that keeps identities of skipped checks from an unbound one stays unbound.
+func TestLibraryHealthWriteBaselineGuardsTheDestination(t *testing.T) {
+	home := seedBaselineHealthCommandStore(t)
+	baselinePath := filepath.Join(home, "health-baseline.json")
+	t.Setenv("ZOTERO_BASE_URL", "https://api.zotero.org/users/111")
+	t.Setenv("ZOTERO_USER_ID", "")
+	if _, err := runLibraryHealthBaselineCmd(t, nil, "--for", "citation", "--fail-on", "none", "--write-baseline", baselinePath); err != nil {
+		t.Fatalf("write baseline: %v", err)
+	}
+	before, err := os.ReadFile(baselinePath)
+	if err != nil {
+		t.Fatalf("read baseline: %v", err)
+	}
+	t.Setenv("ZOTERO_BASE_URL", "https://api.zotero.org/users/222")
+	stdout, err := runLibraryHealthBaselineCmd(t, nil, "--for", "citation", "--fail-on", "none", "--write-baseline", baselinePath)
+	if ExitCode(err) != 2 || !strings.Contains(err.Error(), "users/111") || !strings.Contains(err.Error(), "delete") || stdout != "" {
+		t.Fatalf("write over another library's baseline: %v (stdout %q), want usage exit 2 saying to delete the file", err, stdout)
+	}
+	if after, _ := os.ReadFile(baselinePath); !bytes.Equal(after, before) {
+		t.Fatal("another library's baseline was replaced")
+	}
+
+	// An unbound baseline holding a retraction identity, and a run that
+	// skips the retraction check: the carried identity may be another
+	// library's, so the new file is not bound to this one.
+	unbound, err := json.Marshal(healthBaselineFile{SchemaVersion: 1, GeneratedAt: "2026-01-01T00:00:00Z", Preset: "all", Identities: []string{"retracted_item\x00item\x00OLD12345"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(baselinePath, unbound, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, err = runLibraryHealthBaselineCmd(t, nil, "--for", "all", "--fail-on", "none", "--write-baseline", baselinePath)
+	if err != nil {
+		t.Fatalf("write over an unbound baseline: %v", err)
+	}
+	written, _, err := readHealthBaseline(baselinePath)
+	if err != nil || written.Library != "" || !slices.Contains(written.Identities, "retracted_item\x00item\x00OLD12345") {
+		t.Fatalf("written = %+v (%v), want the carried identity kept and no library", written, err)
+	}
+	if !strings.Contains(stdout, "written without a library binding") {
+		t.Fatalf("stdout = %q, want the unbound write named in the report's warnings", stdout)
+	}
+}
+
+// A baseline written by a Web-only setup or a group run binds to that library
+// and gates the next run of it; a run that cannot tell its library replaces a
+// bound file as before, leaving it unbound.
+func TestLibraryHealthBaselineRoundTrips(t *testing.T) {
+	roundTrip := func(t *testing.T, flags *rootFlags, want string) string {
+		t.Helper()
+		baselinePath := filepath.Join(t.TempDir(), "baseline.json")
+		if _, err := runLibraryHealthBaselineCmd(t, flags, "--for", "citation", "--fail-on", "none", "--write-baseline", baselinePath); err != nil {
+			t.Fatalf("write baseline: %v", err)
+		}
+		written, _, err := readHealthBaseline(baselinePath)
+		if err != nil || written.Library != want {
+			t.Fatalf("baseline library = %q (%v), want %s", written.Library, err, want)
+		}
+		stdout, err := runLibraryHealthBaselineCmd(t, flags, "--for", "citation", "--fail-on", "none", "--baseline", baselinePath, "--fail-on-new", "high")
+		if err != nil || strings.Contains(stdout, `"warnings"`) {
+			t.Fatalf("gate with its own baseline = %v (stdout %q), want a pass without warnings", err, stdout)
+		}
+		return baselinePath
+	}
+	t.Run("web only", func(t *testing.T) {
+		seedBaselineHealthCommandStore(t)
+		t.Setenv("ZOTERO_USER_ID", "")
+		t.Setenv("ZOTERO_BASE_URL", "https://api.zotero.org/users/111")
+		baselinePath := roundTrip(t, nil, "users/111")
+
+		t.Setenv("ZOTERO_BASE_URL", "http://localhost:23119/api/users/0")
+		stdout, err := runLibraryHealthBaselineCmd(t, nil, "--for", "citation", "--fail-on", "none", "--write-baseline", baselinePath)
+		if err != nil || !strings.Contains(stdout, "written without a library binding") {
+			t.Fatalf("unknown library over a bound baseline = %v (stdout %q), want it replaced with a warning", err, stdout)
+		}
+		if rewritten, _, err := readHealthBaseline(baselinePath); err != nil || rewritten.Library != "" {
+			t.Fatalf("rewritten baseline library = %q (%v), want unbound", rewritten.Library, err)
+		}
+	})
+	t.Run("group", func(t *testing.T) {
+		seedBaselineHealthCommandStore(t)
+		t.Setenv("ZOTERO_USER_ID", "")
+		t.Setenv("ZOTERO_BASE_URL", "http://localhost:23119/api/users/0")
+		setActiveGroupID("123")
+		upsertBaselineHealthItems(t, baselineSeedHealthItems()...)
+		roundTrip(t, &rootFlags{group: "123", maxChanges: -1}, "groups/123")
+	})
 }

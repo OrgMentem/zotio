@@ -134,6 +134,37 @@ names each create's destination.`,
 					return err
 				}
 			}
+			// The create route is probed at most once and pinned in the
+			// command context for the save session and every entry, so no
+			// later probe can pick another plane after the check.
+			var pinnedCreateRoute *createRoute
+			probeStoredCreateRoute := func() (createRoute, error) {
+				if pinnedCreateRoute != nil {
+					return *pinnedCreateRoute, nil
+				}
+				route, err := flags.resolveCreateRoute(cmd.Context(), false)
+				if err != nil {
+					return createRoute{}, err
+				}
+				pinnedCreateRoute = &route
+				cmd.SetContext(context.WithValue(cmd.Context(), importApplyCreateRouteKey{}, route))
+				return route, nil
+			}
+			// Matched keys, duplicate decisions and collection keys name
+			// objects of the library the manifest was resolved against.
+			// Explicit selectors are checked here, before any of them is
+			// resolved; the write client's own library is checked once it
+			// exists, below.
+			libraryCheck := importApplyLibraryCheck{
+				defaultReplaced: strings.TrimSpace(flagCollection) != "",
+				attachMode:      attachMode,
+				fetchPDF:        fetchPDF,
+				apply:           resolveMutationMode(flags).Apply,
+			}
+			libraryWarnings, err := validateImportManifestLibrary(cmd.Context(), flags, m, libraryCheck)
+			if err != nil {
+				return err
+			}
 			// The collection check reads the library, so it runs only after every
 			// local flag/manifest refusal above (ADR-0008: incompatible connector
 			// flags are refused before any request).
@@ -182,7 +213,7 @@ names each create's destination.`,
 			if resolveMutationMode(flags).Apply {
 				var storedCreateRoute createRoute
 				if attachMode == "stored" && manifestHasResolvedCreate(m) {
-					storedCreateRoute, err = flags.resolveCreateRoute(cmd.Context(), false)
+					storedCreateRoute, err = probeStoredCreateRoute()
 					if err != nil {
 						return err
 					}
@@ -223,12 +254,22 @@ names each create's destination.`,
 					}
 					storedClient = c
 					writeClient = c
-				} else if attachMode != "stored" && !fetchPDF {
+				} else if attachMode != "stored" && !fetchPDF && importApplyWritesThroughWeb(m, attachMode) {
 					c, err := flags.newWriteClient()
 					if err != nil {
 						return err
 					}
 					writeClient = c
+				}
+				// The client that performs the Web writes resolved its library
+				// once; that library, not a second resolution, is compared.
+				libraryCheck.storedCreateVia = storedCreateVia
+				writeWarning, err := checkImportManifestWriteClient(m, libraryCheck, writeClient)
+				if err != nil {
+					return err
+				}
+				if writeWarning != "" {
+					libraryWarnings = append(libraryWarnings, writeWarning)
 				}
 			}
 
@@ -246,6 +287,7 @@ names each create's destination.`,
 				runOptions = append(runOptions, func(o *mutation.Options) { o.ContinueOnError = true })
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "import.apply", ops, runOptions...)
+			env.Warnings = append(env.Warnings, libraryWarnings...)
 			if (attachMode == "stored" || fetchPDF) && env.Result != nil && env.Result.Summary.Applied > 0 {
 				refreshItemsFromLocalAPI(cmd.Context(), flags)
 			}
@@ -323,7 +365,7 @@ func verifyImportApplyCollections(ctx context.Context, flags *rootFlags, m impor
 		return fmt.Errorf("opening local store: %w", err)
 	}
 	if db == nil {
-		return preconditionErr(fmt.Errorf("run 'zotio sync' first so destination collection %s can be verified", keys[0]))
+		return preconditionErr(fmt.Errorf("run '%s' first so destination collection %s can be verified", libraryScopedCommand(flags, "zotio sync"), keys[0]))
 	}
 	defer db.Close()
 	for _, key := range keys {
@@ -347,7 +389,7 @@ func verifyImportApplyCollections(ctx context.Context, flags *rootFlags, m impor
 // (honouring --group), never cached, and persists nothing in preview.
 func confirmImportApplyCollectionLive(flags *rootFlags, key string) error {
 	unverified := func(cause error) error {
-		return preconditionErr(fmt.Errorf("destination collection %s is not in the local store and could not be checked live (%w); run 'zotio sync' and retry", key, cause))
+		return preconditionErr(fmt.Errorf("destination collection %s is not in the local store and could not be checked live (%w); run '%s' and retry", key, cause, libraryScopedCommand(flags, "zotio sync")))
 	}
 	c, err := flags.newSelectionClient()
 	if err != nil {
@@ -480,6 +522,29 @@ func manifestHasAttachEntries(m importManifest) bool {
 		}
 	}
 	return false
+}
+
+// importApplyWritesThroughWeb reports whether a run without stored uploads or
+// resolver fetches writes through the Web API at all: a create, or an attach
+// that --attach-mode does not turn into a no-op. Recognition goes through the
+// connector and a skip writes nothing, so a batch of those resolves no Web
+// account and needs no key.
+func importApplyWritesThroughWeb(m importManifest, attachMode string) bool {
+	return manifestHasResolvedCreate(m) || (attachMode != "none" && manifestHasAttachEntries(m))
+}
+
+// importApplyCreateRouteKey holds, in the command context, the create route
+// import apply probed and checked.
+type importApplyCreateRouteKey struct{}
+
+// importApplyCreateVia is the route a stored create takes: the route the
+// command already probed and checked, so the save session and every entry use
+// the plane the library check saw; without one, a fresh resolution.
+func importApplyCreateVia(ctx context.Context, flags *rootFlags, collectionRequested bool) (string, error) {
+	if route, ok := ctx.Value(importApplyCreateRouteKey{}).(createRoute); ok {
+		return route.via, nil
+	}
+	return flags.resolveCreateVia(ctx, collectionRequested)
 }
 
 var storedConnectorRecoveryTimeout = connectorReparentVisibilityTimeout
@@ -725,7 +790,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 							return "failed", nil, err
 						}
 						collectionRequested := connectorCollectionKeyFromItem(item) != "" || strings.TrimSpace(flags.connectorTarget) != ""
-						via, err := flags.resolveCreateVia(cmd.Context(), collectionRequested)
+						via, err := importApplyCreateVia(cmd.Context(), flags, collectionRequested)
 						if err != nil {
 							return "failed", nil, err
 						}
@@ -809,7 +874,8 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 								if cause == nil {
 									cause = fmt.Errorf("attachment upload %s: %v", status, reason)
 								}
-								recovery := fmt.Errorf("item %q was created, but the file upload did not finish with a confirmed outcome: %w; resume with zotio attachments add %s %q --attach-mode stored --via web --yes; do not delete the parent and rerun the manifest", entryTitle, cause, res.WebKey, req.Path)
+								resume := renderFollowUpCommand(flags.group, strconv.Quote, commandText("attachments add "+res.WebKey), commandValue(req.Path), commandText("--attach-mode stored --via web --yes"))
+								recovery := fmt.Errorf("item %q was created, but the file upload did not finish with a confirmed outcome: %w; resume with %s; do not delete the parent and rerun the manifest", entryTitle, cause, resume)
 								detail["message"] = recovery.Error()
 								if err != nil {
 									return status, detail, recovery
@@ -1174,7 +1240,7 @@ func (s *importApplyConnectorSession) run() {
 	ctx := s.cmd.Context()
 	flags := s.flags
 	target := strings.TrimSpace(flags.connectorTarget)
-	via, err := flags.resolveCreateVia(ctx, target != "" || s.collectionKey != "")
+	via, err := importApplyCreateVia(ctx, flags, target != "" || s.collectionKey != "")
 	if err != nil {
 		s.routeErr = err
 		return

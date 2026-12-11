@@ -35,6 +35,10 @@ const (
 // time in the future is treated as a clock problem rather than fresh data.
 const futureSyncClockTolerance = 5 * time.Minute
 
+// healthAfterFindingsHook, when set, runs between the checks and the second
+// read of the mirror's library; tests use it to change the mirror mid-run.
+var healthAfterFindingsHook func()
+
 func severityRank(s string) int {
 	switch s {
 	case sevCritical:
@@ -166,9 +170,63 @@ type healthReport struct {
 	// baseline diff metadata is emitted only when --baseline is supplied.
 	Baseline *healthBaselineReport `json:"baseline,omitempty"`
 
+	// Warnings name legacy or unbound artifacts the run used or wrote.
+	Warnings []string `json:"warnings,omitempty"`
+
 	// keep untruncated findings and the new-finding gate threshold out of JSON.
 	allFindings  []Finding
 	baselineGate string
+	// syncCommand is the sync command the report names, scoped to its library.
+	syncCommand string
+}
+
+func (r healthReport) syncCommandText() string {
+	if r.syncCommand == "" {
+		return "zotio sync"
+	}
+	return r.syncCommand
+}
+
+// scopeHealthReportCommands renders every copyable command of an assembled
+// report for the library the run checked (see libraryScopedCommand). It runs
+// after the remediation plan is built, which matches findings by their
+// unscoped command. Findings can share one RecommendedAction, and Findings and
+// allFindings share them, so each action is replaced once, never edited.
+func scopeHealthReportCommands(report *healthReport, flags *rootFlags) {
+	report.syncCommand = libraryScopedCommand(flags, "zotio sync")
+	if flags == nil || flags.group == "" {
+		return
+	}
+	scoped := make(map[*RecommendedAction]*RecommendedAction)
+	scopeFindings := func(findings []Finding) {
+		for i := range findings {
+			action := findings[i].RecommendedAction
+			if action == nil || action.Command == "" {
+				continue
+			}
+			next, ok := scoped[action]
+			if !ok {
+				copied := *action
+				copied.Command = libraryScopedCommand(flags, action.Command)
+				next = &copied
+				scoped[action] = next
+				scoped[next] = next
+			}
+			findings[i].RecommendedAction = next
+		}
+	}
+	scopeFindings(report.allFindings)
+	scopeFindings(report.Findings)
+	for i := range report.Skipped {
+		remediation := slices.Clone(report.Skipped[i].Remediation)
+		for j := range remediation {
+			remediation[j].Command = libraryScopedCommand(flags, remediation[j].Command)
+		}
+		report.Skipped[i].Remediation = remediation
+	}
+	for i := range report.RemediationPlan {
+		report.RemediationPlan[i].Command = libraryScopedCommand(flags, report.RemediationPlan[i].Command)
+	}
 }
 
 // shields.io endpoint badge payload and verdict mapping.
@@ -495,7 +553,7 @@ its precondition is unmet, the command refuses loudly (exit 9) rather than passi
 				if err := printHealthBadge(cmd, healthBadge{SchemaVersion: 1, Label: flagBadgeLabel, Message: "not synced", Color: "lightgrey"}); err != nil {
 					return err
 				}
-				return preconditionErr(fmt.Errorf("library health: %s; run 'zotio sync' first", detail))
+				return preconditionErr(fmt.Errorf("library health: %s; run '%s' first", detail, libraryScopedCommand(flags, "zotio sync")))
 			}
 			if rawDB == nil {
 				if flagBadge {
@@ -522,7 +580,7 @@ its precondition is unmet, the command refuses loudly (exit 9) rather than passi
 					return notSyncedBadge(detail)
 				}
 				return emitPreconditionUnmetWithRemediation(cmd.OutOrStdout(), flags, commandRegistryPath(cmd), preconditionSyncedStore, detail,
-					remediationFor(cmd.Context(), flags, preconditionSyncedStore))
+					librarySyncRemediation(flags, remediationFor(cmd.Context(), flags, preconditionSyncedStore), "zotio sync"))
 			}
 			// Older mirrors can carry a freshness stamp from an unfinished
 			// first pass. Gates and the badge must also check the completed-pass
@@ -539,10 +597,10 @@ its precondition is unmet, the command refuses loudly (exit 9) rather than passi
 							return notSyncedBadge(detail)
 						}
 						return emitPreconditionUnmetWithRemediation(cmd.OutOrStdout(), flags, commandRegistryPath(cmd), preconditionSyncedStore, detail,
-							importItemsMirrorRemediation())
+							librarySyncRemediation(flags, importItemsMirrorRemediation(), "zotio sync --resources items"))
 					}
 					if !flags.quiet {
-						fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s; run 'zotio sync --resources items' to finish it\n", detail)
+						fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s; run '%s' to finish it\n", detail, libraryScopedCommand(flags, "zotio sync --resources items"))
 					}
 				}
 			}
@@ -586,13 +644,25 @@ its precondition is unmet, the command refuses loudly (exit 9) rather than passi
 							return err
 						}
 					}
-					return preconditionErr(fmt.Errorf("library health: %s; check the scope or run 'zotio sync'", detail))
+					return preconditionErr(fmt.Errorf("library health: %s; check the scope or run '%s'", detail, libraryScopedCommand(flags, "zotio sync")))
 				}
 			}
 
+			// The baseline files are bound to the library the findings
+			// describe; read it before the checks and again after, so a mirror
+			// that changed library mid-run cannot bind or gate on a mix.
+			var libraryBefore string
+			if baselinePath != "" || writeBaselinePath != "" {
+				if libraryBefore, _, err = flags.readLibraryIdentityWithMirror(db); err != nil {
+					return err
+				}
+			}
 			report, err := assembleHealthReport(db, ctx, preset, kinds, failOn, scope)
 			if err != nil {
 				return err
+			}
+			if healthAfterFindingsHook != nil {
+				healthAfterFindingsHook()
 			}
 			// An explicit --verify-files that could not run is a precondition
 			// failure (exit 9), the same as `items audit --verify-files`, not a
@@ -633,10 +703,52 @@ its precondition is unmet, the command refuses loudly (exit 9) rather than passi
 			// leaves the previous baseline intact.
 			var exitErr error
 			publish := func() error {
+				// Both baseline files are bound to the library this run checks.
+				var library string
+				if baselinePath != "" || writeBaselinePath != "" {
+					var identityWarning string
+					var idErr error
+					if library, identityWarning, idErr = flags.readLibraryIdentityWithMirror(db); idErr != nil {
+						return idErr
+					}
+					if identityWarning != "" {
+						report.Warnings = append(report.Warnings, identityWarning)
+					}
+					if library != libraryBefore {
+						return preconditionErr(fmt.Errorf("the local mirror changed library during this run (%s, then %s); run '%s' and retry", describeSnapshotLibrary(libraryBefore), describeSnapshotLibrary(library), libraryScopedCommand(flags, "zotio sync")))
+					}
+				}
+				// Scope copyable commands first: the baseline diff copies the
+				// findings it reports as new.
+				scopeHealthReportCommands(&report, flags)
 				// apply baseline diff before any output mode or report sidecar is rendered.
 				if baselinePath != "" {
-					if err := applyHealthBaseline(&report, baselinePath); err != nil {
+					if err := applyHealthBaseline(&report, baselinePath, library); err != nil {
 						return err
+					}
+				}
+				// The destination is checked before anything is published.
+				newGateErr := healthNewGateExitError(report)
+				writeLibrary := library
+				if writeBaselinePath != "" {
+					var err error
+					if writeLibrary, err = healthBaselineWriteLibrary(writeBaselinePath, library, report.Skipped); err != nil {
+						return err
+					}
+					if writeLibrary == "" && newGateErr == nil {
+						reason := libraryIdentityUnknownHint
+						if library != "" {
+							reason = "it keeps the identities of skipped checks from an unbound baseline, which may be another library's; rerun when every check runs to bind it to " + library
+						}
+						report.Warnings = append(report.Warnings, fmt.Sprintf("baseline %s is written without a library binding: %s", writeBaselinePath, reason))
+					}
+				}
+				// Warnings travel in the JSON report and also go to stderr in
+				// every mode, so a redirected or badge run still shows them;
+				// stdout stays one document.
+				if !flags.quiet {
+					for _, warning := range report.Warnings {
+						fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
 					}
 				}
 				if flags.dryRun {
@@ -673,7 +785,6 @@ its precondition is unmet, the command refuses loudly (exit 9) rather than passi
 					printHealthReport(cmd, report)
 				}
 
-				newGateErr := healthNewGateExitError(report)
 				exitErr = healthFreshnessExitError(report)
 				if exitErr == nil {
 					exitErr = healthGateExitError(report)
@@ -682,7 +793,7 @@ its precondition is unmet, the command refuses loudly (exit 9) rather than passi
 					exitErr = newGateErr
 				}
 				if writeBaselinePath != "" && !flags.dryRun && newGateErr == nil {
-					return writeHealthBaseline(writeBaselinePath, preset, healthCurrentFindings(report), report.Skipped)
+					return writeHealthBaseline(writeBaselinePath, preset, writeLibrary, healthCurrentFindings(report), report.Skipped)
 				}
 				return nil
 			}
@@ -914,7 +1025,7 @@ func healthFreshnessExitError(report healthReport) error {
 	if report.Freshness == nil || !report.Freshness.Stale {
 		return nil
 	}
-	return freshnessErr(fmt.Errorf("library health: %s; run 'zotio sync' and retry", report.Freshness.Reason))
+	return freshnessErr(fmt.Errorf("library health: %s; run '%s' and retry", report.Freshness.Reason, report.syncCommandText()))
 }
 
 func selectHealthChecks(kinds []string) []healthCheck {
@@ -1734,7 +1845,7 @@ func printHealthReport(cmd *cobra.Command, report healthReport) {
 
 	if report.Freshness != nil {
 		if report.Freshness.Stale {
-			fmt.Fprintf(out, "Freshness: %s (%s) — run 'zotio sync' and retry\n", yellow("STALE"), report.Freshness.Reason)
+			fmt.Fprintf(out, "Freshness: %s (%s) — run '%s' and retry\n", yellow("STALE"), report.Freshness.Reason, report.syncCommandText())
 		} else {
 			fmt.Fprintf(out, "Freshness: %s\n", green("OK"))
 		}

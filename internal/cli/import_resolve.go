@@ -74,7 +74,62 @@ func resolveImportManifest(cmd *cobra.Command, flags *rootFlags, arg string, lim
 	if err != nil {
 		return importManifest{}, err
 	}
-	return refreshImportManifestCreates(cmd, flags, m)
+	// A refresh keeps the matched keys and decisions and adds matches read
+	// from the local mirror, so both must be the bound library's.
+	library, identityWarning, err := flags.readLibraryIdentityOrMirror(cmd.Context())
+	if err != nil {
+		return importManifest{}, err
+	}
+	warnings := []string{identityWarning}
+	relative := manifestLibraryRelative(m)
+	// The library to stamp: the one this refresh read when nothing kept is
+	// library-relative. Kept library-relative content keeps its binding
+	// (none, for an unbound manifest): a refresh does not relabel it.
+	stamp := library
+	switch {
+	case relative && m.Library == "":
+		stamp = ""
+		warnings = append(warnings, importManifestUnboundWarning)
+	case relative:
+		current, err := explicitLibraryIdentityFor(flags.configPath, flags.group)
+		if err != nil {
+			return importManifest{}, err
+		}
+		if err := checkImportManifestLibrary(m, current, "the duplicate decisions (checked against the library this command reads)"); err != nil {
+			return importManifest{}, err
+		}
+		switch {
+		case library == "":
+			// New matches cannot be confirmed as the bound library's: drop
+			// the binding so no later check trusts it.
+			stamp = ""
+			warnings = append(warnings, fmt.Sprintf("the library this refresh reads cannot be identified, so matches it adds cannot be confirmed as library %s's; the manifest is written without a library binding (%s)", m.Library, libraryIdentityUnknownHint))
+		case library != m.Library:
+			return importManifest{}, usageErr(fmt.Errorf("the manifest was resolved against library %s, but this refresh reads library %s from the local mirror and would add its matches; run import resolve on the PDFs again against one library", m.Library, library))
+		default:
+			stamp = m.Library
+		}
+	}
+	emitLibraryWarnings(cmd, flags, warnings...)
+	refreshed, err := refreshImportManifestCreates(cmd, flags, m)
+	if refreshed.SchemaVersion != 0 {
+		refreshed.Library = stamp
+	}
+	return refreshed, err
+}
+
+// emitLibraryWarnings writes non-empty library warnings to stderr unless
+// --quiet: the manifest on stdout stays one JSON document, and redirecting it
+// to a file does not hide them.
+func emitLibraryWarnings(cmd *cobra.Command, flags *rootFlags, warnings ...string) {
+	if flags != nil && flags.quiet {
+		return
+	}
+	for _, warning := range warnings {
+		if warning != "" {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+		}
+	}
 }
 
 // Reuse import scan classification while keeping absolute attachment paths in the manifest.
@@ -88,14 +143,14 @@ func buildImportManifestFromDir(cmd *cobra.Command, flags *rootFlags, dir string
 	}
 	if !synced {
 		return importManifest{}, emitPreconditionUnmetWithRemediation(cmd.OutOrStdout(), flags, "import resolve", preconditionSyncedStore, detail,
-			commandPreconditionRemediation(cmd.Context(), flags, cmd, preconditionSyncedStore))
+			librarySyncRemediation(flags, commandPreconditionRemediation(cmd.Context(), flags, cmd, preconditionSyncedStore), "zotio sync --resources items"))
 	}
 	db, err := openStoreForRead(cmd.Context(), "zotio")
 	if err != nil {
 		return importManifest{}, fmt.Errorf("opening local store: %w", err)
 	}
 	if db == nil {
-		return importManifest{}, preconditionErr(errors.New("local store disappeared after the synced_store check; run 'zotio sync' and retry"))
+		return importManifest{}, preconditionErr(fmt.Errorf("local store disappeared after the synced_store check; run '%s' and retry", libraryScopedCommand(flags, "zotio sync")))
 	}
 	defer db.Close()
 	ready, detail, err := importItemsMirrorReady(cmd.Context(), db)
@@ -104,12 +159,18 @@ func buildImportManifestFromDir(cmd *cobra.Command, flags *rootFlags, dir string
 	}
 	if !ready {
 		return importManifest{}, emitPreconditionUnmetWithRemediation(cmd.OutOrStdout(), flags, "import resolve", preconditionSyncedStore, detail,
-			importItemsMirrorRemediation())
+			librarySyncRemediation(flags, importItemsMirrorRemediation(), "zotio sync --resources items"))
 	}
 	idx, err := buildLibraryDOIIndex(cmd.Context(), db)
 	if err != nil {
 		return importManifest{}, fmt.Errorf("indexing library DOIs: %w", err)
 	}
+	// The matched keys and duplicate decisions come from this mirror's library.
+	library, identityWarning, err := flags.targetLibraryIdentityWithMirror(localQueryStore{db})
+	if err != nil {
+		return importManifest{}, err
+	}
+	emitLibraryWarnings(cmd, flags, identityWarning)
 
 	paths, truncated, err := listPDFsLimited(dir, limit)
 	if err != nil {
@@ -119,6 +180,7 @@ func buildImportManifestFromDir(cmd *cobra.Command, flags *rootFlags, dir string
 	httpClient := &http.Client{Timeout: flags.timeout}
 	m := importManifest{
 		SchemaVersion: importManifestSchemaVersion,
+		Library:       library,
 		Dir:           dir,
 		Entries:       make([]importManifestEntry, 0, len(paths)),
 		Truncated:     truncated,
@@ -231,7 +293,7 @@ func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m import
 		return importManifest{}, err
 	}
 	if !ok {
-		fmt.Fprintln(cmd.ErrOrStderr(), "warning: no synced local library, so create entries were not checked for duplicates; run 'zotio sync' and re-run import resolve before import apply")
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: no synced local library, so create entries were not checked for duplicates; run '%s' and re-run import resolve before import apply\n", libraryScopedCommand(flags, "zotio sync"))
 	}
 	sources := make([]importManifestRefreshSource, 0, len(m.Entries))
 	for i := range m.Entries {

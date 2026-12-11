@@ -19,6 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"zotio/internal/config"
 	"zotio/internal/desktop"
 )
 
@@ -1652,24 +1653,28 @@ func TestWorkflowRunLegacyCheckpointAfterGroupUpgrade(t *testing.T) {
 					t.Fatal(err)
 				}
 
+				// A checkpoint this old records neither group nor library. A
+				// completed one is acknowledged as before (with a warning);
+				// an unfinished one may be the personal library's, so a group
+				// run neither resumes nor clears it, and says how to discard it.
 				report, stderr, err := runWorkflowRunTestCmdAtPath(t, path, true, !done)
 				if len(report.Steps) != 0 {
 					t.Fatalf("retry ran steps: %+v", report.Steps)
 				}
 				if done {
 					if !errors.Is(err, errWorkflowRunAlreadyCompleted) {
-						t.Fatalf("retry = %v, want already completed; stderr=%s", err, stderr)
+						t.Fatalf("retry = %v, want the completed run acknowledged; stderr=%s", err, stderr)
 					}
 					if _, err := os.Stat(checkpointPath); !os.IsNotExist(err) {
-						t.Fatalf("checkpoint after retry: %v, want it cleared", err)
+						t.Fatalf("legacy completed checkpoint still shared: %v", err)
 					}
 					return
 				}
-				if err == nil || !strings.Contains(err.Error(), "reconcile completed writes before deleting the checkpoint") {
+				if err == nil || errors.Is(err, errWorkflowRunAlreadyCompleted) || !strings.Contains(err.Error(), "records no group") || !strings.Contains(err.Error(), "delete") {
 					t.Fatalf("resume = %v, want legacy refusal and recovery guidance; stderr=%s", err, stderr)
 				}
 				if _, err := os.Stat(checkpointPath); err != nil {
-					t.Fatalf("unfinished checkpoint did not survive: %v", err)
+					t.Fatalf("legacy checkpoint did not survive: %v", err)
 				}
 			})
 		}
@@ -1905,9 +1910,13 @@ func TestWorkflowRunAppliesOuterGroupAndPinsResume(t *testing.T) {
 		t.Fatalf("writes = %v, want %v with no personal-library write", writes, wantWrites)
 	}
 
+	// Group 42's checkpoint is its own file: group 43 has nothing to resume.
 	inv.Resume, inv.Group = true, "43"
-	if _, _, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, inv); err == nil || !strings.Contains(err.Error(), `--group="42"`) {
-		t.Fatalf("resume under a different group: %v, want the approved group", err)
+	if _, _, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, inv); err == nil || !strings.Contains(err.Error(), "requires an existing checkpoint") || !strings.Contains(err.Error(), "group 43") {
+		t.Fatalf("resume under a different group: %v, want no checkpoint for group 43", err)
+	}
+	if _, err := os.Stat(workflowRunScopedCheckpointPath(path, "42")); err != nil {
+		t.Fatalf("group 42's checkpoint after a group 43 resume: %v", err)
 	}
 	if !slices.Equal(writes, wantWrites) {
 		t.Fatalf("resume under the wrong group sent a write: %v", writes)
@@ -1934,4 +1943,505 @@ func writeWorkflowWithRetryableDesktopStep(t *testing.T, attempt func() error) s
 	return writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{
 		{Args: []string{"desktop", "wait", "--config", configPath}},
 	}})
+}
+
+// isolateWorkflowLibraryEnv makes the workflow's personal library users/123
+// without reading the operator's configuration.
+func isolateWorkflowLibraryEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	t.Setenv("ZOTERO_DATA_DIR", t.TempDir())
+	t.Setenv("ZOTERO_GROUP", "")
+	t.Setenv("ZOTERO_USER_ID", "")
+	t.Setenv("ZOTERO_BASE_URL", "https://api.zotero.org/users/123")
+}
+
+func writeWorkflowLibraryCheckpoint(t *testing.T, path string, checkpoint workflowRunCheckpoint) []byte {
+	t.Helper()
+	if err := writeWorkflowRunCheckpoint(path, checkpoint); err != nil {
+		t.Fatalf("write checkpoint: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read checkpoint: %v", err)
+	}
+	return data
+}
+
+func assertWorkflowCheckpointUntouched(t *testing.T, path string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("checkpoint %s = %q (%v), want it untouched", path, got, err)
+	}
+}
+
+// A checkpoint belongs to one library. Another library's run of the same spec
+// is neither blocked by it nor resumes it, clears it, or reports its run as
+// completed, while the owner's own resume still works.
+func TestWorkflowRunCheckpointOfAnotherLibraryIsLeftAlone(t *testing.T) {
+	isolateWorkflowLibraryEnv(t)
+	spec := workflowRunSpec{Steps: []workflowRunStepSpec{{Args: []string{"version"}}, {Args: []string{"--help"}}}}
+	cases := []struct {
+		name, owner, other, library string
+	}{
+		{name: "personal checkpoint, group run", owner: "", other: "77", library: "users/123"},
+		{name: "group checkpoint, personal run", owner: "42", other: "", library: "groups/42"},
+		{name: "group checkpoint, other group run", owner: "42", other: "43", library: "groups/42"},
+	}
+	for _, tc := range cases {
+		for _, done := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s done=%t", tc.name, done), func(t *testing.T) {
+				path := writeWorkflowRunTestSpec(t, spec)
+				_, raw, err := readWorkflowRunSpecFile(path)
+				if err != nil {
+					t.Fatalf("read spec: %v", err)
+				}
+				ownerPath := workflowRunScopedCheckpointPath(path, tc.owner)
+				owned := writeWorkflowLibraryCheckpoint(t, ownerPath, workflowRunCheckpoint{
+					SchemaVersion: workflowRunCheckpointSchemaVersion, RunID: "owner-run", SpecSHA256: workflowRunSpecSHA256(raw),
+					Group: tc.owner, Library: tc.library, Done: done,
+					Completed: []workflowRunCheckpointStep{{Index: 1, Status: "ok", Output: "zotio test\n"}},
+				})
+
+				resumed, _, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Resume: true, Group: tc.other})
+				if err == nil || errors.Is(err, errWorkflowRunAlreadyCompleted) || resumed.RunID == "owner-run" {
+					t.Fatalf("resume for the other library = %+v, %v; want no checkpoint to resume", resumed, err)
+				}
+				assertWorkflowCheckpointUntouched(t, ownerPath, owned)
+
+				fresh, stderr, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Group: tc.other})
+				if err != nil || !fresh.OK || fresh.RunID == "owner-run" || len(fresh.Steps) != 2 || fresh.Steps[0].Status != "ok" {
+					t.Fatalf("fresh run for the other library = %+v, %v; stderr=%s; want a new run of every step", fresh, err, stderr)
+				}
+				assertWorkflowCheckpointUntouched(t, ownerPath, owned)
+
+				own, stderr, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Resume: true, Group: tc.owner})
+				if done {
+					if !errors.Is(err, errWorkflowRunAlreadyCompleted) || !strings.Contains(err.Error(), "owner-run") {
+						t.Fatalf("owner's resume of its completed run = %+v, %v; want it reported as completed", own, err)
+					}
+				} else if err != nil || !own.OK || own.RunID != "owner-run" || own.Steps[0].Status != "skipped" || own.Steps[1].Status != "ok" {
+					t.Fatalf("owner's resume = %+v, %v; stderr=%s; want the remaining step run under owner-run", own, err, stderr)
+				}
+				if _, err := os.Stat(ownerPath); !os.IsNotExist(err) {
+					t.Fatalf("owner's checkpoint after its own resume: %v, want it removed", err)
+				}
+			})
+		}
+	}
+}
+
+// Two personal accounts share the personal checkpoint file; the recorded
+// library keeps one account from resuming or clearing the other's run.
+func TestWorkflowRunCheckpointOfAnotherPersonalAccountIsRefused(t *testing.T) {
+	isolateWorkflowLibraryEnv(t)
+	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{{Args: []string{"version"}}}})
+	_, raw, err := readWorkflowRunSpecFile(path)
+	if err != nil {
+		t.Fatalf("read spec: %v", err)
+	}
+	checkpointPath := workflowRunCheckpointPath(path)
+	owned := writeWorkflowLibraryCheckpoint(t, checkpointPath, workflowRunCheckpoint{
+		SchemaVersion: workflowRunCheckpointSchemaVersion, RunID: "owner-run", SpecSHA256: workflowRunSpecSHA256(raw), Library: "users/123", Done: true,
+	})
+	t.Setenv("ZOTERO_BASE_URL", "https://api.zotero.org/users/456")
+	for _, resume := range []bool{false, true} {
+		report, _, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Resume: resume})
+		if ExitCode(err) != 2 || errors.Is(err, errWorkflowRunAlreadyCompleted) || len(report.Steps) != 0 {
+			t.Fatalf("resume=%t for users/456 = %+v, %v; want usage exit 2 and no step", resume, report, err)
+		}
+		if !strings.Contains(err.Error(), "users/123") || !strings.Contains(err.Error(), "users/456") {
+			t.Fatalf("error = %v, want both libraries named", err)
+		}
+		assertWorkflowCheckpointUntouched(t, checkpointPath, owned)
+	}
+}
+
+// A checkpoint from before the library field keeps working for the personal
+// library, and a group run refuses one that may be its own.
+func TestWorkflowRunLegacyCheckpoint(t *testing.T) {
+	isolateWorkflowLibraryEnv(t)
+	spec := workflowRunSpec{Steps: []workflowRunStepSpec{{Args: []string{"version"}}, {Args: []string{"--help"}}}}
+	legacy := func(t *testing.T, path, group string) []byte {
+		t.Helper()
+		_, raw, err := readWorkflowRunSpecFile(path)
+		if err != nil {
+			t.Fatalf("read spec: %v", err)
+		}
+		return writeWorkflowLibraryCheckpoint(t, workflowRunCheckpointPath(path), workflowRunCheckpoint{
+			SchemaVersion: workflowRunGroupCheckpointVersion, RunID: "legacy-run", SpecSHA256: workflowRunSpecSHA256(raw), Group: group,
+			Completed: []workflowRunCheckpointStep{{Index: 1, Status: "ok", Output: "zotio test\n"}},
+		})
+	}
+
+	t.Run("personal resume", func(t *testing.T) {
+		path := writeWorkflowRunTestSpec(t, spec)
+		legacy(t, path, "")
+		report, stderr, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Resume: true})
+		if err != nil || report.RunID != "legacy-run" || report.Steps[0].Status != "skipped" {
+			t.Fatalf("legacy personal resume = %+v, %v; stderr=%s", report, err, stderr)
+		}
+	})
+	t.Run("personal run beside a group's legacy checkpoint", func(t *testing.T) {
+		path := writeWorkflowRunTestSpec(t, spec)
+		data := legacy(t, path, "77")
+		// The file records group 77: proven another library.
+		if _, _, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true}); ExitCode(err) != 2 || !strings.Contains(err.Error(), "--group 77") {
+			t.Fatalf("personal run on a group's legacy checkpoint: %v, want usage exit 2 naming the group", err)
+		}
+		assertWorkflowCheckpointUntouched(t, workflowRunCheckpointPath(path), data)
+	})
+	t.Run("group run resumes its own version-4 checkpoint", func(t *testing.T) {
+		path := writeWorkflowRunTestSpec(t, spec)
+		legacy(t, path, "077")
+		report, stderr, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Resume: true, Group: "77"})
+		if err != nil || report.RunID != "legacy-run" || report.Steps[0].Status != "skipped" {
+			t.Fatalf("group resume of its legacy checkpoint = %+v, %v; stderr=%s", report, err, stderr)
+		}
+		if _, err := os.Stat(workflowRunCheckpointPath(path)); !os.IsNotExist(err) {
+			t.Fatalf("shared file after migration: %v, want moved", err)
+		}
+	})
+	t.Run("group run ignores another group's legacy checkpoint", func(t *testing.T) {
+		path := writeWorkflowRunTestSpec(t, spec)
+		data := legacy(t, path, "42")
+		report, stderr, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Group: "77"})
+		if err != nil || !report.OK {
+			t.Fatalf("group 77 run beside group 42's legacy checkpoint = %+v, %v; stderr=%s", report, err, stderr)
+		}
+		assertWorkflowCheckpointUntouched(t, workflowRunCheckpointPath(path), data)
+	})
+}
+
+// A step that names its own --config records the library it ran against; a
+// resume refuses, before any step runs, once that configuration names another.
+func TestWorkflowRunResumeRefusesAStepWhoseAccountChanged(t *testing.T) {
+	isolateWorkflowLibraryEnv(t)
+	t.Setenv("ZOTERO_BASE_URL", "")
+	stepConfig := filepath.Join(t.TempDir(), "step.toml")
+	writeConfig := func(user string) {
+		t.Helper()
+		if err := os.WriteFile(stepConfig, []byte(`base_url = "https://api.zotero.org/users/`+user+`"`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConfig("777")
+	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{
+		{Args: []string{"version", "--config", stepConfig}},
+		{Args: []string{"version", "--group", "073"}},
+		{Args: []string{"library", "health", "--for", "no-such-preset"}},
+	}})
+	if _, _, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true}); err == nil {
+		t.Fatal("the failing step did not fail the run")
+	}
+	checkpoint, err := readWorkflowRunCheckpoint(workflowRunCheckpointPath(path))
+	if err != nil || len(checkpoint.Completed) != 3 {
+		t.Fatalf("checkpoint = %+v, %v; want three recorded steps", checkpoint, err)
+	}
+	if got := checkpoint.Completed[0].Target; got == nil || got.Config != stepConfig || got.Library != "users/777" {
+		t.Fatalf("step 1 target = %+v, want its own config and users/777", got)
+	}
+	if got := checkpoint.Completed[1].Target; got == nil || got.Group != "73" || got.Library != "groups/73" {
+		t.Fatalf("step 2 target = %+v, want group 73", got)
+	}
+
+	writeConfig("888")
+	report, _, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Resume: true})
+	if ExitCode(err) != 2 || len(report.Steps) != 0 || !strings.Contains(err.Error(), "users/777") || !strings.Contains(err.Error(), "users/888") {
+		t.Fatalf("resume after the step's account changed = %+v, %v; want usage exit 2 before any step", report, err)
+	}
+	writeConfig("777")
+	report, _, err = runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Resume: true})
+	if ExitCode(err) == 2 || len(report.Steps) != 3 || report.Steps[0].Status != "skipped" {
+		t.Fatalf("resume with the step's own account = %+v, %v; want the recorded steps reused", report, err)
+	}
+}
+
+// A run that starts before its library is known binds its checkpoint as soon
+// as a step on the run's own target learns it.
+func TestCheckpointWorkflowRunStepBindsAnUnboundRun(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "workflow.json.checkpoint.json")
+	checkpoint := &workflowRunCheckpoint{SchemaVersion: workflowRunCheckpointSchemaVersion, RunID: "run-1"}
+	execution := workflowRunExecution{Checkpoint: checkpoint, CheckpointPath: path}
+	other := &workflowRunStepTarget{Config: "/elsewhere.toml", Library: "users/9"}
+	if err := checkpointWorkflowRunStep(execution, 1, "", "ok", "", other); err != nil || checkpoint.Library != "" {
+		t.Fatalf("a step with its own config bound the run to %q (%v)", checkpoint.Library, err)
+	}
+	own := &workflowRunStepTarget{Library: "users/5"}
+	if err := checkpointWorkflowRunStep(execution, 2, "", "ok", "", own); err != nil {
+		t.Fatal(err)
+	}
+	written, err := readWorkflowRunCheckpoint(path)
+	if err != nil || written.Library != "users/5" {
+		t.Fatalf("checkpoint library = %q (%v), want users/5 persisted", written.Library, err)
+	}
+}
+
+// tail and watch acknowledge only their own library's completion: a record
+// of another library sharing the home and spec is left untouched.
+func TestAcknowledgeWorkflowRunLeavesAnotherLibrarysCompletion(t *testing.T) {
+	isolateWorkflowLibraryEnv(t)
+	saved := activeGroupIDLocked()
+	t.Cleanup(func() { setActiveGroupID(saved) })
+	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{{Args: []string{"version"}}}})
+	write := func(group, library string) (checkpointPath string, record, data []byte) {
+		t.Helper()
+		cp := workflowRunCheckpoint{SchemaVersion: workflowRunCheckpointSchemaVersion, RunID: "run-a", Group: group, Library: library}
+		checkpointPath = workflowRunScopedCheckpointPath(path, group)
+		data = writeWorkflowLibraryCheckpoint(t, checkpointPath, cp)
+		cp.Done = true
+		record = writeWorkflowLibraryCheckpoint(t, workflowRunCompletionPath(path, "run-a"), cp)
+		return checkpointPath, record, data
+	}
+	for name, active := range map[string]struct{ group, base string }{
+		"another personal account": {"", "https://api.zotero.org/users/456"},
+		"another group":            {"43", "https://api.zotero.org/users/123"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			checkpointPath, record, data := write("42", "groups/42")
+			if active.group == "" {
+				checkpointPath, record, data = write("", "users/123")
+			}
+			setActiveGroupID(active.group)
+			t.Setenv("ZOTERO_BASE_URL", active.base)
+			if done, err := workflowRunCompleted(path, "run-a"); done || ExitCode(err) != 2 {
+				t.Fatalf("workflowRunCompleted = %t, %v; want usage exit 2 for another library's run", done, err)
+			}
+			cleared := false
+			if _, err := acknowledgeWorkflowRun(path, "run-a", func() error { cleared = true; return nil }); err == nil || cleared {
+				t.Fatalf("acknowledge = %v, cleared=%t; want refused with the marker kept", err, cleared)
+			}
+			assertWorkflowCheckpointUntouched(t, workflowRunCompletionPath(path, "run-a"), record)
+			assertWorkflowCheckpointUntouched(t, checkpointPath, data)
+		})
+	}
+
+	// The group's own watch recovers its completed run: it finds the
+	// group's checkpoint and retires it with the record.
+	if err := os.Remove(workflowRunCheckpointPath(path)); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	checkpointPath, _, _ := write("42", "groups/42")
+	setActiveGroupID("042")
+	if done, err := workflowRunCompleted(path, "run-a"); !done || err != nil {
+		t.Fatalf("workflowRunCompleted for group 042 = %t, %v; want group 42's run", done, err)
+	}
+	cleared := false
+	if _, err := acknowledgeWorkflowRun(path, "run-a", func() error { cleared = true; return nil }); err != nil || !cleared {
+		t.Fatalf("acknowledge for the group = %v, cleared=%t", err, cleared)
+	}
+	for _, gone := range []string{checkpointPath, workflowRunCompletionPath(path, "run-a")} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("%s after acknowledgement: %v, want removed", gone, err)
+		}
+	}
+}
+
+// --group 042 and --group 42 are one library: one checkpoint, one identity.
+func TestWorkflowRunGroupIDIsNormalised(t *testing.T) {
+	isolateWorkflowLibraryEnv(t)
+	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{{Args: []string{"version"}}, {Args: []string{"--help"}}}})
+	_, raw, err := readWorkflowRunSpecFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workflowRunScopedCheckpointPath(path, "042") != workflowRunScopedCheckpointPath(path, "42") {
+		t.Fatal("042 and 42 name different checkpoints")
+	}
+	writeWorkflowLibraryCheckpoint(t, workflowRunScopedCheckpointPath(path, "42"), workflowRunCheckpoint{
+		SchemaVersion: workflowRunCheckpointSchemaVersion, RunID: "owner-run", SpecSHA256: workflowRunSpecSHA256(raw), Group: "42", Library: "groups/42",
+		Completed: []workflowRunCheckpointStep{{Index: 1, Status: "ok", Output: "zotio test\n"}},
+	})
+	report, stderr, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Resume: true, Group: "042"})
+	if err != nil || report.RunID != "owner-run" || report.Steps[0].Status != "skipped" {
+		t.Fatalf("resume with --group 042 = %+v, %v; stderr=%s", report, err, stderr)
+	}
+}
+
+// An unreadable personal checkpoint may be a group's interrupted run from an
+// earlier version; a group run does not start over beside it.
+func TestWorkflowRunRefusesAnUnreadableLegacyCheckpoint(t *testing.T) {
+	isolateWorkflowLibraryEnv(t)
+	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{{Args: []string{"version"}}}})
+	if err := os.WriteFile(workflowRunCheckpointPath(path), []byte("{torn"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report, _, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Group: "77"})
+	if ExitCode(err) != 9 || len(report.Steps) != 0 || !strings.Contains(err.Error(), workflowRunCheckpointPath(path)) {
+		t.Fatalf("group run beside an unreadable checkpoint = %+v, %v; want precondition exit 9 naming the file", report, err)
+	}
+}
+
+// A checkpoint records only explicit selectors: a key owner this process
+// looked up is not recorded, and a desktop-plane resume is never refused
+// because of the key owner or ZOTERO_USER_ID: those name the Web write
+// account, not the library desktop serves. It resumes with a warning.
+func TestWorkflowRunHybridResumeInAFreshProcess(t *testing.T) {
+	isolateWorkflowLibraryEnv(t)
+	t.Setenv("ZOTERO_BASE_URL", "http://localhost:23119/api/users/0")
+	t.Setenv("ZOTERO_API_KEY", "env-only-key")
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheKey := userIDCacheKey(cfg)
+	userIDCache.Store(cacheKey, "555")
+	t.Cleanup(func() { userIDCache.Delete(cacheKey) })
+	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{
+		{Args: []string{"version"}},
+		{Args: []string{"library", "health", "--for", "no-such-preset"}},
+	}})
+	if _, _, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true}); err == nil {
+		t.Fatal("the failing step did not fail the run")
+	}
+	checkpoint, err := readWorkflowRunCheckpoint(workflowRunCheckpointPath(path))
+	if err != nil || checkpoint.Library != "" || checkpoint.Completed[0].Target == nil || checkpoint.Completed[0].Target.Library != "" {
+		t.Fatalf("checkpoint = %+v, %v; want no library from an in-process lookup", checkpoint, err)
+	}
+
+	// A checkpoint bound to users/555 meets a process whose ZOTERO_USER_ID
+	// names users/777: the desktop plane is resumed as recorded, with a
+	// warning for the run and for its step.
+	userIDCache.Delete(cacheKey)
+	t.Setenv("ZOTERO_USER_ID", "777")
+	checkpoint.Library = "users/555"
+	checkpoint.Completed[0].Target.Library = "users/555"
+	checkpoint.Completed = checkpoint.Completed[:1]
+	writeWorkflowLibraryCheckpoint(t, workflowRunCheckpointPath(path), checkpoint)
+	report, stderr, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Resume: true})
+	if ExitCode(err) == 9 || ExitCode(err) == 2 || report.RunID != checkpoint.RunID || len(report.Warnings) != 2 {
+		t.Fatalf("fresh-process resume = %+v, %v; stderr=%s; want the run resumed with two warnings", report, err, stderr)
+	}
+}
+
+// The checkpoint file is keyed by the canonical group, but the run keeps
+// --group as typed: its steps open the mirror that spelling names.
+func TestWorkflowRunKeepsTheGroupSelectorAsTyped(t *testing.T) {
+	isolateWorkflowLibraryEnv(t)
+	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{
+		{Args: []string{"library", "health", "--for", "no-such-preset"}},
+	}})
+	if _, _, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Group: "042"}); err == nil {
+		t.Fatal("the failing step did not fail the run")
+	}
+	checkpoint, err := readWorkflowRunCheckpoint(workflowRunScopedCheckpointPath(path, "42"))
+	if err != nil || checkpoint.Group != "042" || checkpoint.Library != "groups/42" {
+		t.Fatalf("checkpoint = %+v, %v; want group 042 as typed, library groups/42", checkpoint, err)
+	}
+}
+
+// A group selector with no group ID (0, or digits beyond any ID) would key
+// the personal library's checkpoint; it is refused before anything runs.
+func TestWorkflowRunRefusesAGroupWithoutAnID(t *testing.T) {
+	isolateWorkflowLibraryEnv(t)
+	for _, group := range []string{"0", "000", "99999999999999999999999"} {
+		path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{{Args: []string{"version"}}}})
+		report, _, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Group: group})
+		if ExitCode(err) != 2 || len(report.Steps) != 0 {
+			t.Fatalf("--group %s = %+v, %v; want usage exit 2 and no step run", group, report, err)
+		}
+		if _, err := os.Stat(workflowRunCheckpointPath(path)); !os.IsNotExist(err) {
+			t.Fatalf("--group %s touched the personal checkpoint: %v", group, err)
+		}
+	}
+}
+
+// A step's library is read before it runs: a step that changes the
+// configuration does not relabel the writes it made.
+func TestWorkflowRunRecordsTheStepTargetBeforeTheStepRuns(t *testing.T) {
+	isolateWorkflowLibraryEnv(t)
+	newRoot := func() *cobra.Command {
+		root := &cobra.Command{Use: "test"}
+		root.PersistentFlags().Bool("yes", false, "accept")
+		root.AddCommand(&cobra.Command{
+			Use: "switch",
+			RunE: func(*cobra.Command, []string) error {
+				t.Setenv("ZOTERO_BASE_URL", "https://api.zotero.org/users/888")
+				return nil
+			},
+		})
+		return root
+	}
+	checkpoint := workflowRunCheckpoint{}
+	execution := workflowRunExecution{
+		Mode:           workflowRunModeApply,
+		Checkpoint:     &checkpoint,
+		CheckpointPath: filepath.Join(t.TempDir(), "workflow.checkpoint.json"),
+	}
+	if _, err := executeWorkflowRunSpecWithRootFactory(context.Background(), workflowRunSpec{Steps: []workflowRunStepSpec{{Args: []string{"switch"}}}}, execution, newRoot); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if len(checkpoint.Completed) != 1 || checkpoint.Completed[0].Target == nil || checkpoint.Completed[0].Target.Library != "users/123" {
+		t.Fatalf("checkpoint = %+v, want the step recorded against users/123, the library it ran against", checkpoint.Completed)
+	}
+}
+
+// Human workflow warnings go to stderr, apart from the report on stdout.
+func TestWorkflowRunHumanWarningsGoToStderr(t *testing.T) {
+	cmd := &cobra.Command{}
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	if err := renderWorkflowRunReport(cmd, &rootFlags{}, workflowRunReport{Mode: workflowRunModeApply, Warnings: []string{"library unknown"}}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "library unknown") || !strings.Contains(errOut.String(), "warning: library unknown") {
+		t.Fatalf("stdout %q, stderr %q; want the warning on stderr only", out.String(), errOut.String())
+	}
+}
+
+// Acknowledging a run whose record names a library, from a command whose
+// library is unknown, proceeds and says so.
+func TestAcknowledgeWorkflowRunWarnsWhenTheLibraryIsUnknown(t *testing.T) {
+	isolateWorkflowLibraryEnv(t)
+	t.Setenv("ZOTERO_BASE_URL", "http://localhost:23119/api/users/0")
+	var warnings bytes.Buffer
+	old := workflowRunWarningOutput
+	workflowRunWarningOutput = &warnings
+	t.Cleanup(func() { workflowRunWarningOutput = old })
+	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{{Args: []string{"version"}}}})
+	writeWorkflowLibraryCheckpoint(t, workflowRunCompletionPath(path, "run-1"), workflowRunCheckpoint{
+		SchemaVersion: workflowRunCheckpointSchemaVersion, RunID: "run-1", Done: true, Library: "users/555",
+	})
+	if releaseErr, err := acknowledgeWorkflowRun(path, "run-1", func() error { return nil }); err != nil || releaseErr != nil {
+		t.Fatalf("acknowledge = %v, %v", releaseErr, err)
+	}
+	if !strings.Contains(warnings.String(), "users/555") {
+		t.Fatalf("warnings = %q, want one naming the record's users/555", warnings.String())
+	}
+}
+
+// A run completed for --group 042 is the same run for --group 42.
+func TestWorkflowRunCompletedGroupRetryWithAnotherSpelling(t *testing.T) {
+	isolateWorkflowLibraryEnv(t)
+	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{{Args: []string{"version"}}}})
+	_, raw, err := readWorkflowRunSpecFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkflowLibraryCheckpoint(t, workflowRunScopedCheckpointPath(path, "042"), workflowRunCheckpoint{
+		SchemaVersion: workflowRunCheckpointSchemaVersion, RunID: "done-run", SpecSHA256: workflowRunSpecSHA256(raw), Group: "042", Library: "groups/42", Done: true,
+	})
+	report, _, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Group: "42"})
+	if !errors.Is(err, errWorkflowRunAlreadyCompleted) || len(report.Steps) != 0 {
+		t.Fatalf("retry with --group 42 = %+v, %v; want the completed run reported, no step run", report, err)
+	}
+}
+
+// A group's own checkpoint that cannot be read may record an unfinished run.
+func TestWorkflowRunRefusesACorruptScopedCheckpoint(t *testing.T) {
+	isolateWorkflowLibraryEnv(t)
+	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{{Args: []string{"version"}}}})
+	scoped := workflowRunScopedCheckpointPath(path, "77")
+	if err := os.WriteFile(scoped, []byte("{torn"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, resume := range []bool{false, true} {
+		report, _, err := runWorkflowRunTestCmdAtPathWithInvocation(t, path, workflowRunInvocation{Yes: true, Resume: resume, Group: "77"})
+		if ExitCode(err) != 9 || len(report.Steps) != 0 || !strings.Contains(err.Error(), scoped) || !strings.Contains(err.Error(), "delete it") {
+			t.Fatalf("resume=%t beside a corrupt scoped checkpoint = %+v, %v; want precondition exit 9 with guidance", resume, report, err)
+		}
+	}
 }

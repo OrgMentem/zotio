@@ -25,9 +25,14 @@ const (
 	initStepUpdates  = "updates"
 	initStepHealth   = "health"
 
-	initLocalAPIRemediation    = "open Zotero → Settings → Advanced → 'Allow other applications…'"
-	initSyncConsentRemediation = "rerun zotio init --yes to approve the first sync, or run zotio sync"
+	initLocalAPIRemediation = "open Zotero → Settings → Advanced → 'Allow other applications…'"
 )
+
+// initSyncConsentRemediation is the advice for a first sync that did not run,
+// for the library init targets.
+func initSyncConsentRemediation(flags *rootFlags) string {
+	return "rerun " + libraryScopedCommand(flags, "zotio init --yes") + " to approve the first sync, or run " + libraryScopedCommand(flags, "zotio sync")
+}
 
 type initStepReport struct {
 	Step        string `json:"step"`
@@ -86,9 +91,9 @@ func runInit(cmd *cobra.Command, flags *rootFlags, launch bool) (initReport, err
 	report := initReport{
 		OK: true,
 		SuggestedCommands: []string{
-			`zotio which "<goal>"`,
-			"zotio library health --for citation",
-			"zotio search '<term>' --data-source local",
+			libraryScopedCommand(flags, `zotio which "<goal>"`),
+			libraryScopedCommand(flags, "zotio library health --for citation"),
+			libraryScopedCommand(flags, "zotio search '<term>' --data-source local"),
 		},
 	}
 	setupRequired := false
@@ -284,20 +289,20 @@ func runInitSyncStep(cmd *cobra.Command, flags *rootFlags, in *bufio.Reader, loc
 	if !flags.yes {
 		// Non-interactive is not approval: without a prompt, only --yes runs the sync.
 		if flags.noInput || flags.agent {
-			return false, initStepReport{Step: initStepSync, OK: false, Status: "consent_required", Remediation: initSyncConsentRemediation}, nil, nil
+			return false, initStepReport{Step: initStepSync, OK: false, Status: "consent_required", Remediation: initSyncConsentRemediation(flags)}, nil, nil
 		}
 		yes, _, err := promptInitYesNo(cmd, in, "Run the first sync now? Copies your Zotero library into the local store. [Y/n]: ")
 		if err != nil {
-			return false, initStepReport{Step: initStepSync, OK: false, Status: "read_error", Remediation: initSyncConsentRemediation, Detail: err.Error()}, nil, nil
+			return false, initStepReport{Step: initStepSync, OK: false, Status: "read_error", Remediation: initSyncConsentRemediation(flags), Detail: err.Error()}, nil, nil
 		}
 		if !yes {
-			return false, initStepReport{Step: initStepSync, OK: false, Status: "declined", Remediation: initSyncConsentRemediation}, nil, nil
+			return false, initStepReport{Step: initStepSync, OK: false, Status: "declined", Remediation: initSyncConsentRemediation(flags)}, nil, nil
 		}
 	}
 
 	resources, syncErr := runInitialSync(cmd, flags)
 	if syncErr != nil {
-		return false, initStepReport{Step: initStepSync, OK: false, Status: "failed", Remediation: "rerun zotio sync after fixing the reported API error", Detail: syncErr.Error()}, resources, apiErr(syncErr)
+		return false, initStepReport{Step: initStepSync, OK: false, Status: "failed", Remediation: "rerun " + libraryScopedCommand(flags, "zotio sync") + " after fixing the reported API error", Detail: syncErr.Error()}, resources, apiErr(syncErr)
 	}
 	return true, initStepReport{Step: initStepSync, OK: true, Status: "synced"}, resources, nil
 }
@@ -383,7 +388,7 @@ func runInitHealthStep(cmd *cobra.Command, flags *rootFlags) (bool, initStepRepo
 		return false, initStepReport{Step: initStepHealth, OK: false, Status: "store_error", Detail: err.Error()}, "", nil
 	}
 	if rawDB == nil {
-		return false, initStepReport{Step: initStepHealth, OK: false, Status: "not_synced", Remediation: "run zotio sync first"}, "", nil
+		return false, initStepReport{Step: initStepHealth, OK: false, Status: "not_synced", Remediation: "run " + libraryScopedCommand(flags, "zotio sync") + " first"}, "", nil
 	}
 	defer rawDB.Close()
 	db := localQueryStore{rawDB}

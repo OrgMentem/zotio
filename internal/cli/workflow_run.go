@@ -30,7 +30,10 @@ const (
 	workflowRunOutputLimit             = 64 * 1024
 	workflowRunModePreview             = "preview"
 	workflowRunModeApply               = "apply"
-	workflowRunCheckpointSchemaVersion = 4
+	workflowRunCheckpointSchemaVersion = 5
+	// Version 4 checkpoints record the approved group but not the library;
+	// they are still resumed for the personal library.
+	workflowRunGroupCheckpointVersion = 4
 	// Older incomplete checkpoints lack an approved group and trigger owner.
 	// Still read their completion records so tail and watch can acknowledge them.
 	workflowRunOldestCompletionVersion = 2
@@ -85,6 +88,20 @@ type workflowRunReport struct {
 	Mode             string                  `json:"mode"`
 	RunID            string                  `json:"run_id,omitempty"`
 	DestructiveSteps []string                `json:"destructive_steps,omitempty"`
+	// Warnings name checkpoint libraries the run could not confirm and so
+	// used as recorded.
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// workflowRunWarnings drops empty warnings; nil when none remain.
+func workflowRunWarnings(warnings []string) []string {
+	var out []string
+	for _, warning := range warnings {
+		if warning != "" {
+			out = append(out, warning)
+		}
+	}
+	return out
 }
 
 // workflowRunInvocation carries the caller-owned approval and resume knobs.
@@ -201,6 +218,11 @@ sidecar; continue it with --yes --resume, which skips the completed steps.`,
 
 // runWorkflowRunFile executes the full workflow lifecycle without rendering.
 func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInvocation) (workflowRunReport, error) {
+	// Checkpoints are keyed by the canonical group; a selector without one
+	// (0, or digits beyond any group ID) would key the personal library's.
+	if inv.Group != "" && canonicalGroupID(inv.Group) == "" {
+		return workflowRunReport{}, usageErr(fmt.Errorf("invalid --group value %q: a Zotero group ID is a positive number", inv.Group))
+	}
 	spec, rawSpec, err := readWorkflowRunSpecFile(specPath)
 	if err != nil {
 		return workflowRunReport{}, err
@@ -223,6 +245,8 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 		}
 	}
 
+	// libraryWarnings name checkpoint libraries this run could not confirm.
+	var libraryWarnings []string
 	execution := workflowRunExecution{
 		Mode:             workflowRunModePreview,
 		Vars:             resolvedVars,
@@ -234,7 +258,26 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 		if err := workflowRunDestructiveConsent(spec, inv.AllowDestructive); err != nil {
 			return workflowRunReport{}, err
 		}
-		checkpointPath := workflowRunCheckpointPath(specPath)
+		// The checkpoint belongs to one library. Groups keep their own file,
+		// so another library's run of the spec neither blocks nor resumes nor
+		// clears it. Steps resolve their target from the default
+		// configuration (the workflow does not forward --config), and so
+		// does this. Only an explicit selector (--group, or the base URL's
+		// library) is recorded: the API key's owner names the Web write
+		// account, not the desktop library a run reads.
+		library, err := explicitLibraryIdentityFor("", inv.Group)
+		if err != nil {
+			return workflowRunReport{}, err
+		}
+		// The canonical group keys the file and every comparison; the run and
+		// its steps keep the selector as typed, which names their mirror.
+		group := canonicalGroupID(inv.Group)
+		migrated, err := migrateLegacyGroupWorkflowRunCheckpoint(specPath, group)
+		if err != nil {
+			return workflowRunReport{}, err
+		}
+		libraryWarnings = append(libraryWarnings, migrated)
+		checkpointPath := workflowRunScopedCheckpointPath(specPath, group)
 		specSHA256 := workflowRunSpecSHA256(rawSpec)
 		checkpoint := workflowRunCheckpoint{
 			SchemaVersion: workflowRunCheckpointSchemaVersion,
@@ -242,6 +285,7 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 			Vars:          cloneWorkflowRunVars(resolvedVars),
 			Trigger:       trigger,
 			Group:         inv.Group,
+			Library:       library,
 			OwnerKind:     inv.OwnerKind,
 		}
 
@@ -249,20 +293,35 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 			checkpoint, err = readWorkflowRunCheckpoint(checkpointPath)
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
-					return workflowRunReport{}, fmt.Errorf("--resume requires an existing checkpoint at %q", checkpointPath)
+					return workflowRunReport{}, fmt.Errorf("--resume requires an existing checkpoint at %q for %s", checkpointPath, describeWorkflowRunScope(inv.Group))
 				}
+				return workflowRunReport{}, unreadableWorkflowRunCheckpointErr(checkpointPath, err)
+			}
+			// Checked before a completed run is cleared and reported.
+			warning, err := requireWorkflowRunCheckpointLibrary(checkpointPath, checkpoint, group, library)
+			if err != nil {
 				return workflowRunReport{}, err
 			}
+			libraryWarnings = append(libraryWarnings, warning)
 			if checkpoint.Done {
-				return clearCompletedWorkflowRunCheckpoint(checkpointPath, checkpoint)
+				report, err := clearCompletedWorkflowRunCheckpoint(checkpointPath, checkpoint)
+				report.Warnings = workflowRunWarnings(libraryWarnings)
+				return report, err
 			}
 			completed, err := validateWorkflowRunCheckpoint(checkpoint, specSHA256, checkpointPath, len(spec.Steps), resolvedVars)
 			if err != nil {
 				return workflowRunReport{}, err
 			}
-			if checkpoint.Group != inv.Group {
+			if canonicalGroupID(checkpoint.Group) != canonicalGroupID(inv.Group) {
 				return workflowRunReport{}, preconditionErr(fmt.Errorf("workflow checkpoint %q was approved with --group=%q; pass the same --group to resume", checkpointPath, checkpoint.Group))
 			}
+			// A step can name its own --group or --config; its account can
+			// have changed since it ran, and its output is reused as is.
+			stepWarnings, err := requireWorkflowRunStepTargets(checkpointPath, completed)
+			if err != nil {
+				return workflowRunReport{}, err
+			}
+			libraryWarnings = append(libraryWarnings, stepWarnings...)
 			// Resume replays the batch the run was approved with, never a
 			// newer one.
 			if readsTrigger {
@@ -281,7 +340,15 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 				// A completed checkpoint is not an interrupted run: every step
 				// already ran and only its removal was cut short.
 				prior, readErr := readWorkflowRunCheckpoint(checkpointPath)
-				if readErr == nil && prior.Done {
+				if readErr != nil {
+					return workflowRunReport{}, unreadableWorkflowRunCheckpointErr(checkpointPath, readErr)
+				}
+				warning, err := requireWorkflowRunCheckpointLibrary(checkpointPath, prior, group, library)
+				if err != nil {
+					return workflowRunReport{}, err
+				}
+				libraryWarnings = append(libraryWarnings, warning)
+				if prior.Done {
 					// Only an invocation without a caller leaves a completed
 					// checkpoint. A caller-owned run never touches it: that
 					// record is the standalone retry's only guard.
@@ -291,11 +358,13 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 					// Older checkpoints do not record the group.
 					if prior.SpecSHA256 == specSHA256 &&
 						workflowRunVarsEqual(prior.Vars, resolvedVars) &&
-						(prior.SchemaVersion < workflowRunCheckpointSchemaVersion || prior.Group == inv.Group) &&
+						(prior.SchemaVersion < workflowRunGroupCheckpointVersion || canonicalGroupID(prior.Group) == group) &&
 						workflowRunTriggersEqual(prior.Trigger, trigger) {
 						// The operator is retrying a run that already
 						// finished: report it, do not repeat it.
-						return clearCompletedWorkflowRunCheckpoint(checkpointPath, prior)
+						report, err := clearCompletedWorkflowRunCheckpoint(checkpointPath, prior)
+						report.Warnings = workflowRunWarnings(libraryWarnings)
+						return report, err
 					}
 					// Different inputs are a genuinely new run.
 					if err := os.Remove(checkpointPath); err != nil && !os.IsNotExist(err) {
@@ -340,6 +409,7 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 		execution.NoInput = inv.NoInput
 		report, executionErr = executeWorkflowRunSpecWithOptions(ctx, spec, execution)
 	}
+	report.Warnings = workflowRunWarnings(libraryWarnings)
 	if executionErr == nil && execution.Mode == workflowRunModeApply && report.OK {
 		// Deleting the checkpoint is what lets the next invocation start over,
 		// so completion is recorded durably first.
@@ -773,14 +843,18 @@ func workflowRunSpecSHA256(data []byte) string {
 }
 
 type workflowRunCheckpoint struct {
-	SchemaVersion int                         `json:"schema_version"`
-	RunID         string                      `json:"run_id"`
-	SpecSHA256    string                      `json:"spec_sha256"`
-	Vars          map[string]string           `json:"vars,omitempty"`
-	Group         string                      `json:"group"`
-	OwnerKind     string                      `json:"owner_kind,omitempty"`
-	Trigger       *workflowRunTrigger         `json:"trigger,omitempty"`
-	Completed     []workflowRunCheckpointStep `json:"completed"`
+	SchemaVersion int               `json:"schema_version"`
+	RunID         string            `json:"run_id"`
+	SpecSHA256    string            `json:"spec_sha256"`
+	Vars          map[string]string `json:"vars,omitempty"`
+	Group         string            `json:"group"`
+	// Library is the users/<id> or groups/<id> library the run was approved
+	// for; empty when it could not be identified offline, and in checkpoints
+	// written before version 5.
+	Library   string                      `json:"library,omitempty"`
+	OwnerKind string                      `json:"owner_kind,omitempty"`
+	Trigger   *workflowRunTrigger         `json:"trigger,omitempty"`
+	Completed []workflowRunCheckpointStep `json:"completed"`
 	// Done marks a run whose every step succeeded. Without a caller-owned run
 	// ID the checkpoint file keeps it until the file is deleted, so a crash
 	// between the last step and the delete cannot be mistaken for "no run
@@ -822,14 +896,60 @@ func workflowRunCompletionPath(specPath, runID string) string {
 // run ID, recorded its completion. Callers use it after a crash to tell a
 // finished run from one that never ran.
 func workflowRunCompleted(specPath, runID string) (bool, error) {
-	record, err := readWorkflowRunCheckpoint(workflowRunCompletionPath(specPath, runID))
+	path := workflowRunCompletionPath(specPath, runID)
+	record, err := readWorkflowRunCheckpoint(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return record.Done && record.RunID == runID, nil
+	if !record.Done || record.RunID != runID {
+		return false, nil
+	}
+	// A watcher or tail of another library sharing this home and spec must
+	// not take this run as its own: the record is left for its library.
+	if err := requireWorkflowRunActiveLibrary("workflow completion record", path, record.Library); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// requireWorkflowRunActiveLibrary refuses an artifact recorded for a proven
+// different library than the active one (the library tail or watch targets)
+// before it is acknowledged or removed. An artifact without a library, or an
+// active library zotio cannot tell offline, is handled as before.
+func requireWorkflowRunActiveLibrary(what, path, recorded string) error {
+	if recorded == "" {
+		return nil
+	}
+	current, err := explicitLibraryIdentityFor("", activeGroupIDLocked())
+	if err != nil {
+		return err
+	}
+	if current != "" && current != recorded {
+		return usageErr(fmt.Errorf("%s %q belongs to library %s, but this command targets library %s, so it is left untouched; acknowledge it from a watch or tail of %s", what, path, recorded, current, recorded))
+	}
+	return nil
+}
+
+// workflowRunWarningOutput receives the warnings of a trigger acknowledgement,
+// which runs inside tail or watch with no report of its own.
+var workflowRunWarningOutput io.Writer = os.Stderr
+
+// workflowRunUnconfirmedAcknowledgement is the warning for acknowledging run
+// runID when its completion record names a library and the active one is
+// unknown: nothing proves it is this command's run, nor that it is not.
+func workflowRunUnconfirmedAcknowledgement(specPath, runID string) string {
+	path := workflowRunCompletionPath(specPath, runID)
+	record, err := readWorkflowRunCheckpoint(path)
+	if err != nil || record.Library == "" {
+		return ""
+	}
+	if current, err := explicitLibraryIdentityFor("", activeGroupIDLocked()); err != nil || current != "" {
+		return ""
+	}
+	return fmt.Sprintf("workflow completion record %q belongs to library %s, but zotio cannot tell which library this command targets; the run is acknowledged as this command's", path, record.Library)
 }
 
 // errWorkflowRunIncomplete reports that a run's checkpoint is still on disk
@@ -839,17 +959,19 @@ var errWorkflowRunIncomplete = errors.New("workflow run is incomplete")
 
 // Do not add later changes to a trigger while its checkpoint is outstanding.
 // Resuming acknowledges only the changes that started the checkpointed run.
+// An unreadable candidate is refused rather than taken as absent.
 func refuseIncompleteWorkflowRun(specPath, runID string) error {
-	path := workflowRunCheckpointPath(specPath)
-	checkpoint, err := readWorkflowRunCheckpoint(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if checkpoint.RunID == runID {
-		return incompleteWorkflowRunError(path, runID)
+	for _, path := range workflowRunOwnedCheckpointPaths(specPath) {
+		checkpoint, err := readWorkflowRunCheckpoint(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if checkpoint.RunID == runID {
+			return incompleteWorkflowRunError(path, runID)
+		}
 	}
 	return nil
 }
@@ -863,30 +985,37 @@ func incompleteWorkflowRunError(path, runID string) error {
 // checkpoint leaves an orphan that every later run would reject as an
 // interrupted run, and the run's own unlink was never directory-synced, so the
 // directory is synced even when the file is already gone. The checkpoint is
-// deleted only when the completion record proves the run finished; a matching
-// checkpoint with no completion record is an unfinished run and is kept, with
-// errWorkflowRunIncomplete. Another run's checkpoint is left alone.
+// deleted only when the completion record proves the run finished and both
+// belong to the active library; a matching checkpoint with no completion
+// record is an unfinished run and is kept, with errWorkflowRunIncomplete.
+// Another run's checkpoint is left alone.
 func settleWorkflowRunCheckpoint(specPath, runID string) error {
-	path := workflowRunCheckpointPath(specPath)
-	checkpoint, err := readWorkflowRunCheckpoint(path)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		return err
-	case checkpoint.RunID == runID:
-		completed, err := workflowRunCompleted(specPath, runID)
-		if err != nil {
+	paths := workflowRunOwnedCheckpointPaths(specPath)
+	for _, path := range paths {
+		checkpoint, err := readWorkflowRunCheckpoint(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
 			return err
-		}
-		if !completed {
-			return incompleteWorkflowRunError(path, runID)
-		}
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove workflow checkpoint %q: %w", path, err)
+		case checkpoint.RunID == runID:
+			if err := requireWorkflowRunActiveLibrary("workflow checkpoint", path, checkpoint.Library); err != nil {
+				return err
+			}
+			completed, err := workflowRunCompleted(specPath, runID)
+			if err != nil {
+				return err
+			}
+			if !completed {
+				return incompleteWorkflowRunError(path, runID)
+			}
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("remove workflow checkpoint %q: %w", path, err)
+			}
 		}
 	}
-	if err := workflowRunSyncDir(filepath.Dir(path)); err != nil {
-		return fmt.Errorf("sync workflow checkpoint directory %q: %w", filepath.Dir(path), err)
+	// Every candidate lives beside the spec, in one directory.
+	if err := workflowRunSyncDir(filepath.Dir(paths[0])); err != nil {
+		return fmt.Errorf("sync workflow checkpoint directory %q: %w", filepath.Dir(paths[0]), err)
 	}
 	return nil
 }
@@ -912,6 +1041,13 @@ func acknowledgeWorkflowRun(specPath, runID string, clearMarker func() error) (r
 	if runID == "" {
 		return nil, clearMarker()
 	}
+	// The record of another library's run is not this caller's to retire.
+	if _, err := workflowRunCompleted(specPath, runID); err != nil {
+		return nil, err
+	}
+	if warning := workflowRunUnconfirmedAcknowledgement(specPath, runID); warning != "" {
+		fmt.Fprintf(workflowRunWarningOutput, "warning: %s\n", warning)
+	}
 	if err := settleWorkflowRunCheckpoint(specPath, runID); err != nil {
 		return nil, err
 	}
@@ -930,6 +1066,85 @@ type workflowRunCheckpointStep struct {
 	Name   string `json:"name,omitempty"`
 	Status string `json:"status"`
 	Output string `json:"output"`
+	// Target is the library the step ran against, with the selectors that
+	// chose it; absent for a step that did not run or whose target the
+	// checkpoint cannot know.
+	Target *workflowRunStepTarget `json:"target,omitempty"`
+}
+
+// workflowRunStepTarget is a step's effective library: its last --group and
+// --config (after the runner's own --group), and the library they explicitly
+// named when the step ran ("" when no selector names one).
+type workflowRunStepTarget struct {
+	Group   string `json:"group,omitempty"`
+	Config  string `json:"config,omitempty"`
+	Library string `json:"library,omitempty"`
+}
+
+// workflowRunStepTargetFor reads the selectors a step's final argument vector
+// sets. A --profile can retarget the step in ways the arguments do not show,
+// and an invalid group names no library, so both return nil (unknown).
+func workflowRunStepTargetFor(args []string) *workflowRunStepTarget {
+	target := &workflowRunStepTarget{}
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			break
+		}
+		name, value, inline := strings.Cut(args[i], "=")
+		if name != "--group" && name != "--config" && name != "--profile" {
+			continue
+		}
+		if !inline {
+			if i+1 >= len(args) {
+				break
+			}
+			i++
+			value = args[i]
+		}
+		switch name {
+		case "--group":
+			target.Group = value
+		case "--config":
+			target.Config = value
+		default:
+			return nil
+		}
+	}
+	if target.Group != "" {
+		if target.Group = canonicalGroupID(target.Group); target.Group == "" {
+			return nil
+		}
+	}
+	// Read once, before the step runs: a step that changes its configuration
+	// does not relabel the writes it made.
+	if library, err := explicitLibraryIdentityFor(target.Config, target.Group); err == nil {
+		target.Library = library
+	}
+	return target
+}
+
+// requireWorkflowRunStepTargets refuses a resume, before any step runs, when a
+// step whose output it reuses recorded a library its selectors now prove to be
+// another. A library zotio cannot derive again offline is used as recorded,
+// with a warning.
+func requireWorkflowRunStepTargets(path string, completed []workflowRunCheckpointStep) ([]string, error) {
+	var warnings []string
+	for _, step := range completed {
+		if step.Target == nil || step.Target.Library == "" || step.Status == "failed" || step.Status == "blocked" {
+			continue
+		}
+		current, err := explicitLibraryIdentityFor(step.Target.Config, step.Target.Group)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case current == "":
+			warnings = append(warnings, fmt.Sprintf("workflow checkpoint %q records step %d as run against library %s, which zotio cannot confirm offline; its output is reused as recorded", path, step.Index, step.Target.Library))
+		case current != step.Target.Library:
+			return nil, usageErr(fmt.Errorf("workflow checkpoint %q records step %d as run against library %s, but that step now targets library %s; resume with the account the run was approved for, or reconcile its writes and delete the checkpoint to start over", path, step.Index, step.Target.Library, current))
+		}
+	}
+	return warnings, nil
 }
 
 type workflowRunExecution struct {
@@ -946,8 +1161,126 @@ type workflowRunExecution struct {
 	Group            string
 }
 
+// workflowRunCheckpointPath is the personal library's checkpoint sidecar, the
+// one path every run used before groups had their own.
 func workflowRunCheckpointPath(specPath string) string {
 	return specPath + ".checkpoint.json"
+}
+
+// workflowRunScopedCheckpointPath is the checkpoint sidecar of the library a
+// run targets. A group has its own file, so an interrupted or completed run of
+// one library never stands in the way of the same spec for another, and a
+// group run never overwrites the personal file. The path is keyed by the group
+// selector rather than the full library identity because it must stay stable
+// for the whole run: a personal run's first write can learn and cache the
+// user ID, and the resume must still find the file. It matches the watch
+// owed marker, which is keyed by the group's mirror. The recorded library
+// separates two personal accounts that share the file. Like every sibling
+// checkpoint (ADR-0005), it is published under the installation writer lock.
+func workflowRunScopedCheckpointPath(specPath, group string) string {
+	if group == "" {
+		return workflowRunCheckpointPath(specPath)
+	}
+	// --group 042 and --group 42 are one library and one checkpoint.
+	return specPath + ".group-" + canonicalGroupID(group) + ".checkpoint.json"
+}
+
+// workflowRunOwnedCheckpointPaths lists where a run of the active library can
+// have left its checkpoint: its own file, then, for a group, the personal file
+// an earlier version used for every library. Callers match by run ID, so a
+// candidate of another library is never touched.
+func workflowRunOwnedCheckpointPaths(specPath string) []string {
+	if group := activeGroupIDLocked(); group != "" {
+		return []string{workflowRunScopedCheckpointPath(specPath, group), workflowRunCheckpointPath(specPath)}
+	}
+	return []string{workflowRunCheckpointPath(specPath)}
+}
+
+func describeWorkflowRunScope(group string) string {
+	if group == "" {
+		return "the personal library"
+	}
+	return "group " + canonicalGroupID(group)
+}
+
+// requireWorkflowRunCheckpointLibrary refuses a checkpoint of a proven
+// different library before it is resumed, cleared, or reported as a completed
+// run. group is the run's canonical group; current is the library it targets
+// ("" when zotio cannot tell offline: the checkpoint is then used as recorded,
+// with the returned warning). A checkpoint without a library predates the
+// field: one that records a group is that group's run, and is accepted only
+// by a run for the same group.
+func requireWorkflowRunCheckpointLibrary(path string, checkpoint workflowRunCheckpoint, group, current string) (string, error) {
+	recordedGroup := canonicalGroupID(checkpoint.Group)
+	switch {
+	case checkpoint.Library != "" && current == "":
+		return fmt.Sprintf("workflow checkpoint %q records library %s, which zotio cannot confirm offline; it is used as recorded", path, checkpoint.Library), nil
+	case checkpoint.Library != "" && checkpoint.Library != current:
+		return "", usageErr(fmt.Errorf("workflow checkpoint %q belongs to library %s, but this run targets library %s, so it is neither resumed nor cleared; run the workflow against %s to resume or acknowledge it", path, checkpoint.Library, current, checkpoint.Library))
+	case checkpoint.Library != "":
+		return "", nil
+	case checkpoint.SchemaVersion >= workflowRunGroupCheckpointVersion && recordedGroup != group:
+		return "", legacyGroupWorkflowRunCheckpointErr(path, checkpoint.Group, group)
+	}
+	return "", nil
+}
+
+// migrateLegacyGroupWorkflowRunCheckpoint moves an earlier version's
+// checkpoint of this group from the shared file to the group's own, so the
+// run resumes or acknowledges it there. Before version 4 a checkpoint records
+// no group: a completed one is acknowledged as this group's run, as before
+// (the returned warning says so), while an unfinished one may be another
+// library's run and is not resumed beside. A missing shared file is no
+// checkpoint; one that cannot be read is refused (exit 9) rather than taken
+// as absent.
+func migrateLegacyGroupWorkflowRunCheckpoint(specPath, group string) (string, error) {
+	if group == "" {
+		return "", nil
+	}
+	path := workflowRunCheckpointPath(specPath)
+	checkpoint, err := readWorkflowRunCheckpoint(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", unreadableWorkflowRunCheckpointErr(path, err)
+	}
+	if checkpoint.Library != "" {
+		return "", nil
+	}
+	warning := ""
+	switch {
+	case checkpoint.SchemaVersion < workflowRunGroupCheckpointVersion && !checkpoint.Done:
+		return "", fmt.Errorf("workflow checkpoint %q is from an earlier zotio version and records no group, so it may be this group's unfinished run; either resume it with that earlier zotio version and --group %s, or reconcile the writes of its completed steps by hand, or delete %q (after reconciling, or if its run finished) and run the workflow again", path, group, path)
+	case checkpoint.SchemaVersion < workflowRunGroupCheckpointVersion:
+		warning = fmt.Sprintf("workflow checkpoint %q is from an earlier zotio version and records no group; its completed run is taken as this group's", path)
+	case canonicalGroupID(checkpoint.Group) != group:
+		return "", nil
+	}
+	scoped := workflowRunScopedCheckpointPath(specPath, group)
+	if _, err := os.Stat(scoped); err == nil {
+		return "", fmt.Errorf("workflow checkpoints %q and %q both record a run of group %s; reconcile the writes of their completed steps and delete the one you do not resume", path, scoped, group)
+	}
+	if err := os.Rename(path, scoped); err != nil {
+		return "", fmt.Errorf("move workflow checkpoint %q to %q: %w", path, scoped, err)
+	}
+	if err := workflowRunSyncDir(filepath.Dir(scoped)); err != nil {
+		return "", fmt.Errorf("sync workflow checkpoint directory %q: %w", filepath.Dir(scoped), err)
+	}
+	return warning, nil
+}
+
+// legacyGroupWorkflowRunCheckpointErr refuses an earlier version's checkpoint
+// that records another library's group (exit 2).
+func legacyGroupWorkflowRunCheckpointErr(path, recordedGroup, group string) error {
+	return usageErr(fmt.Errorf("workflow checkpoint %q is from an earlier zotio version and records the run of %s, not of %s, so this run neither resumes nor clears it; either resume it with --group %s, or reconcile the writes of its completed steps by hand, or delete %q (after reconciling, or if its run finished) and run the workflow again", path, describeWorkflowRunScope(recordedGroup), describeWorkflowRunScope(group), recordedGroup, path))
+}
+
+// unreadableWorkflowRunCheckpointErr refuses a checkpoint that cannot be read
+// or parsed: it may record an unfinished run, so a fresh run must not repeat
+// its completed writes beside it.
+func unreadableWorkflowRunCheckpointErr(path string, err error) error {
+	return preconditionErr(fmt.Errorf("cannot read workflow checkpoint %q (%w), so zotio cannot tell whether it records an unfinished run; repair it, or reconcile the writes of its completed steps and delete it to start over", path, err))
 }
 
 func workflowRunCheckpointExists(path string) (bool, error) {
@@ -1028,7 +1361,7 @@ func writeWorkflowRunCheckpoint(path string, checkpoint workflowRunCheckpoint) e
 }
 
 func validateWorkflowRunCheckpoint(checkpoint workflowRunCheckpoint, specSHA256, path string, stepCount int, vars map[string]string) ([]workflowRunCheckpointStep, error) {
-	if checkpoint.SchemaVersion != workflowRunCheckpointSchemaVersion {
+	if checkpoint.SchemaVersion != workflowRunCheckpointSchemaVersion && checkpoint.SchemaVersion != workflowRunGroupCheckpointVersion {
 		return nil, fmt.Errorf("workflow checkpoint %q has unsupported schema version %d; reconcile completed writes before deleting the checkpoint to start over", path, checkpoint.SchemaVersion)
 	}
 	if checkpoint.RunID == "" {
@@ -1140,7 +1473,7 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 		stepReport.OK = true
 		stepReport.Status = "skipped"
 		stepReport.Reason = reason
-		if err := checkpointWorkflowRunStep(execution, stepReport.Index, stepReport.Name, stepReport.Status, stepReport.Output); err != nil {
+		if err := checkpointWorkflowRunStep(execution, stepReport.Index, stepReport.Name, stepReport.Status, stepReport.Output, nil); err != nil {
 			stepReport.OK = false
 			stepReport.Status = "failed"
 			stepReport.Reason = ""
@@ -1269,8 +1602,10 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 			// explicit --group comes later, so it still wins.
 			args = append([]string{"--group=" + execution.Group}, args...)
 		}
+		// The step's own library, recorded with every checkpoint of it.
+		target := workflowRunStepTargetFor(args)
 		if execution.Mode == workflowRunModeApply {
-			if err := checkpointWorkflowRunStep(execution, stepReport.Index, stepReport.Name, "in_progress", ""); err != nil {
+			if err := checkpointWorkflowRunStep(execution, stepReport.Index, stepReport.Name, "in_progress", "", target); err != nil {
 				stepReport.Status = "failed"
 				stepReport.Error = err.Error()
 				report.OK = false
@@ -1284,6 +1619,8 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 
 		stepCtx, evidence := withWorkflowRunCreateEvidence(ctx)
 		output, stderr, err := executeWorkflowRunStepWithRoot(stepCtx, root, args, stdin)
+		// The target was recorded from the selectors read before the step
+		// ran; a step that changes them does not relabel its own writes.
 		stepReport.Output = capWorkflowRunOutput(output)
 		stepReport.Plan = evidence.destructivePlan()
 		stepReport.Destructive = stepReport.Destructive || len(stepReport.Plan) > 0
@@ -1303,7 +1640,7 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 			if partial := evidence.confirmedCreateOutcomes(); partial != "" {
 				refusal := fmt.Sprintf("refusing automatic resume of step %d: it already applied %s; reconcile those creates in Zotero before starting a new run", stepReport.Index, partial)
 				stepReport.Error = fmt.Sprintf("%s: %s", refusal, stepReport.Error)
-				if checkpointErr := checkpointWorkflowRunStep(execution, stepReport.Index, stepReport.Name, "blocked", output); checkpointErr != nil {
+				if checkpointErr := checkpointWorkflowRunStep(execution, stepReport.Index, stepReport.Name, "blocked", output, target); checkpointErr != nil {
 					stepReport.Error = fmt.Sprintf("%s; %v", stepReport.Error, checkpointErr)
 					stopped = true
 					executionErr = checkpointErr
@@ -1311,7 +1648,7 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 					stopped = true
 					executionErr = fmt.Errorf("%s", refusal)
 				}
-			} else if checkpointErr := checkpointWorkflowRunStep(execution, stepReport.Index, stepReport.Name, stepReport.Status, output); checkpointErr != nil {
+			} else if checkpointErr := checkpointWorkflowRunStep(execution, stepReport.Index, stepReport.Name, stepReport.Status, output, target); checkpointErr != nil {
 				stepReport.Error = fmt.Sprintf("%s; %v", stepReport.Error, checkpointErr)
 				stopped = true
 				executionErr = checkpointErr
@@ -1322,7 +1659,7 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 		} else {
 			stepReport.OK = true
 			stepReport.Status = "ok"
-			if err := checkpointWorkflowRunStep(execution, stepReport.Index, stepReport.Name, stepReport.Status, output); err != nil {
+			if err := checkpointWorkflowRunStep(execution, stepReport.Index, stepReport.Name, stepReport.Status, output, target); err != nil {
 				stepReport.OK = false
 				stepReport.Status = "failed"
 				stepReport.Error = err.Error()
@@ -1436,7 +1773,7 @@ func (e *workflowRunCreateEvidence) confirmedCreateOutcomes() string {
 	return strings.Join(parts, ", ")
 }
 
-func checkpointWorkflowRunStep(execution workflowRunExecution, index int, name, status, output string) error {
+func checkpointWorkflowRunStep(execution workflowRunExecution, index int, name, status, output string, target *workflowRunStepTarget) error {
 	if execution.Checkpoint == nil {
 		return nil
 	}
@@ -1445,6 +1782,16 @@ func checkpointWorkflowRunStep(execution workflowRunExecution, index int, name, 
 		Name:   name,
 		Status: status,
 		Output: output,
+	}
+	if target != nil {
+		recorded := *target
+		checkpointStep.Target = &recorded
+		// A run that started without knowing its library binds the
+		// checkpoint as soon as a step on the run's own target learns it.
+		if execution.Checkpoint.Library == "" && target.Library != "" && target.Config == "" &&
+			target.Group == canonicalGroupID(execution.Checkpoint.Group) {
+			execution.Checkpoint.Library = target.Library
+		}
 	}
 	for i, completed := range execution.Checkpoint.Completed {
 		if completed.Index != index {
@@ -2174,6 +2521,10 @@ func renderWorkflowRunReport(cmd *cobra.Command, flags *rootFlags, report workfl
 				fmt.Fprintln(out, step.Output)
 			}
 		}
+	}
+	// Warnings go to stderr, apart from the report on stdout.
+	for _, warning := range report.Warnings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
 	}
 	return nil
 }

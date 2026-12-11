@@ -266,7 +266,7 @@ func runTagsAuditReportCmd(t *testing.T, args ...string) string {
 	if err != nil {
 		t.Fatalf("tags audit: %v", err)
 	}
-	if err := printTagAuditReport(cmd, res.TotalTags, res.Plans, prefer); err != nil {
+	if err := printTagAuditReport(cmd, &rootFlags{}, res.TotalTags, res.Plans, prefer); err != nil {
 		t.Fatalf("print tags audit report: %v", err)
 	}
 	return out.String()

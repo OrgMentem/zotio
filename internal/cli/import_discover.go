@@ -45,6 +45,9 @@ type importDiscoverSummary struct {
 // --dry-run it says one would be, and nothing was written.
 type importDiscoverReport struct {
 	Scope string `json:"scope"`
+	// libraryWarning says why the mirror's library differs from the
+	// configured one; it goes to stderr, not into the report.
+	libraryWarning string
 	// LocalEvaluation is set when a saved-search scope was evaluated against
 	// the mirror because Zotero did not run it (see scopeResult).
 	LocalEvaluation string                `json:"local_evaluation,omitempty"`
@@ -169,6 +172,7 @@ func newImportDiscoverCmd(flags *rootFlags) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				emitLibraryWarnings(cmd, flags, report.libraryWarning)
 				// The manifest is a durable apply input: publish it, and replace
 				// a reviewed one, only while the command is still live.
 				if err := cmd.Context().Err(); err != nil {
@@ -283,7 +287,7 @@ func buildImportDiscoverManifestWithDirection(ctx context.Context, flags *rootFl
 		return importManifest{}, importDiscoverReport{}, fmt.Errorf("opening local store: %w", err)
 	}
 	if rawDB == nil {
-		return importManifest{}, importDiscoverReport{}, preconditionErr(fmt.Errorf("run 'zotio sync' first to enable citation discovery"))
+		return importManifest{}, importDiscoverReport{}, preconditionErr(fmt.Errorf("run '%s' first to enable citation discovery", libraryScopedCommand(flags, "zotio sync")))
 	}
 	defer rawDB.Close()
 
@@ -323,9 +327,15 @@ func buildImportDiscoverManifestWithDirection(ctx context.Context, flags *rootFl
 		return importManifest{}, importDiscoverReport{}, err
 	}
 
-	manifest := importManifest{SchemaVersion: importManifestSchemaVersion, Entries: make([]importManifestEntry, 0, max(limit, 0))}
+	// Duplicate decisions and cited-by keys come from this mirror's library.
+	library, libraryWarning, err := flags.targetLibraryIdentityWithMirror(db)
+	if err != nil {
+		return importManifest{}, importDiscoverReport{}, err
+	}
+	manifest := importManifest{SchemaVersion: importManifestSchemaVersion, Library: library, Entries: make([]importManifestEntry, 0, max(limit, 0))}
 	report := importDiscoverReport{
 		Scope:           resolved.Expr,
+		libraryWarning:  libraryWarning,
 		LocalEvaluation: resolved.LocalEvaluation,
 		Out:             outPath,
 		Summary: importDiscoverSummary{
@@ -398,6 +408,7 @@ func buildImportDiscoverManifestWithDirection(ctx context.Context, flags *rootFl
 			entry.Action = "skip"
 			entry.Item = nil
 			entry.Note = "title already exists in library"
+			entry.LibraryMatch = "title"
 			report.Summary.SkippedTitleDuplicate++
 		} else if doi, title := normalizedGapDOI(candidate.DOI), normalizeExactTitle(entry.Title); seen.duplicate(doi, title) {
 			entry.Action = "skip"
