@@ -314,6 +314,31 @@ zotio attachments add <parent-key> <file> [flags]
 | `--attach-mode` | `string` | `stored` | Attachment handling: stored (synced) or linked-file (local path) |
 | `--title` | `string` |  | Attachment title (default: the file name) |
 
+### `zotio attachments strip-write-markers`
+
+Remove the zotio-write markers older zotio versions left in attachment URLs
+
+Older zotio versions appended a "#zotio-write-&lt;id&gt;" marker to the URL of
+each PDF that import apply stored through Zotero desktop. This command finds
+every attachment whose URL still carries such a marker, including attachments
+in the trash, and removes only that marker. Any other "#..." fragment of the
+URL stays unchanged. The scan reads the library the change is written to, so a
+desktop that has not synced yet cannot hide an attachment.
+
+By default this previews the attachments it would change; apply with --yes.
+Each change is journaled, so journal undo restores the old URL.
+
+```
+zotio attachments strip-write-markers
+```
+
+Examples:
+
+```bash
+zotio attachments strip-write-markers
+  zotio attachments strip-write-markers --yes
+```
+
 ## `zotio auth`
 
 Manage authentication for Zotero
@@ -1312,7 +1337,7 @@ does not pace connector calls; pace your own invocations.
 
 A durable intent record protects stored connector creates before dispatch.
 An interrupted run refuses to recreate the same batch. Check the existing items
-and attachment markers first; use --reimport only after reconciling the library.
+and their attachment URLs first; use --reimport only after reconciling the library.
 
 --to KEY files every created item into that collection. It overrides
 the manifest's "collection" default for this run; an entry's own "collection"
@@ -2540,6 +2565,13 @@ zotio items recent [flags]
 
 Show outgoing and incoming Zotero related-item edges
 
+Show the related-item edges of one item from the local mirror: the relations it
+lists (outgoing) and the items whose relations name it (incoming).
+
+A relation can name an item in another Zotero library. Such an edge reports
+that library (target_library, cross_library in JSON; the LIBRARY column) and is
+never matched to an item with the same key in this library.
+
 ```
 zotio items related <itemKey>
 ```
@@ -2936,7 +2968,7 @@ Take the run-id from "journal list". A workflow ID is not a run-id: undo each
 entry it lists.
 
 ```
-zotio journal undo <run-id>
+zotio journal undo <run-id> [flags]
 ```
 
 Examples:
@@ -2944,7 +2976,12 @@ Examples:
 ```bash
 zotio journal undo 20260901T101500Z-1a2b3c4d          # preview: lists the tag changes and the items it would trash
   zotio journal undo 20260901T101500Z-1a2b3c4d --yes    # apply the reversal
+  zotio journal undo 20260901T101500Z-1a2b3c4d --yes --batch  # trash a large import's items 50 per request
 ```
+
+| Flag | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--batch` | `bool` | `false` | Trash or restore up to 50 items per request instead of one request per item. Much faster when undoing a large import, but every item in a request reaches Zotero together, so the undo always continues past a failure: --max-failures and --continue-on-error=false are rejected rather than ignored. Each item still reports its own status and its own conflict, and a created item with children the run did not create still stays. |
 
 ## `zotio library`
 
@@ -3831,6 +3868,12 @@ Audit managed vault notes without writing
 Audit managed vault notes without writing: notes whose Zotero item is gone, notes
 that drifted behind the store, notes missing a '## Notes' boundary, and notes on the
 old zotero-select link shape.
+
+Only notes of the active library (--group, else the personal library) are audited.
+A note names its library in zotero_library or in its zotero://select link; notes of
+another library sharing the vault are counted as foreign and skipped. A note that
+names no library is audited when the vault holds only one library, and is reported
+as unscoped_library when the vault also holds another library's notes.
 
 Run 'zotio library health --for vault' first. A note filename comes from the citation
 key, so a missing or duplicated citekey renames or collides notes on the next

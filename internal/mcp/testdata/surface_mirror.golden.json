@@ -194,6 +194,44 @@
     }
   },
   {
+    "name": "attachments_strip_write_markers",
+    "description": "Older zotio versions appended a \"#zotio-write-\u003cid\u003e\" marker to the URL of\neach PDF that import apply stored through Zotero desktop. This command finds\nevery attachment whose URL still carries such a marker, including attachments\nin the trash, and removes only that marker. Any other \"#...\" fragment of the\nURL stays unchanged. The scan reads the library the change is written to, so a\ndesktop that has not synced yet cannot hide an attachment.\n\nBy default this previews the attachments it would change; apply with --yes.\nEach change is journaled, so journal undo restores the old URL.",
+    "inputSchema": {
+      "properties": {
+        "allow-destructive": {
+          "description": "Allow irreversible operations (merge, permanent delete, collection delete, creators rename/audit fix, vault resolve) to apply (default: false)",
+          "type": "boolean"
+        },
+        "allow-zotero-cloud": {
+          "description": "Allow stored attachment uploads into Zotero's cloud storage even when Zotero desktop keeps files elsewhere (for example WebDAV) (default: false)",
+          "type": "boolean"
+        },
+        "continue-on-error": {
+          "description": "On bulk mutations, continue past per-item failures/conflicts instead of stopping at the first (default: false)",
+          "type": "boolean"
+        },
+        "dry-run": {
+          "description": "Preview writes without sending them; read requests still run (default: false)",
+          "type": "boolean"
+        },
+        "max-changes": {
+          "description": "Max write operations a single mutation may apply before refusing (0 refuses all writes; -1 = default: 500, or 50 under --agent; values below -1 are invalid) (default: -1)",
+          "type": "integer"
+        },
+        "max-failures": {
+          "description": "With --continue-on-error, stop after this many failures (0 = unlimited; negative values are invalid) (default: 0)",
+          "type": "integer"
+        },
+        "yes": {
+          "description": "Apply writes instead of previewing them (no prompt exists; mutating commands preview by default) (default: false)",
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
     "name": "capabilities",
     "description": "Outputs a typed registry describing each command's operation kind\n(read/write/destructive), write target, supported data sources, and\npreconditions (live_local_api, web_api_key, synced_store, better_bibtex,\ndesktop_connector, zotero_file_storage) so agents can select safe commands\nand pre-flight requirements without parsing --help or guessing from names.\nCommands with more than one write route carry a routes list where each route\nnames its own preconditions; the top-level requires and write_target describe\nthe default route (the first entry in routes).\n\nA destructive command makes a change \"journal undo\" cannot reverse. A command\nthat writes local files you name (an export, a report, a baseline) keeps\noperation read and reports write_target local_file.",
     "inputSchema": {
@@ -969,7 +1007,7 @@
   },
   {
     "name": "import_apply",
-    "description": "Apply a reviewed import manifest, optionally attaching each entry's file.\n\n--attach-mode stored routes two different ways. For an entry that CREATES its\nitem, --via connector hands the item and its file to Zotero desktop in one\nsession, so Zotero files the bytes wherever it is configured to — including a\npersonal WebDAV server. Every other stored case (attaching to an item that\nalready exists, or a create that resolves to the Web route) uploads through the\nZotero Web API, which always lands in Zotero's own cloud storage; that upload is\nrefused when the desktop keeps files elsewhere, unless --allow-zotero-cloud.\n\nAn entry with no DOI or source URL records the file's own file:// URI as the\nattachment's provenance, so the local path becomes item metadata and syncs.\n\nBy default this previews the planned changes; apply with --yes.\n\n--via connector hands work to the running Zotero desktop, which surfaces its\nown progress UI; zotio cannot dismiss it and the connector protocol exposes no\nendpoint that closes or completes a save session. Observed 2026-08-22: roughly\n78 consecutive one-per-item invocations left Zotero unresponsive with progress\nwindows accumulating; no proven mechanism has been established. One invocation\ntherefore saves every connector-bound stored create in one session, as import\nfile --via connector and items create do; in a run with no destination, an\nentry whose item names its own collection still gets its own session. Because\nthe batch commits together, a failed entry does not stop the entries after it,\na canceled run still reports every entry the session already saved, and\n--max-failures or an explicit --continue-on-error=false is refused. Prefer one\ninvocation with many records. --rate-limit governs only Web API requests and\ndoes not pace connector calls; pace your own invocations.\n\nA durable intent record protects stored connector creates before dispatch.\nAn interrupted run refuses to recreate the same batch. Check the existing items\nand attachment markers first; use --reimport only after reconciling the library.\n\n--to KEY files every created item into that collection. It overrides\nthe manifest's \"collection\" default for this run; an entry's own \"collection\"\nstill wins over both. The destination applies to created items, including the\nitem Zotero's recognizer makes from a \"recognize\" entry, which its own save\nsession files once recognition finishes. Attach entries add a file to an item\nthat already exists and do not re-file it. The key must exist in the synced\nlocal store, or the run is refused before any write. A connector save session\nhas one target, so on the connector route an entry whose own collection differs\nfrom the run's destination, or whose item already lists another collection, is\nrefused before any item is created; apply it in a separate run. Without --to, a\nmanifest default, or --connector-target, a stored connector create lands in the\nlibrary root, not in the collection selected in Zotero desktop; the preview\nnames each create's destination.",
+    "description": "Apply a reviewed import manifest, optionally attaching each entry's file.\n\n--attach-mode stored routes two different ways. For an entry that CREATES its\nitem, --via connector hands the item and its file to Zotero desktop in one\nsession, so Zotero files the bytes wherever it is configured to — including a\npersonal WebDAV server. Every other stored case (attaching to an item that\nalready exists, or a create that resolves to the Web route) uploads through the\nZotero Web API, which always lands in Zotero's own cloud storage; that upload is\nrefused when the desktop keeps files elsewhere, unless --allow-zotero-cloud.\n\nAn entry with no DOI or source URL records the file's own file:// URI as the\nattachment's provenance, so the local path becomes item metadata and syncs.\n\nBy default this previews the planned changes; apply with --yes.\n\n--via connector hands work to the running Zotero desktop, which surfaces its\nown progress UI; zotio cannot dismiss it and the connector protocol exposes no\nendpoint that closes or completes a save session. Observed 2026-08-22: roughly\n78 consecutive one-per-item invocations left Zotero unresponsive with progress\nwindows accumulating; no proven mechanism has been established. One invocation\ntherefore saves every connector-bound stored create in one session, as import\nfile --via connector and items create do; in a run with no destination, an\nentry whose item names its own collection still gets its own session. Because\nthe batch commits together, a failed entry does not stop the entries after it,\na canceled run still reports every entry the session already saved, and\n--max-failures or an explicit --continue-on-error=false is refused. Prefer one\ninvocation with many records. --rate-limit governs only Web API requests and\ndoes not pace connector calls; pace your own invocations.\n\nA durable intent record protects stored connector creates before dispatch.\nAn interrupted run refuses to recreate the same batch. Check the existing items\nand their attachment URLs first; use --reimport only after reconciling the library.\n\n--to KEY files every created item into that collection. It overrides\nthe manifest's \"collection\" default for this run; an entry's own \"collection\"\nstill wins over both. The destination applies to created items, including the\nitem Zotero's recognizer makes from a \"recognize\" entry, which its own save\nsession files once recognition finishes. Attach entries add a file to an item\nthat already exists and do not re-file it. The key must exist in the synced\nlocal store, or the run is refused before any write. A connector save session\nhas one target, so on the connector route an entry whose own collection differs\nfrom the run's destination, or whose item already lists another collection, is\nrefused before any item is created; apply it in a separate run. Without --to, a\nmanifest default, or --connector-target, a stored connector create lands in the\nlibrary root, not in the collection selected in Zotero desktop; the preview\nnames each create's destination.",
     "inputSchema": {
       "properties": {
         "allow-destructive": {
@@ -2696,7 +2734,7 @@
   },
   {
     "name": "items_related",
-    "description": "Show outgoing and incoming Zotero related-item edges",
+    "description": "Show the related-item edges of one item from the local mirror: the relations it\nlists (outgoing) and the items whose relations name it (incoming).\n\nA relation can name an item in another Zotero library. Such an edge reports\nthat library (target_library, cross_library in JSON; the LIBRARY column) and is\nnever matched to an item with the same key in this library.",
     "inputSchema": {
       "properties": {
         "args": {
@@ -3276,6 +3314,10 @@
         "args": {
           "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
           "type": "string"
+        },
+        "batch": {
+          "description": "Trash or restore up to 50 items per request instead of one request per item. Much faster when undoing a large import, but every item in a request reaches Zotero together, so the undo always continues past a failure: --max-failures and --continue-on-error=false are rejected rather than ignored. Each item still reports its own status and its own conflict, and a created item with children the run did not create still stays. (default: false)",
+          "type": "boolean"
         },
         "continue-on-error": {
           "description": "On bulk mutations, continue past per-item failures/conflicts instead of stopping at the first (default: false)",
@@ -4152,7 +4194,7 @@
   },
   {
     "name": "vault_audit",
-    "description": "Audit managed vault notes without writing: notes whose Zotero item is gone, notes\nthat drifted behind the store, notes missing a '## Notes' boundary, and notes on the\nold zotero-select link shape.\n\nRun 'zotio library health --for vault' first. A note filename comes from the citation\nkey, so a missing or duplicated citekey renames or collides notes on the next\n'vault push'; this audit only sees the damage afterwards.",
+    "description": "Audit managed vault notes without writing: notes whose Zotero item is gone, notes\nthat drifted behind the store, notes missing a '## Notes' boundary, and notes on the\nold zotero-select link shape.\n\nOnly notes of the active library (--group, else the personal library) are audited.\nA note names its library in zotero_library or in its zotero://select link; notes of\nanother library sharing the vault are counted as foreign and skipped. A note that\nnames no library is audited when the vault holds only one library, and is reported\nas unscoped_library when the vault also holds another library's notes.\n\nRun 'zotio library health --for vault' first. A note filename comes from the citation\nkey, so a missing or duplicated citekey renames or collides notes on the next\n'vault push'; this audit only sees the damage afterwards.",
     "inputSchema": {
       "properties": {
         "args": {

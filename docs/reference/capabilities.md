@@ -10,6 +10,7 @@ The machine-readable registry classifies each command by operation, write target
 | `annotations search` | read |  |  |  |  |
 | `annotations timeline` | read |  |  |  |  |
 | `attachments add` | write | `web_api` |  | `web_api_key`, `zotero_file_storage` | `default`: `web_api_key`, `zotero_file_storage`<br>`connector`: `web_api_key`, `desktop_connector` |
+| `attachments strip-write-markers` | write | `web_api` |  | `web_api_key` |  |
 | `auth logout` | write | `local_state` |  |  |  |
 | `auth set-token` | write | `local_state` |  |  |  |
 | `auth status` | read |  |  |  |  |
