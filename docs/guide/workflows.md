@@ -63,6 +63,27 @@ zotio items enrich --missing-mesh --scope collection:ABCD1234 --email you@exampl
 zotio watch --health --health-check-preprints --health-webhook https://example.org/hook
 ```
 
+## Back up, restore, or copy a library
+
+A JSONL `export snapshot` holds a library's items, collections, and saved searches, and its manifest names the library it came from. `import snapshot` is the inverse: it reconciles a library with the snapshot by Zotero key, over the Web API, so it needs a Web API key with write access.
+
+```bash
+zotio export snapshot --output library.jsonl                     # writes library.jsonl and library.jsonl.manifest.json
+zotio import snapshot library.jsonl --max-changes 6000           # preview: names both libraries and lists the writes
+zotio import snapshot library.jsonl --max-changes 6000 --yes     # apply
+zotio sync                                                       # refresh the local mirror
+```
+
+- **Missing objects are created under their archived keys.** Collections come first, parents before children, then items, child items, and saved searches, at most 50 objects per request. Raise `--max-changes` to the number of creates and updates in the plan.
+- **Changed objects are updated only with `--allow-destructive`.** The update is field by field, and it removes the fields, tags, and collection memberships that the archived record does not have. Changing an item's trash state also hides or shows its children.
+- **Objects that exist only in the target are never touched.** A restore does not delete what you added after the snapshot.
+- **No file bytes.** Attachments arrive as metadata, with their annotations (`--attachments metadata`, the default); `--attachments skip` leaves them out.
+- **Interrupted runs.** Run the same command again. It reads the target's current state, checks versions before each write, and leaves records that already match.
+
+To copy a library into another one, point the command at the target: `--group <id>` for a group, or the key of another account. A copy keeps merge links (`dc:replaces`) and rewrites related-item links between the copied items to the target library. A group target skips linked-file attachments. If the manifest does not name its source library, pass it with `--source-library users/<id>` or `--source-library groups/<id>`.
+
+Items that the run created are journaled, so `journal undo <run-id>` trashes them again.
+
 ## Preview, then apply
 
 ```bash
@@ -85,6 +106,8 @@ zotio journal undo <run-id> --yes     # apply it, as with any write
 ```
 
 The workflow ID is not an undo handle: `journal undo` and `journal show` take the `run_id` of one entry, so undo each listed entry in turn. `journal undo` reverses only the reversible operations and reports the rest as refused, so review the run's journal entries before assuming everything came back.
+
+Each journal entry records the numeric Zotero library its writes went to. `journal undo` refuses another library (exit 2), for example a restored copy that holds items with the same keys, and refuses a library it cannot confirm (exit 9). An entry written by an older version keeps the label check and prints a warning. Undo of a create leaves an item live, and reports a conflict that names the children, when the item now has notes or attachments that the run did not create. To undo a large import faster, add `--batch`: it trashes or restores up to 50 items per request, each item still reports its own status, and the undo continues past a failure.
 
 !!! note "Rules the runner enforces"
     - `--dry-run` always wins — even alongside `--yes`, the run previews.
@@ -161,7 +184,7 @@ Run a step only on an earlier step's outcome with `when`:
 
 ## Interrupted runs resume
 
-An applied run records a checkpoint sidecar (`<spec>.checkpoint.json`) as it goes. If it's interrupted, continue where it stopped:
+An applied run records a checkpoint sidecar (`<spec>.checkpoint.json`, or `<spec>.group-<id>.checkpoint.json` with `--group`, so each group keeps its own) as it goes. The checkpoint records the library it belongs to, and `--resume` refuses another library's checkpoint (exit 2) when both libraries are known. If a run is interrupted, continue where it stopped:
 
 ```bash
 zotio workflow run workflow.json --yes --resume

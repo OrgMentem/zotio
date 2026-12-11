@@ -20,11 +20,15 @@ zotio watch                                  # keep the mirror fresh
 
 `sync --full` walks items in `dateAdded` order. If the API cannot provide stable ordering, sync skips the deletion sweep and reports `sweep_skipped_unstable_order`.
 
+An incremental `sync` against the Web API also reads Zotero's deletion feed. Items, collections, and saved searches that another client deleted permanently leave the mirror, with their full text, after zotio confirms each key, so an object restored under its old key stays. If the feed cannot be read, sync exits 13 and the next sync reads the same window. Objects deleted before you upgraded to this behaviour leave the mirror on one `zotio sync --full`.
+
+`sync --since-version` needs a completed plain sync of each resource first. On a resource that never finished one, it exits 9 before any request, so a mirror holding only recent objects is never marked complete.
+
 ## Supported local scopes
 
 The synced mirror supports these resource-specific reads:
 
-- Item lists across the library, within a collection, for a parent's children, or restricted to top-level items. Filters include item type, tag, quick search, sorting, and pagination.
+- Item lists across the library, within a collection, for a parent's children, or restricted to top-level items. Filters include item type, tag, quick search, sorting, and pagination. Like live reads, local item lists, children lists, and local search leave out items in the trash and the children of a trashed parent.
 - Tag lists, including collection tags, with name search and pagination; individual tags by name.
 - A collection's direct subcollections, with pagination.
 - Trash lists, with pagination.

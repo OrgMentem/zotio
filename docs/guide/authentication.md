@@ -10,15 +10,16 @@ Local reads go to your Zotero desktop app at `localhost:23119`. No API key is re
 
 ## Connector creates
 
-Creating new items in a personal library can run without a key through the local desktop connector (the channel the browser "Save to Zotero" button uses). The commands whose connector route needs only a running Zotero desktop are `items create`, the `import` commands (`import doi`, `import url`, `import file`, `import pmid`, `import arxiv`, `import isbn`), and `import apply --via connector`. `items new` always needs a Web API key, because it fetches the `/items/new` template from the Web API, which the local API does not serve. `attachments add` needs a key on every route, including `--via connector`, because the route finishes with a Web API write that moves the attachment to its parent.
+Creating new items in a personal library can run without a key through the local desktop connector (the channel the browser "Save to Zotero" button uses). The commands whose connector route needs only a running Zotero desktop are `items create`, the `import` commands (`import doi`, `import url`, `import file`, `import pmid`, `import arxiv`, `import isbn`), and `import apply --via connector`. An `items create` object that carries its own `key` goes to the Web API, because the connector cannot keep a caller's key. `items new` always needs a Web API key, because it fetches the `/items/new` template from the Web API, which the local API does not serve. `attachments add` needs a key on every route, including `--via connector`, because the route finishes with a Web API write that moves the attachment to its parent.
 
 ## Editing writes — key required
 
 Editing writes route to the Zotero Web API and need a key:
 
-- `items update` / `delete` / `move`, `items enrich`
+- `items update` / `delete` / `move`, `items enrich`, `attachments strip-write-markers`
 - `tags` mutations, `collections` create/update/move/delete
-- `vault push` / `pull` / `resolve`, most of `import apply`
+- `vault push` / `pull` / `resolve`, most of `import apply`, `import snapshot`
+- `items duplicates resolve`, whose key must also be able to read the library's notes
 
 Configure it once:
 

@@ -39,6 +39,8 @@ jobs:
 
 Create a Zotero API key with **read access** at [zotero.org/settings/keys](https://www.zotero.org/settings/keys) and store it as the `ZOTERO_API_KEY` repository secret — CI runners have no Zotero desktop, so the Web API key is required there. The action verifies the key up front, masks it in logs, and resolves your user ID automatically.
 
+On a runner zotio talks only to the Web API. The broken-attachment check of `--for quick` (the CLI default) and `--for systematic-review` needs Zotero desktop, so there it is reported as `not_applicable` with a reason, and `--fail-on` and `--fail-on-new` pass or fail on the findings (exit 0 or 11). The default preset therefore works as a CI gate. With Zotero desktop configured, a check that cannot run still exits 9, and `--verify-files` against the Web API always exits 9.
+
 `check-retractions: "true"` extends the gate to **retracted papers**, via Crossref's Retraction Watch data.
 
 ## Gate on what changed
@@ -102,16 +104,22 @@ The check uses the network, so it is off unless you pass the flag. If CrossRef c
 
 ## Gate on drift from a committed snapshot
 
-`export snapshot` writes your data plus a sidecar manifest (`<output>.manifest.json`) that pins each item by key and a normalized content hash. Commit that manifest next to a curated reading list or systematic-review corpus, and CI can fail when the live library diverges from the pinned set:
+`export snapshot` writes your data plus a sidecar manifest (`<output>.manifest.json`) that pins each item by key and a normalized content hash. The manifest (version 3) also records the source library by its numeric ID, the plane the data came from (Web API, Zotero desktop, or the local mirror), and the library version or sync time. A JSONL snapshot also holds the collections and saved searches in scope, each set with its own count and digest. Commit that manifest next to a curated reading list or systematic-review corpus, and CI can fail when the live library diverges from the pinned set:
 
 ```bash
 zotio export snapshot collection:ABCD1234 --output corpus.jsonl      # regenerate and commit intentionally
-zotio export snapshot verify corpus.jsonl.manifest.json --fail-on-drift  # exit 11 on added/removed/changed items
+zotio export snapshot verify corpus.jsonl.manifest.json --fail-on-drift  # exit 11 on added/removed/changed items, collections, or saved searches
 ```
 
-If the reported result count changes between pages or on `--resume`, the export exits 9 and keeps the previous snapshot. Rerun without `--resume` to read the new listing from the start.
+`verify` refuses a manifest that names another library (exit 2). Version-2 manifests still verify; they carry items only.
+
+The export reads one library version. If the library changes during the run, or the reported result count changes between pages or on `--resume`, the export exits 9 and keeps the previous snapshot. Rerun without `--resume` to read the new listing from the start. `--resume` continues only a checkpoint of the same scope, format, plane, and library. A tag scope that starts with `-` or contains `||` is a usage error (exit 2), because Zotero would read it as a search expression.
+
+A JSONL snapshot works without Zotero: `--data-source local` reads the synced mirror, and the default falls back to the mirror, with a note, when Zotero is not reachable. A mirror that has not completed a sync is refused (exit 9). BibTeX, RIS, and CSL-JSON still need Zotero to render them.
 
 Because `verify` compares content hashes rather than Zotero version integers, an item whose version bumped with no content change is reported as `touched` and never trips the gate — only genuine additions, removals, and content edits do.
+
+A JSONL snapshot is also a backup: `zotio import snapshot` restores it, or copies it into another library. See [Back up, restore, or copy a library](workflows.md#back-up-restore-or-copy-a-library).
 
 !!! tip "Systematic-review corpora"
     For a screening corpus, `zotio library prisma --scope collection:KEY` reports PRISMA 2020 identification-stage counts — records identified (broken down per source database), duplicate records removed, and records after deduplication — the numbers that drop straight into a flow diagram.
@@ -137,7 +145,8 @@ This site does exactly that: the zotio README badge is regenerated from the main
 | Code | Meaning |
 | --- | --- |
 | `0` | Gate passed. |
-| `9` | Setup/precondition failure (missing key, unmet check requirement, unsynced store, a first items sync that has not finished, or a `--baseline` file that does not exist when `--fail-on-new` is set). |
+| `2` | Usage error, including a `--baseline` file that records another library. |
+| `9` | Setup/precondition failure (missing key, a check that cannot run while Zotero desktop is configured, unsynced store, a first items sync that has not finished, a local mirror that changed library during the run, or a `--baseline` file that does not exist when `--fail-on-new` is set). |
 | `11` | Quality gate failed — findings at or above `--fail-on`, new findings at or above `--fail-on-new`, or `doctor --fail-on` with an error. |
 | `12` | Freshness gate failed (`--require-fresh`, or `doctor --fail-on` with a stale check). |
 | `13` | Sync has failed `items` or `items-trash` passes, partial resource results, fulltext failures, or unfinished incremental passes. |
@@ -150,6 +159,8 @@ An unfinished first pass has no completion timestamp. `library health --require-
 With `sync --fulltext`, private records track each document's source and fulltext version without changing the public payload. After a failed pass, an incremental retry fetches only missing or newer documents. `--full` fetches every document again. Cancellation keeps stored chunks, but only a complete pass marks fulltext search ready. Existing positive fulltext checkpoints remain valid completion evidence after an upgrade.
 
 `--baseline` reads finding identities from a file. If the file does not exist, `library health` reports `baseline: not found` and diffs nothing; with `--fail-on-new` it exits `9` instead of passing. Create the file with `--write-baseline` once to record the baseline. `--write-baseline` publishes last, after the report and badge are written, and only when `--fail-on-new` did not fail: a run that exits `11` for new findings leaves the baseline file as it was, so rerunning the job fails again until the finding is fixed. To accept the new findings, run once without `--fail-on-new`. A check that was skipped in a run (for example `--check-retractions` when Crossref is unreachable) keeps its previously recorded identities in the rewritten baseline and does not count them as resolved. A `--scope` that resolves to no mirrored item exits `9` when the run is gated or a badge (an unknown `item:` key exits `3`), instead of passing on an empty cohort. `--limit` trims the findings listed per kind only; live checks cover the whole cohort. On a first run there is no file, so skip `--fail-on-new` then (see the script below). An invalid `--fail-on` value exits `2` before any work.
+
+A baseline file records the library it was written for. A `--baseline` of another library exits `2` when both libraries are known, so `--fail-on-new` cannot pass against the wrong library. When either library is unknown, the run continues with a warning on stderr. If the local mirror changes library during a run, `library health` stops with exit `9`; run `zotio sync` and retry.
 
 ## Without the action
 
