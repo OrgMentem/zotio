@@ -122,6 +122,9 @@ func TestJournalUndoCreateChecksLiveChildOwnership(t *testing.T) {
 				if ExitCode(err) != 1 || !strings.Contains(out, `"foreign_children"`) || !strings.Contains(out, child) {
 					t.Fatalf("preview should identify the foreign child: stdout=%s err=%v", out, err)
 				}
+				if !strings.Contains(out, "created items have children this run did not create: "+parent+" (children "+child+")") || strings.Contains(out, "cannot verify") {
+					t.Fatalf("preview that verified a foreign child must name it, not claim it cannot verify: %s", out)
+				}
 			} else if err != nil {
 				t.Fatalf("unexpected preview denial: stdout=%s err=%v", out, err)
 			}

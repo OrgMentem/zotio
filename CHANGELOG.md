@@ -310,6 +310,21 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   Zotero, or Reindex Item; a scanned PDF needs OCR first). A missing key still
   reports that the item does not exist. The exit code is still 3.
 
+- **`doctor` no longer calls a broken Web base "reachable".** It probes
+  `/items?limit=1` instead of `/` and reports a 404 as an error.
+
+- **The writer-lock refusal is one clear sentence.** It names the lock file
+  and tells you to retry after the other zotio process exits.
+
+- **The `journal undo` preview names foreign children.** When it finds
+  children the run did not create, it lists them; it says "cannot verify" only
+  when it could not read them.
+
+- **`searches run` against the Web API reports `unsupported_on_web_api`, not
+  `api_unreachable`.** The API is reachable; Zotero evaluates saved searches
+  only on the desktop local API, which the result now names as the
+  alternative.
+
 ## [0.34.0] — 2026-12-06
 
 ### Changed

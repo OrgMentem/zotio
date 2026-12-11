@@ -44,7 +44,7 @@ type WriterLockBusyError struct {
 }
 
 func (e *WriterLockBusyError) Error() string {
-	return fmt.Sprintf("another zotio writer is active while %s at %q; retry after it exits", e.Operation, e.Path)
+	return fmt.Sprintf("another zotio writer is active and holds the lock file %q, so %s cannot start; retry after that process exits", e.Path, e.Operation)
 }
 
 // WriterLock holds an exclusive advisory lock for one caller's complete

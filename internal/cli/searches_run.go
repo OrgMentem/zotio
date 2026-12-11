@@ -97,8 +97,15 @@ Zotero's search does.`,
 				// closed Zotero indistinguishable from a 0-hit search.
 				if isNetworkError(resultErr) || isAPIStatus(resultErr, http.StatusNotFound) {
 					liveDetail := fmt.Sprintf("the saved-search results endpoint could not be executed on the configured plane: %v", resultErr)
+					// The Web API answers 404 here although it is reachable: it
+					// has no saved-search execution route, only Zotero desktop does.
+					reason := "api_unreachable"
+					if !isNetworkError(resultErr) && !isLocalZoteroAPI(c.BaseURL) {
+						reason = savedSearchWebUnsupportedReason
+						liveDetail = "the saved-search results endpoint could not be executed on the configured plane: the Zotero Web API does not execute saved searches; " + savedSearchWebAlternative
+					}
 					if flags.dataSource != "live" {
-						served, detail, err := emitSavedSearchLocalResults(cmd, flags, searchData, "api_unreachable")
+						served, detail, err := emitSavedSearchLocalResults(cmd, flags, searchData, reason)
 						if err != nil || served {
 							return err
 						}
@@ -151,6 +158,9 @@ func emitSavedSearchLocalResults(cmd *cobra.Command, flags *rootFlags, definitio
 	}
 	prov := localProvenanceContext(ctx, db, "items", reason)
 	prov.Scoped = true
+	if reason == savedSearchWebUnsupportedReason {
+		prov.MetaExtra = map[string]any{"alternative": savedSearchWebAlternative}
+	}
 	prov = attachFreshness(prov, flags)
 	encoded, err := json.Marshal(local.Items)
 	if err != nil {
@@ -225,3 +235,11 @@ func isAPIStatus(err error, status int) bool {
 	}
 	return apiErr.StatusCode == status
 }
+
+// savedSearchWebUnsupportedReason is the provenance reason when the Web API,
+// which is reachable but has no saved-search execution route, sent the read to
+// the mirror. It is distinct from api_unreachable: nothing is down.
+const savedSearchWebUnsupportedReason = "unsupported_on_web_api"
+
+// savedSearchWebAlternative names how to get Zotero's own evaluation.
+const savedSearchWebAlternative = "run it against the Zotero desktop local API (ZOTERO_BASE_URL=http://localhost:23119/api/users/0) to have Zotero evaluate it"

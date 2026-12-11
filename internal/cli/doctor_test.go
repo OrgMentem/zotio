@@ -352,3 +352,25 @@ func TestDoctorUpdateRowReportsStaleWhenRefreshFails(t *testing.T) {
 		t.Fatalf("row after recovery = %q, want the newer release reported", got)
 	}
 }
+
+// The Web API answers 404 at "/" even when it works, so "/" proves nothing; a
+// base whose library route is 404 is broken and must never read "reachable".
+func TestDoctorReportsLibraryRoute404AsError(t *testing.T) {
+	var probed atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/items" {
+			probed.Store(true)
+		}
+		http.Error(w, "Not found", http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	report, _ := runDoctorAgainst(t, server.URL)
+	if !probed.Load() {
+		t.Fatal("doctor never probed the library route")
+	}
+	got, _ := report["api"].(string)
+	if strings.Contains(got, "reachable") || !strings.HasPrefix(got, "error: HTTP 404 on /items") {
+		t.Fatalf("api = %q, want an error naming HTTP 404 on /items", got)
+	}
+}

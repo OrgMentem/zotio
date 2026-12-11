@@ -237,7 +237,7 @@ releases feed at most once a day.`,
 					report["api"] = fmt.Sprintf("client init error: %s", clientErr)
 				} else {
 					// Step 1: Basic reachability via the configured transport.
-					reachBody, reachErr := c.Get("/", nil)
+					reachBody, reachErr := c.Get(doctorAPIProbePath, map[string]string{"limit": "1"})
 					var reachAPIErr *client.APIError
 					switch {
 					case reachErr == nil:
@@ -250,15 +250,13 @@ releases feed at most once a day.`,
 							report["api"] = "reachable"
 						}
 					case errors.As(reachErr, &reachAPIErr):
-						// Non-2xx from the server. The network reached, the
-						// server responded — that's "reachable" for our
-						// purposes. Inspect the response body for a known
-						// interstitial first; otherwise note the status.
+						// Non-2xx from the server. Inspect the response body for
+						// a known interstitial first; otherwise report the status.
 						status := reachAPIErr.StatusCode
 						if vendor := looksLikeDoctorInterstitial([]byte(reachAPIErr.Body)); vendor != "" {
 							report["api"] = fmt.Sprintf("blocked by %s interstitial (HTTP %d) — the configured transport reached the wall.", vendor, status)
 						} else {
-							report["api"] = fmt.Sprintf("reachable (HTTP %d at /)", status)
+							report["api"] = doctorAPIStatusReport(status)
 						}
 					default:
 						// Network-level failure: DNS, connection refused, TLS,
@@ -802,4 +800,19 @@ func renderCacheReport(w io.Writer, rep map[string]any) {
 	if hint, ok := rep["hint"]; ok {
 		fmt.Fprintf(w, "    hint: %v\n", hint)
 	}
+}
+
+// doctorAPIProbePath is a real library route: probing "/" on the Web API
+// answers 404 even when every command works, so it proves nothing.
+const doctorAPIProbePath = "/items"
+
+// doctorAPIStatusReport words a non-2xx answer to the API probe. A refused
+// credential still proves the API answered (the credentials line explains it);
+// any other status, a 404 above all, means the configured base does not serve
+// the library and is reported as an error, never as "reachable".
+func doctorAPIStatusReport(status int) string {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return fmt.Sprintf("reachable (HTTP %d on %s?limit=1; see credentials)", status, doctorAPIProbePath)
+	}
+	return fmt.Sprintf("error: HTTP %d on %s?limit=1; check the base URL and library", status, doctorAPIProbePath)
 }

@@ -446,6 +446,11 @@ func TestSearchesRunAutoFallsBackToLocalEvaluation(t *testing.T) {
 	if got, want := searchesRunOutputKeys(t, out), []string{"AAAA1111"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("keys = %v, want %v", got, want)
 	}
+	// The test server is not the desktop API, so it stands for the Web API: a
+	// reachable plane that has no execution route, not an unreachable one.
+	if !strings.Contains(out, `"unsupported_on_web_api"`) || strings.Contains(out, "api_unreachable") || !strings.Contains(out, `"alternative"`) {
+		t.Fatalf("meta must report unsupported_on_web_api with an alternative, not api_unreachable: %s", out)
+	}
 	if len(srv.itemsRequests) != 0 {
 		t.Fatalf("fallback issued a broad /items query: %v", srv.itemsRequests)
 	}

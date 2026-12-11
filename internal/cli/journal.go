@@ -966,7 +966,7 @@ entry it lists.`,
 					env.Warnings = append(env.Warnings, conflict.Reason.(map[string]any)["message"].(string))
 				}
 				env.OK = false
-				env.Error = &mutation.Error{Code: "conflict", Message: "cannot verify that all children of the created items belong to this run"}
+				env.Error = &mutation.Error{Code: "conflict", Message: undoChildConflictSummary(childConflicts)}
 				runErr = env.Error
 			}
 			if !env.OK && runErr == nil {
@@ -1215,6 +1215,30 @@ func undoChildConflict(parent string, children []string) map[string]any {
 
 func undoChildCoverageConflict(err error) map[string]any {
 	return map[string]any{"code": "children_incomplete", "message": err.Error()}
+}
+
+// undoChildConflictSummary words the preview refusal for child conflicts. A
+// verified foreign child is named as such; "cannot verify" is kept for items
+// whose children could not all be read.
+func undoChildConflictSummary(conflicts []mutation.ResultItem) string {
+	var foreign []string
+	unverified := false
+	for _, conflict := range conflicts {
+		detail, _ := conflict.Reason.(map[string]any)
+		if keys, ok := detail["child_keys"].([]string); ok && detail["code"] == "foreign_children" {
+			foreign = append(foreign, fmt.Sprintf("%s (children %s)", conflict.Key, strings.Join(keys, ", ")))
+			continue
+		}
+		unverified = true
+	}
+	var parts []string
+	if len(foreign) > 0 {
+		parts = append(parts, "created items have children this run did not create: "+strings.Join(foreign, "; "))
+	}
+	if unverified {
+		parts = append(parts, "cannot verify that all children of the created items belong to this run")
+	}
+	return strings.Join(parts, "; ")
 }
 
 func patchJournalUndo(c *client.Client, path string, body map[string]any, version int, reserve func() error) (string, any, error) {

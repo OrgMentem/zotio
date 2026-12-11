@@ -120,7 +120,7 @@ func acquireDeliverLock(canonicalTarget string) (*cliutil.WriterLock, error) {
 	if err != nil {
 		var busy *cliutil.WriterLockBusyError
 		if errors.As(err, &busy) {
-			return nil, preconditionErr(fmt.Errorf("%s cannot acquire writer lock %q because another writer is active; retry after it completes: %w", operation, lockPath, err))
+			return nil, preconditionErr(err)
 		}
 		return nil, fmt.Errorf("acquiring writer lock for %s at %q: %w", operation, lockPath, err)
 	}

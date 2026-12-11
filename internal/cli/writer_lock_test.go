@@ -98,6 +98,9 @@ func TestInstallationWriterLockSerializesWritersBeforeHandlers(t *testing.T) {
 	if !strings.Contains(err.Error(), "retry") || !strings.Contains(err.Error(), "sync") {
 		t.Fatalf("busy writer error lacks operation/retry guidance: %v", err)
 	}
+	if msg := err.Error(); strings.Count(msg, "another") != 1 || strings.Contains(msg, "cannot acquire writer lock") || !strings.Contains(msg, ".writer.lock") {
+		t.Fatalf("busy writer error must be one sentence naming the lock file: %v", err)
+	}
 
 	close(release)
 	if err := <-firstErr; err != nil {
