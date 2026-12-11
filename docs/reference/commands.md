@@ -2976,6 +2976,9 @@ The broken-attachment and retraction checks are live checks that need Zotero
 desktop or CrossRef network access respectively; pass --verify-files and/or
 --check-retractions to run them. When a gate-relevant check can't run because
 its precondition is unmet, the command refuses loudly (exit 9) rather than passing.
+On a Web-only setup (the configured API is not the Zotero desktop local API)
+there are no local attachment files to verify, so the broken-attachment check
+is reported as not applicable and does not block --fail-on or --fail-on-new.
 
 ```
 zotio library health [flags]
