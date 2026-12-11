@@ -1,0 +1,242 @@
+// Copyright 2026 OrgMentem. Licensed under MIT. See LICENSE.
+
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"zotio/internal/mutation"
+)
+
+// enrichBatchPlane is a stateful many-item write plane: list and single reads,
+// version-guarded PATCH, and array POST with per-object version guards that
+// merge submitted fields, as measured on api.zotero.org.
+type enrichBatchPlane struct {
+	mu      sync.Mutex
+	items   map[string]map[string]any
+	version map[string]int
+	reject  map[string]bool // POST answers this key with a 412 in failed
+	posts   int
+	patches int
+}
+
+func (p *enrichBatchPlane) serve(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	row := func(key string) map[string]any {
+		return map[string]any{"key": key, "version": p.version[key], "data": p.items[key]}
+	}
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/items":
+		rows := []any{}
+		for _, key := range strings.Split(r.URL.Query().Get("itemKey"), ",") {
+			if _, ok := p.items[key]; ok {
+				rows = append(rows, row(key))
+			}
+		}
+		_ = json.NewEncoder(w).Encode(rows)
+	case r.Method == http.MethodPost && r.URL.Path == "/items":
+		p.posts++
+		var objects []map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&objects)
+		resp := map[string]any{"successful": map[string]any{}, "unchanged": map[string]any{}, "failed": map[string]any{}}
+		for i, object := range objects {
+			key, _ := object["key"].(string)
+			index := strconv.Itoa(i)
+			version, _ := object["version"].(float64)
+			if p.reject[key] || int(version) != p.version[key] {
+				resp["failed"].(map[string]any)[index] = map[string]any{"key": key, "code": 412, "message": "Item has been modified since specified version"}
+				continue
+			}
+			for k, v := range object {
+				if k != "key" && k != "version" {
+					p.items[key][k] = v
+				}
+			}
+			p.version[key]++
+			resp["successful"].(map[string]any)[index] = row(key)
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	case strings.HasPrefix(r.URL.Path, "/items/"):
+		key := strings.TrimPrefix(r.URL.Path, "/items/")
+		if _, ok := p.items[key]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("Last-Modified-Version", strconv.Itoa(p.version[key]))
+			_ = json.NewEncoder(w).Encode(row(key))
+		case http.MethodPatch:
+			p.patches++
+			if r.Header.Get("If-Unmodified-Since-Version") != strconv.Itoa(p.version[key]) {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			for k, v := range body {
+				p.items[key][k] = v
+			}
+			p.version[key]++
+			w.WriteHeader(http.StatusNoContent)
+		}
+	default:
+		_, _ = w.Write([]byte("{}"))
+	}
+}
+
+func (p *enrichBatchPlane) snapshot() map[string]map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	raw, _ := json.Marshal(p.items)
+	var out map[string]map[string]any
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+// newEnrichBatchFixture seeds n missing-DOI items in the mirror and on the
+// plane, and a CrossRef that resolves every one of them.
+func newEnrichBatchFixture(t *testing.T, n int) (*enrichBatchPlane, []string) {
+	t.Helper()
+	crossRef := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"message":{"items":[{"title":["Same Work"],"DOI":"10.1/same"}]}}`))
+	}))
+	t.Cleanup(crossRef.Close)
+	withBase(t, &enrichCrossRefBase, crossRef.URL)
+	plane := &enrichBatchPlane{items: map[string]map[string]any{}, version: map[string]int{}, reject: map[string]bool{}}
+	queue := map[string]string{}
+	keys := make([]string, 0, n)
+	for i := range n {
+		key := batchTestKey(i)
+		keys = append(keys, key)
+		queue[key] = "Same Work"
+		plane.items[key] = map[string]any{"key": key, "itemType": "journalArticle", "title": "Same Work", "DOI": "", "extra": "kept"}
+		plane.version[key] = 10
+	}
+	seedEnrichDOIQueue(t, queue)
+	srv := httptest.NewServer(http.HandlerFunc(plane.serve))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL)
+	t.Setenv("ZOTERO_API_KEY", "")
+	mutationJournalRecorder = recordMutationJournal
+	t.Cleanup(func() { mutationJournalRecorder = nil })
+	return plane, keys
+}
+
+func runEnrichBatchCLI(t *testing.T, flags *rootFlags, extra ...string) ([]byte, error) {
+	t.Helper()
+	cmd := newItemsEnrichCmd(flags)
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs(append([]string{"--missing-doi", "--no-openalex", "--no-semantic-scholar", "--limit", "0"}, extra...))
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	err := cmd.Execute()
+	return out.Bytes(), err
+}
+
+// 120 fills travel in three array POSTs, no per-item PATCH; a 412 on one
+// object is that item's conflict and every batch-mate still applies.
+func TestItemsEnrichBatchSendsFiftyPerRequestAndAttributesConflict(t *testing.T) {
+	plane, keys := newEnrichBatchFixture(t, 120)
+	plane.reject[keys[57]] = true
+	out, err := runEnrichBatchCLI(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--batch")
+	if code := ExitCode(err); code != 1 {
+		t.Fatalf("exit = %d (err %v), want 1 for a pure conflict", code, err)
+	}
+	if plane.posts > 3 || plane.patches != 0 {
+		t.Fatalf("posts = %d, patches = %d; want at most 3 array writes and no PATCH", plane.posts, plane.patches)
+	}
+	var env mutation.Envelope
+	if jsonErr := json.Unmarshal(out, &env); jsonErr != nil || env.Result == nil {
+		t.Fatalf("decode %s: %v", out, jsonErr)
+	}
+	if env.Result.Summary.Applied != 119 || env.Result.Summary.Conflicts != 1 {
+		t.Fatalf("summary = %+v, want 119 applied and 1 conflict", env.Result.Summary)
+	}
+	for _, item := range env.Result.Items {
+		if item.Key == keys[57] && item.Status != "conflict" {
+			t.Fatalf("%s status = %q, want conflict", item.Key, item.Status)
+		}
+	}
+	items := plane.snapshot()
+	if items[keys[57]]["DOI"] != "" || items[keys[58]]["DOI"] != "10.1/same" || items[keys[58]]["extra"] != "kept" {
+		t.Fatalf("plane = %v / %v; want the conflict untouched and its batch-mate filled with Extra kept", items[keys[57]], items[keys[58]])
+	}
+}
+
+// The batched run journals exactly what the per-item run journals, and its
+// undo restores the items byte for byte.
+func TestItemsEnrichBatchJournalAndUndoMatchUnbatched(t *testing.T) {
+	run := func(batch bool) ([]mutation.JournalOp, map[string]map[string]any, map[string]map[string]any) {
+		plane, _ := newEnrichBatchFixture(t, 3)
+		before := plane.snapshot()
+		args := []string{"--provenance", "extra"}
+		if batch {
+			args = append(args, "--batch")
+		}
+		if _, err := runEnrichBatchCLI(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, args...); err != nil {
+			t.Fatalf("batch=%v apply: %v", batch, err)
+		}
+		if batch && (plane.posts != 1 || plane.patches != 0) {
+			t.Fatalf("posts = %d, patches = %d; want one array write", plane.posts, plane.patches)
+		}
+		ops := journaledOps(t)
+		entries, err := mutation.ListEntries(helpersTestJournalDir(t))
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("journal entries = %d, err %v", len(entries), err)
+		}
+		mustUndoJournalRun(t, entries[0].RunID)
+		return ops, before, plane.snapshot()
+	}
+	plainOps, plainBefore, plainAfter := run(false)
+	batchOps, batchBefore, batchAfter := run(true)
+	// The fixture seeds the mirror from a map, so the plan order (which the
+	// journal follows) differs between the two runs; compare by key.
+	for _, ops := range [][]mutation.JournalOp{plainOps, batchOps} {
+		slices.SortFunc(ops, func(a, b mutation.JournalOp) int { return strings.Compare(a.Key, b.Key) })
+	}
+	if !reflect.DeepEqual(plainOps, batchOps) {
+		t.Fatalf("journal ops differ:\nunbatched %+v\nbatched   %+v", plainOps, batchOps)
+	}
+	if len(batchOps) != 3 || len(batchOps[0].Revert) == 0 {
+		t.Fatalf("journal ops = %+v, want three ops with a captured revert", batchOps)
+	}
+	if !reflect.DeepEqual(plainBefore, plainAfter) || !reflect.DeepEqual(batchBefore, batchAfter) {
+		t.Fatalf("undo left items changed:\nunbatched %v -> %v\nbatched %v -> %v", plainBefore, plainAfter, batchBefore, batchAfter)
+	}
+}
+
+// --batch changes only how the apply travels: the preview is byte-identical.
+func TestItemsEnrichBatchPreviewIsIdentical(t *testing.T) {
+	newEnrichBatchFixture(t, 3)
+	plain, err := runEnrichBatchCLI(t, &rootFlags{asJSON: true, maxChanges: -1, noCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batched, err := runEnrichBatchCLI(t, &rootFlags{asJSON: true, maxChanges: -1, noCache: true}, "--batch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(plain, batched) {
+		t.Fatalf("preview differs:\n%s\n%s", plain, batched)
+	}
+}
+
+func TestItemsEnrichBatchRefusesFailFastFlags(t *testing.T) {
+	newEnrichBatchFixture(t, 1)
+	if _, err := runEnrichBatchCLI(t, &rootFlags{asJSON: true, maxChanges: -1, maxFailures: 1}, "--batch"); ExitCode(err) != 2 || !strings.Contains(err.Error(), "--max-failures cannot be honoured with --batch") {
+		t.Fatalf("--max-failures: err = %v, want usage refusal", err)
+	}
+}

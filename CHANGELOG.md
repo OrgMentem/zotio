@@ -6,6 +6,15 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ### Added
 
+- **`items enrich --batch` sends up to 50 field fills per request.** DOI,
+  abstract and citation fills (and the `--provenance extra` line) go in one
+  Zotero write per 50 items instead of one per item: 115 citation fills took
+  15 s. Each item keeps its own version guard and reports its own conflict.
+  As with the other `--batch` writes, the run continues past a failure, and
+  `--max-failures` and `--continue-on-error=false` are refused. The preview,
+  the journal and undo are the same as without `--batch`. PDF attachments,
+  tags and `--strip-provenance` still write one item at a time.
+
 - **`library health` reports items filed in trashed or unknown collections.**
   The new `item_in_deleted_collection` check (info, in `--for all`) lists items
   whose memberships no collection list shows: collections in the Zotero trash,

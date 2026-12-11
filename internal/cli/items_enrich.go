@@ -136,6 +136,7 @@ func newItemsEnrichCmd(flags *rootFlags) *cobra.Command {
 		flagProviders         string
 		flagProvenance        string
 		flagStripProvenance   bool
+		flagBatch             bool
 		// Exact remediation from `library health`
 		// feeds item keys to enrichment so it previews/applies only the findings
 		// it recommended, instead of broadening back out to the whole queue.
@@ -315,6 +316,11 @@ Providers, partial results and the lookup cache:
 			}
 			if !flagStripProvenance && !flagValidate && !flagMissingDOI && !flagMissingAbstract && !wantsPDF && !flagMissingCitation && !flagMissingSubjects && !flagMissingMesh {
 				return usageErr(fmt.Errorf("specify at least one of --missing-doi, --missing-abstract, --missing-pdf, --repair-pdf, --missing-citation, --missing-subjects, --missing-mesh, --validate, or --strip-provenance"))
+			}
+			if flagBatch {
+				if err := enrichBatchFlagsErr(cmd, flags); err != nil {
+					return err
+				}
 			}
 			switch flagProvenance {
 			case enrichProvenanceModeNone, enrichProvenanceModeExtra:
@@ -522,7 +528,13 @@ Providers, partial results and the lookup cache:
 			mode := resolveMutationMode(flags)
 			var mutator apiMutator
 			if mode.Apply && enrichNeedsAPIMutator(proposals) {
-				c, err := flags.newClient()
+				newClient := flags.newClient
+				if flagBatch {
+					// The batched planning read lists items with c.Get, which
+					// must read the write plane the array POST is guarded by.
+					newClient = flags.newWriteClient
+				}
+				c, err := newClient()
 				if err != nil {
 					return err
 				}
@@ -537,7 +549,20 @@ Providers, partial results and the lookup cache:
 				flags.continueOnError = true
 				defer func() { flags.continueOnError = restoreContinue }()
 			}
-			env, runErr := runMutation(cmd.Context(), flags, "items.enrich", ops)
+			var updater *batchItemUpdater
+			var runOptions []func(*mutation.Options)
+			if flagBatch && mode.Apply {
+				c, _ := mutator.(*client.Client)
+				updater, err = enrichBatchOps(c, proposals, ops, flags)
+				if err != nil {
+					return err
+				}
+				if updater != nil {
+					runOptions = append(runOptions, func(o *mutation.Options) { o.ContinueOnError = true })
+				}
+			}
+			env, runErr := runMutation(cmd.Context(), flags, "items.enrich", ops, runOptions...)
+			runErr = enrichBatchRunErr(updater, runErr, flags)
 			// Merge, never replace: runMutation has already put the applied
 			// run's run_id here, and journal undo needs it. Only benign skips
 			// live in skipped (no match, guarded, nothing to fill); a failed
@@ -606,6 +631,7 @@ Providers, partial results and the lookup cache:
 	cmd.Flags().BoolVar(&flagRefresh, "refresh", false, "Ask every provider again instead of using cached answers; new answers are still cached (the global --no-cache skips the lookup cache entirely)")
 	cmd.Flags().StringVar(&flagProviders, "providers", "", "Comma-separated providers to consult (crossref, openalex, semantic_scholar, unpaywall, pubmed, opencitations); default: every provider the selected modes use")
 	cmd.Flags().StringVar(&flagProvenance, "provenance", enrichProvenanceModeNone, "Where to record provenance besides the run journal: none (default; Extra is exported into the note field of BibTeX, BibLaTeX and CSL JSON) or extra (append a provenance line to Extra, the older behaviour)")
+	cmd.Flags().BoolVar(&flagBatch, "batch", false, "Send up to 50 field fills per request instead of one request per item (DOI, abstract, citation and --provenance extra writes; PDF attachments, tags and --strip-provenance stay per item). Each item keeps its own version guard and conflict; implies --continue-on-error and refuses --max-failures")
 	cmd.Flags().BoolVar(&flagStripProvenance, "strip-provenance", false, "Remove the provenance lines earlier runs appended to Extra (\"zotio: ... added via ... on YYYY-MM-DD\") from the items in scope; asks no provider")
 
 	return cmd
@@ -1966,6 +1992,23 @@ func applyEnrichFieldPatch(ctx context.Context, c apiMutator, p *enrichProposal,
 		liveData = inner
 	}
 
+	body := enrichFieldPatchBody(p, liveData)
+
+	snapshot := &enrichWriteSnapshotMutator{
+		apiMutator: c,
+		reader:     reader,
+		path:       path,
+		data:       currentData,
+		version:    version,
+		pending:    true,
+	}
+	return patchWithWritePlaneVersion(ctx, snapshot, path, body)
+}
+
+// enrichFieldPatchBody builds the field-fill write body from the live item
+// and records its inverse in p.revert. The per-item PATCH and the --batch
+// array POST share it, so their journals and undo cannot drift.
+func enrichFieldPatchBody(p *enrichProposal, liveData map[string]any) map[string]any {
 	body := make(map[string]any, len(p.Fields)+1)
 	for k, v := range p.Fields {
 		body[k] = v
@@ -1981,16 +2024,7 @@ func applyEnrichFieldPatch(ctx context.Context, c apiMutator, p *enrichProposal,
 	// Journal undo restores each field to what the live item held a moment
 	// ago, not to what the possibly stale mirror said it held.
 	p.revert = enrichFieldRevert(p.Fields, liveData, line)
-
-	snapshot := &enrichWriteSnapshotMutator{
-		apiMutator: c,
-		reader:     reader,
-		path:       path,
-		data:       currentData,
-		version:    version,
-		pending:    true,
-	}
-	return patchWithWritePlaneVersion(ctx, snapshot, path, body)
+	return body
 }
 
 func enrichNeedsAPIMutator(proposals []enrichProposal) bool {
