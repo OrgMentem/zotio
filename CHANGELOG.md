@@ -4,6 +4,8 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+## [0.35.0] — 2026-12-11
+
 ### Added
 
 - **`items enrich --batch` sends up to 50 field fills per request.** DOI,
@@ -80,7 +82,7 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   earlier versions appended to Extra, and nothing else. It asks no provider,
   previews first, applies with `--yes`, and `journal undo` puts the lines back.
 
-### Changed
+### Changed — breaking
 
 - **`items duplicates resolve` performs a full merge.** For each duplicate it
   fills the kept item's empty fields, adds the duplicate's collections, tags
@@ -102,6 +104,18 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   never finished a plain sync, it now exits 9 before any request or mirror
   change. It used to store only the recent objects and mark the mirror as
   complete, and every offline command then trusted that mirror.
+
+- **`library health` on a Web-only setup no longer exits 9 for the
+  broken-attachment check.** That check reads local files, so without Zotero
+  desktop it is reported `not_applicable` and the gate is decided by the
+  findings (exit 0 or 11).
+
+- **`items create` sends keyed objects with `version: 0`.** A key that
+  already exists is now a per-object conflict (exit 1), not an update.
+  Journal entries record the library, and `journal undo` refuses another
+  library (exit 2).
+
+### Changed
 
 - **`journal undo --batch` trashes or restores up to 50 items per request.**
   An undo of 120 created items took 91 s; with `--batch` it takes about 11 s.
@@ -5426,7 +5440,8 @@ First tagged release: the trust-and-automation layer for Zotero.
 - **Onboarding** — `zotio init` guided setup (Zotero detection, local API, key, first sync, health check).
 - Release engineering: goreleaser builds for 6 platforms, cosign-signed checksums, SBOMs, Homebrew tap.
 
-[Unreleased]: https://github.com/OrgMentem/zotio/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/OrgMentem/zotio/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/OrgMentem/zotio/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/OrgMentem/zotio/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/OrgMentem/zotio/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/OrgMentem/zotio/compare/v0.31.0...v0.32.0
