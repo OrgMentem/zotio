@@ -270,3 +270,39 @@ func TestItemsFulltextAgentKeepsRequestedContent(t *testing.T) {
 		}
 	}
 }
+
+// Zotero answers 404 for both a missing item and a PDF it never indexed. Only
+// the missing item may be reported as not existing; an indexed-text gap must
+// say so and how to get the text, and both stay exit 3.
+func TestItemsFulltextNotFoundTellsMissingItemFromUnindexedPDF(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/items/PARENTAB":
+			_, _ = w.Write([]byte(`{"key":"PARENTAB","version":1,"data":{"key":"PARENTAB","itemType":"journalArticle"}}`))
+		case "/items/PARENTAB/children":
+			_, _ = w.Write([]byte(`[{"key":"PDFKEYAB","itemType":"attachment","contentType":"application/pdf","parentItem":"PARENTAB"}]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL)
+
+	for _, tc := range []struct {
+		key, want, notWant string
+	}{
+		{key: "PARENTAB", want: "no indexed full text", notWant: "does not exist"},
+		{key: "MISSING2", want: "does not exist", notWant: "indexed full text"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			out, err := runRootCommandOffline(t, "items", "fulltext", tc.key, "--refresh")
+			if err == nil || ExitCode(err) != 3 {
+				t.Fatalf("items fulltext %s: err=%v exit=%d out=%s, want exit 3", tc.key, err, ExitCode(err), out)
+			}
+			if msg := err.Error(); !strings.Contains(msg, tc.want) || strings.Contains(msg, tc.notWant) {
+				t.Fatalf("items fulltext %s error = %q, want %q and not %q", tc.key, msg, tc.want, tc.notWant)
+			}
+		})
+	}
+}

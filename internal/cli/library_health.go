@@ -393,6 +393,9 @@ func healthCheckRegistry() []healthCheck {
 		// --fail-on high gate does not change; only `all` runs them.
 		{kind: "doi_title_mismatch", severity: sevInfo, run: runDOITitleMismatch},
 		{kind: "doi_invalid", severity: sevInfo, run: runDOIInvalid},
+		// Memberships no collection listing shows. Info: the item and its
+		// other memberships are intact; see itemInDeletedCollectionKind.
+		{kind: itemInDeletedCollectionKind, severity: sevInfo, run: runItemInDeletedCollection},
 	}
 }
 
@@ -423,7 +426,7 @@ var healthPresets = map[string][]string{
 		"citekey_conflict", "citekey_missing", "duplicate_candidates", "missing_citation",
 		"missing_doi", "missing_pdf", "missing_abstract", "missing_tags", "tag_drift",
 		"broken_attachment_file", "retracted_item", "nonportable_attachment", duplicateAttachmentBytesKind,
-		"doi_title_mismatch", "doi_invalid",
+		"doi_title_mismatch", "doi_invalid", itemInDeletedCollectionKind,
 	},
 }
 
@@ -1785,6 +1788,7 @@ func buildHealthRemediationPlan(findings []Finding) []healthRemediationPlanStep 
 			Notes:   "Global tag-normalization preview; add --yes only after reviewing aliases.",
 		})
 	}
+	steps = append(steps, deletedCollectionRemediationSteps(findings)...)
 	return steps
 }
 
@@ -2004,6 +2008,8 @@ func formatFindingLine(f Finding) string {
 		return fmt.Sprintf("%s %s=%q (%v items)", kind, sqlStringValue(f.Evidence["group"]), sqlStringValue(f.Evidence["value"]), f.Evidence["count"])
 	case "doi_title_mismatch":
 		return fmt.Sprintf("%s doi=%q titles differ (%v items)", kind, sqlStringValue(f.Evidence["value"]), f.Evidence["count"])
+	case itemInDeletedCollectionKind:
+		return itemInDeletedCollectionLine(kind, f)
 	case "doi_invalid":
 		line := fmt.Sprintf("%s %s", kind, f.ItemKey)
 		if f.Title != "" {

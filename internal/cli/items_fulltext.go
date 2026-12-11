@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -86,6 +87,12 @@ func newItemsFulltextCmd(flags *rootFlags) *cobra.Command {
 			fulltextPath := "/items/{pdfKey}/fulltext"
 			fulltextPath = replacePathParam(fulltextPath, "pdfKey", pdfKey)
 			data, err := c.Get(fulltextPath, nil)
+			if apiStatus(err) == http.StatusNotFound {
+				// The item and its PDF were both just read, so a 404 here means
+				// Zotero holds no indexed text for that PDF, not a missing key.
+				return notFoundErr(fmt.Errorf("item %s has a PDF attachment (%s) but Zotero has no indexed full text for it"+
+					"\nhint: open the PDF in Zotero desktop, or right-click the attachment and choose Reindex Item; Zotero indexes only PDF and EPUB files that carry a text layer, so a scanned PDF needs OCR first", itemKey, pdfKey))
+			}
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}

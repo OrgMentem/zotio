@@ -6,6 +6,14 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ### Added
 
+- **`library health` reports items filed in trashed or unknown collections.**
+  The new `item_in_deleted_collection` check (info, in `--for all`) lists items
+  whose memberships no collection list shows: collections in the Zotero trash,
+  or keys the mirror does not know. Writes that name such a collection fail
+  with HTTP 409. The finding suggests a preview-first
+  `zotio items move <item> --from <collection>`, or restoring the collection
+  in Zotero.
+
 - **`attachments strip-write-markers` removes the `#zotio-write-…` markers
   that older versions left in attachment URLs.** It scans the library that
   receives the change, the trash included, and removes only the marker. It
@@ -295,6 +303,12 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   read the library's recent items before the save, it refuses that entry and
   writes nothing. The JSON and journal field `attachment_marker` is now
   `attachment_url`.
+
+- **`items fulltext` no longer says an existing item does not exist.** When
+  the item and its PDF exist but Zotero has not indexed the PDF's text, the
+  error says so and explains how to get the text indexed (open the PDF in
+  Zotero, or Reindex Item; a scanned PDF needs OCR first). A missing key still
+  reports that the item does not exist. The exit code is still 3.
 
 ## [0.34.0] — 2026-12-06
 
