@@ -98,7 +98,8 @@ Apply moves children first, updates the kept item, and trashes the duplicate las
 Resolve checks the children again before trashing. A new child can stop the merge.
 A conflict stops that merge. Review its result before retrying.
 Every merge requires --allow-destructive. Use --yes to apply.
-Use 'zotio sync' after Zotero desktop catches up to refresh the local mirror.`,
+After each merge, resolve reads the changed items back from the Web API and
+updates the local mirror. If it cannot, a warning tells you to run 'zotio sync'.`,
 		Example: `  zotio items duplicates resolve
   zotio items duplicates resolve --doi
   zotio items duplicates resolve --title
@@ -180,7 +181,9 @@ Use 'zotio sync' after Zotero desktop catches up to refresh the local mirror.`,
 					runErr = rateLimitErr(writer.firstFailure)
 				}
 			}
-			if env.Result != nil && env.Result.Summary.Applied > 0 {
+			env.Warnings = append(env.Warnings, writer.mirrorWarnings...)
+			if env.Result != nil && env.Result.Summary.Applied > 0 && mirrorWriteThrough == nil {
+				// Only the production entry points maintain the mirror.
 				env.Warnings = append(env.Warnings, fmt.Sprintf(
 					"the local mirror still shows the pre-merge state for %d merged duplicate(s); run 'zotio sync' after Zotero desktop syncs",
 					env.Result.Summary.Applied,
@@ -340,6 +343,11 @@ type duplicateResolveWriter struct {
 	barrier            error
 	firstFailure       error
 	checkpointSequence int
+	// mirrorChecked and mirrorSkip cache the one identity check per run:
+	// mirrorSkip names why the mirror must not take this run's rows.
+	mirrorChecked  bool
+	mirrorSkip     string
+	mirrorWarnings []string
 }
 
 func (w *duplicateResolveWriter) checkpoint(p duplicateResolvePending, key, step string, changes []mutation.Change) error {
@@ -1202,6 +1210,9 @@ func (w *duplicateResolveWriter) apply(p duplicateResolvePending) (string, any, 
 	keptKey, dupKey := p.masterKey, p.dupKey
 	var moved []duplicateResolveChildChange
 	var landed []mutation.Change
+	// mirrored holds, per object, the changes this pair confirmed on the write
+	// plane: the rows the local mirror has to take afterwards.
+	mirrored := map[string][]mutation.Change{}
 	fail := func(step, status string, reason any, err error) (string, any, []mutation.Change, error) {
 		detail, _ := reason.(map[string]any)
 		if len(landed) == 0 && detail == nil {
@@ -1217,6 +1228,7 @@ func (w *duplicateResolveWriter) apply(p duplicateResolvePending) (string, any, 
 		if len(landed) > 0 {
 			detail["committed"] = true
 			detail["changes_applied"] = landed
+			w.refreshMirror(p, mirrored)
 		}
 		if len(moved) > 0 {
 			detail["children_moved"] = moved
@@ -1268,9 +1280,9 @@ try:
 				landed = append(landed, mutation.Change{Field: "children_moved"})
 			}
 			landed[0].Add = moved
-			if err := w.checkpoint(p, move.child.Key, "move child", []mutation.Change{
-				{Field: "parentItem", Remove: child.OldParent, Add: keptKey},
-			}); err != nil {
+			childMove := []mutation.Change{{Field: "parentItem", Remove: child.OldParent, Add: keptKey}}
+			mirrored[move.child.Key] = childMove
+			if err := w.checkpoint(p, move.child.Key, "move child", childMove); err != nil {
 				return fail("record child move", "failed", nil, err)
 			}
 			if next <= version {
@@ -1290,6 +1302,7 @@ try:
 				return fail(step, "failed", reason, err)
 			}
 			landed = append(landed, merge.keptChanges...)
+			mirrored[keptKey] = merge.keptChanges
 			if err := w.checkpoint(p, keptKey, step, merge.keptChanges); err != nil {
 				return fail("record kept-item update", "failed", nil, err)
 			}
@@ -1300,14 +1313,163 @@ try:
 		}
 		trash := mutation.Change{Field: "deleted", Add: 1}
 		landed = append(landed, trash)
+		mirrored[dupKey] = []mutation.Change{trash}
 		// The trash landed even if recording it fails. Stop later writes,
 		// but report the confirmed merge so the final journal can recover it.
 		_ = w.checkpoint(p, dupKey, "trash duplicate", []mutation.Change{trash})
+		w.refreshMirror(p, mirrored)
 		return "applied", map[string]any{
 			"committed": true, "merge_target": keptKey, "duplicate": dupKey,
 		}, landed, nil
 	}
 	return fail(step, "conflict", nil, fmt.Errorf("could not validate the merge after %d checks: %w", duplicateResolveAttempts, retryErr))
+}
+
+// duplicateResolveMirrorBatch is the Web API's limit on keys per keyed read.
+const duplicateResolveMirrorBatch = 50
+
+// refreshMirror makes the local mirror show what one pair's merge changed on
+// the write plane, so a preview or a local read before the next sync does not
+// offer the merged pair again or list the moved children under the trashed
+// duplicate. Every changed object is read back from the Web API first and
+// stored as that copy, never as a local projection of the patch: the server
+// applied the merge, so only its copy is the merged row. A trashed copy also
+// goes into the trash mirror, and the live row keeps its deleted flag, as
+// mirrorTrashedItem leaves it, so `items get` still resolves the key.
+//
+// The rows take the path of every other write-through (recordMirroredWrite):
+// no version, because Web API versions do not order rows from the desktop
+// plane, and a pending-write marker that holds the confirmed changes until a
+// sync lists the objects (ADR 0007, ADR 0013).
+//
+// A failed read leaves every row of the pair as it was and adds one warning.
+// Rows are written only to a mirror of the library the merge wrote to.
+func (w *duplicateResolveWriter) refreshMirror(p duplicateResolvePending, changes map[string][]mutation.Change) {
+	// Only the production entry points maintain the mirror (classifyWritePlaneAbsence).
+	if mirrorWriteThrough == nil || len(changes) == 0 {
+		return
+	}
+	warn := func(err error) {
+		w.mirrorWarnings = append(w.mirrorWarnings, fmt.Sprintf(
+			"the local mirror was not updated for the merge of %s into %s: %v; run '%s' to refresh it",
+			p.dupKey, p.masterKey, err, libraryScopedCommand(w.flags, "zotio sync")))
+	}
+	db, err := openExistingStoreForWrite(context.Background(), "zotio")
+	if err != nil {
+		warn(fmt.Errorf("opening the local mirror: %w", err))
+		return
+	}
+	if db == nil {
+		return // planning needed a mirror; one removed since has nothing to update
+	}
+	defer db.Close()
+	if !w.mirrorWritable(db) {
+		return
+	}
+	keys := slices.Sorted(maps.Keys(changes))
+	rows, err := w.readMergedRows(keys)
+	if err != nil {
+		warn(err)
+		return
+	}
+	for _, key := range keys {
+		if err := duplicateResolveMirrorRow(db, key, rows[key], changes[key]); err != nil {
+			warn(fmt.Errorf("storing %s: %w", key, err))
+			return
+		}
+	}
+}
+
+// mirrorWritable checks once per run that the mirror holds exactly the library
+// the merges are written to. A mirror of another account or library, or one
+// that records no library, must not take rows read from this one.
+func (w *duplicateResolveWriter) mirrorWritable(db *store.Store) bool {
+	if w.mirrorChecked {
+		return w.mirrorSkip == ""
+	}
+	w.mirrorChecked = true
+	target := writeClientLibrary(w.client)
+	libraries, err := mirrorLibraryIdentities(localQueryStore{Store: db})
+	switch {
+	case err != nil:
+		w.mirrorSkip = err.Error()
+	case target == "":
+		w.mirrorSkip = "the library the merges were written to is unknown"
+	case len(libraries) == 0:
+		w.mirrorSkip = "the local mirror records no library"
+	case len(libraries) > 1 || libraries[0] != target:
+		w.mirrorSkip = fmt.Sprintf("the local mirror holds library %s, but the merges were written to %s", strings.Join(libraries, ", "), target)
+	}
+	if w.mirrorSkip != "" {
+		w.mirrorWarnings = append(w.mirrorWarnings, fmt.Sprintf(
+			"the local mirror was not updated with this run's merges: %s; run '%s' to refresh it",
+			w.mirrorSkip, libraryScopedCommand(w.flags, "zotio sync")))
+	}
+	return w.mirrorSkip == ""
+}
+
+// readMergedRows reads the current copy of every key from the write plane,
+// duplicateResolveMirrorBatch keys per request, trash included. It fails
+// unless each key comes back exactly once as an item object. The read
+// outlives a stopped run for a bounded time: the writes it reflects landed.
+func (w *duplicateResolveWriter) readMergedRows(keys []string) (map[string]json.RawMessage, error) {
+	rows := make(map[string]json.RawMessage, len(keys))
+	for start := 0; start < len(keys); start += duplicateResolveMirrorBatch {
+		batch := keys[start:min(start+duplicateResolveMirrorBatch, len(keys))]
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(w.client.Context()), 30*time.Second)
+		raw, _, err := w.client.GetFromWriteBaseWithVersionContext(ctx, "/items", map[string]string{
+			"itemKey": strings.Join(batch, ","), "includeTrashed": "1", "limit": strconv.Itoa(len(batch)),
+		})
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("reading the merged items from the Web API: %w", err)
+		}
+		page, err := decodeListPage[json.RawMessage](raw, "the merged items")
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range page {
+			var head struct {
+				Key  string         `json:"key"`
+				Data map[string]any `json:"data"`
+			}
+			if err := json.Unmarshal(row, &head); err != nil || head.Data == nil {
+				return nil, errors.New("the Web API returned a merged item that is not an item object")
+			}
+			if !slices.Contains(batch, head.Key) {
+				return nil, fmt.Errorf("the Web API returned unrequested item %q", head.Key)
+			}
+			if _, seen := rows[head.Key]; seen {
+				return nil, fmt.Errorf("the Web API returned %s more than once", head.Key)
+			}
+			rows[head.Key] = row
+		}
+	}
+	for _, key := range keys {
+		if rows[key] == nil {
+			return nil, fmt.Errorf("the Web API did not return %s", key)
+		}
+	}
+	return rows, nil
+}
+
+// duplicateResolveMirrorRow stores one item read back after a merge.
+func duplicateResolveMirrorRow(db *store.Store, key string, raw json.RawMessage, changes []mutation.Change) error {
+	var item map[string]any
+	if err := json.Unmarshal(raw, &item); err != nil {
+		return err
+	}
+	dropStaleItemVersion(item)
+	row, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	if duplicateResolveDeleted(item) {
+		if _, err := db.UpsertKeyed("items-trash", []string{key}, []json.RawMessage{row}); err != nil {
+			return err
+		}
+	}
+	return recordMirroredWrite(db, key, row, changes, false)
 }
 
 func duplicateResolveStillMatches(kept, dup duplicateResolveItem, matcher string) bool {

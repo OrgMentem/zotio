@@ -50,6 +50,10 @@ type duplicateResolveTestServer struct {
 	noteAccess      bool
 	keyRequests     int
 	patchErrors     map[string]int
+	// keyedReads records the itemKey list of each keyed GET /items read;
+	// keyedReadStatus, when set, fails those reads with that HTTP status.
+	keyedReads      []string
+	keyedReadStatus int
 }
 
 func newDuplicateResolveTestServer(t *testing.T, versions map[string]int, items map[string]map[string]any) *duplicateResolveTestServer {
@@ -85,15 +89,43 @@ func newDuplicateResolveTestServer(t *testing.T, versions map[string]int, items 
 			ts.write(t, w, r)
 			return
 		}
+		wrap := func(k string) map[string]any {
+			kind, id, _ := strings.Cut(strings.TrimPrefix(ts.libraryPath, "/"), "/")
+			libraryID, _ := strconv.Atoi(id)
+			return map[string]any{
+				"key": k, "version": ts.versions[k], "data": ts.items[k],
+				"library": map[string]any{"type": strings.TrimSuffix(kind, "s"), "id": libraryID},
+			}
+		}
+		if r.Method == http.MethodGet && r.URL.Path == ts.libraryPath+"/items" && r.URL.Query().Has("itemKey") {
+			ts.keyedReads = append(ts.keyedReads, r.URL.Query().Get("itemKey"))
+			if ts.keyedReadStatus != 0 {
+				http.Error(w, "simulated keyed read failure", ts.keyedReadStatus)
+				return
+			}
+			keys := strings.Split(r.URL.Query().Get("itemKey"), ",")
+			if len(keys) > 50 {
+				http.Error(w, "too many keys", http.StatusBadRequest)
+				return
+			}
+			page := make([]map[string]any, 0, len(keys))
+			for _, k := range keys {
+				data := ts.items[k]
+				if data != nil && (r.URL.Query().Get("includeTrashed") == "1" || !duplicateResolveTruthy(data["deleted"])) {
+					page = append(page, wrap(k))
+				}
+			}
+			w.Header().Set("Last-Modified-Version", strconv.Itoa(ts.libraryVersion))
+			w.Header().Set("Total-Results", strconv.Itoa(len(page)))
+			_ = json.NewEncoder(w).Encode(page)
+			return
+		}
 		path, ok := strings.CutPrefix(r.URL.Path, ts.libraryPath+"/items/")
 		key, suffix, _ := strings.Cut(path, "/")
 		dataObj := ts.items[key]
 		if !ok || dataObj == nil {
 			http.NotFound(w, r)
 			return
-		}
-		wrap := func(k string) map[string]any {
-			return map[string]any{"key": k, "version": ts.versions[k], "data": ts.items[k]}
 		}
 		if r.Method == http.MethodGet && suffix == "children" {
 			if dataObj["itemType"] == "attachment" {
