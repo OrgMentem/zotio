@@ -119,6 +119,17 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   error names `zotio import snapshot`, which copies a library or restores an
   archive into another library.
 
+- **Large Web libraries read about three times faster.** `sync`, `export
+  snapshot`, list reads of every page and the `import snapshot` preview read
+  later pages ahead once the first page is accepted. On a 5,000-item library,
+  `sync --full` took 35 s instead of 97 s and an `import snapshot` preview 34 s
+  instead of 123 s. If the library changes during the read, zotio drops those
+  pages and continues one page at a time. The desktop API and tag listings
+  stay sequential.
+
+- **At most four requests at a time.** One zotio session keeps no more than
+  four requests open at once, as Zotero asks.
+
 ### Fixed
 
 - **`items create` creates more than 50 items in one run.** It sent every
@@ -357,6 +368,16 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   duplicates in the trash and their children under the kept items. If that
   read fails, or the mirror holds another library, the mirror stays as it was
   and the run prints a warning to run `zotio sync`.
+
+- **A rate limit pauses the whole session.** When Zotero answers 429 or sends
+  `Backoff`, every zotio request waits until that time ends, including the
+  next hop of a redirect, even when the request that got the 429 is not
+  retried or is cancelled. A retry waits only until the `Retry-After` time,
+  not that delay again after a slow response.
+
+- **`--rate-limit` holds when many requests are waiting.** A request takes
+  its rate-limit turn just before it is sent, so requests that waited for a
+  free slot no longer go out together.
 
 ## [0.34.0] — 2026-12-06
 

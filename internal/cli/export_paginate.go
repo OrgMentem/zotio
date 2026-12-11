@@ -205,6 +205,15 @@ func walkExportPages(ctx context.Context, c *client.Client, flags *rootFlags, pa
 		versionPinned = true
 		cp.LibraryVersion = *pinnedVersion
 	}
+	end := 0
+	if limit > 0 {
+		end = cp.NextStart + limit - cp.Fetched
+	}
+	read := newOffsetReadahead(ctx, c.Plane(), path, end, func(ctx context.Context, params map[string]string) livePage {
+		data, headers, err := c.GetWithResponseHeadersContext(ctx, path, params)
+		return livePageFromHeaders(data, headers, err)
+	})
+	defer read.close()
 	for !cp.Done {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -229,7 +238,8 @@ func walkExportPages(ctx context.Context, c *client.Client, flags *rootFlags, pa
 		params2["start"] = strconv.Itoa(start)
 		params2["limit"] = strconv.Itoa(thisLimit)
 
-		data, headers, err := c.GetWithResponseHeadersContext(ctx, path, params2)
+		resp := read.get(params2)
+		data, headers, err := resp.body, resp.headers, resp.err
 		if err != nil {
 			return fmt.Errorf("fetching %s page at start %d: %w", path, start, classifyAPIError(err, flags))
 		}

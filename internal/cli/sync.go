@@ -1728,6 +1728,18 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 		}
 		return syncResult{Resource: resource, Count: totalCount, Err: err, Duration: time.Since(started)}
 	}
+	// Later pages are read ahead, but this loop still receives every page one
+	// at a time in offset order and judges it as before (page_readahead.go).
+	var readahead *pageReadahead
+	if totalClient, ok := requestClient.(syncVersionHeaderHTTPClient); ok {
+		// --max-pages ends the walk early; nothing past it is read ahead.
+		end := pageCapEnd(cursor, maxPages, pageSize.limit)
+		readahead = newOffsetReadahead(ctx, c.Plane(), path, end, func(ctx context.Context, params map[string]string) livePage {
+			data, version, total, err := totalClient.GetWithVersionAndHeaderContext(ctx, path, params, "Total-Results")
+			return livePage{body: data, version: version, total: total, err: err}
+		})
+		defer readahead.close()
+	}
 	for {
 		params := map[string]string{}
 
@@ -1770,8 +1782,9 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 			} else {
 				data, respVersion, err = requestClient.GetWithVersionContext(ctx, path, params)
 			}
-		} else if totalClient, ok := requestClient.(syncVersionHeaderHTTPClient); ok {
-			data, respVersion, totalHeader, err = totalClient.GetWithVersionAndHeaderContext(ctx, path, params, "Total-Results")
+		} else if readahead != nil {
+			resp := readahead.get(params)
+			data, respVersion, totalHeader, err = resp.body, resp.version, resp.total, resp.err
 		} else {
 			data, respVersion, err = requestClient.GetWithVersionContext(ctx, path, params)
 		}

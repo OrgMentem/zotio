@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,22 +83,44 @@ var errSnapshotTargetGeneration = errors.New("cannot verify one target library v
 func readSnapshotTargetOnce(c *client.Client, flags *rootFlags, target string, keys []string, needCollections, needSearches bool) (snapshotArchive, error) {
 	var state snapshotArchive
 	generation := -1
+	read := func(resource string) livePageFetch {
+		return func(ctx context.Context, params map[string]string) livePage {
+			data, headers, err := c.GetWithResponseHeadersContext(ctx, "/"+resource, params)
+			return livePageFromHeaders(data, headers, err)
+		}
+	}
 	if needCollections {
 		state.collections = make(map[string]snapshotRecord)
-		if err := readSnapshotTargetPages(c, flags, target, "collections", 100, nil, state.collections, &generation); err != nil {
+		collections := newOffsetReadahead(c.Context(), c.Plane(), "/collections", 0, read("collections"))
+		defer collections.close()
+		if err := readSnapshotTargetPages(collections, flags, target, "collections", 100, nil, state.collections, &generation); err != nil {
 			return state, err
 		}
 	}
 	state.items = make(map[string]snapshotRecord, len(keys))
 	// includeTrashed keeps active and trashed items in the same keyed read.
-	for chunk := range slices.Chunk(keys, zoteroBatchWriteMax) {
-		if err := readSnapshotTargetPages(c, flags, target, "items", len(chunk), chunk, state.items, &generation); err != nil {
+	// Later chunks are read ahead; each still reaches the version check below.
+	chunk := func(i int) []string {
+		return keys[i*zoteroBatchWriteMax : min((i+1)*zoteroBatchWriteMax, len(keys))]
+	}
+	chunks := (len(keys) + zoteroBatchWriteMax - 1) / zoteroBatchWriteMax
+	items := newListReadahead(c.Context(), c.Plane(), chunks, func(i int) map[string]string {
+		params := snapshotTargetParams(len(chunk(i)), chunk(i))
+		params["start"] = "0"
+		return params
+	}, read("items"))
+	defer items.close()
+	for i := range chunks {
+		batch := chunk(i)
+		if err := readSnapshotTargetPages(items, flags, target, "items", len(batch), batch, state.items, &generation); err != nil {
 			return state, err
 		}
 	}
 	if needSearches {
 		state.searches = make(map[string]snapshotRecord)
-		if err := readSnapshotTargetPages(c, flags, target, "searches", 100, nil, state.searches, &generation); err != nil {
+		searches := newOffsetReadahead(c.Context(), c.Plane(), "/searches", 0, read("searches"))
+		defer searches.close()
+		if err := readSnapshotTargetPages(searches, flags, target, "searches", 100, nil, state.searches, &generation); err != nil {
 			return state, err
 		}
 	}
@@ -107,16 +130,13 @@ func readSnapshotTargetOnce(c *client.Client, flags *rootFlags, target string, k
 // Page by offset rather than following a Link URL. A keyed item query must
 // never see a key from another chunk. Repeated keys or shifting totals make
 // the planning read unusable instead of silently turning rows into creates.
-func readSnapshotTargetPages(c *client.Client, flags *rootFlags, target, resource string, limit int, keys []string, records map[string]snapshotRecord, generation *int) error {
-	params := map[string]string{"limit": strconv.Itoa(limit), "include": "data"}
-	if keys != nil {
-		params["itemKey"] = strings.Join(keys, ",")
-		params["includeTrashed"] = "1"
-	}
+func readSnapshotTargetPages(read *pageReadahead, flags *rootFlags, target, resource string, limit int, keys []string, records map[string]snapshotRecord, generation *int) error {
+	params := snapshotTargetParams(limit, keys)
 	var totals pageTotals
 	for start := 0; ; {
 		params["start"] = strconv.Itoa(start)
-		data, headers, err := c.GetWithResponseHeadersContext(c.Context(), "/"+resource, params)
+		resp := read.get(params)
+		data, headers, err := resp.body, resp.headers, resp.err
 		if err != nil {
 			return classifyAPIError(err, flags)
 		}
@@ -175,4 +195,13 @@ func readSnapshotTargetPages(c *client.Client, flags *rootFlags, target, resourc
 			return nil
 		}
 	}
+}
+
+func snapshotTargetParams(limit int, keys []string) map[string]string {
+	params := map[string]string{"limit": strconv.Itoa(limit), "include": "data"}
+	if keys != nil {
+		params["itemKey"] = strings.Join(keys, ",")
+		params["includeTrashed"] = "1"
+	}
+	return params
 }

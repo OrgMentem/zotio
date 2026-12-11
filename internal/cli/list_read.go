@@ -72,6 +72,15 @@ func walkLiveListPages(ctx context.Context, c *client.Client, path string, param
 		offset  = start
 		natural bool
 	)
+	end := 0
+	if limit > 0 && match == nil {
+		end = start + limit
+	}
+	read := newOffsetReadahead(ctx, c.Plane(), path, end, func(ctx context.Context, params map[string]string) livePage {
+		body, headers, err := c.GetWithResponseHeadersContext(ctx, path, params)
+		return livePageFromHeaders(body, headers, err)
+	})
+	defer read.close()
 	for pages := 0; ; pages++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -96,9 +105,9 @@ func walkLiveListPages(ctx context.Context, c *client.Client, path string, param
 		if tags {
 			data, version, totalHeader, err = c.GetWithVersionAndHeaderContext(ctx, path, pageParams, "Total-Results")
 		} else {
-			body, headers, readErr := c.GetWithResponseHeadersContext(ctx, path, pageParams)
-			data, err = body, readErr
-			totalHeader = headers.Get("Total-Results")
+			resp := read.get(pageParams)
+			data, err = resp.body, resp.err
+			totalHeader = resp.total
 		}
 		if err != nil {
 			return nil, err

@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -323,13 +325,18 @@ func TestItemsFilePagesChildrenToFindPDF(t *testing.T) {
 }
 
 // listServer serves total rows at /items, honoring limit (capped at 100) and
-// start, with the API's default page of 25 when no limit is sent.
-func listServer(t *testing.T, total int, sendTotal bool) (*client.Client, *[]string) {
+// start, with the API's default page of 25 when no limit is sent. It returns
+// a snapshot of the requests it received, as "start/limit" in arrival order;
+// read-ahead walks send later pages concurrently.
+func listServer(t *testing.T, total int, sendTotal bool) (*client.Client, func() []string) {
 	t.Helper()
+	var mu sync.Mutex
 	var requests []string
 	c, _ := nullTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		mu.Lock()
 		requests = append(requests, q.Get("start")+"/"+q.Get("limit"))
+		mu.Unlock()
 		limit, err := strconv.Atoi(q.Get("limit"))
 		if err != nil || limit <= 0 {
 			limit = 25
@@ -351,7 +358,11 @@ func listServer(t *testing.T, total int, sendTotal bool) (*client.Client, *[]str
 		}
 		_, _ = w.Write([]byte("[" + strings.Join(rows, ",") + "]"))
 	})
-	return c, &requests
+	return c, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(requests)
+	}
 }
 
 func listCount(t *testing.T, data json.RawMessage) int {
@@ -387,8 +398,17 @@ func TestLiveListReadWalksPagesForLimitZero(t *testing.T) {
 			if got := listCount(t, data); got != tc.wantRows {
 				t.Errorf("rows = %d, want %d", got, tc.wantRows)
 			}
-			if strings.Join(*requests, " ") != strings.Join(tc.wantRequests, " ") {
-				t.Errorf("requests = %v, want %v", *requests, tc.wantRequests)
+			// The first page is requested first and alone; later pages may
+			// arrive in any order because they are read ahead.
+			got := requests()
+			if len(got) != len(tc.wantRequests) || got[0] != tc.wantRequests[0] {
+				t.Fatalf("requests = %v, want %v with the first page first", got, tc.wantRequests)
+			}
+			slices.Sort(got[1:])
+			want := slices.Clone(tc.wantRequests)
+			slices.Sort(want[1:])
+			if !slices.Equal(got, want) {
+				t.Errorf("requests = %v, want %v", got, tc.wantRequests)
 			}
 		})
 	}
@@ -425,8 +445,8 @@ func TestLiveListReadShortAnswerIsOneRequest(t *testing.T) {
 	if got := listCount(t, data); got != 7 {
 		t.Fatalf("rows = %d, want 7", got)
 	}
-	if len(*requests) != 1 {
-		t.Fatalf("requests = %v, want a single read", *requests)
+	if got := requests(); len(got) != 1 {
+		t.Fatalf("requests = %v, want a single read", got)
 	}
 }
 

@@ -103,6 +103,11 @@ func InterruptContext() context.Context {
 	return sigintContext()
 }
 
+// maxInFlightRequests caps the requests one session has on the wire at a
+// time. Zotero asks API clients to make no more than 4 concurrent requests:
+// https://www.zotero.org/support/dev/web_api/v3/basics#too_many_requests
+const maxInFlightRequests = 4
+
 type Client struct {
 	BaseURL    string
 	Config     *config.Config
@@ -121,15 +126,21 @@ type Client struct {
 	// Set it before using the client. If requests run concurrently, the
 	// observer must support concurrent calls.
 	OnRateLimitRetry func()
-	// OnWriteRequest observes each dispatched write request, including retries.
-	// Set it before use. It must support concurrent calls and must not mutate
-	// the request.
+	// OnWriteRequest observes each write request just before it waits for
+	// dispatch, every retry and redirect hop included. It runs while the
+	// request holds no session slot, so it may also see a write that is then
+	// canceled before it is sent. Set it before use. It must support
+	// concurrent calls and must not mutate the request.
 	OnWriteRequest func(*http.Request)
 	limiter        *cliutil.AdaptiveLimiter
 	// backoff holds the server-directed `Backoff` deadline. It is always
 	// present (unlike limiter, which is nil without --rate-limit) and shared
 	// with clones so every request through the same session honours it.
 	backoff *cliutil.BackoffGate
+	// inflight holds one token per request on the wire, from just before it
+	// is sent until its body is read. It is shared with clones, so a session
+	// never has more than maxInFlightRequests requests open. nil means no cap.
+	inflight chan struct{}
 	// base context for wrapper calls; tests may replace it. It is atomic because
 	// one Client is shared across sync workers and fanout goroutines while
 	// SetContext can rebind it, and CloneForRead hands the same value to further
@@ -288,20 +299,32 @@ func newHTTPClient(timeout time.Duration, jar http.CookieJar) *http.Client {
 	}
 }
 
+// dispatchTrackingTransport sends each hop of one request. It counts the hops
+// and puts every response's Backoff and 429 waits on the session's shared gate
+// as soon as the headers arrive, redirect responses included. A redirect hop
+// is a new request: redirectHop frees the previous hop's slot, observes the
+// hop, and waits for the gate, a slot and a rate-limit token again.
 type dispatchTrackingTransport struct {
+	c    *Client
 	base http.RoundTripper
 	// roundTrips counts RoundTrip calls for one request: more than one means
 	// the client followed a redirect, so an earlier hop reached a server.
-	roundTrips *atomic.Int32
-	onWrite    func(*http.Request)
+	roundTrips  *atomic.Int32
+	redirectHop func(*http.Request) error
 }
 
 func (t dispatchTrackingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	t.roundTrips.Add(1)
-	if t.onWrite != nil && isMutatingVerb(req.Method) {
-		t.onWrite(req)
+	if t.roundTrips.Load() > 0 {
+		if err := t.redirectHop(req); err != nil {
+			return nil, err
+		}
 	}
-	return t.base.RoundTrip(req)
+	t.roundTrips.Add(1)
+	resp, err := t.base.RoundTrip(req)
+	if err == nil {
+		t.c.publishServerWaits(resp)
+	}
+	return resp, err
 }
 
 func (c *Client) requestHTTPClient() *http.Client {
@@ -359,6 +382,7 @@ func New(cfg *config.Config, timeout time.Duration, rateLimit float64) *Client {
 		cacheDir:   cacheDir,
 		limiter:    cliutil.NewAdaptiveLimiter(rateLimit),
 		backoff:    cliutil.NewBackoffGate(),
+		inflight:   make(chan struct{}, maxInFlightRequests),
 	}
 	c.SetContext(sigintContext())
 	return c
@@ -387,6 +411,7 @@ func (c *Client) CloneForRead(baseURL string) *Client {
 		cacheDir:   c.cacheDir,
 		limiter:    c.limiter,
 		backoff:    c.backoff,
+		inflight:   c.inflight,
 	}
 	clone.SetContext(c.Context())
 	return clone
@@ -1347,18 +1372,19 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 		}
 	}
 
-	for attempt := 0; attempt <= maxRetries; attempt++ {
-		// proactive rate limiting must honor context
-		// cancellation before dialing. A Backoff deadline another response
-		// installs while this worker waits on the limiter must still hold, so
-		// recheck it after the limiter and take a fresh slot once it lapses.
-		for {
-			c.backoff.WaitContext(ctx)
-			c.limiter.WaitContext(ctx)
-			if ctx.Err() != nil || !c.backoff.Active() {
-				break
-			}
+	// releaseSlot frees the session slot the current attempt holds. The
+	// deferred call frees it if anything between dispatch and the end of the
+	// body read panics.
+	var releaseSlot func()
+	freeSlot := func() {
+		if releaseSlot != nil {
+			releaseSlot()
+			releaseSlot = nil
 		}
+	}
+	defer freeSlot()
+
+	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, nil, wrapAmbiguous(attempt, err)
 		}
@@ -1458,7 +1484,26 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 		if transport == nil {
 			transport = http.DefaultTransport
 		}
-		httpClient.Transport = dispatchTrackingTransport{base: transport, roundTrips: &roundTrips, onWrite: c.OnWriteRequest}
+		// Every hop, redirects included, is observed first and then waits for
+		// the gate, a session slot and a rate-limit token, so no hook ever
+		// holds a slot. The first hop waits here, outside the per-request
+		// timeout.
+		dispatch := func(hop *http.Request) error {
+			if c.OnWriteRequest != nil && isMutatingVerb(hop.Method) {
+				c.OnWriteRequest(hop)
+			}
+			release, err := c.acquireRequestSlot(hop.Context())
+			if err != nil {
+				return err
+			}
+			releaseSlot = release
+			return nil
+		}
+		httpClient.Transport = dispatchTrackingTransport{c: c, base: transport, roundTrips: &roundTrips, redirectHop: func(hop *http.Request) error {
+			// net/http closed the previous hop's body before this hop.
+			freeSlot()
+			return dispatch(hop)
+		}}
 		// connUsed records whether ANY hop of this request (redirects and
 		// net/http's own internal retries included) ever held a connection or
 		// began writing. A dial that failed before that point carried nothing.
@@ -1468,8 +1513,12 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 			WroteHeaders: func() { connUsed.Store(true) },
 			WroteRequest: func(httptrace.WroteRequestInfo) { connUsed.Store(true) },
 		}))
+		if err := dispatch(req); err != nil {
+			return nil, 0, nil, wrapAmbiguous(attempt, err)
+		}
 		resp, err := httpClient.Do(req)
 		if err != nil {
+			freeSlot()
 			var redirect *LibraryRedirectError
 			if errors.As(err, &redirect) {
 				// The redirect response arrived, and CheckRedirect refused
@@ -1518,17 +1567,18 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 			continue
 		}
 
-		// Backoff can ride on any response, including a 2xx. Record it before
-		// the status handling below so success, retry, and error paths all
-		// make the next request wait it out.
-		if d := cliutil.BackoffFromHeader(resp.Header); c.backoff.Extend(d) {
-			c.notef("server asked clients to back off, pausing requests for %s\n", d)
+		// The transport put this response's Backoff and 429 waits on the
+		// shared gate when its headers arrived. A retry waits until the 429's
+		// own deadline, not that delay again after the body read.
+		var retryAt time.Time
+		if resp.StatusCode == http.StatusTooManyRequests {
+			retryAt = time.Now().Add(rateLimitWait(resp))
 		}
 
 		// cap API response bodies
 		// before buffering them for cache/error handling.
-		respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxZoteroResponseBytes+1))
-		resp.Body.Close()
+		respBody, err := readAndClose(resp)
+		freeSlot()
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				err = ctxErr
@@ -1607,19 +1657,11 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 
 		// Rate limited - adjust adaptive limiter and retry
 		if rateLimitRetrySafe && resp.StatusCode == 429 && attempt < maxRetries {
+			wait := time.Until(retryAt)
 			if c.OnRateLimitRetry != nil {
 				c.OnRateLimitRetry()
 			}
 			c.limiter.OnRateLimit()
-			wait, synthetic := cliutil.RetryAfterOrFallback(resp)
-			// A server-supplied Retry-After is honoured exactly as sent. Only
-			// the synthetic 5s fallback (missing, unparseable or non-positive
-			// header) is ours to scale, so tests that hit it pay 5x the short
-			// base instead of five real seconds. Production is unchanged: the
-			// default base is 1s, so the fallback stays 5s.
-			if synthetic {
-				wait = 5 * retryBackoffBase()
-			}
 			c.notef("rate limited, waiting %s (attempt %d/%d, rate adjusted to %.1f req/s)\n", wait, attempt+1, maxRetries, c.limiter.Rate())
 			if err := sleepWithContext(ctx, wait); err != nil {
 				return nil, 0, nil, wrapAmbiguous(attempt+1, err)
@@ -1669,6 +1711,74 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 	}
 
 	return nil, 0, nil, wrapAmbiguous(maxRetries+1, lastErr)
+}
+
+// acquireRequestSlot waits until a request may be sent: no Backoff or 429
+// deadline is in force, one of the session's slots is free, and the rate
+// limiter grants a token. The token is taken with the slot held, so slots
+// that open together still dispatch at the configured rate, and the gate and
+// the context are checked again once both are held: a canceled request never
+// reaches dispatch. The returned func frees the slot.
+func (c *Client) acquireRequestSlot(ctx context.Context) (func(), error) {
+	for {
+		c.backoff.WaitContext(ctx)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if c.inflight != nil {
+			select {
+			case c.inflight <- struct{}{}:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		c.limiter.WaitContext(ctx)
+		if ctx.Err() == nil && !c.backoff.Active() {
+			return c.releaseRequestSlot, nil
+		}
+		c.releaseRequestSlot()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// releaseRequestSlot returns the slot acquireRequestSlot took.
+func (c *Client) releaseRequestSlot() {
+	if c.inflight != nil {
+		<-c.inflight
+	}
+}
+
+// publishServerWaits puts a response's Backoff and 429 waits on the session's
+// shared gate.
+func (c *Client) publishServerWaits(resp *http.Response) {
+	if resp.StatusCode == http.StatusTooManyRequests {
+		c.backoff.Extend(rateLimitWait(resp))
+	}
+	if d := cliutil.BackoffFromHeader(resp.Header); c.backoff.Extend(d) {
+		c.notef("server asked clients to back off, pausing requests for %s\n", d)
+	}
+}
+
+// rateLimitWait is how long a 429 asks the session to wait.
+func rateLimitWait(resp *http.Response) time.Duration {
+	wait, synthetic := cliutil.RetryAfterOrFallback(resp)
+	// A server-supplied Retry-After is honoured exactly as sent. Only the
+	// synthetic 5s fallback (missing, unparseable or non-positive header) is
+	// ours to scale, so tests that hit it pay 5x the short base instead of
+	// five real seconds. Production is unchanged: the default base is 1s, so
+	// the fallback stays 5s.
+	if synthetic {
+		wait = 5 * retryBackoffBase()
+	}
+	return wait
+}
+
+// readAndClose reads a capped response body and closes it, even on a panic.
+func readAndClose(resp *http.Response) ([]byte, error) {
+	defer resp.Body.Close()
+	return io.ReadAll(io.LimitReader(resp.Body, maxZoteroResponseBytes+1))
 }
 
 // warnCacheInvalidation reports, once per client, that the response cache could
