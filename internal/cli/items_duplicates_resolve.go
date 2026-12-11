@@ -1017,15 +1017,19 @@ func duplicateResolveRelations(kept, dup duplicateResolveItem, prefix string, gr
 	added, removed := make(map[string][]string), make(map[string][]string)
 	var omitted []string
 	keptURI, dupURI := prefix+kept.Key, prefix+dup.Key
-	keptTarget, dupTarget := duplicateResolveParseRelationTarget(keptURI), duplicateResolveParseRelationTarget(dupURI)
-	inGroup := func(target duplicateResolveRelationTarget) bool {
-		_, found := groupKeys[target.key]
-		return target.scope == keptTarget.scope && (found || target == keptTarget || target == dupTarget)
+	// A relation names a library as well as a key: the merge drops or skips
+	// only links into this library. A link to the same key in another library
+	// is another item and is kept verbatim.
+	keptTarget, _ := parseZoteroItemURIForms(keptURI, zoteroURIPublications)
+	dupTarget, _ := parseZoteroItemURIForms(dupURI, zoteroURIPublications)
+	inGroup := func(target zoteroItemRef) bool {
+		_, found := groupKeys[target.Key]
+		return target.Library != "" && target.Library == keptTarget.Library && (found || target == keptTarget || target == dupTarget)
 	}
 	for _, predicate := range []string{"dc:replaces", "dc:relation"} {
 		var prior, incoming []string
 		for _, uri := range duplicateResolveRelationValues(base[predicate]) {
-			if predicate == "dc:relation" && inGroup(duplicateResolveParseRelationTarget(uri)) {
+			if target, _ := parseZoteroItemURIForms(uri, zoteroURIPublications); predicate == "dc:relation" && inGroup(target) {
 				removed[predicate] = append(removed[predicate], uri)
 			} else {
 				prior = append(prior, uri)
@@ -1035,12 +1039,12 @@ func duplicateResolveRelations(kept, dup duplicateResolveItem, prefix string, gr
 			incoming = append(incoming, dupURI)
 		}
 		for _, uri := range duplicateResolveRelationValues(source[predicate]) {
-			target := duplicateResolveParseRelationTarget(uri)
+			target, _ := parseZoteroItemURIForms(uri, zoteroURIPublications)
 			if predicate == "dc:relation" && inGroup(target) {
 				omitted = append(omitted, uri)
 				continue
 			}
-			if target == keptTarget || target == dupTarget {
+			if target.Library != "" && (target == keptTarget || target == dupTarget) {
 				continue
 			}
 			incoming = append(incoming, uri)
@@ -1058,26 +1062,6 @@ func duplicateResolveRelations(kept, dup duplicateResolveItem, prefix string, gr
 		}
 	}
 	return next, added, removed, omitted
-}
-
-type duplicateResolveRelationTarget struct {
-	scope duplicateResolveScope
-	key   string
-}
-
-func duplicateResolveParseRelationTarget(uri string) duplicateResolveRelationTarget {
-	u, err := url.Parse(strings.TrimSpace(uri))
-	if err != nil || !strings.EqualFold(u.Hostname(), "zotero.org") || (u.Scheme != "http" && u.Scheme != "https") {
-		return duplicateResolveRelationTarget{}
-	}
-	kind, path, _ := strings.Cut(strings.Trim(u.Path, "/"), "/")
-	id, path, _ := strings.Cut(path, "/")
-	path = strings.TrimPrefix(path, "publications/")
-	key, ok := strings.CutPrefix(path, "items/")
-	if !ok || key == "" || strings.Contains(key, "/") {
-		return duplicateResolveRelationTarget{}
-	}
-	return duplicateResolveRelationTarget{duplicateResolveLibraryScope(kind, id), key}
 }
 
 func duplicateResolveRelationValues(value any) []string {

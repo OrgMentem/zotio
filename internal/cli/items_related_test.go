@@ -108,37 +108,123 @@ func TestItemsRelatedJSONReportsOutgoingExternalAndIncomingEdges(t *testing.T) {
 	}
 }
 
-func TestParseZoteroItemURIKeyAndPredicatePreservation(t *testing.T) {
+func TestParseZoteroItemURILibraryAndKeyAndPredicatePreservation(t *testing.T) {
 	cases := []struct {
 		name string
 		uri  string
-		want string
+		want zoteroItemRef
 	}{
-		{name: "https user item", uri: "https://zotero.org/users/123/items/USERKEY", want: "USERKEY"},
-		{name: "http group item", uri: "http://zotero.org/groups/987/items/GROUPKEY", want: "GROUPKEY"},
-		{name: "trailing slash", uri: "https://zotero.org/users/123/items/TRAIL/", want: "TRAIL"},
-		{name: "non zotero host", uri: "https://example.org/users/123/items/NOPE", want: ""},
-		{name: "missing item segment", uri: "https://zotero.org/users/123/collections/COLL", want: ""},
+		{name: "https user item", uri: "https://zotero.org/users/123/items/USERKEY", want: zoteroItemRef{"users/123", "USERKEY"}},
+		{name: "http group item", uri: "http://zotero.org/groups/987/items/GROUPKEY", want: zoteroItemRef{"groups/987", "GROUPKEY"}},
+		{name: "trailing slash", uri: "https://zotero.org/users/123/items/TRAIL/", want: zoteroItemRef{"users/123", "TRAIL"}},
+		{name: "leading zeros name one group", uri: "http://zotero.org/groups/0987/items/GROUPKEY", want: zoteroItemRef{"groups/987", "GROUPKEY"}},
+		{name: "my publications needs its form", uri: "http://zotero.org/users/123/publications/items/PUBKEY"},
+		{name: "www host needs its form", uri: "http://www.zotero.org/users/123/items/USERKEY"},
+		{name: "encoded whitespace stays in the key", uri: "http://zotero.org/users/123/items/ABCD2345%20", want: zoteroItemRef{"users/123", "ABCD2345 "}},
+		{name: "never-synced personal library", uri: "http://zotero.org/users/local/abCD12/items/LOCALKEY", want: zoteroItemRef{"users/local/abCD12", "LOCALKEY"}},
+		{name: "group zero", uri: "http://zotero.org/groups/0/items/GROUPKEY"},
+		{name: "non zotero host", uri: "https://example.org/users/123/items/NOPE"},
+		{name: "missing item segment", uri: "https://zotero.org/users/123/collections/COLL"},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := parseZoteroItemURIKey(tt.uri); got != tt.want {
-				t.Fatalf("parseZoteroItemURIKey(%q) = %q, want %q", tt.uri, got, tt.want)
+			got, ok := parseZoteroItemURI(tt.uri)
+			if got != tt.want || ok != (tt.want != zoteroItemRef{}) {
+				t.Fatalf("parseZoteroItemURI(%q) = %#v, %v; want %#v", tt.uri, got, ok, tt.want)
 			}
 		})
 	}
 
 	const predicate = "dc:relation:with:colons"
 	const nonZoteroURI = "https://example.org/users/123/items/NOPE"
-	edges, err := outgoingRelationEdges(json.RawMessage(`{"key":"SRC","data":{"relations":{"`+predicate+`":"`+nonZoteroURI+`"}}}`), "SRC")
+	edges, err := outgoingRelationEdges(json.RawMessage(`{"key":"SRC","data":{"relations":{"`+predicate+`":"`+nonZoteroURI+`"}}}`), "SRC", "users/123")
 	if err != nil {
 		t.Fatalf("outgoingRelationEdges: %v", err)
 	}
 	if len(edges) != 1 {
 		t.Fatalf("edges = %d, want 1: %#v", len(edges), edges)
 	}
-	if edges[0].Predicate != predicate || edges[0].TargetURI != nonZoteroURI || edges[0].parsedTargetKey != "" {
-		t.Fatalf("edge = %#v, want predicate key with colons and preserved non-Zotero URI without parsed key", edges[0])
+	if edges[0].Predicate != predicate || edges[0].TargetURI != nonZoteroURI || edges[0].parsedTargetKey != "" || edges[0].TargetLibrary != "" || edges[0].CrossLibrary {
+		t.Fatalf("edge = %#v, want predicate key with colons and preserved non-Zotero URI without parsed key or library", edges[0])
+	}
+}
+
+// A relation URI names a library as well as a key. In a group, a relation to
+// KEY in the personal library or in another group is another item than KEY in
+// the group: it is shown with its library and never looked up here.
+func TestOutgoingRelationEdgesInGroupKeepForeignLibraries(t *testing.T) {
+	raw := json.RawMessage(`{"key":"SRC","library":{"type":"group","id":12},"data":{"relations":{"dc:relation":["http://zotero.org/groups/12/items/SAMEKEY2","http://zotero.org/users/7/items/SAMEKEY2","http://zotero.org/groups/13/items/SAMEKEY2"]}}}`)
+	edges, err := outgoingRelationEdges(raw, "SRC", itemRelationLibrary(raw, ""))
+	if err != nil {
+		t.Fatalf("outgoingRelationEdges: %v", err)
+	}
+	want := []struct {
+		library string
+		cross   bool
+	}{{"groups/12", false}, {"users/7", true}, {"groups/13", true}}
+	if len(edges) != len(want) {
+		t.Fatalf("edges = %#v, want %d", edges, len(want))
+	}
+	for i, w := range want {
+		e := edges[i]
+		local := ""
+		if !w.cross {
+			local = "SAMEKEY2"
+		}
+		if e.TargetLibrary != w.library || e.CrossLibrary != w.cross || e.parsedTargetKey != local || e.relatedKey != local || itemRelationDisplayKey(e) != "SAMEKEY2" {
+			t.Fatalf("edge[%d] = %#v, want library %s cross=%v local key %q", i, e, w.library, w.cross, local)
+		}
+	}
+	// The group selector stands in for a row that does not name its library.
+	if got := itemRelationLibrary(json.RawMessage(`{"key":"SRC"}`), "012"); got != "groups/12" {
+		t.Fatalf("itemRelationLibrary without a library member in group 012 = %q, want groups/12", got)
+	}
+}
+
+func TestItemsRelatedCrossLibraryTargetNeverResolvesToSameKeyHere(t *testing.T) {
+	const groupURI = "http://zotero.org/groups/12/items/SAMEKEY2"
+	// Another person's personal library, seen from a known personal ID.
+	const otherUserURI = "http://zotero.org/users/5847066/items/SAMEKEY2"
+	seedItemsRelatedStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"SRCKEY22","version":1,"library":{"type":"user","id":22893465},"data":{"key":"SRCKEY22","itemType":"journalArticle","title":"Source","relations":{"dc:relation":["http://zotero.org/users/22893465/items/LOCALKY2","` + groupURI + `","` + otherUserURI + `"]}}}`),
+		json.RawMessage(`{"key":"LOCALKY2","version":1,"library":{"type":"user","id":22893465},"data":{"key":"LOCALKY2","itemType":"book","title":"Local Target"}}`),
+		json.RawMessage(`{"key":"SAMEKEY2","version":1,"library":{"type":"user","id":22893465},"data":{"key":"SAMEKEY2","itemType":"book","title":"Unrelated Personal Item"}}`),
+		json.RawMessage(`{"key":"OTHERSR2","version":1,"library":{"type":"user","id":22893465},"data":{"key":"OTHERSR2","itemType":"book","title":"Other","relations":{"dc:relation":"` + otherUserURI + `"}}}`),
+	})
+
+	check := func(t *testing.T, report itemRelatedReport) {
+		t.Helper()
+		if len(report.Related) != 3 {
+			t.Fatalf("related = %#v, want the local and the two foreign outgoing edges only", report.Related)
+		}
+		local := report.Related[0]
+		if local.TargetKey != "LOCALKY2" || !local.TargetPresent || local.CrossLibrary || local.TargetLibrary != "users/22893465" || local.Title != "Local Target" {
+			t.Fatalf("local edge = %#v, want present LOCALKY2 in users/22893465", local)
+		}
+		for i, w := range []struct{ uri, library string }{{groupURI, "groups/12"}, {otherUserURI, "users/5847066"}} {
+			foreign := report.Related[i+1]
+			if foreign.TargetURI != w.uri || foreign.TargetLibrary != w.library || !foreign.CrossLibrary ||
+				foreign.TargetPresent || foreign.TargetKey != "" || foreign.Title != "" || foreign.ItemType != "" {
+				t.Fatalf("foreign edge = %#v, want %s target kept verbatim and not resolved to the personal SAMEKEY2", foreign, w.library)
+			}
+		}
+	}
+	check(t, runItemsRelatedJSON(t, "SRCKEY22"))
+
+	mcpJSON, err := mustResolveMCPLibrary(t).ItemRelatedJSON(context.Background(), "SRCKEY22")
+	if err != nil {
+		t.Fatalf("ItemRelatedJSON: %v", err)
+	}
+	var mcpReport itemRelatedReport
+	if err := json.Unmarshal(mcpJSON, &mcpReport); err != nil {
+		t.Fatalf("decode MCP related JSON %q: %v", string(mcpJSON), err)
+	}
+	check(t, mcpReport)
+
+	// Neither foreign relation names the personal SAMEKEY2, so it has no
+	// incoming edge.
+	if same := runItemsRelatedJSON(t, "SAMEKEY2"); len(same.Related) != 0 {
+		t.Fatalf("SAMEKEY2 related = %#v, want no edges from relations into other libraries", same.Related)
 	}
 }
 
@@ -192,7 +278,7 @@ func TestItemsRelatedNotFoundExitsThree(t *testing.T) {
 
 func TestItemsRelatedRelationArrayProducesOneEdgePerURI(t *testing.T) {
 	seedItemsRelatedStore(t, []json.RawMessage{
-		json.RawMessage(`{"key":"ARR","version":1,"data":{"key":"ARR","itemType":"journalArticle","title":"Array Source","relations":{"dc:relation":["https://zotero.org/users/123/items/K2","https://zotero.org/groups/456/items/K3"]}}}`),
+		json.RawMessage(`{"key":"ARR","version":1,"data":{"key":"ARR","itemType":"journalArticle","title":"Array Source","relations":{"dc:relation":["https://zotero.org/users/123/items/K2","https://zotero.org/users/123/items/K3"]}}}`),
 		json.RawMessage(`{"key":"K2","version":2,"data":{"key":"K2","itemType":"journalArticle","title":"Target Two"}}`),
 		json.RawMessage(`{"key":"K3","version":3,"data":{"key":"K3","itemType":"book","title":"Target Three"}}`),
 	})
@@ -216,16 +302,17 @@ func TestItemsRelatedRelationArrayProducesOneEdgePerURI(t *testing.T) {
 	}
 }
 
-// Only DIRECTION is zotio's own word. The predicate is a key of the item's own
-// relations object, the key is percent-decoded out of a target URI, and the
-// title is the stored title at the other end, so the related table must render
-// all three as inert data. The hostile key here is not hand-written: it comes
-// back from parseZoteroItemURIKey, which is where "%09" and "%0A" in a URI
-// turn into a real tab and a real newline.
+// Only DIRECTION and the LIBRARY words are zotio's own. The predicate is a key
+// of the item's own relations object, the key is percent-decoded out of a
+// target URI, and the title is the stored title at the other end, so the
+// related table must render all three as inert data. The hostile key here is
+// not hand-written: it comes back from parseZoteroItemURI, which is where
+// "%09" and "%0A" in a URI turn into a real tab and a real newline.
 func TestPrintItemRelatedReportRendersHostileLibraryTextAsInertData(t *testing.T) {
-	decoded := parseZoteroItemURIKey("https://zotero.org/users/123/items/K1%09X%0A==%20FAKE%20HEADING%20==%1b[31m")
+	ref, _ := parseZoteroItemURI("https://zotero.org/users/123/items/K1%09X%0A==%20FAKE%20HEADING%20==%1b[31m")
+	decoded := ref.Key
 	if !strings.ContainsAny(decoded, "\t\n\x1b") {
-		t.Fatalf("parseZoteroItemURIKey(%q) = %q, want the decoded control bytes this test drives", "…%09…%0A…%1b…", decoded)
+		t.Fatalf("parseZoteroItemURI(%q).Key = %q, want the decoded control bytes this test drives", "…%09…%0A…%1b…", decoded)
 	}
 
 	cmd := &cobra.Command{}
@@ -236,7 +323,7 @@ func TestPrintItemRelatedReportRendersHostileLibraryTextAsInertData(t *testing.T
 		Key: "K1",
 		Related: []itemRelationEdge{
 			{Direction: "outgoing", Predicate: "dc:relation", TargetKey: "K2", TargetPresent: true, Title: "Target Two"},
-			{Direction: "outgoing", Predicate: "dc:relation", parsedTargetKey: decoded, Title: hostileLibraryText},
+			{Direction: "outgoing", Predicate: "dc:relation", uriKey: decoded, TargetLibrary: "groups/9", CrossLibrary: true, Title: hostileLibraryText},
 			{Direction: "incoming", Predicate: "owl:sameAs\t== FAKE HEADING ==", SourceKey: "K3\x1b[31m", TargetPresent: true, Title: "Citing\nPaper"},
 		},
 		Truncated: true,

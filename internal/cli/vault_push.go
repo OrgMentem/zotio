@@ -54,13 +54,26 @@ type pushState struct {
 }
 
 type pushNote struct {
-	path      string
-	citekey   string
-	itemKey   string
+	path    string
+	citekey string
+	itemKey string
+	// library is the library the note proves, which getNote requires Zotero to
+	// serve the bound child note from: zotero_library, else the group its
+	// select link names. "" when neither proves a library.
 	library   string
+	id        vaultNoteIdentity
 	region    string
 	hasRegion bool
 	state     pushState
+	// runLibrary is the library of the run that loaded the note ("" for a
+	// personal library whose ID is unknown). Its conflict records and the
+	// resolve commands they show are named for it, so one library's cleanup
+	// never removes another's.
+	runLibrary string
+	// otherNoteKeys maps each child note key bound by a vault note the run
+	// does not own to the libraries those notes record ("" for none). One map
+	// is shared by every note of the run.
+	otherNoteKeys map[string][]string
 }
 
 type pushRecoveryEvidence struct {
@@ -137,10 +150,11 @@ counts against --max-changes.`,
 }
 
 func executeVaultPush(cmd *cobra.Command, flags *rootFlags, outDir string, preview bool) error {
-	notes, warnings, err := loadPushNotesWithWarnings(outDir)
+	set, err := loadVaultNoteSet(outDir)
 	if err != nil {
 		return err
 	}
+	notes, warnings := set.notes, set.warnings
 	if len(notes) == 0 && len(warnings) > 0 {
 		return printVaultWriteReport(cmd, nil, outDir, flags, preview, "Pushed", "Would push", warnings)
 	}
@@ -155,12 +169,15 @@ func executeVaultPush(cmd *cobra.Command, flags *rootFlags, outDir string, previ
 	if strings.HasPrefix(targetLib, "groups/") {
 		fmt.Fprintf(os.Stderr, "→ pushing notes to GROUP library %s (members may read them)\n", targetLib)
 	}
+	// A note of another library, or one whose library cannot be proven in a
+	// vault shared between libraries, is never read or written here.
+	scope := set.scope(targetLib)
 
 	// Remote version map for all bound notes: detects remote-only changes
 	// (honest "unchanged" vs "remote_changed") and remote deletion.
 	boundKeys := make([]string, 0, len(notes))
 	for _, n := range notes {
-		if n.state.NoteKey != "" {
+		if n.state.NoteKey != "" && scope.refusal(n.id) == "" {
 			boundKeys = append(boundKeys, n.state.NoteKey)
 		}
 	}
@@ -175,7 +192,12 @@ func executeVaultPush(cmd *cobra.Command, flags *rootFlags, outDir string, previ
 	plans := make([]vaultPushPlan, 0, len(notes))
 	var ops []mutation.Op
 	for _, n := range notes {
-		p := planVaultPush(c, targetLib, n, versions, flags)
+		var p vaultPushPlan
+		if why := scope.refusal(n.id); why != "" {
+			p = vaultPushPlan{note: n, result: pushResult{File: filepath.Base(n.path), ItemKey: n.itemKey, NoteKey: n.state.NoteKey, Status: "skipped", Note: why}}
+		} else {
+			p = planVaultPush(c, targetLib, n, versions, flags)
+		}
 		plans = append(plans, p)
 		if p.changesNote() {
 			ops = append(ops, mutation.Op{Kind: "vault_note_write", Changes: []mutation.Change{{Field: "note"}}})
@@ -215,10 +237,16 @@ func vaultPushTargetLibrary(c *client.Client) string {
 	default:
 		return ""
 	}
-	if id == "0" || !isAllDigits(id) {
+	if !isAllDigits(id) {
 		return ""
 	}
-	return kind + "/" + id
+	// Canonical, so a base path /groups/077 names the same library as a note
+	// recording groups/77.
+	library := canonicalVaultLibrary(kind + "/" + id)
+	if strings.HasSuffix(library, "/0") {
+		return ""
+	}
+	return library
 }
 
 // vaultLibraryMismatch returns why note n must not be read or written against
@@ -234,7 +262,7 @@ func vaultLibraryMismatch(n *pushNote, targetLib string) string {
 		return ""
 	case targetLib == "":
 		return "library " + n.library + " recorded but the active library is unknown"
-	case n.library != targetLib:
+	case canonicalVaultLibrary(n.library) != canonicalVaultLibrary(targetLib):
 		return "library " + n.library + " != target " + targetLib
 	}
 	return ""
@@ -286,7 +314,7 @@ func planVaultPush(c *client.Client, targetLib string, n *pushNote, versions map
 		res.Status = "remote_deleted"
 		// Shell-quote citekeys in displayed resolve commands, including
 		// terminal output.
-		res.Note = "child note missing remotely; run vault resolve " + shellSingleQuote(n.citekey) + " --recreate to re-create"
+		res.Note = "child note missing remotely; run " + vaultResolveCommand(n, "--recreate") + " to re-create"
 		return p
 	}
 	localChanged := p.sourceHash != n.state.SourceHash
@@ -470,7 +498,8 @@ func vaultPushConflict(outDir string, n *pushNote, res pushResult, liveVer int, 
 	if err != nil {
 		res.Note = "remote note diverged; failed to write conflict artifact: " + err.Error()
 	} else {
-		res.Note = "remote note diverged; see " + filepath.Base(artifact) + "; resolve with vault resolve " + shellSingleQuote(n.citekey) + " --keep-vault or --keep-remote (each with --allow-destructive)"
+		res.Note = "remote note diverged; see " + filepath.Base(artifact) + "; resolve with " + vaultResolveCommand(n, "--keep-vault --allow-destructive") +
+			" or " + vaultResolveCommand(n, "--keep-remote --allow-destructive")
 	}
 	return res
 }
@@ -668,23 +697,19 @@ against --max-changes.`,
 			// consent to write.
 			preview := !resolveMutationMode(flags).Apply
 			run := func() error {
-				notes, err := loadPushNotes(outDir)
+				set, err := loadVaultNoteSet(outDir)
 				if err != nil {
 					return err
 				}
 				target := args[0]
-				var n *pushNote
-				for _, cand := range notes {
+				var matches []*pushNote
+				for _, cand := range set.notes {
 					if cand.citekey == target || cand.itemKey == target || cand.state.NoteKey == target {
-						n = cand
-						break
+						matches = append(matches, cand)
 					}
 				}
-				if n == nil {
+				if len(matches) == 0 {
 					return notFoundErr(fmt.Errorf("no vault note matches %q (by citekey, item key, or note key)", target))
-				}
-				if !n.hasRegion {
-					return fmt.Errorf("note %s has no notes region", filepath.Base(n.path))
 				}
 
 				c, err := flags.newWriteClient()
@@ -697,15 +722,45 @@ against --max-changes.`,
 				// accurate preview can detect e.g. a remotely-deleted note; no write
 				// on any path below is ever reached before the preview check.
 
-				// Same library-scope check as push and pull, resolved after the
-				// write client so a freshly cached user ID is visible.
-				if why := vaultLibraryMismatch(n, vaultLibraryID(flags)); why != "" {
+				// The library is the one the resolved client reads and writes,
+				// as for push: a Web base naming a group owns that group's notes
+				// with or without --group. Only a note of this library can
+				// match: a shared vault can hold another library's note with the
+				// same citekey or key, before or after this one.
+				activeLib := vaultPushTargetLibrary(c)
+				scope := set.scope(activeLib)
+				var n *pushNote
+				var refused []string
+				for _, cand := range matches {
+					if why := scope.refusal(cand.id); why != "" {
+						refused = append(refused, filepath.Base(cand.path)+": "+why)
+						continue
+					}
+					n = cand
+					break
+				}
+				if n == nil {
+					return preconditionErr(fmt.Errorf("no vault note for %q belongs to %s (%s); refusing to resolve against a different library",
+						target, vaultLibraryLabel(activeLib), strings.Join(refused, "; ")))
+				}
+				if !n.hasRegion {
+					return fmt.Errorf("note %s has no notes region", filepath.Base(n.path))
+				}
+				// Same pre-check as push and pull: a note recording a library
+				// while the active personal user ID is unknown fails closed.
+				if why := vaultLibraryMismatch(n, activeLib); why != "" {
 					return preconditionErr(fmt.Errorf("note %s: %s; refusing to resolve against a different library", filepath.Base(n.path), why))
 				}
 
 				out := cmd.OutOrStdout()
 				row := pushResult{File: filepath.Base(n.path), ItemKey: n.itemKey, NoteKey: n.state.NoteKey}
+				// kept lists old conflict records whose library is unclear,
+				// left in place by the cleanup after a resolve.
+				var kept []string
 				emit := func(status, text string) error {
+					if len(kept) > 0 {
+						text += "; " + strings.Join(kept, "; ")
+					}
 					row.Status = status
 					row.Note = text
 					if flags.asJSON {
@@ -751,7 +806,8 @@ against --max-changes.`,
 					if preview {
 						return emit("would_resolve", fmt.Sprintf("Would resolve %s: remote note %s would be pulled into vault (local Notes changes discarded)", n.citekey, n.state.NoteKey))
 					}
-					if rerr := keepRemoteResolve(outDir, n, liveVer, liveHTML); rerr != nil {
+					var rerr error
+					if kept, rerr = keepRemoteResolve(outDir, n, liveVer, liveHTML); rerr != nil {
 						return rerr
 					}
 					return emit("resolved", fmt.Sprintf("Resolved %s: remote note %s pulled into vault (local Notes changes discarded)", n.citekey, n.state.NoteKey))
@@ -778,7 +834,7 @@ against --max-changes.`,
 					if ferr := finalizeState(n, created.Key, srcHash, c); ferr != nil {
 						return ferr
 					}
-					removeConflictArtifacts(outDir, n)
+					kept = removeConflictArtifacts(outDir, n)
 					row.NoteKey = created.Key
 					verb, status := "Recreated", "recreated"
 					if created.Reconciled {
@@ -807,7 +863,7 @@ against --max-changes.`,
 				if ferr := finalizeState(n, n.state.NoteKey, srcHash, c); ferr != nil {
 					return ferr
 				}
-				removeConflictArtifacts(outDir, n)
+				kept = removeConflictArtifacts(outDir, n)
 				return emit("resolved", fmt.Sprintf("Resolved %s: vault copy written to Zotero note %s", n.citekey, n.state.NoteKey))
 			}
 			if preview {
@@ -858,9 +914,9 @@ func vaultNoteReadErr(err error, flags *rootFlags) error {
 // conflict artifact. It is the symmetric counterpart of --keep-vault: a forced
 // `vault pull` the user invokes when the remote copy should win. Foreign
 // (non-managed) HTML is refused so an arbitrary Zotero note is never imported.
-func keepRemoteResolve(outDir string, n *pushNote, liveVer int, liveHTML string) error {
+func keepRemoteResolve(outDir string, n *pushNote, liveVer int, liveHTML string) (kept []string, err error) {
 	if !isManagedNoteHTML(liveHTML) {
-		return fmt.Errorf("remote note %s is not in the managed shape; refusing to import foreign HTML — resolve by hand", n.state.NoteKey)
+		return nil, fmt.Errorf("remote note %s is not in the managed shape; refusing to import foreign HTML — resolve by hand", n.state.NoteKey)
 	}
 	newRegion := htmlNoteToMarkdown(liveHTML)
 	st := pushState{
@@ -872,37 +928,75 @@ func keepRemoteResolve(outDir string, n *pushNote, liveVer int, liveHTML string)
 		Renderer:    vaultRenderer,
 	}
 	if err := applyPulledRegion(n.path, newRegion, sha256hex(strings.TrimSpace(n.region)), st); err != nil {
-		return err
+		return nil, err
 	}
-	removeConflictArtifacts(outDir, n)
-	return nil
+	return removeConflictArtifacts(outDir, n), nil
 }
 
 // --- enumeration + parsing ---
 
-func loadPushNotesWithWarnings(outDir string) ([]*pushNote, []string, error) {
-	entries, err := os.ReadDir(outDir)
-	if err != nil {
-		return nil, nil, fmt.Errorf("reading vault dir: %w", err)
-	}
-	notes := make([]*pushNote, 0, len(entries))
-	var warnings []string
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
-			continue
+// vaultNoteSet is one vault as push, pull and resolve read it: the notes in its
+// root, which they write back, and the identities of every managed note under
+// it, nested folders included, which decide note ownership.
+type vaultNoteSet struct {
+	notes []*pushNote
+	// walk holds the identity of every managed note read, including notes
+	// skipped with a warning, so a shared vault is recognized even when the
+	// only note of the other library is unreadable for write-back.
+	walk     vaultWalk
+	warnings []string
+}
+
+// scope decides which notes of the set belong to active, the library of the
+// run ("" for a personal library whose ID is unknown). It records on each note
+// the run's library, which names its conflict records, and the child note keys
+// bound by notes the run does not own, which keep an old conflict record of
+// another library from being taken for this one.
+func (s vaultNoteSet) scope(active string) vaultNoteScope {
+	scope := s.walk.scope(active)
+	others := map[string][]string{}
+	for _, n := range s.notes {
+		if n.state.NoteKey != "" && scope.refusal(n.id) != "" {
+			others[n.state.NoteKey] = append(others[n.state.NoteKey], n.id.recordedLibrary())
 		}
-		pn, perr := parsePushNote(filepath.Join(outDir, e.Name()))
+	}
+	for _, n := range s.notes {
+		n.runLibrary = scope.active
+		n.otherNoteKeys = others
+	}
+	return scope
+}
+
+func loadVaultNoteSet(outDir string) (vaultNoteSet, error) {
+	var set vaultNoteSet
+	walk, err := walkVaultNotes(outDir, false, func(f vaultWalkFile) error {
+		if !f.top {
+			return nil
+		}
+		name := filepath.Base(f.path)
+		if f.err != nil {
+			set.warnings = append(set.warnings, fmt.Sprintf("reading vault note %s: %v", name, f.err))
+			return nil
+		}
+		pn, perr := parsePushNoteData(f.path, string(f.data), f.id)
 		if perr != nil {
-			warnings = append(warnings, fmt.Sprintf("reading vault note %s: %v", e.Name(), perr))
-			continue
+			set.warnings = append(set.warnings, fmt.Sprintf("reading vault note %s: %v", name, perr))
+			return nil
 		}
-		if pn == nil {
-			continue
-		}
-		notes = append(notes, pn)
+		set.notes = append(set.notes, pn)
+		return nil
+	})
+	if err != nil {
+		return set, fmt.Errorf("reading vault dir: %w", err)
 	}
-	sort.Slice(notes, func(i, j int) bool { return notes[i].path < notes[j].path })
-	return notes, warnings, nil
+	set.walk = walk
+	sort.Slice(set.notes, func(i, j int) bool { return set.notes[i].path < set.notes[j].path })
+	return set, nil
+}
+
+func loadPushNotesWithWarnings(outDir string) ([]*pushNote, []string, error) {
+	set, err := loadVaultNoteSet(outDir)
+	return set.notes, set.warnings, err
 }
 
 func loadPushNotes(outDir string) ([]*pushNote, error) {
@@ -916,24 +1010,31 @@ func parsePushNote(path string) (*pushNote, error) {
 		return nil, err
 	}
 	body := string(data)
-	key := vaultNoteKeyValue(body, "zotero_key")
-	if key == "" {
-		key = keyFromZoteroSelect(vaultNoteKeyValue(body, "zotero"))
-	}
+	return parsePushNoteData(path, body, parseVaultNoteIdentity(body))
+}
+
+func parsePushNoteData(path, body string, id vaultNoteIdentity) (*pushNote, error) {
 	region, has := extractNotesRegion(body)
 	st, serr := parseStateComment(body)
 	if serr != nil {
 		// A corrupt state comment means we cannot tell whether this note is already
-		// synced. Fail closed: returning the error makes loadPushNotesWithWarnings
-		// record a warning and skip the note, rather than pushOne treating it as
+		// synced. Fail closed: returning the error makes loadVaultNoteSet record a
+		// warning and skip the note, rather than pushOne treating it as
 		// unmanaged (NoteKey == "") and creating a duplicate remote note.
 		return nil, serr
+	}
+	library := id.library
+	if library == "" && id.linkLibrary != vaultPersonalLibrary {
+		// A select link names a group by ID, so it proves the library a bound
+		// child note must be served from. The personal link carries no ID.
+		library = id.linkLibrary
 	}
 	return &pushNote{
 		path:      path,
 		citekey:   vaultNoteKeyValue(body, "citekey"),
-		itemKey:   key,
-		library:   vaultNoteKeyValue(body, "zotero_library"),
+		itemKey:   id.key,
+		library:   library,
+		id:        id,
 		region:    region,
 		hasRegion: has,
 		state:     st,
@@ -1025,7 +1126,7 @@ func writeConflictArtifact(outDir string, n *pushNote, liveVer int, liveHTML str
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return "", err
 	}
-	name := sanitizeVaultFilename(n.citekey+"--"+n.state.NoteKey+"--remote-v"+strconv.Itoa(liveVer)) + ".md"
+	name := vaultConflictRecordPrefix(n.citekey, n.state.NoteKey, n.runLibrary) + strconv.Itoa(liveVer) + ".md"
 	path := filepath.Join(dir, name)
 
 	var b strings.Builder
@@ -1033,14 +1134,15 @@ func writeConflictArtifact(outDir string, n *pushNote, liveVer int, liveHTML str
 	b.WriteString("The Zotero child note changed remotely and the vault Notes region also changed.\n")
 	b.WriteString("Neither side was overwritten. Review, then resolve.\n\n")
 	b.WriteString("- Vault note: [[" + markdownInlineText(strings.TrimSuffix(filepath.Base(n.path), ".md")) + "]]\n")
-	b.WriteString("- Zotero note: " + markdownInlineText(zoteroSelectLink(n.state.NoteKey)) + "\n")
+	b.WriteString("- Library: " + markdownInlineText(vaultLibraryLabel(n.runLibrary)) + "\n")
+	b.WriteString("- Zotero note: " + markdownInlineText(zoteroSelectLinkIn(n.runLibrary, n.state.NoteKey)) + "\n")
 	b.WriteString("- Baseline version: " + strconv.Itoa(n.state.NoteVersion) + " · live version: " + strconv.Itoa(liveVer) + "\n\n")
 	// Quote the displayed command argument and use variable-length fences so
 	// citekeys cannot break the sh block.
 	b.WriteString("Resolve — keep the vault copy (writes to Zotero):\n\n")
-	b.WriteString(markdownFence("sh", "zotio vault resolve "+shellSingleQuote(n.citekey)+" --keep-vault --allow-destructive\n") + "\n\n")
+	b.WriteString(markdownFence("sh", vaultResolveCommand(n, "--keep-vault --allow-destructive")+"\n") + "\n\n")
 	b.WriteString("…or keep the remote copy (overwrites the vault Notes region):\n\n")
-	b.WriteString(markdownFence("sh", "zotio vault resolve "+shellSingleQuote(n.citekey)+" --keep-remote --allow-destructive\n") + "\n\n")
+	b.WriteString(markdownFence("sh", vaultResolveCommand(n, "--keep-remote --allow-destructive")+"\n") + "\n\n")
 	b.WriteString("## Local Notes (vault)\n\n")
 	b.WriteString(n.region + "\n\n")
 	b.WriteString("## Remote note (Zotero, HTML)\n\n")
@@ -1074,18 +1176,120 @@ func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
-func removeConflictArtifacts(outDir string, n *pushNote) {
+// vaultConflictLibraryTag is the library part of a conflict record's name.
+func vaultConflictLibraryTag(library string) string {
+	library = canonicalVaultLibrary(library)
+	if library == "" || library == vaultPersonalLibrary {
+		return "personal"
+	}
+	return strings.ReplaceAll(library, "/", "-")
+}
+
+// vaultConflictNameMax bounds a conflict record name before ".md", like a note
+// name.
+const vaultConflictNameMax = 120
+
+// vaultConflictRecordPrefix is a conflict record's name up to its version:
+// "<citekey>--<noteKey>--<library>--remote-v". Only the citekey part is
+// shortened to fit, leaving room for any version number, so the note key and
+// library always survive: cleanup matches them.
+func vaultConflictRecordPrefix(citekey, noteKey, library string) string {
+	suffix := "--" + sanitizeVaultFilename(noteKey) + "--" + vaultConflictLibraryTag(library) + "--remote-v"
+	const versionDigits = 20
+	budget := max(vaultConflictNameMax-len(suffix)-versionDigits, 1)
+	return truncateVaultFilename(sanitizeVaultFilename(citekey), budget) + suffix
+}
+
+// vaultResolveCommand is the resolve command for note n in the run's library:
+// a group record carries --group, so the command reaches that group.
+func vaultResolveCommand(n *pushNote, args string) string {
+	group := ""
+	if id, ok := strings.CutPrefix(canonicalVaultLibrary(n.runLibrary), "groups/"); ok {
+		group = id
+	}
+	return renderFollowUpCommand(group, shellSingleQuote, commandText("vault resolve"), commandValue(n.citekey), commandText(args))
+}
+
+// zoteroSelectLinkIn is the zotero://select link of key in library.
+func zoteroSelectLinkIn(library, key string) string {
+	segment := "library"
+	if strings.HasPrefix(library, "groups/") {
+		segment = library
+	}
+	return "zotero://select/" + segment + "/items/" + url.PathEscape(key)
+}
+
+// removeConflictArtifacts removes the conflict records of note n in the run's
+// library. A record named for another library is left alone. A record written
+// before records were named for a library is removed when its own content
+// shows it is n's; one whose library is unclear is left in place, and the
+// returned messages say how to remove it.
+func removeConflictArtifacts(outDir string, n *pushNote) []string {
 	dir := filepath.Join(outDir, vaultConflictsDir)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return
+		return nil
 	}
-	prefix := sanitizeVaultFilename(n.citekey+"--"+n.state.NoteKey) + "--"
+	own := vaultConflictRecordPrefix(n.citekey, n.state.NoteKey, n.runLibrary)
+	legacy := sanitizeVaultFilename(n.citekey+"--"+n.state.NoteKey) + "--remote-v"
+	var kept []string
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), prefix) {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
+		name := e.Name()
+		path := filepath.Join(dir, name)
+		switch {
+		case strings.HasPrefix(name, own):
+			_ = os.Remove(path)
+		case strings.HasPrefix(name, legacy):
+			owned, unclear := legacyConflictRecordOwner(path, n)
+			switch {
+			case owned:
+				_ = os.Remove(path)
+			case unclear != "":
+				kept = append(kept, fmt.Sprintf("kept conflict record %s: it predates library-named records and %s; once you have checked it, remove it with: rm %s",
+					name, unclear, shellSingleQuote(path)))
+			}
 		}
 	}
+	return kept
+}
+
+// legacyConflictRecordOwner decides from its own content whether a conflict
+// record without a library in its name is note n's. It is not n's when it names
+// another vault note or its Zotero link names another library. It is n's when
+// that link names n's library by ID. Otherwise its child note key, which n
+// binds, decides: it is n's unless a note the run does not own binds that key
+// too and nothing in the record tells the two apart; then unclear says why.
+func legacyConflictRecordOwner(path string, n *pushNote) (owned bool, unclear string) {
+	data, err := os.ReadFile(path) //nolint:gosec // G304: a record inside the user's own vault conflicts folder.
+	if err != nil {
+		return false, ""
+	}
+	var linkLibrary, vaultNote string
+	for _, line := range strings.Split(string(data), "\n") {
+		if link, ok := strings.CutPrefix(line, "- Zotero note: "); ok {
+			linkLibrary = libraryFromZoteroSelect(strings.TrimSpace(link))
+		}
+		if name, ok := strings.CutPrefix(line, "- Vault note: "); ok {
+			vaultNote = strings.TrimSpace(name)
+		}
+	}
+	switch {
+	case vaultNote != "" && vaultNote != "[["+markdownInlineText(strings.TrimSuffix(filepath.Base(n.path), ".md"))+"]]":
+		return false, ""
+	case linkLibrary != "" && vaultLibrariesDiffer(linkLibrary, n.runLibrary):
+		return false, ""
+	case linkLibrary != "" && linkLibrary != vaultPersonalLibrary:
+		return true, ""
+	}
+	for _, other := range n.otherNoteKeys[n.state.NoteKey] {
+		// A link naming "the personal library" still tells a record apart
+		// from a group's note; nothing tells it apart from another personal
+		// account's note or from a note that names no library.
+		if linkLibrary == "" || other == "" || strings.HasPrefix(other, "users/") {
+			return false, "another vault note the run does not own binds child note " + n.state.NoteKey + ", so its library is unclear"
+		}
+	}
+	return true, ""
 }
 
 // --- Zotero note API ---

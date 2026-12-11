@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -548,55 +547,32 @@ func zoteroURIStrings(raw json.RawMessage) []string {
 
 // chooseZoteroItemURI picks the item URI for a citation item: the one in the
 // targeted library when the item lists several, else the first parseable one.
+// lib is the URI's library, such as "groups/123".
 func chooseZoteroItemURI(uris []string, group string) (lib, key string, ok bool) {
 	for _, raw := range uris {
-		l, k, parsed := parseZoteroItemURI(raw)
-		if !parsed {
+		ref, parsed := parseZoteroItemURIForms(raw, zoteroURIWWWHost)
+		if !parsed || !zoteroFieldItemKeyRE.MatchString(ref.Key) {
 			continue
 		}
-		if zoteroLibraryMatches(l, group) {
-			return l, k, true
+		if zoteroLibraryMatches(ref.Library, group) {
+			return ref.Library, ref.Key, true
 		}
 		if !ok {
-			lib, key, ok = l, k, true
+			lib, key, ok = ref.Library, ref.Key, true
 		}
 	}
 	return lib, key, ok
 }
 
-// parseZoteroItemURI reads http://zotero.org/users/<id>/items/<KEY>,
-// .../users/local/<id>/items/<KEY>, and .../groups/<id>/items/<KEY>. lib is
-// the path before "/items", such as "groups/123".
-func parseZoteroItemURI(raw string) (lib, key string, ok bool) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return "", "", false
-	}
-	if host := strings.ToLower(u.Hostname()); host != "zotero.org" && host != "www.zotero.org" {
-		return "", "", false
-	}
-	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
-	n := len(segs)
-	if n < 4 || segs[n-2] != "items" || !zoteroFieldItemKeyRE.MatchString(segs[n-1]) {
-		return "", "", false
-	}
-	lib = strings.Join(segs[:n-2], "/")
-	switch {
-	case n == 4 && (segs[0] == "users" || segs[0] == "groups") && segs[1] != "":
-	case n == 5 && segs[0] == "users" && segs[1] == "local" && segs[2] != "":
-	default:
-		return "", "", false
-	}
-	return lib, segs[n-1], true
-}
-
 // zoteroLibraryMatches reports whether a URI library is the one the command
-// targets: group <gid> for --group, otherwise any personal library. The store
-// does not record the owner's numeric user ID, so a personal URI is matched by
-// kind (users/<id> or users/local/<id>), not by id.
+// targets: group <gid> for --group (compared without leading zeros, so
+// --group 077 matches groups/77 and groups/077), otherwise any personal
+// library. The store does not record the owner's numeric user ID, so a
+// personal URI is matched by kind (users/<id> or users/local/<id>), not by id.
 func zoteroLibraryMatches(lib, group string) bool {
 	if group != "" {
-		return lib == "groups/"+group
+		id := canonicalGroupID(group)
+		return id != "" && lib == "groups/"+id
 	}
 	return strings.HasPrefix(lib, "users/")
 }

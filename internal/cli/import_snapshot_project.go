@@ -262,7 +262,6 @@ func rewriteSnapshotRelations(record snapshotRecord, archive, target snapshotArc
 		return record
 	}
 	var next []any
-	prefix := "/" + archive.source + "/items/"
 	desktopAliases := (archive.plane == snapshotPlaneDesktop || archive.plane == snapshotPlaneMirror) && strings.HasPrefix(archive.source, "users/")
 	for i, raw := range uris {
 		uri, _ := raw.(string)
@@ -271,9 +270,17 @@ func rewriteSnapshotRelations(record snapshotRecord, archive, target snapshotArc
 		var sourceItem bool
 		if err == nil && strings.EqualFold(parsed.Host, "zotero.org") && parsed.User == nil &&
 			(parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.RawQuery == "" && !parsed.ForceQuery && parsed.Fragment == "" {
-			key, sourceItem = strings.CutPrefix(parsed.EscapedPath(), prefix)
-			if !sourceItem && desktopAliases {
-				key, sourceItem = snapshotDesktopRelationKey(parsed.EscapedPath())
+			// Only a link into the archive's own library is rewritten; a link
+			// to the same key in another library names another item and stays
+			// verbatim. A desktop or mirror archive of the personal library
+			// also names its items by the desktop aliases users/0 and
+			// users/local/<id>. The path must be exactly /<library>/items/<KEY>:
+			// a trailing slash, a zero-padded ID or an encoded key is left as
+			// written.
+			if ref, ok := parseZoteroItemURI(uri); ok && parsed.EscapedPath() == "/"+ref.Library+"/items/"+ref.Key {
+				key = ref.Key
+				sourceItem = ref.Library == archive.source ||
+					(desktopAliases && (ref.Library == "users/0" || strings.HasPrefix(ref.Library, "users/local/")))
 			}
 		}
 		if !sourceItem || !validSnapshotKey(key) {
@@ -311,17 +318,4 @@ func rewriteSnapshotRelations(record snapshotRecord, archive, target snapshotArc
 	record.data = maps.Clone(record.data)
 	record.data["relations"] = replacement
 	return record
-}
-
-func snapshotDesktopRelationKey(path string) (string, bool) {
-	if key, ok := strings.CutPrefix(path, "/users/0/items/"); ok {
-		return key, true
-	}
-	if tail, ok := strings.CutPrefix(path, "/users/local/"); ok {
-		local, key, ok := strings.Cut(tail, "/items/")
-		if ok && local != "" && strings.Trim(local, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") == "" {
-			return key, true
-		}
-	}
-	return "", false
 }

@@ -64,17 +64,22 @@ artifact) counts as one change against --max-changes.`,
 }
 
 func executeVaultPull(cmd *cobra.Command, flags *rootFlags, outDir string, preview bool) error {
-	notes, err := loadPushNotes(outDir)
+	set, err := loadVaultNoteSet(outDir)
 	if err != nil {
 		return err
 	}
+	notes := set.notes
 	c, err := flags.newWriteClient()
 	if err != nil {
 		return err
 	}
 	c.DryRun = false // pull gates the local write on preview; remote reads must be live
-	// Resolved after the write client, which may cache the personal user ID.
-	targetLib := vaultLibraryID(flags)
+	// The library the resolved client reads, as for push: a Web base naming a
+	// group owns that group's notes with or without --group.
+	targetLib := vaultPushTargetLibrary(c)
+	// A note of another library, or one whose library cannot be proven in a
+	// vault shared between libraries, is never read or rewritten here.
+	scope := set.scope(targetLib)
 
 	// Classify every note once, caching whatever getNote() returned per note
 	// in remotes. The apply pass below reuses that cache instead of
@@ -85,6 +90,10 @@ func executeVaultPull(cmd *cobra.Command, flags *rootFlags, outDir string, previ
 	results := make([]pushResult, 0, len(notes))
 	for i, n := range notes {
 		remotes[i] = &remoteNoteState{}
+		if why := scope.refusal(n.id); why != "" {
+			results = append(results, pushResult{File: filepath.Base(n.path), ItemKey: n.itemKey, NoteKey: n.state.NoteKey, Status: "skipped", Note: why})
+			continue
+		}
 		results = append(results, pullOne(c, outDir, targetLib, n, flags, true, remotes[i]))
 	}
 	// Gate on the writes this run actually plans (pulls and conflict
@@ -217,7 +226,8 @@ func pullOne(c *client.Client, outDir, targetLib string, n *pushNote, flags *roo
 			if werr != nil {
 				res.Note = "local and remote both changed; failed to write conflict artifact: " + werr.Error()
 			} else {
-				res.Note = "local and remote both changed; see " + filepath.Base(artifact) + " (keep vault: 'vault resolve " + n.citekey + " --keep-vault'; keep remote: 'vault resolve " + n.citekey + " --keep-remote --allow-destructive')"
+				res.Note = "local and remote both changed; see " + filepath.Base(artifact) + " (keep vault: " + vaultResolveCommand(n, "--keep-vault --allow-destructive") +
+					"; keep remote: " + vaultResolveCommand(n, "--keep-remote --allow-destructive") + ")"
 			}
 		}
 		return res

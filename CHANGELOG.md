@@ -245,6 +245,34 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   they always exited 9. With Zotero desktop configured, a check that cannot
   run still exits 9, and `--verify-files` on the Web API still exits 9.
 
+- **Vault notes are bound to their library as well as their item key.** When
+  a personal library and a group shared a vault and a collection, a group
+  sync overwrote the personal notes of items with the same key. Sync, push,
+  pull, audit and resolve now use only the active library's notes. The active
+  library is the one whose data the command reads (`--group`, a Web base URL,
+  or the local mirror), not the API key's owner. Group IDs match with or
+  without leading zeros. Older notes are matched by their `zotero://select`
+  link. A note that names no library is used only when the whole vault,
+  subfolders included, holds one library; otherwise it is reported (sync shows
+  `skipped`, audit shows `unscoped_library`). Add `zotero_library` to the note
+  to bind it.
+
+- **Vault conflict records are named for their library and show resolve
+  commands for that library.** Group records include `--group`. Resolving a
+  conflict in one library no longer deletes another library's record. When an
+  older record's library is unclear, resolve keeps it and prints the command
+  that removes it.
+
+- **Vault audit no longer reports another library's notes as orphaned.** It
+  counts them as `foreign` within `managed` and also reads Logseq notes.
+
+- **Links to an item in another library keep that library.** `items related`
+  (CLI and MCP) shows such a relation with its library (`target_library`,
+  `cross_library`, LIBRARY column) and no longer matches it to an item with the
+  same key in this library. Vault notes keep it as the exact Zotero URI;
+  duplicate merges and snapshot imports keep it unchanged. `bibcheck` treats a
+  zero-padded `--group` as the same group.
+
 ## [0.34.0] — 2026-12-06
 
 ### Changed

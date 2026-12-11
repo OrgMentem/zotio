@@ -434,3 +434,34 @@ func TestDuplicateResolveMergeRefusesUnresolvedIdentity(t *testing.T) {
 		}
 	}
 }
+
+// A merge drops the kept item's links to merge members and skips the
+// duplicate's, but only inside this library: the same key in another library
+// is another item, and its URI stays byte-identical in both directions.
+func TestDuplicateResolveRelationsKeepSameKeyLinksIntoOtherLibraries(t *testing.T) {
+	const foreignDup = "http://zotero.org/groups/91/items/" + resolveSource
+	const foreignKept = "https://zotero.org/users/43/items/" + resolveKept
+	kept := duplicateResolveItem{Key: resolveKept, Data: map[string]any{"relations": map[string]any{
+		"dc:relation": []any{resolveUserURI + resolveSource, foreignDup},
+	}}}
+	dup := duplicateResolveItem{Key: resolveSource, Data: map[string]any{"relations": map[string]any{
+		"dc:relation": []any{resolveUserURI + resolveKept, foreignKept},
+		"dc:replaces": foreignDup,
+	}}}
+	next, added, removed, omitted := duplicateResolveRelations(kept, dup, resolveUserURI, map[string]struct{}{resolveKept: {}, resolveSource: {}})
+	if !slices.Equal(removed["dc:relation"], []string{resolveUserURI + resolveSource}) {
+		t.Fatalf("removed = %v, want only the link to %s in this library", removed, resolveSource)
+	}
+	if !slices.Equal(omitted, []string{resolveUserURI + resolveKept}) {
+		t.Fatalf("omitted = %v, want only the duplicate's link to %s in this library", omitted, resolveKept)
+	}
+	if got := next["dc:relation"]; !reflect.DeepEqual(got, []string{foreignDup, foreignKept}) {
+		t.Fatalf("dc:relation = %#v, want the foreign same-key URIs verbatim", got)
+	}
+	if !slices.Equal(added["dc:relation"], []string{foreignKept}) {
+		t.Fatalf("added dc:relation = %v, want the duplicate's foreign link", added["dc:relation"])
+	}
+	if got := next["dc:replaces"]; !reflect.DeepEqual(got, []string{resolveUserURI + resolveSource, foreignDup}) {
+		t.Fatalf("dc:replaces = %#v, want this merge plus the foreign same-key URI verbatim", got)
+	}
+}

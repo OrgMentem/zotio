@@ -293,7 +293,17 @@ func executeVaultSync(cmd *cobra.Command, flags *rootFlags, outDir, format, coll
 	// per-note loop.
 	metas := make([]vaultMeta, 0, len(items))
 	keys := make([]string, 0, len(items))
-	libraryID := vaultLibraryID(flags)
+	// Notes are bound to the library whose data the mirror holds: an explicit
+	// --group or Web base, else the library the mirrored rows name. The API
+	// key's owner names the Web write account, not that library. "" means a
+	// personal library whose ID nothing here proves.
+	libraryID, warning, err := flags.readLibraryIdentityWithMirror(localQueryStore{rawDB})
+	if err != nil {
+		return err
+	}
+	if warning != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), "warning: "+warning)
+	}
 	collNames := loadCollectionNames(rawDB)
 	for _, raw := range items {
 		meta := vaultItemMeta(raw)
@@ -311,37 +321,47 @@ func executeVaultSync(cmd *cobra.Command, flags *rootFlags, outDir, format, coll
 		return fmt.Errorf("querying annotations: %w", err)
 	}
 
-	// Index existing managed notes by Zotero key so a re-sync updates the
-	// same file even when the citation key changed, and new notes avoid
-	// colliding with an existing managed or foreign file. scanVaultIndex
+	// Index this library's managed notes by Zotero key so a re-sync updates
+	// the same file even when the citation key changed, and new notes avoid
+	// colliding with an existing managed or foreign file. A note of another
+	// library with the same item key is never reused. scanVaultIndex
 	// tolerates a missing outDir, so this is safe to run before any write.
-	idx, err := scanVaultIndex(outDir)
+	idx, err := scanVaultIndex(outDir, libraryID)
 	if err != nil {
 		return err
 	}
 	claimed := make(map[string]bool, len(metas))
 	filenames := make([]string, len(metas))
+	refusals := make([]string, len(metas))
+	adopted := make([]bool, len(metas))
 	anns := make([][]annotationSummary, len(metas))
 	noteByKey := make(map[string]string, len(metas))
 	for i, meta := range metas {
 		anns[i] = annotationSummariesSorted(annByKey[meta.Key])
-		filenames[i] = resolveNoteFilename(meta, outDir, idx, claimed)
-		noteByKey[meta.Key] = filenames[i]
+		filenames[i], refusals[i] = resolveNoteFilename(meta, outDir, idx, claimed)
+		adopted[i] = idx.adopted[filenames[i]]
+		if refusals[i] == "" {
+			noteByKey[meta.Key] = filenames[i]
+		}
 	}
 
 	// Related links need every note name in the run, so they are projected only
 	// after all filenames are resolved.
-	relations, err := loadVaultRelations(cmd.Context(), rawDB)
+	relations, err := loadVaultRelations(cmd.Context(), rawDB, libraryID, vaultLibraryIDFor("", flags))
 	if err != nil {
 		return err
 	}
 	for i := range metas {
-		metas[i].Related = vaultRelatedLinks(metas[i].Key, relations[metas[i].Key], noteByKey)
+		metas[i].Related = vaultRelatedLinks(metas[i].Key, relations.local[metas[i].Key], relations.external[metas[i].Key], noteByKey)
 	}
 
 	results := make([]vaultSyncResult, 0, len(metas))
 	writes := 0
 	for i, meta := range metas {
+		if refusals[i] != "" {
+			results = append(results, vaultSyncResult{Key: meta.Key, CiteKey: meta.CiteKey, File: filenames[i], Status: "skipped", Note: refusals[i]})
+			continue
+		}
 		res, werr := syncVaultNote(meta, anns[i], format, outDir, filenames[i], true /* preview: classify only, never write */)
 		if werr != nil {
 			return werr
@@ -349,7 +369,7 @@ func executeVaultSync(cmd *cobra.Command, flags *rootFlags, outDir, format, coll
 		if res.Status == "created" || res.Status == "updated" {
 			writes++
 		}
-		results = append(results, res)
+		results = append(results, vaultAdoptionNote(res, meta, adopted[i]))
 	}
 
 	// One synthetic op per note write; CheckGates only inspects Changes
@@ -379,15 +399,34 @@ func executeVaultSync(cmd *cobra.Command, flags *rootFlags, outDir, format, coll
 
 		results = results[:0]
 		for i, meta := range metas {
+			if refusals[i] != "" {
+				results = append(results, vaultSyncResult{Key: meta.Key, CiteKey: meta.CiteKey, File: filenames[i], Status: "skipped", Note: refusals[i]})
+				continue
+			}
 			res, werr := syncVaultNote(meta, anns[i], format, outDir, filenames[i], false)
 			if werr != nil {
 				return werr
 			}
-			results = append(results, res)
+			results = append(results, vaultAdoptionNote(res, meta, adopted[i]))
 		}
 	}
 
 	return printVaultSyncReport(cmd, results, outDir, format, flags)
+}
+
+// vaultAdoptionNote tells the user that sync bound a note that recorded no
+// library to this run's library. That is safe only because no note in the
+// vault names another library; the next sync records the binding.
+func vaultAdoptionNote(res vaultSyncResult, meta vaultMeta, adopted bool) vaultSyncResult {
+	if !adopted || meta.Library == "" || res.Status == "unchanged" {
+		return res
+	}
+	note := "note recorded no library; bound to " + meta.Library
+	if res.Note != "" {
+		note = res.Note + "; " + note
+	}
+	res.Note = note
+	return res
 }
 
 // syncVaultNote writes (or previews) a single item's note and reports the
@@ -397,10 +436,12 @@ func executeVaultSync(cmd *cobra.Command, flags *rootFlags, outDir, format, coll
 func syncVaultNote(meta vaultMeta, anns []annotationSummary, format, outDir, filename string, preview bool) (vaultSyncResult, error) {
 	annBlock := renderAnnotationBlock(anns)
 	path := filepath.Join(outDir, filename)
-
 	existing, readErr := readVaultFile(path)
 	if readErr != nil {
 		return vaultSyncResult{Key: meta.Key, CiteKey: meta.CiteKey, File: filename, Status: "failed", Note: readErr.Error()}, nil
+	}
+	if why := vaultMergeRefusal(existing, meta); why != "" {
+		return vaultSyncResult{Key: meta.Key, CiteKey: meta.CiteKey, File: filename, Status: "skipped", Note: why}, nil
 	}
 
 	content, boundary := buildVaultNote(existing, meta, annBlock, format)
@@ -420,6 +461,10 @@ func syncVaultNote(meta vaultMeta, anns []annotationSummary, format, outDir, fil
 		// The file changed under us (Obsidian/iCloud). Re-read, re-merge once.
 		existing2, rErr := readVaultFile(path)
 		if rErr == nil {
+			if why := vaultMergeRefusal(existing2, meta); why != "" {
+				result.Status, result.Note = "skipped", why
+				return result, nil
+			}
 			content2, boundary2 := buildVaultNote(existing2, meta, annBlock, format)
 			err2 := atomicReplace(path, existing2, []byte(content2))
 			if err2 == nil {
@@ -437,6 +482,25 @@ func syncVaultNote(meta vaultMeta, anns []annotationSummary, format, outDir, fil
 		result.Note = "file changed during sync; left unmodified"
 	}
 	return result, nil
+}
+
+// vaultMergeRefusal checks, at the moment of the merge, that an existing note is
+// still this item's note in this library. The index chose the file earlier; a
+// note that names another item or another library is never rewritten.
+func vaultMergeRefusal(existing []byte, meta vaultMeta) string {
+	if len(existing) == 0 {
+		return ""
+	}
+	id := parseVaultNoteIdentity(string(existing))
+	switch {
+	case id.key == "":
+		return ""
+	case id.key != meta.Key:
+		return "note now belongs to item " + id.key + "; left unmodified"
+	case id.recordedLibrary() != "" && vaultLibrariesDiffer(id.recordedLibrary(), meta.Library):
+		return "note belongs to library " + vaultLibraryLabel(id.recordedLibrary()) + ", not " + vaultLibraryLabel(meta.Library) + "; left unmodified"
+	}
+	return ""
 }
 
 // noteStatus classifies the outcome of (re)building a note's content.
@@ -553,44 +617,84 @@ func syncDirectory(dir string) error {
 	return d.Close()
 }
 
-// vaultIndex maps a Zotero item key to the basename of its existing managed
-// note (and the reverse) so re-syncs update the same file and new notes avoid
-// collisions.
+// vaultIndex maps a Zotero item key to the basename of this library's existing
+// managed note (and the reverse) so re-syncs update the same file and new notes
+// avoid collisions. Notes of other libraries are absent from both maps: their
+// files only block their names.
 type vaultIndex struct {
 	byKey  map[string]string
 	byFile map[string]string
+	// unscoped maps an item key to the note that records it with no library in
+	// a vault that also holds another library's notes. Sync reports the item
+	// instead of binding that note or writing a second note beside it.
+	unscoped map[string]string
+	// unscopedWhy is the scope's refusal text for each unscoped note.
+	unscopedWhy map[string]string
+	// adopted names the notes bound to this library only because the vault
+	// holds no other library's notes.
+	adopted map[string]bool
 }
 
-func scanVaultIndex(outDir string) (vaultIndex, error) {
-	idx := vaultIndex{byKey: map[string]string{}, byFile: map[string]string{}}
-	entries, err := os.ReadDir(outDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return idx, nil
+// scanVaultIndex indexes the managed notes in outDir that belong to active, the
+// library of the run ("" for the personal library while its user ID is not
+// cached).
+func scanVaultIndex(outDir, active string) (vaultIndex, error) {
+	idx := vaultIndex{
+		byKey:       map[string]string{},
+		byFile:      map[string]string{},
+		unscoped:    map[string]string{},
+		unscopedWhy: map[string]string{},
+		adopted:     map[string]bool{},
+	}
+	type indexedNote struct {
+		name string
+		id   vaultNoteIdentity
+	}
+	var notes []indexedNote
+	var noteErr error
+	walk, err := walkVaultNotes(outDir, false, func(f vaultWalkFile) error {
+		if !f.top {
+			return nil
 		}
+		if f.err != nil {
+			noteErr = fmt.Errorf("reading vault note %s: %w", f.path, f.err)
+			return noteErr
+		}
+		// The identity falls back to the item key embedded in the zotero://
+		// select link so older managed notes are updated in place instead of
+		// duplicated as "foreign" files.
+		if f.id.key != "" {
+			notes = append(notes, indexedNote{name: filepath.Base(f.path), id: f.id})
+		}
+		return nil
+	})
+	switch {
+	case noteErr != nil:
+		return idx, noteErr
+	case errors.Is(err, fs.ErrNotExist):
+		return idx, nil
+	case err != nil:
 		return idx, fmt.Errorf("reading vault dir %s: %w", outDir, err)
 	}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+	// Notes sync writes live in the vault root, but whether the vault holds one
+	// library is decided over the whole vault, nested folders included.
+	scope := walk.scope(active)
+	for _, n := range notes {
+		switch scope.owner(n.id) {
+		case vaultNoteForeign:
 			continue
-		}
-		data, err := os.ReadFile(filepath.Join(outDir, e.Name()))
-		if err != nil {
-			return idx, fmt.Errorf("reading vault note %s: %w", filepath.Join(outDir, e.Name()), err)
-		}
-		// Prefer the explicit identity key, but fall back to the item key embedded
-		// in the zotero:// select link so older managed notes are updated in place
-		// instead of duplicated as "foreign" files.
-		key := vaultNoteKeyValue(string(data), "zotero_key")
-		if key == "" {
-			key = keyFromZoteroSelect(vaultNoteKeyValue(string(data), "zotero"))
-		}
-		if key == "" {
+		case vaultNoteUnscoped:
+			if _, dup := idx.unscoped[n.id.key]; !dup {
+				idx.unscoped[n.id.key] = n.name
+				idx.unscopedWhy[n.id.key] = scope.refusal(n.id)
+			}
 			continue
+		case vaultNoteAdopted:
+			idx.adopted[n.name] = true
 		}
-		idx.byFile[e.Name()] = key
-		if _, dup := idx.byKey[key]; !dup {
-			idx.byKey[key] = e.Name() // ReadDir is sorted: first file wins, deterministically
+		idx.byFile[n.name] = n.id.key
+		if _, dup := idx.byKey[n.id.key]; !dup {
+			idx.byKey[n.id.key] = n.name // ReadDir is sorted: first file wins, deterministically
 		}
 	}
 	return idx, nil
@@ -647,20 +751,33 @@ func keyFromZoteroSelect(link string) string {
 	return key
 }
 
-// resolveNoteFilename picks the target filename for an item: the existing
-// managed note for its key when present, otherwise the citation-key filename,
-// disambiguated when that name is taken by a different item or a foreign file.
-func resolveNoteFilename(meta vaultMeta, outDir string, idx vaultIndex, claimed map[string]bool) string {
+// resolveNoteFilename picks the target filename for an item: this library's
+// existing managed note for its key when present, otherwise the citation-key
+// filename, disambiguated when that name is taken by a different item, another
+// library's note, or a foreign file. It returns a refusal instead when the only
+// note for the key records no library in a vault shared with another library.
+func resolveNoteFilename(meta vaultMeta, outDir string, idx vaultIndex, claimed map[string]bool) (string, string) {
 	if fn, ok := idx.byKey[meta.Key]; ok {
 		claimed[fn] = true
-		return fn
+		return fn, ""
+	}
+	if fn, ok := idx.unscoped[meta.Key]; ok {
+		return fn, idx.unscopedWhy[meta.Key]
 	}
 	fn := vaultFilename(meta)
-	if filenameTaken(fn, meta.Key, outDir, idx, claimed) {
-		fn = sanitizeVaultFilename(strings.TrimSuffix(fn, ".md")+"--"+meta.Key) + ".md"
+	if !filenameTaken(fn, meta.Key, outDir, idx, claimed) {
+		claimed[fn] = true
+		return fn, ""
+	}
+	// Another library can hold the same citekey and key, so "<citekey>--<KEY>"
+	// can be taken as well; a counter then keeps the name unique.
+	base := sanitizeVaultFilename(strings.TrimSuffix(fn, ".md") + "--" + meta.Key)
+	fn = base + ".md"
+	for n := 2; filenameTaken(fn, meta.Key, outDir, idx, claimed); n++ {
+		fn = base + "-" + strconv.Itoa(n) + ".md"
 	}
 	claimed[fn] = true
-	return fn
+	return fn, ""
 }
 
 func filenameTaken(fn, key, outDir string, idx vaultIndex, claimed map[string]bool) bool {
@@ -671,7 +788,7 @@ func filenameTaken(fn, key, outDir string, idx vaultIndex, claimed map[string]bo
 		return owner != key
 	}
 	if _, err := os.Stat(filepath.Join(outDir, fn)); err == nil {
-		return true // an unmanaged/foreign file already holds this name
+		return true // an unmanaged file or another library's note holds this name
 	}
 	return false
 }
@@ -905,57 +1022,103 @@ func vaultVenue(data map[string]any) string {
 	return ""
 }
 
-// loadVaultRelations indexes every dc:relation edge in the local mirror by
-// item key, in both directions, in one pass: an edge A -> B relates B to A as
-// well. It reuses the relation URI parsing of `items related` but not its
-// per-item query, which would rescan the mirror once per note.
-func loadVaultRelations(ctx context.Context, db *store.Store) (map[string]map[string]bool, error) {
+// vaultRelations holds the dc:relation edges of one run's library. local maps
+// an item key to related item keys of the same library, in both directions.
+// external maps an item key to the verbatim URIs of related items in other
+// libraries; it holds the outgoing edge only, because the other library's item
+// has no note in this run and its key means nothing here.
+type vaultRelations struct {
+	local    map[string]map[string]bool
+	external map[string]map[string]bool
+}
+
+// loadVaultRelations indexes every dc:relation edge in the local mirror in one
+// pass: an edge A -> B relates B to A as well when B is in A's library. A
+// target in another library is never read as a local key, even when an item
+// here has the same key. It reuses the relation URI parsing of `items related`
+// but not its per-item query, which would rescan the mirror once per note.
+//
+// library is the library of the mirrored data (users/<id> or groups/<id>), or
+// "" when nothing proves it; each row's own library member then decides, and a
+// row without one is the personal library with an unknown ID (users/0), which
+// every personal URI matches. keyOwner, the user ID bound to the API key, is
+// used only against that wildcard and only in one direction: a users/<id>
+// target with another ID is foreign. It never makes a target local, and it
+// never selects, binds, or skips a note, because the key names the Web write
+// account, not the library the mirror holds.
+func loadVaultRelations(ctx context.Context, db *store.Store, library, keyOwner string) (vaultRelations, error) {
+	rel := vaultRelations{local: map[string]map[string]bool{}, external: map[string]map[string]bool{}}
 	rows, err := db.QueryContext(ctx, `
 SELECT
 	r.id AS source_key,
 	COALESCE(CAST(rel.value AS TEXT), '') AS relation_value,
-	COALESCE(rel.type, '') AS relation_type
+	COALESCE(rel.type, '') AS relation_type,
+	json_object('library', json_extract(r.data, '$.library')) AS source_library
 FROM resources r, json_each(r.data, '$.data.relations') AS rel
 WHERE r.resource_type='items' AND rel.key='dc:relation'
 ORDER BY r.id`)
 	if err != nil {
-		return nil, fmt.Errorf("querying item relations: %w", err)
+		return rel, fmt.Errorf("querying item relations: %w", err)
 	}
 	defer rows.Close()
 
-	related := make(map[string]map[string]bool)
-	link := func(from, to string) {
-		if related[from] == nil {
-			related[from] = make(map[string]bool)
+	link := func(edges map[string]map[string]bool, from, to string) {
+		if edges[from] == nil {
+			edges[from] = make(map[string]bool)
 		}
-		related[from][to] = true
+		edges[from][to] = true
 	}
 	for rows.Next() {
-		var sourceKey, value, valueType string
-		if err := rows.Scan(&sourceKey, &value, &valueType); err != nil {
-			return nil, fmt.Errorf("reading item relations: %w", err)
+		var sourceKey, value, valueType, sourceLibrary string
+		if err := rows.Scan(&sourceKey, &value, &valueType, &sourceLibrary); err != nil {
+			return rel, fmt.Errorf("reading item relations: %w", err)
+		}
+		rowLibrary := library
+		if rowLibrary == "" {
+			rowLibrary = itemRelationLibrary(json.RawMessage(sourceLibrary), "")
 		}
 		for _, uri := range relationURIsFromSQL(value, valueType) {
-			targetKey := parseZoteroItemURIKey(uri)
-			if targetKey == "" || targetKey == sourceKey {
+			ref, ok := parseZoteroItemURI(uri)
+			if !ok {
 				continue
 			}
-			link(sourceKey, targetKey)
-			link(targetKey, sourceKey)
+			if !vaultRelationLocal(ref, rowLibrary, keyOwner) {
+				link(rel.external, sourceKey, strings.TrimSpace(uri))
+				continue
+			}
+			if ref.Key == sourceKey {
+				continue
+			}
+			link(rel.local, sourceKey, ref.Key)
+			link(rel.local, ref.Key, sourceKey)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading item relations: %w", err)
+		return rel, fmt.Errorf("reading item relations: %w", err)
 	}
-	return related, nil
+	return rel, nil
 }
 
-// vaultRelatedLinks renders the related keys of one note: a wikilink to the
-// neighbour's note when it is part of this run, a zotero://select link
-// otherwise. A note name that cannot be written inside [[...]] also falls back
-// to the select link. The result is sorted; keys are already unique.
-func vaultRelatedLinks(self string, keys map[string]bool, noteByKey map[string]string) []string {
-	links := make([]string, 0, len(keys))
+// vaultRelationLocal reports whether a relation target is an item of library.
+// Under the unknown-personal wildcard users/0, a known keyOwner rules out a
+// target that names another personal ID; it cannot rule one in.
+func vaultRelationLocal(ref zoteroItemRef, library, keyOwner string) bool {
+	if !ref.In(library) {
+		return false
+	}
+	if library != "users/0" || keyOwner == "" || ref.Library == "users/0" || strings.HasPrefix(ref.Library, "users/local/") {
+		return true
+	}
+	return !strings.HasPrefix(ref.Library, "users/") || ref.Library == keyOwner
+}
+
+// vaultRelatedLinks renders the related items of one note: a wikilink to the
+// neighbour's note when it is part of this run, a zotero://select link into
+// this library otherwise, and the verbatim relation URI for an item of another
+// library. A note name that cannot be written inside [[...]] also falls back to
+// the select link. The result is sorted; keys are already unique.
+func vaultRelatedLinks(self string, keys, external map[string]bool, noteByKey map[string]string) []string {
+	links := make([]string, 0, len(keys)+len(external))
 	for key := range keys {
 		if key == "" || key == self {
 			continue
@@ -967,6 +1130,9 @@ func vaultRelatedLinks(self string, keys map[string]bool, noteByKey map[string]s
 			}
 		}
 		links = append(links, zoteroSelectLink(key))
+	}
+	for uri := range external {
+		links = append(links, uri)
 	}
 	sort.Strings(links)
 	return links
@@ -1564,22 +1730,29 @@ func sanitizeVaultFilename(s string) string {
 		}
 		return r
 	}, s)
-	mapped = strings.Trim(mapped, " .-")
-	if len(mapped) > 120 {
-		// Truncate on a UTF-8 rune boundary, not a byte boundary: mapped[:120]
-		// could split a multibyte rune and yield an invalid filename for
-		// non-ASCII citation keys.
-		b := []byte(mapped)
-		i := 120
-		for i > 0 && !utf8.RuneStart(b[i]) {
-			i--
-		}
-		mapped = strings.Trim(string(b[:i]), " .-")
-	}
+	mapped = truncateVaultFilename(strings.Trim(mapped, " .-"), 120)
 	if mapped == "" {
 		return "untitled"
 	}
 	return mapped
+}
+
+// truncateVaultFilename shortens a sanitized name to at most limit bytes on a
+// UTF-8 rune boundary, not a byte boundary: cutting a multibyte rune would
+// yield an invalid filename for non-ASCII citation keys. The cut end is trimmed
+// like a sanitized name; a name cut to nothing becomes "untitled".
+func truncateVaultFilename(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	i := limit
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	if s = strings.Trim(s[:i], " .-"); s == "" {
+		return "untitled"
+	}
+	return s
 }
 
 func printVaultSyncReport(cmd *cobra.Command, results []vaultSyncResult, outDir, format string, flags *rootFlags) error {

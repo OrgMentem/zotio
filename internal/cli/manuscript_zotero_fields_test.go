@@ -429,3 +429,16 @@ func TestZoteroFieldsBibliographyManuscriptEmitsExactlyCitedItems(t *testing.T) 
 		})
 	}
 }
+
+// A zero-padded group selector names the same group as its plain ID, and a
+// key with encoded whitespace is not a Zotero key.
+func TestZoteroFieldOccurrencesCanonicalGroupAndStrictKeys(t *testing.T) {
+	f := zoteroRawField{code: zfCode("http://zotero.org/groups/077/items/AAAA1111", "https://www.zotero.org/groups/77/items/BBBB2222", "http://zotero.org/groups/77/items/CCCC3333%20"), para: 1}
+	var got []string
+	for _, o := range zoteroFieldOccurrences("p.docx", f, "077") {
+		got = append(got, o.CiteKey+"|"+o.ItemKey)
+	}
+	if want := []string{"zotero:AAAA1111|AAAA1111", "zotero:BBBB2222|BBBB2222", "zotero:item-without-uri:3|"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("group 077 = %v, want %v", got, want)
+	}
+}

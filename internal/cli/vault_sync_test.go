@@ -632,7 +632,7 @@ func TestVaultSyncRequiresOut(t *testing.T) {
 func TestScanVaultIndexMissingDirStillSucceedsSilently(t *testing.T) {
 	tmp := t.TempDir()
 	missing := filepath.Join(tmp, "does-not-exist-12345")
-	idx, err := scanVaultIndex(missing)
+	idx, err := scanVaultIndex(missing, "")
 	if err != nil {
 		t.Fatalf("missing outDir should succeed, got err: %v", err)
 	}
@@ -650,7 +650,7 @@ func TestScanVaultIndexNonENOENTErrorSurfaces(t *testing.T) {
 	if err := os.WriteFile(filePath, []byte("x"), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	_, err := scanVaultIndex(filePath)
+	_, err := scanVaultIndex(filePath, "")
 	if err == nil {
 		t.Fatalf("expected error for non-directory vault path, got nil (empty index would hide a duplicate)")
 	}
@@ -840,7 +840,7 @@ func TestScanVaultIndexUnreadableNoteSurfacesError(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatalf("symlink note: %v", err)
 	}
-	_, err := scanVaultIndex(dir)
+	_, err := scanVaultIndex(dir, "")
 	if err == nil {
 		t.Fatal("scanVaultIndex skipped an unreadable note, want an error so no new note is published over it")
 	}

@@ -355,7 +355,7 @@ func (l MCPLibrary) ItemRelatedJSON(ctx context.Context, key string) ([]byte, er
 		return graphUnsyncedJSON()
 	}
 	defer db.Close()
-	report, found, err := buildItemRelatedReport(localQueryStore{db}, key, graphNodeCap)
+	report, found, err := buildItemRelatedReport(localQueryStore{db}, key, l.groupID, graphNodeCap)
 	if err != nil {
 		return nil, err
 	}

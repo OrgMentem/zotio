@@ -715,12 +715,14 @@ func TestVaultResolvePreviewsWithoutWriting(t *testing.T) {
 		}
 
 		// A conflict artifact resolve must leave untouched in preview mode
-		// (removeConflictArtifacts matches on this exact citekey--noteKey prefix).
+		// (removeConflictArtifacts matches on this exact citekey--noteKey
+		// prefix and the run's library: the personal library with an
+		// unknown ID here).
 		confDir := filepath.Join(outDir, vaultConflictsDir)
 		if err := os.MkdirAll(confDir, 0o755); err != nil {
 			t.Fatalf("mkdir conflicts dir: %v", err)
 		}
-		artifact = filepath.Join(confDir, sanitizeVaultFilename(citekey+"--"+noteKey)+"--remote-v7.md")
+		artifact = filepath.Join(confDir, sanitizeVaultFilename(citekey+"--"+noteKey+"--"+vaultConflictLibraryTag("")+"--remote-v7")+".md")
 		writeFile(t, artifact, "conflict body")
 		return outDir, notePath, before, artifact
 	}

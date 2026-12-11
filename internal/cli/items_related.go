@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"sort"
 	"strings"
 
@@ -24,15 +23,25 @@ type itemRelatedReport struct {
 }
 
 type itemRelationEdge struct {
-	Direction     string `json:"direction"`
-	Predicate     string `json:"predicate"`
-	SourceKey     string `json:"source_key"`
-	TargetKey     string `json:"target_key"`
-	TargetURI     string `json:"target_uri"`
+	Direction string `json:"direction"`
+	Predicate string `json:"predicate"`
+	SourceKey string `json:"source_key"`
+	TargetKey string `json:"target_key"`
+	TargetURI string `json:"target_uri"`
+	// TargetLibrary is the library the target URI names (users/<id>,
+	// groups/<id>, users/local/<id>); empty for a URI that is not a Zotero
+	// item URI.
+	TargetLibrary string `json:"target_library,omitempty"`
+	// CrossLibrary marks a target in another library than the item's. Its
+	// key is never looked up in this library, so it is never present.
+	CrossLibrary  bool   `json:"cross_library"`
 	TargetPresent bool   `json:"target_present"`
 	Title         string `json:"title"`
 	ItemType      string `json:"item_type"`
 
+	// uriKey is the key the target URI names, in whichever library.
+	// parsedTargetKey is that key only when the target is in this library.
+	uriKey          string
 	parsedTargetKey string
 	relatedKey      string
 }
@@ -44,13 +53,19 @@ type itemRelationSummary struct {
 
 func newItemsRelatedCmd(flags *rootFlags) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:         "related <itemKey>",
-		Short:       "Show outgoing and incoming Zotero related-item edges",
+		Use:   "related <itemKey>",
+		Short: "Show outgoing and incoming Zotero related-item edges",
+		Long: `Show the related-item edges of one item from the local mirror: the relations it
+lists (outgoing) and the items whose relations name it (incoming).
+
+A relation can name an item in another Zotero library. Such an edge reports
+that library (target_library, cross_library in JSON; the LIBRARY column) and is
+never matched to an item with the same key in this library.`,
 		Args:        cobra.ExactArgs(1),
 		Example:     "  zotio items related ABCD2345\n  zotio items related ABCD2345 --json",
 		Annotations: map[string]string{"mcp:read-only": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			report, found, synced, err := itemRelatedReportFromLocalStore(cmd.Context(), args[0])
+			report, found, synced, err := itemRelatedReportFromLocalStore(cmd.Context(), args[0], flags.group)
 			if err != nil {
 				return err
 			}
@@ -69,7 +84,7 @@ func newItemsRelatedCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func itemRelatedReportFromLocalStore(ctx context.Context, key string) (itemRelatedReport, bool, bool, error) {
+func itemRelatedReportFromLocalStore(ctx context.Context, key, group string) (itemRelatedReport, bool, bool, error) {
 	db, err := openStoreForRead(ctx, "zotio")
 	if err != nil {
 		return itemRelatedReport{}, false, false, fmt.Errorf("opening local database: %w", err)
@@ -79,11 +94,14 @@ func itemRelatedReportFromLocalStore(ctx context.Context, key string) (itemRelat
 	}
 	defer db.Close()
 
-	report, found, err := buildItemRelatedReport(localQueryStore{db}, key, graphNodeCap)
+	report, found, err := buildItemRelatedReport(localQueryStore{db}, key, group, graphNodeCap)
 	return report, found, true, err
 }
 
-func buildItemRelatedReport(db localQueryStore, key string, cap int) (itemRelatedReport, bool, error) {
+// buildItemRelatedReport reads the edges of key in the mirror of the library
+// group selects ("" for the personal library). Relation URIs name a library as
+// well as a key; only targets in the item's own library are looked up.
+func buildItemRelatedReport(db localQueryStore, key, group string, cap int) (itemRelatedReport, bool, error) {
 	report := itemRelatedReport{Key: key, Related: []itemRelationEdge{}}
 	raw, err := db.Get("items", key)
 	if errors.Is(err, store.ErrNotFound) {
@@ -92,8 +110,9 @@ func buildItemRelatedReport(db localQueryStore, key string, cap int) (itemRelate
 	if err != nil {
 		return report, false, fmt.Errorf("loading source item: %w", err)
 	}
+	library := itemRelationLibrary(raw, group)
 
-	outgoing, err := outgoingRelationEdges(raw, key)
+	outgoing, err := outgoingRelationEdges(raw, key, library)
 	if err != nil {
 		return report, false, err
 	}
@@ -102,7 +121,7 @@ func buildItemRelatedReport(db localQueryStore, key string, cap int) (itemRelate
 	}
 
 	if !report.Truncated {
-		if err := appendIncomingRelationEdges(db, key, cap, &report); err != nil {
+		if err := appendIncomingRelationEdges(db, key, library, cap, &report); err != nil {
 			return report, false, err
 		}
 	}
@@ -117,7 +136,10 @@ func buildItemRelatedReport(db localQueryStore, key string, cap int) (itemRelate
 	return report, true, nil
 }
 
-func outgoingRelationEdges(raw json.RawMessage, sourceKey string) ([]itemRelationEdge, error) {
+// outgoingRelationEdges lists the relations of the item raw, which is in
+// library. A target in another library keeps its library and key but is not
+// resolved: the same key in this library is a different item.
+func outgoingRelationEdges(raw json.RawMessage, sourceKey, library string) ([]itemRelationEdge, error) {
 	relations, err := itemRelationsFromRaw(raw)
 	if err != nil {
 		return nil, fmt.Errorf("parsing source item relations: %w", err)
@@ -132,15 +154,21 @@ func outgoingRelationEdges(raw json.RawMessage, sourceKey string) ([]itemRelatio
 	for _, predicate := range predicates {
 		uris := relationURIsFromJSON(relations[predicate])
 		for _, uri := range uris {
-			parsedKey := parseZoteroItemURIKey(uri)
-			edges = append(edges, itemRelationEdge{
-				Direction:       "outgoing",
-				Predicate:       predicate,
-				SourceKey:       sourceKey,
-				TargetURI:       uri,
-				parsedTargetKey: parsedKey,
-				relatedKey:      parsedKey,
-			})
+			edge := itemRelationEdge{
+				Direction: "outgoing",
+				Predicate: predicate,
+				SourceKey: sourceKey,
+				TargetURI: uri,
+			}
+			if ref, ok := parseZoteroItemURI(uri); ok {
+				edge.TargetLibrary, edge.uriKey = ref.Library, ref.Key
+				if ref.In(library) {
+					edge.parsedTargetKey, edge.relatedKey = ref.Key, ref.Key
+				} else {
+					edge.CrossLibrary = true
+				}
+			}
+			edges = append(edges, edge)
 		}
 	}
 	return edges, nil
@@ -165,7 +193,10 @@ func itemRelationsFromRaw(raw json.RawMessage) (map[string]json.RawMessage, erro
 	return map[string]json.RawMessage{}, nil
 }
 
-func appendIncomingRelationEdges(db localQueryStore, key string, cap int, report *itemRelatedReport) error {
+// appendIncomingRelationEdges adds the relations of other mirrored items that
+// name key in library. A relation to the same key in another library names a
+// different item and is skipped.
+func appendIncomingRelationEdges(db localQueryStore, key, library string, cap int, report *itemRelatedReport) error {
 	rows, err := db.Query(`
 SELECT
 	r.id AS source_key,
@@ -189,8 +220,8 @@ ORDER BY r.id, rel.key`)
 			return err
 		}
 		for _, uri := range relationURIsFromSQL(relationValue.String, relationType.String) {
-			parsedKey := parseZoteroItemURIKey(uri)
-			if parsedKey != key {
+			ref, ok := parseZoteroItemURI(uri)
+			if !ok || ref.Key != key || !ref.In(library) {
 				continue
 			}
 			edge := itemRelationEdge{
@@ -198,7 +229,9 @@ ORDER BY r.id, rel.key`)
 				Predicate:       predicate,
 				SourceKey:       sourceKey,
 				TargetURI:       uri,
-				parsedTargetKey: parsedKey,
+				TargetLibrary:   ref.Library,
+				uriKey:          ref.Key,
+				parsedTargetKey: ref.Key,
 				relatedKey:      sourceKey,
 				Title:           sourceTitle.String,
 				ItemType:        sourceItemType.String,
@@ -339,35 +372,20 @@ func nonEmptyRelationURIs(values []string) []string {
 	return out
 }
 
-func parseZoteroItemURIKey(rawURI string) string {
-	u, err := url.Parse(strings.TrimSpace(rawURI))
-	if err != nil || u == nil || !strings.EqualFold(u.Hostname(), "zotero.org") {
-		return ""
-	}
-	segments := strings.Split(strings.Trim(u.EscapedPath(), "/"), "/")
-	if len(segments) < 4 || (segments[0] != "users" && segments[0] != "groups") || segments[2] != "items" {
-		return ""
-	}
-	key, err := url.PathUnescape(segments[3])
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(key)
-}
-
-// printItemRelatedReport renders the human table. Only DIRECTION is zotio's
-// own word; every other cell is library text. The predicate is a JSON object
-// key from the item's own relations map, the key is percent-decoded out of a
-// target URI (parseZoteroItemURIKey, so a "%09" or "%0A" in the URI arrives
-// as a real tab or newline), and the title is the stored title of the item at
-// the other end. Each goes through advisoryCell (items_find.go), which
-// sanitizes, folds the tab that newTabWriter would read as a column break,
-// and truncates for display only; --json keeps every value verbatim.
+// printItemRelatedReport renders the human table. Only DIRECTION and the
+// LIBRARY words "this" and "-" are zotio's own; every other cell is library
+// text. The predicate is a JSON object key from the item's own relations map,
+// the key is percent-decoded out of a target URI (parseZoteroItemURI, so a
+// "%09" or "%0A" in the URI arrives as a real tab or newline), and the title
+// is the stored title of the item at the other end. Each goes through
+// advisoryCell (items_find.go), which sanitizes, folds the tab that
+// newTabWriter would read as a column break, and truncates for display only;
+// --json keeps every value verbatim.
 func printItemRelatedReport(cmd *cobra.Command, report itemRelatedReport) error {
 	tw := newTabWriter(cmd.OutOrStdout())
-	fmt.Fprintln(tw, "DIRECTION\tPREDICATE\tKEY\tPRESENT\tTITLE")
+	fmt.Fprintln(tw, "DIRECTION\tPREDICATE\tKEY\tLIBRARY\tPRESENT\tTITLE")
 	for _, edge := range report.Related {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%t\t%s\n", edge.Direction, advisoryCell(edge.Predicate), advisoryCell(itemRelationDisplayKey(edge)), edge.TargetPresent, advisoryCell(edge.Title))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%t\t%s\n", edge.Direction, advisoryCell(edge.Predicate), advisoryCell(itemRelationDisplayKey(edge)), itemRelationDisplayLibrary(edge), edge.TargetPresent, advisoryCell(edge.Title))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -385,5 +403,19 @@ func itemRelationDisplayKey(edge itemRelationEdge) string {
 	if edge.TargetKey != "" {
 		return edge.TargetKey
 	}
-	return edge.parsedTargetKey
+	return edge.uriKey
+}
+
+// itemRelationDisplayLibrary is "this" for an edge inside the item's library,
+// the other library's path for a cross-library target, and "-" for a target
+// URI that names no Zotero item.
+func itemRelationDisplayLibrary(edge itemRelationEdge) string {
+	switch {
+	case edge.CrossLibrary:
+		return edge.TargetLibrary
+	case edge.TargetLibrary == "":
+		return "-"
+	default:
+		return "this"
+	}
 }

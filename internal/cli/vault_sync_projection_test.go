@@ -164,6 +164,7 @@ func TestVaultSyncProjectsTagsVenueAndRelatedIntoLogseqNotes(t *testing.T) {
 func TestVaultRelatedLinks(t *testing.T) {
 	got := vaultRelatedLinks("SELF",
 		map[string]bool{"SELF": true, "IN": true, "BAD": true, "OUT": true, "": true},
+		nil,
 		map[string]string{"SELF": "self.md", "IN": "in.md", "BAD": "a#b.md"})
 	want := []string{
 		"[[in]]",

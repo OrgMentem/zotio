@@ -47,16 +47,28 @@ func (z *vltZotero) snapshot() (version int, html string, patches []string, writ
 }
 
 // vltServe starts z and points the CLI at it. userID, when non-empty, is the
-// cached personal user ID, which makes the active library "users/<userID>".
+// cached personal user ID and the Web base names that user's library, which
+// makes the active library "users/<userID>"; without it the base is the
+// users/0 alias and the active library is unknown.
 func vltServe(t *testing.T, z *vltZotero, userID string) {
 	t.Helper()
-	notePath := "/users/0/items/" + vltNoteKey
+	base := "/users/0"
+	if userID != "" {
+		base = "/users/" + userID
+	}
+	vltServeAt(t, z, base, userID)
+}
+
+// vltServeAt is vltServe for a Web base path such as /groups/77.
+func vltServeAt(t *testing.T, z *vltZotero, base, userID string) {
+	t.Helper()
+	notePath := base + "/items/" + vltNoteKey
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		z.mu.Lock()
 		defer z.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/users/0/items":
+		case r.Method == http.MethodGet && r.URL.Path == base+"/items":
 			_ = json.NewEncoder(w).Encode(map[string]int{vltNoteKey: z.version})
 		case r.Method == http.MethodGet && r.URL.Path == notePath:
 			z.noteReads++
@@ -89,7 +101,7 @@ func vltServe(t *testing.T, z *vltZotero, userID string) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+base)
 	t.Setenv("ZOTERO_USER_ID", "")
 	cfgPath := filepath.Join(t.TempDir(), "config.toml")
 	if userID != "" {

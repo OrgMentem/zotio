@@ -177,7 +177,7 @@ func TestImportSnapshotProjectsGroupCopy(t *testing.T) {
 	book := snapshotTestData("BUNK2222", "book", "Copy me")
 	book["collections"], book["inPublications"] = []string{"ABSENT22"}, true
 	book["relations"] = map[string]any{
-		"dc:relation": []string{"http://zotero.org/users/61/items/BUNK2222", "https://zotero.org/users/61/items/MISSING2", "https://zotero.org/users/62/items/BUNK2222", "https://zotero.org/users/61/collections/BUNK2222", "http://zotero.org/users/61/items/ATTACH22", "http://zotero.org/users/61/items/ATTACH33"},
+		"dc:relation": []string{"http://zotero.org/users/61/items/BUNK2222", "https://zotero.org/users/61/items/MISSING2", "https://zotero.org/users/62/items/BUNK2222", "http://zotero.org/users/61/items/BUNK2222%20", "http://zotero.org/users/061/items/BUNK2222", "http://zotero.org/users/61/items/BUNK2222/", "https://zotero.org/users/61/collections/BUNK2222", "http://zotero.org/users/61/items/ATTACH22", "http://zotero.org/users/61/items/ATTACH33"},
 		"dc:replaces": []string{"https://zotero.org/users/61/items/MISSING2", "http://zotero.org/users/61/items/BUNK2222"},
 		"owl:sameAs":  "http://zotero.org/users/61/items/BUNK2222",
 		"ex:relation": "http://zotero.org/users/61/items/ATTACH22",
@@ -204,7 +204,7 @@ func TestImportSnapshotProjectsGroupCopy(t *testing.T) {
 	}
 	wire := posts[0].body[0]
 	want := map[string]any{
-		"dc:relation": []any{"http://zotero.org/groups/12/items/BUNK2222", "https://zotero.org/users/62/items/BUNK2222", "https://zotero.org/users/61/collections/BUNK2222"},
+		"dc:relation": []any{"http://zotero.org/groups/12/items/BUNK2222", "https://zotero.org/users/62/items/BUNK2222", "http://zotero.org/users/61/items/BUNK2222%20", "http://zotero.org/users/061/items/BUNK2222", "http://zotero.org/users/61/items/BUNK2222/", "https://zotero.org/users/61/collections/BUNK2222"},
 		"dc:replaces": []any{"https://zotero.org/users/61/items/MISSING2", "http://zotero.org/users/61/items/BUNK2222"},
 		"owl:sameAs":  "http://zotero.org/users/61/items/BUNK2222",
 		"ex:relation": "http://zotero.org/users/61/items/ATTACH22",

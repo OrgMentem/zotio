@@ -37,7 +37,7 @@ func TestKeepRemoteResolve(t *testing.T) {
 	liveHTML := markdownToNoteHTML("smith2024", remoteMD)
 	const liveVer = 5
 
-	if err := keepRemoteResolve(outDir, n, liveVer, liveHTML); err != nil {
+	if _, err := keepRemoteResolve(outDir, n, liveVer, liveHTML); err != nil {
 		t.Fatalf("keepRemoteResolve: %v", err)
 	}
 
@@ -72,7 +72,7 @@ func TestKeepRemoteResolveRefusesForeignHTML(t *testing.T) {
 
 	n := &pushNote{path: notePath, citekey: "x", itemKey: "K", region: "keep me", hasRegion: true, state: pushState{NoteKey: "N9"}}
 
-	err := keepRemoteResolve(outDir, n, 4, "<p>some unrelated Zotero note</p>")
+	_, err := keepRemoteResolve(outDir, n, 4, "<p>some unrelated Zotero note</p>")
 	if err == nil || !strings.Contains(err.Error(), "managed shape") {
 		t.Fatalf("err = %v, want a managed-shape refusal", err)
 	}
