@@ -1,0 +1,257 @@
+// Copyright 2026 OrgMentem. Licensed under MIT. See LICENSE.
+
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"zotio/internal/mutation"
+)
+
+// undoBatchPlane serves the reads and writes of `journal undo` for a user
+// library: single-item reads (preview and the per-item path), the batched
+// list read, children reads, multi-object POSTs and per-item PATCHes.
+type undoBatchPlane struct {
+	t        *testing.T
+	mu       sync.Mutex
+	items    map[string]map[string]any // live items by key
+	children map[string][]map[string]any
+	stale    map[string]bool // POST objects that lose their precondition
+	posts    [][]map[string]any
+	patches  int
+	lists    int
+}
+
+const undoBatchPrefix = "/users/111/items"
+
+func (p *undoBatchPlane) row(key string) map[string]any {
+	item := p.items[key]
+	return map[string]any{
+		"key": key, "version": item["version"],
+		"data": map[string]any{"key": key, "itemType": item["itemType"], "deleted": item["deleted"]},
+		"meta": map[string]any{"numChildren": len(p.children[key])},
+	}
+}
+
+func (p *undoBatchPlane) serve(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	rest := strings.TrimPrefix(r.URL.Path, undoBatchPrefix)
+	switch {
+	case r.Method == http.MethodGet && rest == "":
+		p.lists++
+		keys := strings.Split(r.URL.Query().Get("itemKey"), ",")
+		if r.URL.Query().Get("includeTrashed") != "1" || len(keys) > zoteroBatchWriteMax || r.URL.Query().Get("limit") != strconv.Itoa(len(keys)) {
+			p.t.Errorf("list read %s: want includeTrashed=1 and limit = key count <= 50", r.URL.RawQuery)
+		}
+		rows := []map[string]any{}
+		for _, key := range keys {
+			if _, ok := p.items[key]; ok {
+				rows = append(rows, p.row(key))
+			}
+		}
+		w.Header().Set("Total-Results", strconv.Itoa(len(rows)))
+		_ = json.NewEncoder(w).Encode(rows)
+	case r.Method == http.MethodGet && strings.HasSuffix(rest, "/children"):
+		kids := p.children[strings.Trim(strings.TrimSuffix(rest, "/children"), "/")]
+		w.Header().Set("Total-Results", strconv.Itoa(len(kids)))
+		_ = json.NewEncoder(w).Encode(kids)
+	case r.Method == http.MethodGet:
+		key := strings.Trim(rest, "/")
+		if _, ok := p.items[key]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(p.row(key))
+	case r.Method == http.MethodPost && rest == "":
+		var objects []map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&objects); err != nil || len(objects) > zoteroBatchWriteMax {
+			p.t.Errorf("batch write: %d object(s), decode error %v", len(objects), err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		p.posts = append(p.posts, objects)
+		successful, failed := map[string]any{}, map[string]any{}
+		for i, object := range objects {
+			key, _ := object["key"].(string)
+			item, ok := p.items[key]
+			if !ok || p.stale[key] || object["version"] != item["version"] {
+				failed[strconv.Itoa(i)] = map[string]any{"key": key, "code": 412, "message": "Item has been modified since specified version"}
+				continue
+			}
+			item["deleted"] = object["deleted"]
+			item["version"] = item["version"].(float64) + 1
+			successful[strconv.Itoa(i)] = p.row(key)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"successful": successful, "unchanged": map[string]any{}, "failed": failed})
+	case r.Method == http.MethodPatch:
+		p.patches++
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		p.t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusBadRequest)
+	}
+}
+
+func undoBatchKey(i int) string {
+	const alphabet = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ"
+	return fmt.Sprintf("BTCH%c%cZZ", alphabet[i/len(alphabet)], alphabet[i%len(alphabet)])
+}
+
+func writeUndoBatchEntry(t *testing.T, entry mutation.JournalEntry) {
+	t.Helper()
+	dir, err := journalDirFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mutation.WriteEntry(dir, entry); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// L22: undoing a 120-item import sent one guarded PATCH per item. With
+// --batch the trash writes travel 50 per request while every item keeps its
+// own outcome: the item the user edited since is its own conflict, the item
+// with a foreign child stays live and never enters a write, and a gone item is
+// a no-op.
+func TestJournalUndoBatchTrashesCreatesFiftyPerRequest(t *testing.T) {
+	setMutationCLIEndpoint(t, "")
+	installJournalIdentityRecorders(t)
+	const created = 120
+	gone, foreign, edited := undoBatchKey(5), undoBatchKey(7), undoBatchKey(60)
+	plane := &undoBatchPlane{t: t, items: map[string]map[string]any{}, children: map[string][]map[string]any{}, stale: map[string]bool{edited: true}}
+	start := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	entry := mutation.JournalEntry{RunID: "import120", Library: "user", Timestamp: start.Add(4 * time.Minute), StartedAt: &start}
+	for i := range created {
+		key := undoBatchKey(i)
+		entry.Ops = append(entry.Ops, mutation.JournalOp{ID: "c" + strconv.Itoa(i), Key: key, Kind: "import_create", Status: "applied", Changes: []mutation.Change{{Field: "item", Add: "created"}}})
+		if key != gone {
+			plane.items[key] = map[string]any{"version": float64(40), "itemType": "book", "deleted": float64(0)}
+		}
+	}
+	plane.children[foreign] = []map[string]any{{"key": "FRGN2345", "data": map[string]any{"itemType": "note", "dateAdded": start.Add(-time.Hour).Format(time.RFC3339)}}}
+	server := httptest.NewServer(http.HandlerFunc(plane.serve))
+	defer server.Close()
+	writeUndoBatchEntry(t, entry)
+	args := []string{"--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", entry.RunID, "--json"}
+
+	// The preview does not depend on --batch.
+	perItem, _, perItemErr := runJournalIdentityCommand(t, args...)
+	batched, _, batchedErr := runJournalIdentityCommand(t, append(args, "--batch")...)
+	if perItem != batched || ExitCode(perItemErr) != ExitCode(batchedErr) {
+		t.Fatalf("--batch changed the preview:\nper-item (%v): %s\nbatched (%v): %s", perItemErr, perItem, batchedErr, batched)
+	}
+	if !strings.Contains(batched, `"foreign_children"`) || len(plane.posts) != 0 || plane.patches != 0 {
+		t.Fatalf("preview should flag the foreign child and write nothing: posts=%d patches=%d out=%s", len(plane.posts), plane.patches, batched)
+	}
+
+	plane.lists = 0
+	out, _, err := runJournalIdentityCommand(t, append(args, "--yes", "--batch")...)
+	if ExitCode(err) != 1 {
+		t.Fatalf("exit = %d (%v), want 1 for the conflicts; out=%s", ExitCode(err), err, out)
+	}
+	if len(plane.posts) > 3 || plane.patches != 0 || plane.lists != 3 {
+		t.Fatalf("requests: %d POST, %d PATCH, %d list reads; want at most 3 POST, no PATCH, 3 list reads", len(plane.posts), plane.patches, plane.lists)
+	}
+	sent := map[string]bool{}
+	for _, post := range plane.posts {
+		for _, object := range post {
+			key := object["key"].(string)
+			if sent[key] || object["deleted"] != float64(1) || object["version"] != float64(40) || len(object) != 3 {
+				t.Fatalf("object %v: want one {key, version 40, deleted 1} per key", object)
+			}
+			sent[key] = true
+		}
+	}
+	if len(sent) != created-2 || sent[gone] || sent[foreign] {
+		t.Fatalf("sent %d objects (gone sent: %t, foreign sent: %t), want %d", len(sent), sent[gone], sent[foreign], created-2)
+	}
+	var env mutation.Envelope
+	if err := json.Unmarshal([]byte(out), &env); err != nil || env.Result == nil {
+		t.Fatalf("decode envelope: %v; out=%s", err, out)
+	}
+	if s := env.Result.Summary; s.Applied != created-3 || s.Conflicts != 2 || s.NoOp != 1 || s.Failed != 0 || s.NotAttempted != 0 {
+		t.Fatalf("summary = %+v, want %d applied, 2 conflicts, 1 no-op", s, created-3)
+	}
+	for _, item := range env.Result.Items {
+		reason, _ := item.Reason.(map[string]any)
+		switch item.Key {
+		case edited:
+			if item.Status != "conflict" || reason["code"] != float64(412) {
+				t.Fatalf("edited item = %+v, want its own 412 conflict", item)
+			}
+		case foreign:
+			if item.Status != "conflict" || reason["code"] != "foreign_children" {
+				t.Fatalf("foreign-child parent = %+v, want foreign_children conflict", item)
+			}
+		case gone:
+			if item.Status != "no_op" || reason["code"] != "already_trashed" {
+				t.Fatalf("gone item = %+v, want already_trashed no-op", item)
+			}
+		default:
+			if item.Status != "applied" || reason["deleted"] != true {
+				t.Fatalf("item %s = %+v, want applied with deleted=true", item.Key, item)
+			}
+			if plane.items[item.Key]["deleted"] != float64(1) {
+				t.Fatalf("item %s was not trashed on the plane", item.Key)
+			}
+		}
+	}
+	if plane.items[foreign]["deleted"] != float64(0) || plane.items[edited]["deleted"] != float64(0) {
+		t.Fatal("the foreign-child parent and the edited item must stay live")
+	}
+}
+
+// Undoing `items delete` with --batch restores in one write, and an item that
+// is no longer in the trash stays out of it.
+func TestJournalUndoBatchRestoresTrashedItems(t *testing.T) {
+	setMutationCLIEndpoint(t, "")
+	installJournalIdentityRecorders(t)
+	trashed, restored := undoBatchKey(1), undoBatchKey(2)
+	plane := &undoBatchPlane{t: t, items: map[string]map[string]any{
+		trashed:  {"version": float64(9), "itemType": "book", "deleted": float64(1)},
+		restored: {"version": float64(9), "itemType": "book", "deleted": float64(0)},
+	}, children: map[string][]map[string]any{}}
+	server := httptest.NewServer(http.HandlerFunc(plane.serve))
+	defer server.Close()
+	entry := mutation.JournalEntry{RunID: "trash2", Library: "user", Timestamp: time.Now()}
+	for _, key := range []string{trashed, restored} {
+		entry.Ops = append(entry.Ops, mutation.JournalOp{ID: "t" + key, Key: key, Kind: "item_trash", Status: "applied", Changes: []mutation.Change{{Field: "deleted", Add: true}}})
+	}
+	writeUndoBatchEntry(t, entry)
+	out, _, err := runJournalIdentityCommand(t, "--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", entry.RunID, "--json", "--yes", "--batch")
+	if err != nil {
+		t.Fatalf("undo: %v; out=%s", err, out)
+	}
+	if len(plane.posts) != 1 || len(plane.posts[0]) != 1 || plane.posts[0][0]["key"] != trashed || plane.posts[0][0]["deleted"] != float64(0) || plane.posts[0][0]["version"] != float64(9) {
+		t.Fatalf("posts = %v, want one {key %s, version 9, deleted 0}", plane.posts, trashed)
+	}
+	if !strings.Contains(out, `"already_restored"`) || plane.items[trashed]["deleted"] != float64(0) {
+		t.Fatalf("want %s restored and %s an already_restored no-op: %s", trashed, restored, out)
+	}
+}
+
+// --batch cannot stop at the first failure, so it refuses the flags that ask
+// for that before it reads the journal or sends a request.
+func TestJournalUndoBatchRefusesFailFastFlags(t *testing.T) {
+	setMutationCLIEndpoint(t, "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("refused flags sent %s %s", r.Method, r.URL.Path)
+	}))
+	defer server.Close()
+	config := testConfigFile(t, server.URL+"/users/111")
+	for _, extra := range [][]string{{"--max-failures", "1"}, {"--continue-on-error=false"}} {
+		_, _, err := runJournalIdentityCommand(t, append([]string{"--config", config, "journal", "undo", "anyrun", "--json", "--batch"}, extra...)...)
+		if ExitCode(err) != 2 || !strings.Contains(err.Error(), "--batch") {
+			t.Fatalf("%v: err = %v (exit %d), want usage exit 2 naming --batch", extra, err, ExitCode(err))
+		}
+	}
+}

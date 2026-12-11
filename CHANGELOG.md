@@ -80,6 +80,13 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   change. It used to store only the recent objects and mark the mirror as
   complete, and every offline command then trusted that mirror.
 
+- **`journal undo --batch` trashes or restores up to 50 items per request.**
+  An undo of 120 created items took 91 s; with `--batch` it takes about 11 s.
+  Each item still reports its own status and conflict, and a created item that
+  has children the run did not create stays live. As with
+  `items tags add --batch`, the undo continues past a failure, and
+  `--max-failures` and `--continue-on-error=false` are refused.
+
 ### Fixed
 
 - **`items create` creates more than 50 items in one run.** It sent every

@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"zotio/internal/client"
+	"zotio/internal/cliutil"
 	"zotio/internal/connector"
 	"zotio/internal/mutation"
 )
@@ -738,7 +739,8 @@ func reserveJournalUndo(dir, runID, undoes, libraryIdentity string) error {
 // reversible item lifecycle changes. It refuses a run with an earlier undo.
 // Preview-first like every mutation: pass --yes to apply.
 func newJournalUndoCmd(flags *rootFlags) *cobra.Command {
-	return &cobra.Command{
+	var batch bool
+	cmd := &cobra.Command{
 		Use:   "undo <run-id>",
 		Short: "Reverse a recorded run's reversible changes (tags, collections, captured fields, created items)",
 		Long: `Reverses what one journal entry recorded, as one new run that is itself journaled.
@@ -768,10 +770,21 @@ full reversal.
 Take the run-id from "journal list". A workflow ID is not a run-id: undo each
 entry it lists.`,
 		Example: `  zotio journal undo 20260901T101500Z-1a2b3c4d          # preview: lists the tag changes and the items it would trash
-  zotio journal undo 20260901T101500Z-1a2b3c4d --yes    # apply the reversal`,
+  zotio journal undo 20260901T101500Z-1a2b3c4d --yes    # apply the reversal
+  zotio journal undo 20260901T101500Z-1a2b3c4d --yes --batch  # trash a large import's items 50 per request`,
 		Args:        cobra.ExactArgs(1),
 		Annotations: map[string]string{"mcp:read-only": "false"},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Checked before the entry is read or a route resolved, so a preview
+			// cannot succeed for a flag set the apply refuses (ADR 0008).
+			if batch {
+				if flags.maxFailures > 0 {
+					return usageErr(fmt.Errorf("--max-failures cannot be honoured with --batch: up to %d items travel in one request, so a failure cannot stop the items sent alongside it; drop one of the two flags", zoteroBatchWriteMax))
+				}
+				if cmd.Flags().Changed("continue-on-error") && !flags.continueOnError {
+					return usageErr(fmt.Errorf("--continue-on-error=false cannot be honoured with --batch: up to %d items travel in one request, so the run cannot stop before the items already sent; drop one of the two flags", zoteroBatchWriteMax))
+				}
+			}
 			entry, dir, err := readJournalEntryForUndo(args[0])
 			if err != nil {
 				return journalEntryLookupErr(err)
@@ -825,6 +838,13 @@ entry it lists.`,
 				return reservationErr
 			}
 			var redirectErr *client.LibraryRedirectError
+			// With --batch, trash and restore inverses read and write up to 50
+			// items per request. Membership and field inverses, and any repeat
+			// of a key already in the batch, keep the per-item path.
+			var batchWriter *undoBatchWriter
+			if batch {
+				batchWriter = &undoBatchWriter{c: writeClient, reserve: reserve, keys: make(map[string]bool)}
+			}
 			ops := make([]mutation.Op, 0, len(inverse))
 			var childConflicts []mutation.ResultItem
 			var childrenNotChecked []mutation.ResultItem
@@ -832,6 +852,21 @@ entry it lists.`,
 				path := replacePathParam("/items/{itemKey}", "itemKey", inv.Key)
 				changes := inv.Changes
 				op := mutation.Op{ID: inv.ID, Key: inv.Key, Kind: inv.Kind, Changes: changes, Reconciles: true, Undoes: entry.RunID}
+				var batched *undoBatchChunk
+				var batchIndex int
+				if batchWriter != nil {
+					switch inv.Kind {
+					case "undo.item_create":
+						batched, batchIndex = batchWriter.add(undoBatchOp{key: inv.Key, trash: true, owned: children})
+					case "undo.item_restore":
+						batched, batchIndex = batchWriter.add(undoBatchOp{key: inv.Key, trash: true})
+					case "undo.item_trash":
+						batched, batchIndex = batchWriter.add(undoBatchOp{key: inv.Key})
+					}
+				}
+				if batched != nil {
+					op.Dispatched = func() bool { return batchWriter.dispatched(batched, batchIndex) }
+				}
 				if !apply && inv.Kind == "undo.item_create" {
 					unchecked := mutation.ResultItem{OpID: inv.ID, Key: inv.Key, Status: "children_not_checked"}
 					if writeClient == nil {
@@ -870,6 +905,9 @@ entry it lists.`,
 					if writeClient == nil {
 						return "failed", "no write client", errors.New("no write client")
 					}
+					if batched != nil {
+						return batchWriter.outcome(batched, batchIndex)
+					}
 					switch inv.Kind {
 					case "undo.item_create":
 						return applyUndoTrash(writeClient, path, inv.Key, children, reserve)
@@ -888,10 +926,25 @@ entry it lists.`,
 			ctx := context.WithValue(cmd.Context(), journalUndoScopeKey{}, scope)
 			env, runErr := runMutation(ctx, flags, "journal.undo", ops, func(o *mutation.Options) {
 				o.RunID = undoRunID
+				if batch {
+					// A rejected object travelled with its batch-mates and
+					// cannot un-send them (ADR 0008).
+					o.ContinueOnError = true
+				}
 			})
 			attachUndoRefusals(&env, refused)
 			if redirectErr != nil && errors.Is(runErr, mutation.ErrIncomplete) && env.Result.Summary.Applied == 0 {
 				runErr = apiErr(redirectErr)
+			}
+			// A request-level batch failure says more than the engine's
+			// generic incomplete error. Per-object rejections never reach it,
+			// so a 412 keeps the conflict exit.
+			if batchWriter != nil && batchWriter.err != nil && redirectErr == nil && !isJournalBarrier(runErr) {
+				if cliutil.ClassifyHTTPError(batchWriter.err.Error()) == cliutil.HTTPErrConflict {
+					runErr = apiErr(redactedAPIError(batchWriter.err, batchWriter.err.Error(), liveSecrets(flags), ""))
+				} else {
+					runErr = classifyAPIError(batchWriter.err, flags)
+				}
 			}
 			if len(childrenNotChecked) > 0 && runErr == nil {
 				journal, _ := env.Journal.(map[string]any)
@@ -940,6 +993,12 @@ entry it lists.`,
 			return renderMutationResult(cmd, flags, env, runErr, nil)
 		},
 	}
+	cmd.Flags().BoolVar(&batch, "batch", false, "Trash or restore up to 50 items per request instead of one request per item. "+
+		"Much faster when undoing a large import, but every item in a request reaches Zotero together, "+
+		"so the undo always continues past a failure: --max-failures and --continue-on-error=false "+
+		"are rejected rather than ignored. Each item still reports its own status and its own conflict, "+
+		"and a created item with children the run did not create still stays.")
+	return cmd
 }
 
 // attachUndoRefusals surfaces mutation.InverseOps' refusals in the envelope
@@ -1076,12 +1135,23 @@ func inspectUndoTrash(c *client.Client, path, key string, owned *journalChildOwn
 	if err := json.Unmarshal(body, &parent); err != nil {
 		return 0, nil, fmt.Errorf("reading item %s: %w", key, err)
 	}
+	blocking, err := undoForeignChildren(c, path, key, parent, owned)
+	if err != nil {
+		return 0, nil, err
+	}
+	return version, blocking, nil
+}
+
+// undoForeignChildren pages through the parent's children on the write plane
+// and returns every live child the run did not create. A note or annotation,
+// or a parent that reports no children, needs no children read.
+func undoForeignChildren(c *client.Client, path, key string, parent undoItemState, owned *journalChildOwnership) ([]string, error) {
 	itemType := parent.Data.ItemType
 	if itemType == "" {
 		itemType = parent.ItemType
 	}
 	if itemType == "note" || itemType == "annotation" || (parent.Meta.NumChildren != nil && *parent.Meta.NumChildren == 0) {
-		return version, nil, nil
+		return nil, nil
 	}
 	var blocking []string
 	const pageSize = 100
@@ -1092,20 +1162,20 @@ func inspectUndoTrash(c *client.Client, path, key string, owned *journalChildOwn
 		params["start"] = strconv.Itoa(start)
 		body, _, totalHeader, err := c.GetFromWriteBaseWithVersionAndHeader(path+"/children", params, "Total-Results")
 		if err != nil {
-			return 0, nil, fmt.Errorf("%w for %s: %w", errUndoChildUnavailable, key, err)
+			return nil, fmt.Errorf("%w for %s: %w", errUndoChildUnavailable, key, err)
 		}
 		page, err := decodeListPage[undoItemState](body, "children of "+key)
 		if err != nil {
-			return 0, nil, fmt.Errorf("%w for %s: %w", errUndoChildCoverage, key, err)
+			return nil, fmt.Errorf("%w for %s: %w", errUndoChildCoverage, key, err)
 		}
 		total, err := strconv.Atoi(totalHeader)
 		if err != nil || total < 0 || (expected >= 0 && expected != total) {
-			return 0, nil, fmt.Errorf("%w for %s: missing, invalid, or changing Total-Results", errUndoChildCoverage, key)
+			return nil, fmt.Errorf("%w for %s: missing, invalid, or changing Total-Results", errUndoChildCoverage, key)
 		}
 		expected = total
 		end := start + len(page)
 		if len(page) > pageSize || end > expected || (len(page) < pageSize && end < expected) {
-			return 0, nil, fmt.Errorf("%w for %s: got %d of %d child rows", errUndoChildCoverage, key, end, expected)
+			return nil, fmt.Errorf("%w for %s: got %d of %d child rows", errUndoChildCoverage, key, end, expected)
 		}
 		if seen == nil && len(page) > 0 {
 			seen = make(map[string]struct{}, len(page))
@@ -1116,10 +1186,10 @@ func inspectUndoTrash(c *client.Client, path, key string, owned *journalChildOwn
 				childKey = child.Data.Key
 			}
 			if childKey == "" {
-				return 0, nil, fmt.Errorf("%w for %s: response contains a child without a key", errUndoChildCoverage, key)
+				return nil, fmt.Errorf("%w for %s: response contains a child without a key", errUndoChildCoverage, key)
 			}
 			if _, duplicate := seen[childKey]; duplicate {
-				return 0, nil, fmt.Errorf("%w for %s: repeated child %s", errUndoChildCoverage, key, childKey)
+				return nil, fmt.Errorf("%w for %s: repeated child %s", errUndoChildCoverage, key, childKey)
 			}
 			seen[childKey] = struct{}{}
 			if deletedFlagTruthy(child.Data.Deleted) || deletedFlagTruthy(child.Deleted) {
@@ -1130,7 +1200,7 @@ func inspectUndoTrash(c *client.Client, path, key string, owned *journalChildOwn
 			}
 		}
 		if end == expected {
-			return version, blocking, nil
+			return blocking, nil
 		}
 	}
 }
@@ -1156,14 +1226,22 @@ func patchJournalUndo(c *client.Client, path string, body map[string]any, versio
 	return patchWithVersionGuard(c, path, body, version)
 }
 
+// undoInspectFailure maps a failed inspection before a trash write to the op's
+// outcome. An unreadable or incomplete children scan is a conflict that leaves
+// the item live; any other read failure, a library redirect included, fails
+// the op.
+func undoInspectFailure(err error) (string, any, error) {
+	var redirect *client.LibraryRedirectError
+	if !errors.As(err, &redirect) && (errors.Is(err, errUndoChildCoverage) || errors.Is(err, errUndoChildUnavailable)) {
+		return "conflict", undoChildCoverageConflict(err), nil
+	}
+	return "failed", err.Error(), err
+}
+
 func applyUndoTrash(c *client.Client, path, key string, owned *journalChildOwnership, reserve func() error) (string, any, error) {
 	version, blocking, err := inspectUndoTrash(c, path, key, owned)
 	if err != nil {
-		var redirect *client.LibraryRedirectError
-		if !errors.As(err, &redirect) && (errors.Is(err, errUndoChildCoverage) || errors.Is(err, errUndoChildUnavailable)) {
-			return "conflict", undoChildCoverageConflict(err), nil
-		}
-		return "failed", err.Error(), err
+		return undoInspectFailure(err)
 	}
 	if version == 0 {
 		return "no_op", map[string]any{
@@ -1181,6 +1259,227 @@ func applyUndoTrash(c *client.Client, path, key string, owned *journalChildOwner
 		detail = map[string]any{"deleted": true}
 	}
 	return status, detail, nil
+}
+
+// undoBatchOp is one trash or restore inverse that rides in a batched write.
+type undoBatchOp struct {
+	key string
+	// trash sets deleted=1; false restores the item from the trash.
+	trash bool
+	// owned is the children check of an undone create; nil skips it.
+	owned *journalChildOwnership
+}
+
+// undoBatchResult is an op's outcome decided before the write, or its slot in
+// the chunk's write when it rides along (slot >= 0).
+type undoBatchResult struct {
+	status string
+	detail any
+	err    error
+	slot   int
+}
+
+// undoBatchChunk holds up to zoteroBatchWriteMax ops: one list read, the
+// children reads of parents that have children, and one array write.
+type undoBatchChunk struct {
+	ops     []undoBatchOp
+	results []undoBatchResult // nil until the chunk is inspected
+	updater *batchItemUpdater // nil when no op in the chunk needs a write
+}
+
+// undoBatchWriter is `journal undo --batch`: trash and restore inverses read
+// and write 50 items per request instead of one read and one PATCH each.
+//
+// Each op runs the same checks as applyUndoTrash or applyUndoRestore, against
+// the chunk's list read instead of a single-item read: a missing item is a
+// no-op, a created item with children the run did not create is a conflict
+// before anything is sent, and only the rest ride in the write. Each object
+// carries its own read version, so a concurrent edit loses that object's
+// precondition and is reported as that item's conflict (ADR 0008).
+type undoBatchWriter struct {
+	c       *client.Client
+	reserve func() error
+	chunks  []*undoBatchChunk
+	// keys holds every batched key. A repeated key keeps the per-item path,
+	// because two objects for one key in one write would race each other's
+	// version.
+	keys map[string]bool
+	// err is the first request-level write failure.
+	err error
+}
+
+// add places op in the open chunk and returns where it sits, or a nil chunk
+// when its key is already batched.
+func (w *undoBatchWriter) add(op undoBatchOp) (*undoBatchChunk, int) {
+	if w.keys[op.key] {
+		return nil, 0
+	}
+	w.keys[op.key] = true
+	if n := len(w.chunks); n == 0 || len(w.chunks[n-1].ops) == zoteroBatchWriteMax {
+		w.chunks = append(w.chunks, &undoBatchChunk{})
+	}
+	chunk := w.chunks[len(w.chunks)-1]
+	chunk.ops = append(chunk.ops, op)
+	return chunk, len(chunk.ops) - 1
+}
+
+// outcome reports one op's result. The engine calls it once per op, in order:
+// the first op of a chunk pays for its reads, the first op that rides in the
+// write reserves the undo and sends the chunk, and the rest read the result.
+func (w *undoBatchWriter) outcome(chunk *undoBatchChunk, index int) (string, any, error) {
+	if chunk.results == nil {
+		w.inspect(chunk)
+	}
+	result := chunk.results[index]
+	if result.slot < 0 {
+		return result.status, result.detail, result.err
+	}
+	if w.reserve != nil {
+		if err := w.reserve(); err != nil {
+			return "failed", err.Error(), preconditionErr(err)
+		}
+	}
+	status, detail, err := chunk.updater.outcome(result.slot)
+	if w.err == nil {
+		w.err = chunk.updater.Err()
+	}
+	if status == "applied" && detail == nil {
+		detail = map[string]any{"deleted": chunk.ops[index].trash}
+	}
+	return status, detail, err
+}
+
+// dispatched reports whether the write carrying the op has left, so a
+// cancelled run collects its outcome instead of calling it not attempted.
+func (w *undoBatchWriter) dispatched(chunk *undoBatchChunk, index int) bool {
+	return chunk.updater != nil && chunk.results[index].slot >= 0 && chunk.updater.dispatched(chunk.results[index].slot)
+}
+
+// inspect reads the chunk's items and decides each op before anything is
+// written.
+func (w *undoBatchWriter) inspect(chunk *undoBatchChunk) {
+	chunk.results = make([]undoBatchResult, len(chunk.ops))
+	keys := make([]string, len(chunk.ops))
+	for i, op := range chunk.ops {
+		keys[i] = op.key
+	}
+	rows, err := readUndoBatchItems(w.c, keys)
+	if err != nil {
+		for i := range chunk.results {
+			chunk.results[i] = undoBatchResult{status: "failed", detail: err.Error(), err: err, slot: -1}
+		}
+		return
+	}
+	var objects []map[string]any
+	for i, op := range chunk.ops {
+		result := undoBatchResult{slot: -1}
+		row, found := rows[op.key]
+		switch {
+		case !found && op.trash:
+			result.status, result.detail = "no_op", map[string]any{
+				"code": "already_trashed", "message": "item is already gone from the write plane",
+			}
+		case !found:
+			result.status, result.detail = "no_op", map[string]any{
+				"code":    "item_gone",
+				"message": "item no longer exists on the write plane; nothing to restore",
+			}
+		case row.version <= 0:
+			result.err = fmt.Errorf("reading item version for %s: response did not include a version", op.key)
+			result.status, result.detail = "failed", result.err.Error()
+		case !op.trash && !deletedFlagTruthy(row.state.Deleted) && !deletedFlagTruthy(row.state.Data.Deleted):
+			result.status, result.detail = "no_op", map[string]any{
+				"code":    "already_restored",
+				"message": "item is already restored (not in the trash)",
+			}
+		default:
+			if op.owned != nil {
+				path := replacePathParam("/items/{itemKey}", "itemKey", op.key)
+				blocking, err := undoForeignChildren(w.c, path, op.key, row.state, op.owned)
+				if err != nil {
+					result.status, result.detail, result.err = undoInspectFailure(err)
+					break
+				}
+				if len(blocking) > 0 {
+					result.status, result.detail = "conflict", undoChildConflict(op.key, blocking)
+					break
+				}
+			}
+			deleted := 0
+			if op.trash {
+				deleted = 1
+			}
+			result.slot = len(objects)
+			objects = append(objects, map[string]any{"key": op.key, "version": row.version, "deleted": deleted})
+		}
+		chunk.results[i] = result
+	}
+	if len(objects) > 0 {
+		chunk.updater = newBatchItemUpdater(w.c, "/items", "journal.undo", objects)
+	}
+}
+
+type undoBatchRow struct {
+	state   undoItemState
+	version int
+}
+
+// readUndoBatchItems reads up to zoteroBatchWriteMax items from the write
+// plane in one request, trashed items included, exactly as a single-item read
+// would see them. A key absent from the answer is gone. Total-Results must
+// match the rows, so a short page can never pass for a gone item.
+func readUndoBatchItems(c *client.Client, keys []string) (map[string]undoBatchRow, error) {
+	body, _, totalHeader, err := c.GetFromWriteBaseWithVersionAndHeader("/items", map[string]string{
+		"itemKey":        strings.Join(keys, ","),
+		"includeTrashed": "1",
+		"limit":          strconv.Itoa(len(keys)),
+	}, "Total-Results")
+	if err != nil {
+		return nil, err
+	}
+	var raw []json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("reading %d item(s): %w", len(keys), err)
+	}
+	if total, err := strconv.Atoi(totalHeader); err != nil || total != len(raw) {
+		return nil, fmt.Errorf("reading %d item(s): got %d row(s) but Total-Results %q; the response is incomplete", len(keys), len(raw), totalHeader)
+	}
+	want := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		want[key] = true
+	}
+	rows := make(map[string]undoBatchRow, len(raw))
+	for _, item := range raw {
+		var row undoBatchRow
+		var head struct {
+			Version any `json:"version"`
+			Data    struct {
+				Version any `json:"version"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(item, &row.state); err != nil {
+			return nil, fmt.Errorf("reading %d item(s): %w", len(keys), err)
+		}
+		if err := json.Unmarshal(item, &head); err != nil {
+			return nil, fmt.Errorf("reading %d item(s): %w", len(keys), err)
+		}
+		key := row.state.Key
+		if key == "" {
+			key = row.state.Data.Key
+		}
+		if !want[key] {
+			return nil, fmt.Errorf("reading %d item(s): response contains item %q that was not requested", len(keys), key)
+		}
+		if _, duplicate := rows[key]; duplicate {
+			return nil, fmt.Errorf("reading %d item(s): response repeats item %s", len(keys), key)
+		}
+		row.version = snapshotVersion(head.Version)
+		if row.version == 0 {
+			row.version = snapshotVersion(head.Data.Version)
+		}
+		rows[key] = row
+	}
+	return rows, nil
 }
 
 // applyUndoRestore takes an item out of the trash, guarded by a version read
