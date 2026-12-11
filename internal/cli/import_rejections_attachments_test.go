@@ -50,6 +50,9 @@ func TestImportApplyConnectorKeepsOnlyUncertainIntentAttachments(t *testing.T) {
 			}
 			connectorPing = func(context.Context, *connector.Client) error { return nil }
 			t.Cleanup(func() { connectorForCreate, connectorPing = oldConnector, oldPing })
+			oldSnapshot := snapshotRecentParents
+			snapshotRecentParents = func(context.Context, *rootFlags, time.Time) (map[string]bool, error) { return map[string]bool{}, nil }
+			t.Cleanup(func() { snapshotRecentParents = oldSnapshot })
 			flags := &rootFlags{asJSON: true, yes: true, via: "connector", timeout: time.Second, maxChanges: -1, configPath: testConfigFile(t, "http://127.0.0.1:23119/api/users/0")}
 			path := writeUploadFixture(t, "paper.pdf", []byte(uploadFixturePDF))
 			manifest := importManifest{SchemaVersion: importManifestSchemaVersion, Entries: []importManifestEntry{{

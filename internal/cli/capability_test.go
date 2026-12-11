@@ -188,10 +188,11 @@ func TestMutableCapabilityOverridesHaveWriteMetadata(t *testing.T) {
 		target  string
 		require string
 	}{
-		"creators audit fix":       {target: "web_api", require: preconditionWebAPIKey},
-		"items preprint-check fix": {target: "web_api", require: preconditionWebAPIKey},
-		"vault pull":               {target: "local_vault", require: preconditionWebAPIKey},
-		"vault sync":               {target: "local_vault", require: preconditionSyncedStore},
+		"attachments strip-write-markers": {target: "web_api", require: preconditionWebAPIKey},
+		"creators audit fix":              {target: "web_api", require: preconditionWebAPIKey},
+		"items preprint-check fix":        {target: "web_api", require: preconditionWebAPIKey},
+		"vault pull":                      {target: "local_vault", require: preconditionWebAPIKey},
+		"vault sync":                      {target: "local_vault", require: preconditionSyncedStore},
 	}
 	for _, entry := range buildCapabilityRegistry(RootCmd()) {
 		expected, ok := want[entry.Path]

@@ -73,7 +73,7 @@ does not pace connector calls; pace your own invocations.
 
 A durable intent record protects stored connector creates before dispatch.
 An interrupted run refuses to recreate the same batch. Check the existing items
-and attachment markers first; use --reimport only after reconciling the library.
+and their attachment URLs first; use --reimport only after reconciling the library.
 
 --to KEY files every created item into that collection. It overrides
 the manifest's "collection" default for this run; an entry's own "collection"
@@ -549,39 +549,107 @@ func importApplyCreateVia(ctx context.Context, flags *rootFlags, collectionReque
 
 var storedConnectorRecoveryTimeout = connectorReparentVisibilityTimeout
 
-func markedConnectorAttachmentURL(rawURL, connectorKey string) (markedURL, marker string, err error) {
+// connectorAttachmentURL validates and normalises the source URL a stored
+// connector import hands SaveAttachment. Recovery later matches the saved
+// child on this exact URL, so the run never writes anything of its own into
+// the user's attachment URL.
+func connectorAttachmentURL(rawURL string) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || parsed.Scheme == "" || strings.TrimSpace(connectorKey) == "" {
-		return "", "", fmt.Errorf("building connector attachment marker from %q: %w", rawURL, err)
+	if err != nil {
+		return "", fmt.Errorf("connector attachment URL %q: %w", rawURL, err)
 	}
-	marker = "zotio-write-" + connectorKey
-	if parsed.Fragment == "" {
-		parsed.Fragment = marker
-	} else {
-		parsed.Fragment += "&" + marker
+	if parsed.Scheme == "" {
+		return "", fmt.Errorf("connector attachment URL %q is not absolute", rawURL)
 	}
-	return parsed.String(), marker, nil
+	return parsed.String(), nil
 }
 
-func attachmentURLHasMarker(rawURL, marker string) bool {
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return false
-	}
-	for _, part := range strings.Split(parsed.Fragment, "&") {
-		if part == marker {
-			return true
+// attachmentURLMatches reports whether a saved child's URL is the normalised
+// URL this write sent.
+func attachmentURLMatches(stored, want string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(stored))
+	return err == nil && parsed.String() == want
+}
+
+// isZoteroObjectKey reports whether key is a real Zotero object key: exactly
+// 8 characters from Zotero's key alphabet. Recovery records no other value.
+func isZoteroObjectKey(key string) bool {
+	return len(key) == zoteroKeyLength && strings.Trim(key, zoteroKeyAlphabet) == ""
+}
+
+// recentTopItem is one top-level item Zotero added inside a stored import's
+// time window.
+type recentTopItem struct {
+	key, title, itemType string
+}
+
+// recentTopItemsSince reads every top-level item added at or after floor,
+// newest first, paging until an item falls before floor. The before-save
+// snapshot and the after-save recovery both read through this one query, so
+// no item inside the window can sit in a gap between the two reads.
+func recentTopItemsSince(c *client.Client, floor time.Time) ([]recentTopItem, error) {
+	// The items were created seconds ago; a cached list would not contain them.
+	c.NoCache = true
+	var items []recentTopItem
+	for start := 0; ; start += recentItemLookupLimit {
+		data, err := c.Get("/items/top", map[string]string{
+			"sort":      "dateAdded",
+			"direction": "desc",
+			"limit":     strconv.Itoa(recentItemLookupLimit),
+			"start":     strconv.Itoa(start),
+		})
+		if err != nil {
+			return nil, err
+		}
+		var page []json.RawMessage
+		if err := json.Unmarshal(data, &page); err != nil {
+			return nil, err
+		}
+		for _, entry := range page {
+			if !addedAfter(entry, floor) {
+				return items, nil
+			}
+			items = append(items, recentTopItem{
+				key:      jsonStringField(entry, "key"),
+				title:    jsonStringField(entry, "title"),
+				itemType: jsonStringField(entry, "itemType"),
+			})
+		}
+		if len(page) < recentItemLookupLimit {
+			return items, nil
 		}
 	}
-	return false
 }
 
-// confirmStoredConnectorKeys binds this write to the exact source URL marker
-// and file bytes supplied to SaveAttachment. Title and type only bound the
-// recent parent set; neither can make a concurrent identical write qualify.
-func confirmStoredConnectorKeys(ctx context.Context, flags *rootFlags, item map[string]any, createdAfter time.Time, marker, wantMD5 string) (parentKey, attachmentKey string, parentMatches, fileMatches int, err error) {
-	if createdAfter.IsZero() || strings.TrimSpace(marker) == "" || strings.TrimSpace(wantMD5) == "" {
-		return "", "", 0, 0, fmt.Errorf("connector recovery requires a creation bound, URL marker, and file MD5")
+// snapshotRecentParents records, just before a connector save, every
+// top-level item already added inside the window that starts at floor. None of
+// them can be the parent that save creates, so recovery never binds a write to
+// an earlier identical import. A var so tests without a desktop API fake can
+// supply the snapshot, like connectorForCreate.
+var snapshotRecentParents = func(ctx context.Context, flags *rootFlags, floor time.Time) (map[string]bool, error) {
+	local, err := localClientForRoute(ctx, flags)
+	if err != nil {
+		return nil, err
+	}
+	items, err := recentTopItemsSince(local, floor)
+	if err != nil {
+		return nil, fmt.Errorf("reading the items added before the connector save, which tell this write from an earlier identical import: %w", err)
+	}
+	prior := make(map[string]bool, len(items))
+	for _, item := range items {
+		prior[item.key] = true
+	}
+	return prior, nil
+}
+
+// confirmStoredConnectorKeys binds this write to its keys through a parent
+// with the entry's title and type added inside this run's window and absent
+// from the before-save snapshot, holding one attachment child with the file's
+// MD5 and the exact source URL. More than one such child (a concurrent
+// identical import) is a refused ambiguity, never a guess.
+func confirmStoredConnectorKeys(ctx context.Context, flags *rootFlags, item map[string]any, createdAfter time.Time, priorParents map[string]bool, sourceURL, wantMD5 string) (parentKey, attachmentKey string, parentMatches, fileMatches int, err error) {
+	if createdAfter.IsZero() || priorParents == nil || strings.TrimSpace(sourceURL) == "" || strings.TrimSpace(wantMD5) == "" {
+		return "", "", 0, 0, fmt.Errorf("connector recovery requires a creation bound, a before-save snapshot, the source URL, and the file MD5")
 	}
 	title, _ := item["title"].(string)
 	itemType, _ := item["itemType"].(string)
@@ -601,17 +669,25 @@ func confirmStoredConnectorKeys(ctx context.Context, flags *rootFlags, item map[
 		if err := ctx.Err(); err != nil {
 			return "", "", parentMatches, fileMatches, err
 		}
-		parents, err := findRecentlyAddedItemKeys(local, title, itemType, createdAfter)
+		recent, err := recentTopItemsSince(local, createdAfter)
 		if err != nil {
 			return "", "", 0, 0, err
+		}
+		parents := make([]string, 0, len(recent))
+		for _, candidate := range recent {
+			if priorParents[candidate.key] || candidate.itemType != itemType ||
+				!strings.EqualFold(strings.TrimSpace(candidate.title), strings.TrimSpace(title)) {
+				continue
+			}
+			parents = append(parents, candidate.key)
 		}
 		parentMatches = len(parents)
 		fileMatches = 0
 		parentKey, attachmentKey = "", ""
 		lastChildErr = nil
 		for _, candidate := range parents {
-			if candidate == "" {
-				lastChildErr = fmt.Errorf("a matching parent did not expose its permanent key")
+			if !isZoteroObjectKey(candidate) {
+				lastChildErr = fmt.Errorf("a matching parent did not expose a valid Zotero key (%q)", candidate)
 				continue
 			}
 			rows, childErr := attachmentChildRows(local, candidate)
@@ -620,9 +696,9 @@ func confirmStoredConnectorKeys(ctx context.Context, flags *rootFlags, item map[
 				continue
 			}
 			for _, row := range rows {
-				if row.Data.ItemType != "attachment" || !zoteroItemKeyRE.MatchString(row.Key) ||
+				if row.Data.ItemType != "attachment" || !isZoteroObjectKey(row.Key) ||
 					!strings.EqualFold(strings.TrimSpace(row.Data.MD5), wantMD5) ||
-					!attachmentURLHasMarker(row.Data.URL, marker) {
+					!attachmentURLMatches(row.Data.URL, sourceURL) {
 					continue
 				}
 				fileMatches++
@@ -633,12 +709,12 @@ func confirmStoredConnectorKeys(ctx context.Context, flags *rootFlags, item map[
 		case fileMatches == 1 && lastChildErr == nil:
 			return parentKey, attachmentKey, parentMatches, fileMatches, nil
 		case fileMatches > 1:
-			return "", "", parentMatches, fileMatches, fmt.Errorf("%d recent title/type matches hold the marked manifest PDF; refusing to guess", fileMatches)
+			return "", "", parentMatches, fileMatches, fmt.Errorf("%d recent title/type matches hold the manifest PDF from this source URL; refusing to guess", fileMatches)
 		case time.Now().After(deadline):
 			if lastChildErr != nil {
 				return "", "", parentMatches, fileMatches, lastChildErr
 			}
-			return "", "", parentMatches, fileMatches, fmt.Errorf("the marked manifest PDF did not appear under a recent matching parent within %s", storedConnectorRecoveryTimeout)
+			return "", "", parentMatches, fileMatches, fmt.Errorf("the manifest PDF from this source URL did not appear under a recent matching parent within %s", storedConnectorRecoveryTimeout)
 		}
 		if err := sleepWithContext(ctx, connectorReparentPollInterval); err != nil {
 			return "", "", parentMatches, fileMatches, err
@@ -649,23 +725,23 @@ func confirmStoredConnectorKeys(ctx context.Context, flags *rootFlags, item map[
 // storedConnectorCreateResult resolves both permanent keys after the file
 // lands. A connector write is already committed at this point, so an
 // unresolved or ambiguous read-back is a committed conflict, never success.
-func storedConnectorCreateResult(ctx context.Context, flags *rootFlags, item map[string]any, res itemCreateResult, entryTitle, marker, wantMD5 string) (string, map[string]any, error) {
+func storedConnectorCreateResult(ctx context.Context, flags *rootFlags, item map[string]any, res itemCreateResult, priorParents map[string]bool, entryTitle, sourceURL, wantMD5 string) (string, map[string]any, error) {
 	detail := map[string]any{
 		"via": "connector", "committed": true, "title": entryTitle,
 		"session": res.Session, "connector_key": res.ConnKey,
-		"attachment_marker": marker,
+		"attachment_url": sourceURL,
 	}
 	if res.ConnectorError != "" {
 		detail["connector_error"] = res.ConnectorError
 	}
 	parentKey, attachmentKey, parentMatches, fileMatches, err :=
-		confirmStoredConnectorKeys(ctx, flags, item, res.CreatedAfter, marker, wantMD5)
+		confirmStoredConnectorKeys(ctx, flags, item, res.CreatedAfter, priorParents, sourceURL, wantMD5)
 	if err != nil {
 		detail["recovery_target"] = "parent_attachment_keys"
 		detail["parent_matches"] = parentMatches
 		detail["file_matches"] = fileMatches
-		detail["message"] = fmt.Sprintf("stored connector import %q committed in session %s with connector key %s and attachment marker %q, but its permanent keys could not be confirmed: %v. Do not retry; inspect Zotero for that attachment URL marker",
-			sanitizeForTerminal(entryTitle), res.Session, res.ConnKey, marker, err)
+		detail["message"] = fmt.Sprintf("stored connector import %q committed in session %s with connector key %s and attachment URL %q, but its permanent keys could not be confirmed: %v. Do not retry; inspect Zotero for an attachment with that URL under an item with this title",
+			sanitizeForTerminal(entryTitle), res.Session, res.ConnKey, sourceURL, err)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "conflict", detail, ctxErr
 		}
@@ -677,11 +753,11 @@ func storedConnectorCreateResult(ctx context.Context, flags *rootFlags, item map
 	return "applied", detail, nil
 }
 
-func storedConnectorCommittedDetail(res itemCreateResult, entryTitle, marker, message string) map[string]any {
+func storedConnectorCommittedDetail(res itemCreateResult, entryTitle, sourceURL, message string) map[string]any {
 	return map[string]any{
 		"via": "connector", "committed": true, "title": entryTitle,
 		"session": res.Session, "connector_key": res.ConnKey,
-		"attachment_marker": marker, "recovery_target": "parent_attachment_keys",
+		"attachment_url": sourceURL, "recovery_target": "parent_attachment_keys",
 		"message": message,
 	}
 }
@@ -795,12 +871,22 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 							return "failed", nil, err
 						}
 						var connectorSource io.ReadCloser
+						var priorParents map[string]bool
 						if via == "connector" {
 							connectorSource, err = openVerifiedAttachmentSource(attachmentReq)
 							if err != nil {
 								return "failed", nil, fmt.Errorf("opening connector attachment before creating its parent: %w", err)
 							}
 							defer func() { _ = connectorSource.Close() }()
+							// Taken before the save with a floor no later than the
+							// one the route records, so the snapshot covers every
+							// item recovery can see. Without it the save could not
+							// be attributed afterwards; nothing is written yet, so
+							// a failed read fails the entry cleanly.
+							priorParents, err = snapshotRecentParents(cmd.Context(), flags, time.Now().UTC().Add(-recentItemClockSkew))
+							if err != nil {
+								return "failed", nil, err
+							}
 						}
 						var res itemCreateResult
 						if via == "web" {
@@ -846,6 +932,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 							return saveStoredConnectorAttachment(cmd.Context(), flags, conn, res, &importApplyStoredEntry{
 								number: entryNumber, title: entryTitle, path: entryPath,
 								sourceURL: importEntrySourceURL(entry, item), item: item,
+								priorParents: priorParents,
 							}, attachmentReq, connectorSource)
 						case "web":
 							req := attachmentReq
@@ -1096,6 +1183,9 @@ type importApplyStoredEntry struct {
 	item           map[string]any
 	intentPath     string
 	intentIdentity string
+	// priorParents lists the top-level items that existed in the recovery
+	// window just before the connector save; none of them is this write.
+	priorParents map[string]bool
 
 	status string
 	detail any
@@ -1179,7 +1269,7 @@ func (s *importApplyConnectorSession) checkIntents() error {
 			return err
 		}
 		if prior != nil && !reimport {
-			return preconditionErr(fmt.Errorf("an earlier stored import (session %s, started %s) may already have created manifest entry %d; refusing automatic replay: reconcile its item and attachment marker using %s, then use --reimport only if another create is intended", prior.Session, prior.StartedAt, entry.number, path))
+			return preconditionErr(fmt.Errorf("an earlier stored import (session %s, started %s) may already have created manifest entry %d; refusing automatic replay: reconcile its item and attachment using %s, then use --reimport only if another create is intended", prior.Session, prior.StartedAt, entry.number, path))
 		}
 	}
 	return nil
@@ -1335,11 +1425,22 @@ func (s *importApplyConnectorSession) run() {
 	for i := range results {
 		results[i].CreatedAfter = createdAfter
 	}
-	// A run canceled before this point has written nothing, so its entries
-	// fail cleanly and the engine reports the rest as not attempted.
+	// Snapshot the window before the save, so recovery can tell this batch's
+	// parents from an earlier identical import. A save that could not be
+	// attributed afterwards is worse than a refused one: a run canceled before
+	// this point, or a failed snapshot read, has written nothing, so its
+	// entries fail cleanly and the engine reports the rest as not attempted.
 	if err := ctx.Err(); err != nil {
 		failAll(err)
 		return
+	}
+	prior, err := snapshotRecentParents(ctx, flags, createdAfter)
+	if err != nil {
+		failAll(err)
+		return
+	}
+	for _, entry := range batch {
+		entry.priorParents = prior
 	}
 	if err := s.recordIntent(batch, requests, results, target); err != nil {
 		failAll(err)
@@ -1386,12 +1487,17 @@ func (s *importApplyConnectorSession) run() {
 		status, detail, err := saveStoredConnectorAttachment(ctx, flags, conn, results[i], entry, requests[i], source)
 		_ = source.Close()
 		entry.record(status, detail, err)
+		// A parent this run has bound is no later entry's: two identical
+		// entries in one manifest each keep their own keys.
+		if parentKey, _ := detail["parent_key"].(string); status == "applied" && parentKey != "" {
+			prior[parentKey] = true
+		}
 	}
 }
 
 // saveStoredConnectorAttachment attaches the manifest file to a parent the
 // connector already committed in res.Session, then resolves both permanent
-// keys against the file's MD5 and the marked source URL.
+// keys against the file's MD5 and the exact source URL.
 func saveStoredConnectorAttachment(ctx context.Context, flags *rootFlags, conn *connector.Client, res itemCreateResult, entry *importApplyStoredEntry, req storedUploadRequest, source io.ReadCloser) (string, map[string]any, error) {
 	// Zotero's importFromNetworkStream hard-rejects an empty url ("'url' not
 	// provided"), which the connector surfaces as an opaque HTTP 500 AFTER the
@@ -1401,19 +1507,19 @@ func saveStoredConnectorAttachment(ctx context.Context, flags *rootFlags, conn *
 	if strings.TrimSpace(attachmentURL) == "" {
 		attachmentURL = localFileURL(entry.path)
 	}
-	markedURL, marker, err := markedConnectorAttachmentURL(attachmentURL, res.ConnKey)
+	sourceURL, err := connectorAttachmentURL(attachmentURL)
 	if err != nil {
 		return "conflict", orphanedConnectorParentDetail(res, entry.title, err), err
 	}
 	defer invalidateAfterConnectorWrite(flags)
-	if err := conn.SaveAttachment(ctx, res.Session, res.ConnKey, "Full Text PDF", markedURL, "application/pdf", source, req.Size); err != nil {
+	if err := conn.SaveAttachment(ctx, res.Session, res.ConnKey, "Full Text PDF", sourceURL, "application/pdf", source, req.Size); err != nil {
 		cause := orphanedParentError(entry.title, err)
-		detail := storedConnectorCommittedDetail(res, entry.title, marker,
-			fmt.Sprintf("%s Connector evidence: session %s, connector key %s, attachment marker %s.",
-				cause.Error(), res.Session, res.ConnKey, marker))
+		detail := storedConnectorCommittedDetail(res, entry.title, sourceURL,
+			fmt.Sprintf("%s Connector evidence: session %s, connector key %s, attachment URL %s.",
+				cause.Error(), res.Session, res.ConnKey, sourceURL))
 		return "conflict", detail, err
 	}
-	return storedConnectorCreateResult(ctx, flags, entry.item, res, entry.title, marker, req.MD5)
+	return storedConnectorCreateResult(ctx, flags, entry.item, res, entry.priorParents, entry.title, sourceURL, req.MD5)
 }
 
 // validateImportStoredAttachment checks that a stored upload can load the

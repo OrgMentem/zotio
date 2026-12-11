@@ -57,6 +57,7 @@ func newAttachmentsCmd(flags *rootFlags) *cobra.Command {
 		Short: "Attachment file operations",
 	}
 	cmd.AddCommand(newAttachmentsAddCmd(flags))
+	cmd.AddCommand(newAttachmentsStripWriteMarkersCmd(flags))
 	return cmd
 }
 

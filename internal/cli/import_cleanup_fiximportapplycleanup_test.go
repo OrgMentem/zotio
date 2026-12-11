@@ -65,6 +65,11 @@ func TestImportApplyIntentCleanupAfterOutput(t *testing.T) {
 					attachmentURL.Store(metadata.URL)
 					w.WriteHeader(http.StatusCreated)
 				case "/api/users/0/items/top":
+					// The parent exists only once this run has saved it.
+					if attachmentURL.Load() == nil {
+						_, _ = io.WriteString(w, "[]")
+						return
+					}
 					_ = json.NewEncoder(w).Encode([]any{map[string]any{
 						"key": "PARENTAA", "title": "Paper A", "itemType": "journalArticle", "dateAdded": time.Now().UTC().Format(time.RFC3339),
 					}})

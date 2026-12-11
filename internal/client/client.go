@@ -1112,6 +1112,46 @@ func (c *Client) PostWithHeaders(path string, body any, headers map[string]strin
 	return c.do(c.baseCtx(), "POST", path, nil, body, headers)
 }
 
+// LibraryWriteToken scopes a caller's Zotero-Write-Token to the library the
+// request path names. Zotero remembers write tokens per API key, not per
+// library, so without the scope the same intent sent to the personal library
+// and a group with one key would collide: the second create would get 412
+// before Zotero looked at its library.
+//
+// A key reaches exactly one personal library, so a users/<id> token is
+// already unique to its library and stays as the caller derived it: a retry
+// of a personal create interrupted under an older zotio still replays the
+// token that version sent. A groups/<id> token mixes in the group, so no two
+// libraries share a token. Both forms are deterministic, so a retry in the
+// same library replays its token.
+func LibraryWriteToken(requestPath, token string) string {
+	group := writeTokenGroup(requestPath)
+	if group == "" {
+		return token
+	}
+	sum := sha256.Sum256([]byte("groups/" + group + "\x00" + token))
+	return hex.EncodeToString(sum[:16]) // Zotero accepts at most 32 characters.
+}
+
+// writeTokenGroup returns the canonical group ID (no leading zeros, so
+// groups/0123 and groups/123 share one token) when the first library a
+// request path names is groups/<id>, or "" for a users/<id> path or none.
+func writeTokenGroup(requestPath string) string {
+	segments := strings.Split(requestPath, "/")
+	for i := 0; i+1 < len(segments); i++ {
+		if (segments[i] == "users" || segments[i] == "groups") && segments[i+1] != "" {
+			if segments[i] != "groups" {
+				return ""
+			}
+			if id := strings.TrimLeft(segments[i+1], "0"); id != "" {
+				return id
+			}
+			return "0"
+		}
+	}
+	return ""
+}
+
 // conditionalBodyHeader marks a request whose precondition lives in the body
 // rather than a header. It is consumed and removed by doRequestOnBase and is
 // never sent.
@@ -1372,6 +1412,8 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 		// token would hide per-object conflicts on replay and enable 5xx retries.
 		if conditionalBody {
 			req.Header.Del("Zotero-Write-Token")
+		} else if token := req.Header.Get("Zotero-Write-Token"); token != "" {
+			req.Header.Set("Zotero-Write-Token", LibraryWriteToken(req.URL.Path, token))
 		}
 		// Rehearsal affordance: force the precondition stale so a live run can
 		// provoke Zotero's own 412 and exercise the conflict contract end to

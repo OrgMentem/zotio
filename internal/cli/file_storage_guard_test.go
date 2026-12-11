@@ -1070,9 +1070,8 @@ func TestImportApplyConnectorSendsFileURLForSourcelessPDF(t *testing.T) {
 	if meta.URL == "" {
 		t.Fatal("connector received an empty url; Zotero answers 500 after creating the parent")
 	}
-	marker, _ := reason["attachment_marker"].(string)
-	if marker == "" || !attachmentURLHasMarker(meta.URL, marker) {
-		t.Fatalf("connector url = %q marker=%q, want persistent per-write marker", meta.URL, marker)
+	if evidence, _ := reason["attachment_url"].(string); evidence != meta.URL || strings.Contains(meta.URL, "#") {
+		t.Fatalf("connector url = %q evidence=%q, want the unmarked file URL retained as evidence", meta.URL, evidence)
 	}
 	if want := localFileURL(pdfPath); strings.Split(meta.URL, "#")[0] != want {
 		t.Fatalf("connector url = %q, want base file URI %q", meta.URL, want)

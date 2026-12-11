@@ -13,11 +13,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"zotio/internal/client"
+	"zotio/internal/config"
 	"zotio/internal/connector"
 	"zotio/internal/mutation"
 	"zotio/internal/store"
@@ -264,6 +267,8 @@ func TestImportApplyStoredConnectorCreatePreservesUnresolvedSaveItemsEvidence(t 
 		case "/connector/saveAttachment":
 			saveAttachments++
 			w.WriteHeader(http.StatusCreated)
+		case "/api/users/0/items/top":
+			_, _ = w.Write([]byte(`[]`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -323,7 +328,8 @@ func TestImportApplyStoredConnectorCreateRejectsPreexistingSamePDF(t *testing.T)
 		connectorReparentPollInterval = oldReparentInterval
 	})
 	var saveItems, saveAttachments int
-	var wantMD5 string
+	// An earlier import of this very PDF: same title, type, bytes and URL.
+	var wantMD5, earlierURL string
 	attachmentState := &connectorAttachmentTestState{}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -351,7 +357,7 @@ func TestImportApplyStoredConnectorCreateRejectsPreexistingSamePDF(t *testing.T)
 		case "/api/users/0/items/STALE123/children":
 			_ = json.NewEncoder(w).Encode([]any{map[string]any{
 				"key": "OLDPDF23", "data": map[string]any{
-					"itemType": "attachment", "md5": wantMD5, "url": "https://doi.org/old-unmarked-copy",
+					"itemType": "attachment", "md5": wantMD5, "url": earlierURL,
 				},
 			}})
 		default:
@@ -367,6 +373,7 @@ func TestImportApplyStoredConnectorCreateRejectsPreexistingSamePDF(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	earlierURL = localFileURL(pdf)
 	manifestPath := writeImportApplyTestManifest(t, importManifest{
 		SchemaVersion: importManifestSchemaVersion,
 		Dir:           filepath.Dir(pdf),
@@ -384,15 +391,15 @@ func TestImportApplyStoredConnectorCreateRejectsPreexistingSamePDF(t *testing.T)
 		t.Fatalf("same-PDF stale parent result = %+v err=%v, want one conflict", env, err)
 	}
 	reason, ok := env.Result.Items[0].Reason.(map[string]any)
-	if !ok || reason["parent_matches"] != float64(1) || reason["file_matches"] != float64(0) {
-		t.Fatalf("reason = %#v, want the same-PDF parent rejected without this write's URL marker", env.Result.Items[0].Reason)
+	if !ok || reason["parent_matches"] != float64(0) || reason["file_matches"] != float64(0) {
+		t.Fatalf("reason = %#v, want the earlier identical import excluded as present before the save", env.Result.Items[0].Reason)
 	}
 	if _, guessed := reason["parent_key"]; guessed || saveItems != 1 || saveAttachments != 1 {
 		t.Fatalf("reason=%#v writes=%d/%d, want no stale key and one committed write", reason, saveItems, saveAttachments)
 	}
-	marker, _ := reason["attachment_marker"].(string)
-	if markedURL := attachmentState.snapshot(); marker == "" || !attachmentURLHasMarker(markedURL, marker) {
-		t.Fatalf("marked URL=%q marker=%q, want unresolved write evidence retained", markedURL, marker)
+	sentURL, _ := reason["attachment_url"].(string)
+	if got := attachmentState.snapshot(); sentURL == "" || got != sentURL || strings.Contains(got, "#") {
+		t.Fatalf("saved URL=%q evidence=%q, want the unmarked source URL retained as evidence", got, sentURL)
 	}
 }
 
@@ -508,14 +515,14 @@ func TestImportApplyStoredConnectorCreateRefusesAmbiguousParent(t *testing.T) {
 		t.Fatalf("journal = %+v, want one committed conflict operation", entries)
 	}
 	journalReason, ok := entries[0].Ops[0].Reason.(map[string]any)
+	sentURL := attachmentState.snapshot()
 	if !ok || journalReason["title"] != "Ambiguous Paper" || journalReason["session"] == "" ||
 		journalReason["connector_key"] == "" || journalReason["committed"] != true ||
-		journalReason["attachment_marker"] == "" {
+		journalReason["attachment_url"] != sentURL {
 		t.Fatalf("journal reason = %#v, want recoverable committed-write evidence", entries[0].Ops[0].Reason)
 	}
-	marker, _ := reason["attachment_marker"].(string)
-	if markedURL := attachmentState.snapshot(); marker == "" || !attachmentURLHasMarker(markedURL, marker) {
-		t.Fatalf("marked URL=%q marker=%q, want ambiguous write evidence retained", markedURL, marker)
+	if reason["attachment_url"] != sentURL || sentURL == "" || strings.Contains(sentURL, "#") {
+		t.Fatalf("saved URL=%q evidence=%v, want the unmarked source URL retained as evidence", sentURL, reason["attachment_url"])
 	}
 }
 
@@ -950,8 +957,8 @@ func TestImportApplyStoredConnectorCreateReportsOrphanedParentOnAttachFailure(t 
 	if reason["title"] != "Orphan Paper" {
 		t.Fatalf("reason[title] = %v, want %q", reason["title"], "Orphan Paper")
 	}
-	if reason["committed"] != true || reason["attachment_marker"] == "" || env.Result.Items[0].Status != "conflict" {
-		t.Fatalf("reason = %#v, want committed conflict with attachment marker", reason)
+	if reason["committed"] != true || reason["attachment_url"] == nil || env.Result.Items[0].Status != "conflict" {
+		t.Fatalf("reason = %#v, want committed conflict with the attachment URL", reason)
 	}
 	message, _ := reason["message"].(string)
 	// Both routes share one orphan contract, so the sentence cannot say "in
@@ -966,9 +973,9 @@ func TestImportApplyStoredConnectorCreateReportsOrphanedParentOnAttachFailure(t 
 	if !strings.Contains(message, "simulated WebDAV filing failure") {
 		t.Fatalf("reason[message] = %q, want the underlying connector error wrapped in", message)
 	}
-	marker, _ := reason["attachment_marker"].(string)
-	if markedURL := attachmentState.snapshot(); marker == "" || !attachmentURLHasMarker(markedURL, marker) {
-		t.Fatalf("marked URL=%q marker=%q, want failed-attachment evidence retained", markedURL, marker)
+	sentURL, _ := reason["attachment_url"].(string)
+	if got := attachmentState.snapshot(); sentURL == "" || got != sentURL || strings.Contains(got, "#") {
+		t.Fatalf("saved URL=%q evidence=%q, want the unmarked source URL retained as failed-attachment evidence", got, sentURL)
 	}
 	entries, listErr := mutation.ListEntries(helpersTestJournalDir(t))
 	if listErr != nil || len(entries) != 1 || len(entries[0].Ops) != 1 ||
@@ -986,9 +993,11 @@ type importApplySessionFake struct {
 	saveItems   int
 	savedItems  int
 	titleByConn map[string]string
-	urlByTitle  map[string]string
-	failTitle   string
-	targets     []string
+	// created lists every parent a saveAttachment completed, oldest first. A
+	// repeat import of one title is a new parent with new keys, as in Zotero.
+	created   []importApplySessionParent
+	failTitle string
+	targets   []string
 	// onAttach runs inside saveAttachment for the named parent title.
 	onAttach func(title string)
 	// standalone lists the sessions saveStandaloneAttachment opened; calls
@@ -997,11 +1006,35 @@ type importApplySessionFake struct {
 	calls      []string
 }
 
+type importApplySessionParent struct {
+	key, child, title, url string
+}
+
 // importApplySessionKeys are valid Zotero keys the fake assigns per title.
 var importApplySessionKeys = map[string][2]string{
 	"Paper A": {"PARENTAA", "ATTACHAA"},
 	"Paper B": {"PARENTAB", "ATTACHAB"},
 	"Paper C": {"PARENTAC", "ATTACHAC"},
+}
+
+// newSessionParent gives the nth import of title its keys: the first one the
+// fixed pair above, later ones the same pair with the last character replaced
+// by the nth Zotero key character, so every key stays a valid 8-character key.
+func (f *importApplySessionFake) newSessionParent(title, url string) importApplySessionParent {
+	keys := importApplySessionKeys[title]
+	n := 0
+	for _, p := range f.created {
+		if p.title == title {
+			n++
+		}
+	}
+	parent := importApplySessionParent{key: keys[0], child: keys[1], title: title, url: url}
+	if n > 0 {
+		suffix := string(zoteroKeyAlphabet[n%len(zoteroKeyAlphabet)])
+		parent.key = parent.key[:zoteroKeyLength-1] + suffix
+		parent.child = parent.child[:zoteroKeyLength-1] + suffix
+	}
+	return parent
 }
 
 func startImportApplySessionFake(t *testing.T, failTitle string, md5ByTitle map[string]string) *importApplySessionFake {
@@ -1012,7 +1045,7 @@ func startImportApplySessionFake(t *testing.T, failTitle string, md5ByTitle map[
 	}
 	fake := &importApplySessionFake{
 		sessions: map[string]bool{}, titleByConn: map[string]string{},
-		urlByTitle: map[string]string{}, failTitle: failTitle,
+		failTitle: failTitle,
 	}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fake.mu.Lock()
@@ -1098,7 +1131,7 @@ func startImportApplySessionFake(t *testing.T, failTitle string, md5ByTitle map[
 				http.Error(w, "simulated attachment failure for "+title, http.StatusInternalServerError)
 				return
 			}
-			fake.urlByTitle[title] = metadata.URL
+			fake.created = append(fake.created, fake.newSessionParent(title, metadata.URL))
 			w.WriteHeader(http.StatusCreated)
 		case r.URL.Path == "/api/users/0/items":
 			w.Header().Set("Last-Modified-Version", "1")
@@ -1106,20 +1139,20 @@ func startImportApplySessionFake(t *testing.T, failTitle string, md5ByTitle map[
 		case r.URL.Path == "/api/users/0/items/top":
 			added := time.Now().UTC().Format(time.RFC3339)
 			top := []any{}
-			for title := range fake.urlByTitle {
+			for i := len(fake.created) - 1; i >= 0; i-- {
+				p := fake.created[i]
 				top = append(top, map[string]any{
-					"key": importApplySessionKeys[title][0], "title": title,
+					"key": p.key, "title": p.title,
 					"itemType": "journalArticle", "dateAdded": added,
 				})
 			}
 			_ = json.NewEncoder(w).Encode(top)
 		case strings.HasSuffix(r.URL.Path, "/children"):
 			children := []any{}
-			for title, url := range fake.urlByTitle {
-				keys := importApplySessionKeys[title]
-				if r.URL.Path == "/api/users/0/items/"+keys[0]+"/children" {
-					children = append(children, map[string]any{"key": keys[1], "data": map[string]any{
-						"itemType": "attachment", "md5": md5ByTitle[title], "url": url,
+			for _, p := range fake.created {
+				if r.URL.Path == "/api/users/0/items/"+p.key+"/children" {
+					children = append(children, map[string]any{"key": p.child, "data": map[string]any{
+						"itemType": "attachment", "md5": md5ByTitle[p.title], "url": p.url,
 					}})
 				}
 			}
@@ -1166,6 +1199,47 @@ func runImportApplySessionManifest(t *testing.T, failTitle string) (*importApply
 	}
 	env, _, err := runImportApplyTestCmdWithFlags(t, flags, []string{"--attach-mode", "stored", manifestPath})
 	return fake, env, err
+}
+
+// Two identical entries in one manifest (same title, bytes and source URL)
+// each commit with their own keys: the parent the first entry bound is not a
+// candidate for the second, so the second is no false conflict.
+func TestImportApplyStoredConnectorIdenticalEntriesKeepTheirOwnKeys(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	mutationJournalRecorder = recordMutationJournal
+	t.Cleanup(func() { mutationJournalRecorder = nil })
+	const sourceURL = "https://example.org/paper.pdf"
+	var entries []importManifestEntry
+	hash, dir := "", ""
+	for i := range 2 {
+		pdf := writeUploadFixture(t, fmt.Sprintf("copy-%d.pdf", i), []byte("%PDF-1.4\nsame paper\n%%EOF"))
+		sum, err := fileMD5(pdf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash, dir = sum, filepath.Dir(pdf)
+		entries = append(entries, importManifestEntry{
+			Path: pdf, Action: "create", Status: "resolved", Title: "Paper A",
+			Item: map[string]any{"itemType": "journalArticle", "title": "Paper A", "url": sourceURL},
+		})
+	}
+	startImportApplySessionFake(t, "", map[string]string{"Paper A": hash})
+	manifestPath := writeImportApplyTestManifest(t, importManifest{SchemaVersion: importManifestSchemaVersion, Dir: dir, Entries: entries})
+	flags := &rootFlags{
+		asJSON: true, yes: true, via: "connector", timeout: time.Second, maxChanges: -1,
+		configPath: testConfigFile(t, "http://127.0.0.1:23119/api/users/0"),
+	}
+	env, _, err := runImportApplyTestCmdWithFlags(t, flags, []string{"--attach-mode", "stored", manifestPath})
+	if err != nil || env.Result == nil || env.Result.Summary.Applied != 2 {
+		t.Fatalf("result = %+v err = %v, want both identical entries applied", env.Result, err)
+	}
+	want := [][2]string{{"PARENTAA", "ATTACHAA"}, {"PARENTA3", "ATTACHA3"}}
+	for i, item := range env.Result.Items {
+		reason, _ := item.Reason.(map[string]any)
+		if reason["parent_key"] != want[i][0] || reason["attachment_key"] != want[i][1] || reason["attachment_url"] != sourceURL {
+			t.Fatalf("entry %d reason = %#v, want keys %v and the unmarked source URL", i, reason, want[i])
+		}
+	}
 }
 
 // Zotero opens a progress window per connector save session and nothing
@@ -1228,20 +1302,19 @@ func TestImportApplyStoredConnectorSessionReportsPerEntryOutcome(t *testing.T) {
 	}
 }
 
-func TestMarkedConnectorAttachmentURL(t *testing.T) {
-	marked, marker, err := markedConnectorAttachmentURL(
-		"https://doi.org/10.1234/example#page=2",
-		"connector123",
-	)
+// The URL a stored connector import saves is the user's source URL, its own
+// fragment included, with nothing of zotio's added to it.
+func TestConnectorAttachmentURLAddsNothingToTheSource(t *testing.T) {
+	const source = "https://doi.org/10.1234/example#page=2"
+	got, err := connectorAttachmentURL("  " + source + " ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if marker != "zotio-write-connector123" || !attachmentURLHasMarker(marked, marker) ||
-		!strings.HasPrefix(marked, "https://doi.org/10.1234/example#page=2&") {
-		t.Fatalf("marked URL=%q marker=%q", marked, marker)
+	if got != source || !attachmentURLMatches(source, got) || attachmentURLMatches(source+"&zotio-write-0123", got) {
+		t.Fatalf("saved URL = %q, want exactly %q and an exact-URL match", got, source)
 	}
-	if _, _, err := markedConnectorAttachmentURL("not-a-url", "connector123"); err == nil {
-		t.Fatal("relative source URL accepted for connector marker")
+	if _, err := connectorAttachmentURL("not-a-url"); err == nil {
+		t.Fatal("relative source URL accepted for a connector attachment")
 	}
 }
 
@@ -1305,8 +1378,9 @@ func TestStoredConnectorCreateResultPropagatesCancellation(t *testing.T) {
 		&rootFlags{},
 		map[string]any{"itemType": "journalArticle", "title": "Cancelled Paper"},
 		itemCreateResult{Via: "connector", Session: "session-1", ConnKey: "connector-1", CreatedAfter: time.Now()},
+		map[string]bool{},
 		"Cancelled Paper",
-		"zotio:write:connector-1",
+		"file:///papers/cancelled.pdf",
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 	)
 	if status != "conflict" || !errors.Is(err, context.Canceled) {
@@ -1450,37 +1524,50 @@ func confirmStoredKeysTestFlags(t *testing.T, srv *httptest.Server) *rootFlags {
 	}
 }
 
-// TestConfirmStoredConnectorKeysBindsMD5AndMarker pins the success arm's
+// TestConfirmStoredConnectorKeysBindsMD5AndSourceURL pins the success arm's
 // predicate precision: only a child matching BOTH the file MD5 and this
-// write's URL marker binds the committed write to its keys. A same-filename
-// sibling with different content, and a marked URL on the wrong bytes, must
-// not count — Zotero renames stored files after the parent title, so neither
-// filename nor title can identify this write.
-func TestConfirmStoredConnectorKeysBindsMD5AndMarker(t *testing.T) {
+// write's exact source URL binds the committed write to its keys. A
+// same-filename sibling with different content, the source URL on the wrong
+// bytes, and the right bytes under another URL must not count — Zotero renames
+// stored files after the parent title, so neither filename nor title can
+// identify this write.
+func TestConfirmStoredConnectorKeysBindsMD5AndSourceURL(t *testing.T) {
 	const wantMD5 = "d41d8cd98f00b204e9800998ecf8427e"
-	const marker = "zotio-write-conn123"
+	const sourceURL = "https://example.org/paper.pdf"
 	added := time.Now().UTC().Format(time.RFC3339)
 	srv := stubConfirmStoredKeysServer(t,
 		[]any{
-			map[string]any{"key": "PARENT01", "title": "Marked Paper", "itemType": "journalArticle", "dateAdded": added},
-			map[string]any{"key": "STALE001", "title": "Marked Paper", "itemType": "journalArticle", "dateAdded": "2020-01-01T00:00:00Z"},
+			map[string]any{"key": "PARENTX2", "title": "Marked Paper", "itemType": "journalArticle", "dateAdded": added},
+			map[string]any{"key": "STALEXX2", "title": "Marked Paper", "itemType": "journalArticle", "dateAdded": "2020-01-01T00:00:00Z"},
 		},
 		map[string][]any{
-			"PARENT01": {
-				map[string]any{"key": "DECOY001", "data": map[string]any{
+			"PARENTX2": {
+				map[string]any{"key": "DECOYXX2", "data": map[string]any{
 					"itemType": "attachment", "filename": "paper.pdf",
 					"md5": "feedfacefeedfacefeedfacefeedface",
 					"url": "https://example.org/other.pdf",
 				}},
-				map[string]any{"key": "DECOY002", "data": map[string]any{
+				map[string]any{"key": "DECOYXX3", "data": map[string]any{
 					"itemType": "attachment", "filename": "paper.pdf",
 					"md5": "feedfacefeedfacefeedfacefeedface",
-					"url": "https://example.org/paper.pdf#" + marker,
+					"url": sourceURL,
 				}},
-				map[string]any{"key": "ATTACH01", "data": map[string]any{
+				map[string]any{"key": "DECOYXX4", "data": map[string]any{
+					"itemType": "attachment", "filename": "paper.pdf",
+					"md5": wantMD5,
+					"url": sourceURL + "#page=2",
+				}},
+				// Right bytes and URL, but not a Zotero key (0, 1 and lower
+				// case are outside Zotero's alphabet): never recorded.
+				map[string]any{"key": "attach01", "data": map[string]any{
+					"itemType": "attachment", "filename": "paper.pdf",
+					"md5": wantMD5,
+					"url": sourceURL,
+				}},
+				map[string]any{"key": "ATTACHX2", "data": map[string]any{
 					"itemType": "attachment", "filename": "paper.pdf",
 					"md5": strings.ToUpper(wantMD5),
-					"url": "https://example.org/paper.pdf#" + marker,
+					"url": sourceURL,
 				}},
 			},
 		},
@@ -1489,43 +1576,43 @@ func TestConfirmStoredConnectorKeysBindsMD5AndMarker(t *testing.T) {
 	item := map[string]any{"title": "Marked Paper", "itemType": "journalArticle"}
 
 	parentKey, attachmentKey, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
-		context.Background(), flags, item, time.Now().Add(-time.Minute), marker, wantMD5)
+		context.Background(), flags, item, time.Now().Add(-time.Minute), map[string]bool{}, sourceURL, wantMD5)
 	if err != nil {
 		t.Fatalf("confirmStoredConnectorKeys: %v", err)
 	}
-	if parentKey != "PARENT01" || attachmentKey != "ATTACH01" {
-		t.Fatalf("keys = %q/%q, want PARENT01/ATTACH01", parentKey, attachmentKey)
+	if parentKey != "PARENTX2" || attachmentKey != "ATTACHX2" {
+		t.Fatalf("keys = %q/%q, want PARENTX2/ATTACHX2", parentKey, attachmentKey)
 	}
 	if parentMatches != 1 || fileMatches != 1 {
-		t.Fatalf("matches = %d/%d, want 1/1: the stale title match and both decoys must not count", parentMatches, fileMatches)
+		t.Fatalf("matches = %d/%d, want 1/1: the stale title match and all decoys must not count", parentMatches, fileMatches)
 	}
 }
 
 // TestConfirmStoredConnectorKeysRefusesAmbiguousMatch pins the ambiguity arm
-// with counts: two parents holding the marked bytes is a committed conflict,
-// never a guess.
+// with counts: two recent parents holding the same bytes from the same source
+// URL (a concurrent identical import) is a committed conflict, never a guess.
 func TestConfirmStoredConnectorKeysRefusesAmbiguousMatch(t *testing.T) {
 	const wantMD5 = "d41d8cd98f00b204e9800998ecf8427e"
-	const marker = "zotio-write-conn123"
+	const sourceURL = "https://example.org/paper.pdf"
 	added := time.Now().UTC().Format(time.RFC3339)
 	child := func(key string) any {
 		return map[string]any{"key": key, "data": map[string]any{
 			"itemType": "attachment", "md5": wantMD5,
-			"url": "https://example.org/paper.pdf#" + marker,
+			"url": sourceURL,
 		}}
 	}
 	srv := stubConfirmStoredKeysServer(t,
 		[]any{
-			map[string]any{"key": "PARENT01", "title": "Marked Paper", "itemType": "journalArticle", "dateAdded": added},
-			map[string]any{"key": "PARENT02", "title": "Marked Paper", "itemType": "journalArticle", "dateAdded": added},
+			map[string]any{"key": "PARENTX2", "title": "Marked Paper", "itemType": "journalArticle", "dateAdded": added},
+			map[string]any{"key": "PARENTX3", "title": "Marked Paper", "itemType": "journalArticle", "dateAdded": added},
 		},
-		map[string][]any{"PARENT01": {child("ATTACH01")}, "PARENT02": {child("ATTACH02")}},
+		map[string][]any{"PARENTX2": {child("ATTACHX2")}, "PARENTX3": {child("ATTACHX3")}},
 	)
 	flags := confirmStoredKeysTestFlags(t, srv)
 	item := map[string]any{"title": "Marked Paper", "itemType": "journalArticle"}
 
 	_, _, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
-		context.Background(), flags, item, time.Now().Add(-time.Minute), marker, wantMD5)
+		context.Background(), flags, item, time.Now().Add(-time.Minute), map[string]bool{}, sourceURL, wantMD5)
 	if err == nil || !strings.Contains(err.Error(), "refusing to guess") {
 		t.Fatalf("err = %v, want the refusing-to-guess conflict", err)
 	}
@@ -1535,8 +1622,8 @@ func TestConfirmStoredConnectorKeysRefusesAmbiguousMatch(t *testing.T) {
 }
 
 // TestConfirmStoredConnectorKeysTimesOut pins the timeout arm: a parent that
-// never gains the marked bytes reports counts and a deadline error, not a
-// key and not a hang.
+// never gains the bytes from the source URL reports counts and a deadline
+// error, not a key and not a hang.
 func TestConfirmStoredConnectorKeysTimesOut(t *testing.T) {
 	oldTimeout := storedConnectorRecoveryTimeout
 	oldInterval := connectorReparentPollInterval
@@ -1547,15 +1634,15 @@ func TestConfirmStoredConnectorKeysTimesOut(t *testing.T) {
 		connectorReparentPollInterval = oldInterval
 	})
 	const wantMD5 = "d41d8cd98f00b204e9800998ecf8427e"
-	const marker = "zotio-write-conn123"
+	const sourceURL = "https://example.org/paper.pdf"
 	added := time.Now().UTC().Format(time.RFC3339)
 	srv := stubConfirmStoredKeysServer(t,
 		[]any{
-			map[string]any{"key": "PARENT01", "title": "Marked Paper", "itemType": "journalArticle", "dateAdded": added},
+			map[string]any{"key": "PARENTX2", "title": "Marked Paper", "itemType": "journalArticle", "dateAdded": added},
 		},
 		map[string][]any{
-			"PARENT01": {
-				map[string]any{"key": "DECOY001", "data": map[string]any{
+			"PARENTX2": {
+				map[string]any{"key": "DECOYXX2", "data": map[string]any{
 					"itemType": "attachment", "md5": wantMD5,
 					"url": "https://example.org/unmarked.pdf",
 				}},
@@ -1566,12 +1653,145 @@ func TestConfirmStoredConnectorKeysTimesOut(t *testing.T) {
 	item := map[string]any{"title": "Marked Paper", "itemType": "journalArticle"}
 
 	_, _, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
-		context.Background(), flags, item, time.Now().Add(-time.Minute), marker, wantMD5)
+		context.Background(), flags, item, time.Now().Add(-time.Minute), map[string]bool{}, sourceURL, wantMD5)
 	if err == nil || !strings.Contains(err.Error(), "did not appear") {
-		t.Fatalf("err = %v, want the marked-PDF timeout", err)
+		t.Fatalf("err = %v, want the source-URL PDF timeout", err)
 	}
 	if parentMatches != 1 || fileMatches != 0 {
 		t.Fatalf("matches = %d/%d, want 1/0", parentMatches, fileMatches)
+	}
+}
+
+// An earlier identical import (same title, type, bytes and source URL) that
+// already sat inside the window before this save is never this write's
+// parent: with this write's own attachment not yet visible, recovery records
+// no keys and reports a conflict.
+func TestConfirmStoredConnectorKeysIgnoresEarlierIdenticalImport(t *testing.T) {
+	oldTimeout := storedConnectorRecoveryTimeout
+	oldInterval := connectorReparentPollInterval
+	storedConnectorRecoveryTimeout = 0
+	connectorReparentPollInterval = time.Millisecond
+	t.Cleanup(func() {
+		storedConnectorRecoveryTimeout = oldTimeout
+		connectorReparentPollInterval = oldInterval
+	})
+	const wantMD5 = "d41d8cd98f00b204e9800998ecf8427e"
+	const sourceURL = "https://example.org/paper.pdf"
+	added := time.Now().UTC().Format(time.RFC3339)
+	srv := stubConfirmStoredKeysServer(t,
+		[]any{map[string]any{"key": "EARLIERX", "title": "Marked Paper", "itemType": "journalArticle", "dateAdded": added}},
+		map[string][]any{"EARLIERX": {map[string]any{"key": "EARLYPDF", "data": map[string]any{
+			"itemType": "attachment", "md5": wantMD5, "url": sourceURL,
+		}}}},
+	)
+	flags := confirmStoredKeysTestFlags(t, srv)
+	item := map[string]any{"title": "Marked Paper", "itemType": "journalArticle"}
+	floor := time.Now().Add(-time.Minute)
+	prior, err := snapshotRecentParents(context.Background(), flags, floor)
+	if err != nil || !prior["EARLIERX"] {
+		t.Fatalf("snapshot = %v, %v; want the earlier import recorded", prior, err)
+	}
+
+	parentKey, attachmentKey, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
+		context.Background(), flags, item, floor, prior, sourceURL, wantMD5)
+	if err == nil || parentKey != "" || attachmentKey != "" {
+		t.Fatalf("keys = %q/%q err = %v, want no keys and a conflict", parentKey, attachmentKey, err)
+	}
+	if parentMatches != 0 || fileMatches != 0 {
+		t.Fatalf("matches = %d/%d, want 0/0: the earlier import is not a candidate", parentMatches, fileMatches)
+	}
+	// Without a before-save snapshot nothing tells the earlier import from
+	// this write, so recovery records no keys at all.
+	if parentKey, attachmentKey, _, _, err := confirmStoredConnectorKeys(
+		context.Background(), flags, item, floor, nil, sourceURL, wantMD5); err == nil || parentKey != "" || attachmentKey != "" {
+		t.Fatalf("without a snapshot: keys = %q/%q err = %v, want no keys and a conflict", parentKey, attachmentKey, err)
+	}
+}
+
+// The window read pages past the newest page: an item still inside the window
+// on a later page is part of the snapshot, and paging stops at the first item
+// older than the floor.
+func TestRecentTopItemsSincePagesTheWholeWindow(t *testing.T) {
+	floor := time.Now().Add(-time.Minute)
+	inside := time.Now().UTC().Format(time.RFC3339)
+	var starts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := r.URL.Query().Get("start")
+		starts = append(starts, start)
+		page := []any{}
+		switch start {
+		case "0":
+			for i := range recentItemLookupLimit {
+				page = append(page, map[string]any{"key": fmt.Sprintf("NEW%05d", i), "dateAdded": inside})
+			}
+		case strconv.Itoa(recentItemLookupLimit):
+			page = append(page,
+				map[string]any{"key": "LASTINWN", "dateAdded": inside},
+				map[string]any{"key": "OUTSIDE1", "dateAdded": "2020-01-01T00:00:00Z"},
+			)
+		default:
+			t.Errorf("read past the window at start=%s", start)
+		}
+		_ = json.NewEncoder(w).Encode(page)
+	}))
+	t.Cleanup(srv.Close)
+	c := client.New(&config.Config{BaseURL: srv.URL + "/users/0"}, 5*time.Second, 0)
+	items, err := recentTopItemsSince(c, floor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != recentItemLookupLimit+1 || items[len(items)-1].key != "LASTINWN" || len(starts) != 2 {
+		t.Fatalf("items = %d (last %+v), reads at %v; want the whole window across two pages", len(items), items[len(items)-1], starts)
+	}
+}
+
+// A save whose attachment could not be told from an earlier identical import
+// afterwards is worse than a refused save: when the before-save read fails,
+// the entry fails with that error and nothing reaches Zotero.
+func TestImportApplyStoredConnectorRefusesSaveWithoutSnapshot(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var mu sync.Mutex
+	var saves []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/connector/getSelectedCollection" {
+			_, _ = w.Write([]byte(`{"libraryID":1,"targets":[{"id":"L1","name":"My Library","level":0}]}`))
+			return
+		}
+		mu.Lock()
+		saves = append(saves, r.URL.Path)
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(server.Close)
+	oldConnector, oldPing, oldSnapshot := connectorForCreate, connectorPing, snapshotRecentParents
+	connectorForCreate = func(*rootFlags) (*connector.Client, error) {
+		return connector.New(server.URL+"/connector", time.Second), nil
+	}
+	connectorPing = func(context.Context, *connector.Client) error { return nil }
+	snapshotRecentParents = func(context.Context, *rootFlags, time.Time) (map[string]bool, error) {
+		return nil, errors.New("desktop read unavailable")
+	}
+	t.Cleanup(func() { connectorForCreate, connectorPing, snapshotRecentParents = oldConnector, oldPing, oldSnapshot })
+	flags := &rootFlags{asJSON: true, yes: true, via: "connector", timeout: time.Second, maxChanges: -1, configPath: testConfigFile(t, "http://127.0.0.1:23119/api/users/0")}
+	path := writeUploadFixture(t, "paper.pdf", []byte(uploadFixturePDF))
+	manifest := importManifest{SchemaVersion: importManifestSchemaVersion, Entries: []importManifestEntry{{
+		Path: path, Action: "create", Status: "resolved", Title: "Paper A", Item: map[string]any{"itemType": "journalArticle", "title": "Paper A"},
+	}}}
+	cmd := newImportApplyCmd(flags)
+	cmd.SetContext(context.Background())
+	status, detail, err := importApplyOps(cmd, flags, nil, nil, manifest, "stored", false, "")[0].Apply()
+	if status != "failed" || detail != nil || err == nil || !strings.Contains(err.Error(), "desktop read unavailable") {
+		t.Fatalf("status=%s detail=%v err=%v, want a clean failure naming the read error", status, detail, err)
+	}
+	journal, err := journalDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	intents, _ := filepath.Glob(filepath.Join(journal+".import-pending", "*.json"))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(saves) != 0 || len(intents) != 0 {
+		t.Fatalf("connector writes=%v intents=%v, want nothing written", saves, intents)
 	}
 }
 
@@ -1593,7 +1813,7 @@ func TestConfirmStoredConnectorKeysReportsChildReadError(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/users/0/items/top", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode([]any{
-			map[string]any{"key": "PARENT01", "title": "Marked Paper", "itemType": "journalArticle", "dateAdded": added},
+			map[string]any{"key": "PARENTX2", "title": "Marked Paper", "itemType": "journalArticle", "dateAdded": added},
 		})
 	})
 	mux.HandleFunc("/users/0/items/", func(w http.ResponseWriter, _ *http.Request) {
@@ -1605,8 +1825,8 @@ func TestConfirmStoredConnectorKeysReportsChildReadError(t *testing.T) {
 	item := map[string]any{"title": "Marked Paper", "itemType": "journalArticle"}
 
 	parentKey, attachmentKey, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
-		context.Background(), flags, item, time.Now().Add(-time.Minute), "zotio-write-conn123", "d41d8cd98f00b204e9800998ecf8427e")
-	if err == nil || !strings.Contains(err.Error(), "listing children of PARENT01") {
+		context.Background(), flags, item, time.Now().Add(-time.Minute), map[string]bool{}, "https://example.org/paper.pdf", "d41d8cd98f00b204e9800998ecf8427e")
+	if err == nil || !strings.Contains(err.Error(), "listing children of PARENTX2") {
 		t.Fatalf("err = %v, want the child read error", err)
 	}
 	if parentKey != "" || attachmentKey != "" || parentMatches != 1 || fileMatches != 0 {

@@ -6,6 +6,12 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ### Added
 
+- **`attachments strip-write-markers` removes the `#zotio-write-…` markers
+  that older versions left in attachment URLs.** It scans the library that
+  receives the change, the trash included, and removes only the marker. It
+  previews by default, applies with `--yes`, and `journal undo` restores the
+  old URLs.
+
 - **`export snapshot` archives collections and saved searches, and names its
   source.** The manifest is now version 3: it records the source library by
   its numeric identity, the plane the data came from (Web API, Zotero desktop,
@@ -272,6 +278,23 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   same key in this library. Vault notes keep it as the exact Zotero URI;
   duplicate merges and snapshot imports keep it unchanged. `bibcheck` treats a
   zero-padded `--group` as the same group.
+
+- **A create in one Zotero group no longer blocks the same create in another
+  library.** Creating the same item in the personal library and then in a
+  group failed with HTTP 412 ("Write token already used"). zotio's
+  duplicate-protection tokens now differ for each group, and a group ID
+  written with leading zeros counts as the same group. Group write tokens
+  change with this version: do not retry a group create that an older version
+  left unfinished before you check in Zotero whether it exists.
+
+- **Stored PDF imports no longer add a `#zotio-write-…` marker to the
+  attachment URL.** A run finds its own attachment through the exact source
+  URL, the file's content hash, and the items that existed before its save, so
+  an earlier identical import is never taken for the new one, and two
+  identical entries in one manifest each keep their own item. If zotio cannot
+  read the library's recent items before the save, it refuses that entry and
+  writes nothing. The JSON and journal field `attachment_marker` is now
+  `attachment_url`.
 
 ## [0.34.0] — 2026-12-06
 

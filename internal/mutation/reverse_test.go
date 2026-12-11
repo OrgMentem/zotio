@@ -66,25 +66,35 @@ func TestInverseOps(t *testing.T) {
 	}
 }
 
+// A committed write without confirmed keys is refused with the evidence that
+// locates it: the attachment URL, or the URL marker a journal written by an
+// older zotio recorded instead.
 func TestInverseOpsRefusesCommittedConflict(t *testing.T) {
-	entry := JournalEntry{Ops: []JournalOp{{
-		ID: "create", Kind: "import_create", Status: "conflict",
-		Changes: []Change{{Field: "item", Add: "Ambiguous Paper"}},
-		Reason: map[string]any{
-			"committed": true, "title": "Ambiguous Paper",
-			"session": "session-1", "connector_key": "connector-1",
-			"attachment_marker": "zotio-write-connector-1", "message": "two stored files matched",
-		},
-	}}}
-	inverse, refused := InverseOps(entry)
-	if len(inverse) != 0 || len(refused) != 1 {
-		t.Fatalf("inverse=%+v refused=%+v, want one explicit refusal", inverse, refused)
-	}
-	reason := refused[0].Reason
-	for _, want := range []string{"Ambiguous Paper", "session-1", "connector-1", "zotio-write-connector-1", "two stored files matched"} {
-		if !strings.Contains(reason, want) {
-			t.Fatalf("refusal = %q, want %q", reason, want)
-		}
+	for name, evidence := range map[string][2]string{
+		"current":   {"attachment_url", "file:///papers/ambiguous.pdf"},
+		"old entry": {"attachment_marker", "zotio-write-connector-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			entry := JournalEntry{Ops: []JournalOp{{
+				ID: "create", Kind: "import_create", Status: "conflict",
+				Changes: []Change{{Field: "item", Add: "Ambiguous Paper"}},
+				Reason: map[string]any{
+					"committed": true, "title": "Ambiguous Paper",
+					"session": "session-1", "connector_key": "connector-1",
+					evidence[0]: evidence[1], "message": "two stored files matched",
+				},
+			}}}
+			inverse, refused := InverseOps(entry)
+			if len(inverse) != 0 || len(refused) != 1 {
+				t.Fatalf("inverse=%+v refused=%+v, want one explicit refusal", inverse, refused)
+			}
+			reason := refused[0].Reason
+			for _, want := range []string{"Ambiguous Paper", "session-1", "connector-1", evidence[0] + "=" + evidence[1], "two stored files matched"} {
+				if !strings.Contains(reason, want) {
+					t.Fatalf("refusal = %q, want %q", reason, want)
+				}
+			}
+		})
 	}
 }
 

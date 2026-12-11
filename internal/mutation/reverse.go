@@ -89,10 +89,16 @@ func InverseOps(entry JournalEntry) (inverse []Op, refused []ReversalRefusal) {
 					})
 					continue
 				}
+				// Journals written before zotio stopped marking attachment
+				// URLs name the marker instead of the URL.
+				evidenceField, evidence := "attachment_url", detail["attachment_url"]
+				if evidence == nil {
+					evidenceField, evidence = "attachment_marker", detail["attachment_marker"]
+				}
 				refused = append(refused, ReversalRefusal{
 					OpID: op.ID, Key: op.Key, Kind: op.Kind,
-					Reason: fmt.Sprintf("write committed but cannot be undone without confirmed keys; title=%v session=%v connector_key=%v attachment_marker=%v: %v",
-						detail["title"], detail["session"], detail["connector_key"], detail["attachment_marker"], detail["message"]),
+					Reason: fmt.Sprintf("write committed but cannot be undone without confirmed keys; title=%v session=%v connector_key=%v %s=%v: %v",
+						detail["title"], detail["session"], detail["connector_key"], evidenceField, evidence, detail["message"]),
 				})
 			}
 			continue
