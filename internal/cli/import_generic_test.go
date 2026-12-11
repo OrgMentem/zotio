@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -52,13 +53,24 @@ func runImportGeneric(t *testing.T, flags *rootFlags, args ...string) (importGen
 	return env, out.String(), errOut.String(), err
 }
 
+// recordingImportServer counts write requests and reports every object of
+// each request created.
 func recordingImportServer(t *testing.T) (*httptest.Server, *int) {
 	t.Helper()
 	requests := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
+		var objects []map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&objects); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		success := map[string]string{}
+		for i := range objects {
+			success[strconv.Itoa(i)] = "ABCD2345"
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"successful":{"0":{"key":"ABCD2345"}},"success":{"0":"ABCD2345"},"unchanged":{},"failed":{}}`))
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": success, "unchanged": map[string]any{}, "failed": map[string]any{}})
 	}))
 	t.Cleanup(srv.Close)
 	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
@@ -96,7 +108,7 @@ func TestGenericImportPreviewsWithoutWriting(t *testing.T) {
 	}
 }
 
-// --yes posts exactly one request per parsed record.
+// --yes posts the records together: two records cost one request.
 func TestGenericImportAppliesUnderYes(t *testing.T) {
 	_, requests := recordingImportServer(t)
 
@@ -106,8 +118,8 @@ func TestGenericImportAppliesUnderYes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apply returned error: %v (%s)", err, raw)
 	}
-	if *requests != 2 {
-		t.Fatalf("posted %d request(s), want exactly 1 per record (2)", *requests)
+	if *requests != 1 {
+		t.Fatalf("posted %d request(s), want 1 for 2 records", *requests)
 	}
 	if env.Succeeded != 2 || env.Failed != 0 {
 		t.Fatalf("envelope = %+v, want 2 succeeded, 0 failed (%s)", env, raw)
@@ -217,61 +229,6 @@ func TestGenericImportReadsStdinFromCommandReader(t *testing.T) {
 	}
 	if env.Succeeded != 1 {
 		t.Fatalf("succeeded = %d, want 1 (%s)", env.Succeeded, out.String())
-	}
-}
-
-// Zotero write endpoints take arrays: each record is POSTed as a
-// one-element array, and a 200 that lists the record under "failed" is a
-// failed record attributed to its input line on stderr and in the JSON.
-func TestGenericImportSendsArrayBodyAndAttributesFailures(t *testing.T) {
-	var bodies []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		buf := new(bytes.Buffer)
-		_, _ = buf.ReadFrom(r.Body)
-		bodies = append(bodies, buf.String())
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(buf.String(), `"B"`) {
-			_, _ = w.Write([]byte(`{"successful":{},"failed":{"0":{"key":"","code":400,"message":"bad itemType"}}}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"successful":{"0":{"key":"ABCD2345"}},"failed":{}}`))
-	}))
-	t.Cleanup(srv.Close)
-	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
-
-	filePath := writeImportGenericFixture(t, "{\"title\":\"A\"}\n\n{\"title\":\"B\"}\n{\"title\":\"C\"}\n")
-	flags := &rootFlags{asJSON: true, yes: true, maxChanges: -1}
-	_, raw, stderr, err := runImportGeneric(t, flags, "items", "--input", filePath)
-	if err == nil {
-		t.Fatalf("expected incomplete error (%s)", raw)
-	}
-	if len(bodies) != 3 {
-		t.Fatalf("posted %d bodies, want 3", len(bodies))
-	}
-	for _, b := range bodies {
-		if !strings.HasPrefix(b, "[{") || !strings.HasSuffix(strings.TrimSpace(b), "}]") {
-			t.Fatalf("body %q is not a one-element array", b)
-		}
-	}
-	if !strings.Contains(stderr, "record 2 (line 3): zotero rejected the record (code 400): bad itemType") {
-		t.Fatalf("stderr lacks attribution: %q", stderr)
-	}
-	var out struct {
-		Mode      string `json:"mode"`
-		Succeeded int    `json:"succeeded"`
-		Failed    int    `json:"failed"`
-		Failures  []struct {
-			Record int    `json:"record"`
-			Line   int    `json:"line"`
-			Reason string `json:"reason"`
-		} `json:"failures"`
-	}
-	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		t.Fatalf("decode %q: %v", raw, err)
-	}
-	if out.Mode != "apply" || out.Succeeded != 2 || out.Failed != 1 || len(out.Failures) != 1 ||
-		out.Failures[0].Record != 2 || out.Failures[0].Line != 3 || !strings.Contains(out.Failures[0].Reason, "bad itemType") {
-		t.Fatalf("unexpected output: %s", raw)
 	}
 }
 

@@ -110,6 +110,15 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   `items tags add --batch`, the undo continues past a failure, and
   `--max-failures` and `--continue-on-error=false` are refused.
 
+- **`import <resource>` sends up to 50 records per request and reads what
+  `export` writes.** 77 collections take a few requests instead of 77; each
+  level of nesting adds one. An exported record (`{key, version, ..., data}`)
+  is sent as its `data`. A keyed record with no version or version 0 is
+  created under its key; a keyed record with a non-zero version updates the
+  object at that version, as before. If that key is not in the library, the
+  error names `zotio import snapshot`, which copies a library or restores an
+  archive into another library.
+
 ### Fixed
 
 - **`items create` creates more than 50 items in one run.** It sent every
@@ -333,6 +342,21 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   `api_unreachable`.** The API is reachable; Zotero evaluates saved searches
   only on the desktop local API, which the result now names as the
   alternative.
+
+- **`import collections` and `import items` no longer fail when a child comes
+  before its parent.** Parents are sent first, wherever they appear in the
+  file. A record in a parent cycle, or the child of a rejected parent, fails
+  with a reason, and the other records continue. A keyed create also failed
+  with HTTP 428 because no version was sent; keyed creates now send
+  `version: 0`.
+
+- **Duplicate merges show in the local mirror at once.** After each merge,
+  `items duplicates resolve` reads the merged item, the trashed duplicate and
+  the moved children back from the Web API and updates the local mirror. A
+  new preview no longer lists the merged pairs, and local reads show the
+  duplicates in the trash and their children under the kept items. If that
+  read fails, or the mirror holds another library, the mirror stays as it was
+  and the run prints a warning to run `zotio sync`.
 
 ## [0.34.0] — 2026-12-06
 

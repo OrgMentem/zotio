@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -63,13 +64,26 @@ func newImportCmd(flags *rootFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "import <resource>",
 		Short: "Import data from JSONL file via API create/upsert calls",
-		Long: `Import data from a JSONL file by issuing one POST request per record.
+		Long: `Import data from a JSONL file, sending up to 50 records per POST request.
 Each line must be a valid JSON object. Failed records are logged to stderr
 but do not stop processing the import.
 Supported resources: items, collections, and searches.
 
+Records are sent parents first: a record whose parentItem (items) or
+parentCollection (collections) names the key of another input record goes in
+a later request than that record, wherever it appears in the file. A record
+in a parent cycle, or below one, fails without being sent; so does the child
+of a record Zotero rejected. A parent that is not in the input must already
+exist in the target library.
+
+An API object as export writes it ({key, version, ..., data}) is unwrapped to
+its data, as in items create. A keyed record with no version or version 0 is
+created with that key; a keyed record with a non-zero version updates the
+object at that version (an upsert guarded by it). Records with and without
+keys never share a request.
+
 The import previews by default and writes only under --yes; --dry-run always
-wins over --yes. Every parsed record counts against --max-changes.`,
+wins over --yes. Every record that would be sent counts against --max-changes.`,
 		Example: `  # Preview an import without sending anything (the default)
   zotio import <resource> --input data.jsonl
 
@@ -113,9 +127,9 @@ wins over --yes. Every parsed record counts against --max-changes.`,
 			// op; a line that fails to parse is tallied as "failed" here (there
 			// is nothing to gate, apply, or journal for it) without aborting
 			// the scan of the remaining lines.
-			var records []map[string]any
-			var recordLines []int
+			var recs []importRecord
 			var parseFailures []importFailure
+			invalid := map[int]string{}
 			var skipped, lineNo int
 			for scanner.Scan() {
 				lineNo++
@@ -125,8 +139,15 @@ wins over --yes. Every parsed record counts against --max-changes.`,
 					continue
 				}
 
+				// Numbers stay exact until the keyed-version check has run.
 				var body map[string]any
-				if err := json.Unmarshal([]byte(line), &body); err != nil {
+				decoder := json.NewDecoder(strings.NewReader(line))
+				decoder.UseNumber()
+				err := decoder.Decode(&body)
+				if err == nil && decoder.Decode(new(any)) != io.EOF {
+					err = errors.New("unexpected data after the JSON object")
+				}
+				if err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "line %d: skipping invalid JSON: %v\n", lineNo, err)
 					parseFailures = append(parseFailures, importFailure{Line: lineNo, Reason: "invalid JSON: " + err.Error()})
 					continue
@@ -138,70 +159,36 @@ wins over --yes. Every parsed record counts against --max-changes.`,
 					parseFailures = append(parseFailures, importFailure{Line: lineNo, Reason: "invalid JSON: not a JSON object"})
 					continue
 				}
-				records = append(records, body)
-				recordLines = append(recordLines, lineNo)
+				rec, err := prepareImportRecord(resource, body, lineNo)
+				if err != nil {
+					invalid[len(recs)] = err.Error()
+				}
+				recs = append(recs, rec)
 			}
 			if err := scanner.Err(); err != nil {
 				return fmt.Errorf("reading input: %w", err)
+			}
+			plan := planImportOrder(resource, recs, invalid)
+			localFailures := make([]importFailure, 0, len(plan.local))
+			for r, reason := range plan.local {
+				localFailures = append(localFailures, importFailure{Record: r + 1, Line: recs[r].line, Reason: reason})
 			}
 
 			// The client is resolved only when the run will actually apply, so
 			// a preview (the default) never loads config or touches the
 			// hybrid local/web write-route resolver.
-			var writeClient importApplyPoster
+			batch := &importBatch{flags: flags, resource: resource, path: path, recs: recs, plan: plan}
 			if resolveMutationMode(flags).Apply {
 				c, err := flags.newClient()
 				if err != nil {
 					return err
 				}
-				writeClient = c
+				batch.client = c
 			}
+			ops := batch.ops()
 
-			ops := make([]mutation.Op, len(records))
-			for i, record := range records {
-				record := record
-				position := fmt.Sprintf("%d", i)
-				ops[i] = mutation.Op{
-					ID:   fmt.Sprintf("import.%s:%03d", resource, i+1),
-					Kind: resource + "_create",
-					Changes: []mutation.Change{
-						{Field: "endpoint", Add: "POST " + path},
-						{Field: "record", Add: record},
-					},
-					Apply: func() (string, any, error) {
-						// Zotero write endpoints take an array of objects.
-						raw, _, err := writeClient.PostWithHeaders(path, []any{record}, map[string]string{
-							"Zotero-Write-Token": createBatchWriteToken("import."+resource, position, record),
-						})
-						if err != nil {
-							if isCommittedCreateConflict(err) {
-								return "conflict", map[string]any{
-									"committed": true, "outcome": "unknown",
-									"message": ambiguousCreateRefusal("import."+resource, "record", err).Error(),
-								}, err
-							}
-							return "failed", nil, classifyAPIError(err, flags)
-						}
-						// HTTP status alone does not prove the write: require a
-						// batch envelope attributing the one record, else the
-						// dispatched create's outcome is unknown, not applied.
-						if err := checkBatchEnvelope(raw, 1); err != nil {
-							return "conflict", map[string]any{
-								"committed": true, "outcome": "unknown",
-								"message": ambiguousCreateRefusal("import."+resource, "record", err).Error(),
-							}, err
-						}
-						if reason := importRejection(raw); reason != "" {
-							return "failed", nil, errors.New(reason)
-						}
-						return "applied", nil, nil
-					},
-				}
-			}
-
-			// Unlike import file, records here are posted one at a time (there
-			// is no batch endpoint for an arbitrary resource), so a rejected
-			// record can never un-submit records already sent alongside it.
+			// Every record in a request reaches Zotero together, so a rejected
+			// record cannot un-send its request-mates (ADR 0008).
 			// ContinueOnError keeps the mutation run going past a failed
 			// record instead of stopping at the first one, mirroring the
 			// tolerant per-line semantics the parser above already applies.
@@ -215,30 +202,35 @@ wins over --yes. Every parsed record counts against --max-changes.`,
 				return renderMutationResult(cmd, flags, env, runErr, nil)
 			}
 
+			failures := slices.Concat(parseFailures, localFailures)
 			if env.Result == nil {
 				// Preview: show the plan, never an "Import complete" line.
-				if err := renderImportPreview(cmd, flags, env, runErr, path, records, recordLines); err != nil {
+				sortImportFailures(failures)
+				if err := renderImportPreview(cmd, flags, env, runErr, path, batch, failures); err != nil {
 					return err
 				}
-				// Unparseable lines were already attributed on stderr; the
-				// preview must not exit 0 for input apply would reject.
+				// Unparseable lines and unsendable records were already
+				// attributed on stderr; the preview must not exit 0 for input
+				// apply would reject.
 				if len(parseFailures) > 0 {
 					return fmt.Errorf("import preview: %d input line(s) are not valid JSON", len(parseFailures))
+				}
+				if len(localFailures) > 0 {
+					return fmt.Errorf("import preview: %d record(s) cannot be imported", len(localFailures))
 				}
 				return nil
 			}
 
 			succeeded := env.Result.Summary.Applied
-			failures := append([]importFailure(nil), parseFailures...)
-			opIndex := make(map[string]int, len(ops))
-			for i := range ops {
-				opIndex[ops[i].ID] = i
+			recordOf := make(map[string]int, len(ops))
+			for pos := range ops {
+				recordOf[ops[pos].ID] = plan.order[pos]
 			}
 			for _, item := range env.Result.Items {
 				if item.Status == "applied" || item.Status == "no_op" {
 					continue
 				}
-				i, ok := opIndex[item.OpID]
+				r, ok := recordOf[item.OpID]
 				if !ok {
 					continue
 				}
@@ -246,8 +238,9 @@ wins over --yes. Every parsed record counts against --max-changes.`,
 				if reason == "" {
 					reason = item.Status
 				}
-				failures = append(failures, importFailure{Record: i + 1, Line: recordLines[i], Reason: reason})
+				failures = append(failures, importFailure{Record: r + 1, Line: recs[r].line, Reason: reason})
 			}
+			sortImportFailures(failures)
 			// Failed/Conflicts/NotAttempted all mean the record did not
 			// succeed; counting them keeps a canceled run from exiting 0.
 			failed := len(failures)
@@ -260,7 +253,7 @@ wins over --yes. Every parsed record counts against --max-changes.`,
 			if failed > 0 && runErr == nil {
 				runErr = errors.New("import incomplete: one or more records failed")
 			}
-			if len(parseFailures) > 0 {
+			if len(parseFailures) > 0 || len(localFailures) > 0 {
 				env.OK = false
 			}
 			if flags.asJSON || !isTerminal(cmd.OutOrStdout()) {
@@ -314,10 +307,22 @@ wins over --yes. Every parsed record counts against --max-changes.`,
 	return cmd
 }
 
+// sortImportFailures orders failures by input line: records are sent parents
+// first, not in input order.
+func sortImportFailures(failures []importFailure) {
+	sort.SliceStable(failures, func(a, b int) bool { return failures[a].Line < failures[b].Line })
+}
+
 // renderImportPreview prints the plan for `import <resource>` without --yes:
 // the mutation envelope for JSON or piped output, otherwise one row per
-// record so the operator can review exactly what --yes would POST.
-func renderImportPreview(cmd *cobra.Command, flags *rootFlags, env mutation.Envelope, runErr error, path string, records []map[string]any, recordLines []int) error {
+// record in send order so the operator can review exactly what --yes would
+// POST, and in which request.
+func renderImportPreview(cmd *cobra.Command, flags *rootFlags, env mutation.Envelope, runErr error, path string, batch *importBatch, failures []importFailure) error {
+	for _, f := range failures {
+		if f.Record > 0 {
+			fmt.Fprintf(cmd.ErrOrStderr(), "record %d (line %d): %s\n", f.Record, f.Line, SanitizeForTerminal(f.Reason))
+		}
+	}
 	if flags.asJSON || !isTerminal(cmd.OutOrStdout()) {
 		return renderMutationResult(cmd, flags, env, runErr, nil)
 	}
@@ -325,18 +330,24 @@ func renderImportPreview(cmd *cobra.Command, flags *rootFlags, env mutation.Enve
 		return runErr
 	}
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "Plan: %d planned · POST %s (preview; pass --yes to apply)\n", env.Plan.Summary.Planned, path)
-	for i, record := range records {
-		if i == 50 {
-			fmt.Fprintf(out, "… %d more\n", len(records)-50)
-			break
+	chunks := importChunks(batch.recs, batch.plan)
+	fmt.Fprintf(out, "Plan: %d planned in %d request(s) · POST %s (preview; pass --yes to apply)\n", env.Plan.Summary.Planned, len(chunks), path)
+	shown := 0
+	for number, ch := range chunks {
+		for pos := ch.start; pos < ch.end; pos++ {
+			if shown == 50 {
+				fmt.Fprintf(out, "… %d more\n", len(batch.plan.order)-50)
+				return runErr
+			}
+			shown++
+			r := batch.plan.order[pos]
+			data, _ := json.Marshal(batch.recs[r].body)
+			text := string(data)
+			if len(text) > 100 {
+				text = text[:100] + "…"
+			}
+			fmt.Fprintln(out, SanitizeForTerminal(fmt.Sprintf("  [planned] request %d, %s: %s", number+1, batch.recs[r].label(r), text)))
 		}
-		data, _ := json.Marshal(record)
-		text := string(data)
-		if len(text) > 100 {
-			text = text[:100] + "…"
-		}
-		fmt.Fprintln(out, SanitizeForTerminal(fmt.Sprintf("  [planned] record %d (line %d): %s", i+1, recordLines[i], text)))
 	}
 	return runErr
 }
