@@ -91,12 +91,31 @@ func appendFeedback(entry FeedbackEntry) error {
 	if err != nil {
 		return err
 	}
+	line, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	// A killed earlier append leaves a final fragment with no newline; appending
+	// after it would glue this entry onto it and lose both.
+	if err := quarantineTornFinalLine("feedback", p); err != nil {
+		return fmt.Errorf("repairing feedback ledger: %w", err)
+	}
+	_, statErr := os.Stat(p)
+	created := errors.Is(statErr, os.ErrNotExist)
 	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("opening feedback ledger: %w", err)
 	}
 	defer f.Close()
-	return json.NewEncoder(f).Encode(entry)
+	if err := appendTailBatch(f, append(line, '\n')); err != nil {
+		return fmt.Errorf("appending feedback ledger: %w", err)
+	}
+	if created {
+		if err := syncDirectory(filepath.Dir(p)); err != nil {
+			return fmt.Errorf("syncing feedback ledger directory: %w", err)
+		}
+	}
+	return f.Close()
 }
 
 func postFeedback(endpoint string, entry FeedbackEntry) error {

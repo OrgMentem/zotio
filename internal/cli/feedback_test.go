@@ -170,3 +170,44 @@ func TestFeedbackTruncationKeepsRunesWhole(t *testing.T) {
 		t.Fatalf("text at the cap was changed: truncated=%v len=%d", kept, len(got))
 	}
 }
+
+func TestAppendFeedbackQuarantinesTornTail(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path, err := feedbackFilePath()
+	if err != nil {
+		t.Fatalf("feedbackFilePath: %v", err)
+	}
+	first, err := json.Marshal(FeedbackEntry{Text: "first", CLI: "zotio", Version: "test"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	// A kill mid-append leaves a fragment with no trailing newline.
+	if err := os.WriteFile(path, append(append(first, '\n'), []byte(`{"text":"torn`)...), 0o600); err != nil {
+		t.Fatalf("seed ledger: %v", err)
+	}
+	if err := appendFeedback(FeedbackEntry{Text: "second", CLI: "zotio", Version: "test"}); err != nil {
+		t.Fatalf("appendFeedback: %v", err)
+	}
+
+	cmd := newFeedbackListCmd(&rootFlags{asJSON: true})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("feedback list: %v", err)
+	}
+	// A clean ledger lists as a bare array; a skipped corrupt line would make
+	// the command fail as degraded instead.
+	var entries []FeedbackEntry
+	if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
+		t.Fatalf("decode %q: %v", out.String(), err)
+	}
+	var texts []string
+	for _, e := range entries {
+		texts = append(texts, e.Text)
+	}
+	if strings.Join(texts, ",") != "first,second" && strings.Join(texts, ",") != "second,first" {
+		t.Errorf("entries = %v, want first and second", texts)
+	}
+}

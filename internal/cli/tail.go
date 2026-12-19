@@ -861,7 +861,7 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 					return emitted, fmt.Errorf("tail %s: creating delivery directory: %w", resource, err)
 				}
 			}
-			if err := quarantineTornTailDelivery(resource, sink.Target); err != nil {
+			if err := quarantineTornFinalLine("tail "+resource, sink.Target); err != nil {
 				return emitted, fmt.Errorf("tail %s: repairing delivery file: %w", resource, err)
 			}
 			f, err := os.OpenFile(sink.Target, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -948,8 +948,8 @@ func appendTailBatch(f tailAppendFile, batch []byte) error {
 	return err
 }
 
-// quarantineTornTailDelivery repairs the delivery file before the next
-// append. A killed append, or a failed append whose rollback also failed,
+// quarantineTornFinalLine repairs an append-only JSONL file (tail delivery,
+// feedback ledger) before the next append. A killed append, or a failed append whose rollback also failed,
 // leaves a final fragment with no newline; the batch that follows is a
 // redelivery of the same window (the cursor never moved past it), and
 // appended as is it would glue its first event to the fragment. The bytes
@@ -958,7 +958,7 @@ func appendTailBatch(f tailAppendFile, batch []byte) error {
 // does for a torn record. A fragment is never terminated in place: its batch
 // is redelivered in full, so keeping it would duplicate an event. Callers
 // hold the delivery file's writer lock.
-func quarantineTornTailDelivery(resource, path string) error {
+func quarantineTornFinalLine(label, path string) error {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -1041,6 +1041,6 @@ func quarantineTornTailDelivery(resource, path string) error {
 	if err := f.Sync(); err != nil {
 		return fmt.Errorf("syncing the repaired file: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "warning: tail %s: %s ended in an incomplete line from an earlier failed append; moved its %d byte(s) to %s so this batch starts on a new line\n", resource, path, len(torn), sidecar.Name())
+	fmt.Fprintf(os.Stderr, "warning: %s: %s ended in an incomplete line from an earlier failed append; moved its %d byte(s) to %s so the next append starts on a new line\n", label, path, len(torn), sidecar.Name())
 	return nil
 }
