@@ -63,10 +63,9 @@ func (l MCPLibrary) HealthJSON(ctx context.Context, scopeExpr string) ([]byte, e
 		preset: "all",
 		limit:  0,
 		flags:  flags,
-		cmdCtx: ctx,
 	}
 
-	report, err := assembleHealthReport(qs, healthCtx, "all", healthPresets["all"], "", scope)
+	report, err := assembleHealthReport(ctx, qs, healthCtx, "all", healthPresets["all"], "", scope)
 	if err != nil {
 		return nil, err
 	}

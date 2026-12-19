@@ -65,7 +65,7 @@ func enrichStripChanges(lines []string) []mutation.Change {
 // queryEnrichProvenanceItems is the --strip-provenance queue: top-level items
 // in scope whose Extra holds at least one provenance line, newest first. The
 // SQL narrows on a substring; the exact line format is checked here.
-func queryEnrichProvenanceItems(db localQueryStore, limit int, collection string, keyFilter map[string]bool) ([]map[string]any, error) {
+func queryEnrichProvenanceItems(ctx context.Context, db localQueryStore, limit int, collection string, keyFilter map[string]bool) ([]map[string]any, error) {
 	query := `
 SELECT
 	id AS key,
@@ -79,7 +79,7 @@ WHERE resource_type = 'items'
 	args := enrichCollectionFilterArgs(&query, "data", collection)
 	query += `
 ORDER BY date_added DESC, id`
-	rows, err := db.QueryRaw(query, args...)
+	rows, err := db.QueryRawContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

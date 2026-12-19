@@ -223,7 +223,7 @@ type duplicateResolvePending struct {
 }
 
 func buildDuplicateResolveOps(ctx context.Context, db localQueryStore, writer *duplicateResolveWriter, titles map[string]string, includeDOI, includeTitle bool) ([]mutation.Op, error) {
-	rows, err := duplicateResolveRows(db, includeDOI, includeTitle)
+	rows, err := duplicateResolveRows(ctx, db, includeDOI, includeTitle)
 	if err != nil {
 		return nil, fmt.Errorf("querying duplicates: %w", err)
 	}
@@ -464,21 +464,21 @@ func duplicateResolveSurfacePartialWarnings(env *mutation.Envelope, runErr error
 	return runErr
 }
 
-func duplicateResolveRows(db localQueryStore, includeDOI, includeTitle bool) ([]map[string]any, error) {
+func duplicateResolveRows(ctx context.Context, db localQueryStore, includeDOI, includeTitle bool) ([]map[string]any, error) {
 	if !includeDOI && !includeTitle {
 		// Direct callers with no selected matcher should use the same safe DOI-only default as the CLI.
 		includeDOI = true
 	}
 	rows := make([]map[string]any, 0)
 	if includeDOI {
-		doiRows, err := queryDuplicateDOIs(db)
+		doiRows, err := queryDuplicateDOIs(ctx, db)
 		if err != nil {
 			return nil, err
 		}
 		rows = append(rows, doiRows...)
 	}
 	if includeTitle {
-		titleRows, err := queryDuplicateTitles(db)
+		titleRows, err := queryDuplicateTitles(ctx, db)
 		if err != nil {
 			return nil, err
 		}

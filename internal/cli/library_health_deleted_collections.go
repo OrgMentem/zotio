@@ -81,8 +81,8 @@ WHERE r.resource_type = 'items'
 	AND ce.value NOT IN (SELECT value FROM json_each(?))
 ORDER BY r.id, ce.value`
 
-func runItemInDeletedCollection(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip, error) {
-	colRows, err := db.QueryRaw(deletedCollectionsMirrorQuery)
+func runItemInDeletedCollection(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
+	colRows, err := db.QueryRawContext(ctx, deletedCollectionsMirrorQuery)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading mirrored collections: %w", err)
 	}
@@ -107,7 +107,7 @@ func runItemInDeletedCollection(db localQueryStore, ctx *healthContext) ([]Findi
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := db.QueryRaw(deletedCollectionMembershipsQuery, string(liveJSON))
+	rows, err := db.QueryRawContext(ctx, deletedCollectionMembershipsQuery, string(liveJSON))
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading item collection memberships: %w", err)
 	}
@@ -115,11 +115,7 @@ func runItemInDeletedCollection(db localQueryStore, ctx *healthContext) ([]Findi
 		return []Finding{}, nil, nil
 	}
 	// Without a collections pass every membership would read as unknown.
-	cmdCtx := ctx.cmdCtx
-	if cmdCtx == nil {
-		cmdCtx = context.Background()
-	}
-	if _, lastSynced, _, err := db.GetSyncStateContext(cmdCtx, "collections"); err != nil {
+	if _, lastSynced, _, err := db.GetSyncStateContext(ctx, "collections"); err != nil {
 		return nil, nil, fmt.Errorf("reading collections sync state: %w", err)
 	} else if lastSynced.IsZero() {
 		return nil, &healthSkip{
@@ -150,7 +146,7 @@ func runItemInDeletedCollection(db localQueryStore, ctx *healthContext) ([]Findi
 			}
 			unknown = append(unknown, collection)
 		}
-		findings = append(findings, itemInDeletedCollectionFinding(key, sqlStringValue(rows[start]["title"]), trashed, unknown, ctx.src))
+		findings = append(findings, itemInDeletedCollectionFinding(key, sqlStringValue(rows[start]["title"]), trashed, unknown, hc.src))
 		start = end
 	}
 	return findings, nil, nil

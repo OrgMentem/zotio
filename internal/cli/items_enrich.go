@@ -587,15 +587,17 @@ Providers, partial results and the lookup cache:
 				warnings = append(warnings, w)
 			}
 			env.Warnings = append(env.Warnings, warnings...)
-			if len(proposalErrs) > 0 || enrichOutcomeCounts(outcomes)[enrichOutcomeIncomplete] > 0 {
-				runErr = enrichLookupFailure(&env, runErr, proposalErrs, outcomes)
-			}
 			// A run stopped by its caller reports the cancellation (exit 1),
-			// not the lookups it cut short as an upstream failure, unless
-			// part of the plan already landed.
+			// not the work-queue read or lookups it cut short as an upstream
+			// failure, unless part of the plan already landed.
 			if ctxErr := cmd.Context().Err(); ctxErr != nil && (env.Result == nil || env.Result.Summary.Applied == 0) {
 				env.OK = false
+				if env.Error == nil {
+					env.Error = &mutation.Error{Code: "enrich_interrupted", Message: ctxErr.Error()}
+				}
 				runErr = fmt.Errorf("enrichment interrupted: %w", ctxErr)
+			} else if len(proposalErrs) > 0 || enrichOutcomeCounts(outcomes)[enrichOutcomeIncomplete] > 0 {
+				runErr = enrichLookupFailure(&env, runErr, proposalErrs, outcomes)
 			}
 			err = renderMutationResult(cmd, flags, env, runErr, nil)
 			if out := cmd.OutOrStdout(); !flags.quiet && !flags.asJSON && isTerminal(out) {
@@ -812,7 +814,7 @@ func filterEnrichRowsByKeys(rows []map[string]any, allow map[string]bool) []map[
 // provider lookups so remediation stays bounded and cheap. Every queued item's
 // outcome is recorded on the session, in queue order.
 func buildEnrichProposals(ctx context.Context, db localQueryStore, s *enrichSession, category string, limit int, collection string, keyFilter map[string]bool, email string, useOpenAlex bool, useSemanticScholar bool, attachMode string, pdfDir string) ([]enrichProposal, []enrichOutcome, error) {
-	rows, err := enrichWorkQueueForKeys(db, category, limit, collection, keyFilter)
+	rows, err := enrichWorkQueueForKeys(ctx, db, category, limit, collection, keyFilter)
 	if err != nil {
 		return nil, nil, fmt.Errorf("querying %s work queue: %w", category, err)
 	}
@@ -925,12 +927,12 @@ const enrichKeyChunkSize = 900
 // materializing the full work queue. SQLite caps bound variables, so large
 // key selections run as separately ordered chunks before applying the global
 // result limit.
-func enrichWorkQueueForKeys(db localQueryStore, category string, limit int, collection string, keyFilter map[string]bool) ([]map[string]any, error) {
+func enrichWorkQueueForKeys(ctx context.Context, db localQueryStore, category string, limit int, collection string, keyFilter map[string]bool) ([]map[string]any, error) {
 	if category == enrichCategoryStripProvenance {
-		return queryEnrichProvenanceItems(db, limit, collection, keyFilter)
+		return queryEnrichProvenanceItems(ctx, db, limit, collection, keyFilter)
 	}
 	if keyFilter == nil {
-		return enrichWorkQueue(db, category, limit, collection)
+		return enrichWorkQueue(ctx, db, category, limit, collection)
 	}
 
 	keys := make([]string, 0, len(keyFilter))
@@ -947,7 +949,7 @@ func enrichWorkQueueForKeys(db localQueryStore, category string, limit int, coll
 	// variable ceiling and must not be chunked: each chunk would re-run the
 	// whole query and append the same rows again.
 	if category == "missing_citation" {
-		rows, err := queryCitationEnrichCandidates(db, 0, collection)
+		rows, err := queryCitationEnrichCandidates(ctx, db, 0, collection)
 		if err != nil {
 			return nil, err
 		}
@@ -958,7 +960,7 @@ func enrichWorkQueueForKeys(db localQueryStore, category string, limit int, coll
 	rows := make([]map[string]any, 0, len(keys))
 	for start := 0; start < len(keys); start += enrichKeyChunkSize {
 		end := min(start+enrichKeyChunkSize, len(keys))
-		chunk, err := queryEnrichWorkQueueKeyChunk(db, category, collection, keys[start:end])
+		chunk, err := queryEnrichWorkQueueKeyChunk(ctx, db, category, collection, keys[start:end])
 		if err != nil {
 			return nil, err
 		}
@@ -994,7 +996,7 @@ func applyEnrichQueueLimit(rows []map[string]any, limit int) []map[string]any {
 // guard queryMissingDOIItems/queryMissingAbstractItems apply. Without it a
 // child attachment or a standalone note named in the key set joined the
 // missing-abstract queue, and enrichment proposed an abstract for a PDF.
-func queryEnrichWorkQueueKeyChunk(db localQueryStore, category, collection string, keys []string) ([]map[string]any, error) {
+func queryEnrichWorkQueueKeyChunk(ctx context.Context, db localQueryStore, category, collection string, keys []string) ([]map[string]any, error) {
 	switch category {
 	case "missing_doi":
 		query := `
@@ -1016,7 +1018,7 @@ ORDER BY date_added DESC`
 		for _, key := range keys {
 			args = append(args, key)
 		}
-		return db.QueryRaw(query, args...)
+		return db.QueryRawContext(ctx, query, args...)
 	case "missing_abstract":
 		query := `
 SELECT
@@ -1036,15 +1038,15 @@ ORDER BY date_added DESC`
 		for _, key := range keys {
 			args = append(args, key)
 		}
-		return db.QueryRaw(query, args...)
+		return db.QueryRawContext(ctx, query, args...)
 	case "missing_pdf":
-		return queryMissingPDFItemsForKeys(db, "", 0, collection, keys)
+		return queryMissingPDFItemsForKeys(ctx, db, "", 0, collection, keys)
 	case "repair_pdf":
-		return queryRepairPDFItemsForKeys(db, 0, collection, keys)
+		return queryRepairPDFItemsForKeys(ctx, db, 0, collection, keys)
 	case "missing_subjects":
-		return queryMissingTagsItemsForKeys(db, 0, collection, keys)
+		return queryMissingTagsItemsForKeys(ctx, db, 0, collection, keys)
 	case "missing_mesh":
-		return queryMissingMeshItems(db, 0, collection, keys)
+		return queryMissingMeshItems(ctx, db, 0, collection, keys)
 	default:
 		return nil, fmt.Errorf("unknown category %q", category)
 	}
@@ -1053,25 +1055,25 @@ ORDER BY date_added DESC`
 // enrichWorkQueue returns the candidate rows for a category, reusing the audit
 // queries so enrichment and reporting share one definition of "missing".
 // Pass collection scope to category-specific missing-item queries.
-func enrichWorkQueue(db localQueryStore, category string, limit int, collection string) ([]map[string]any, error) {
+func enrichWorkQueue(ctx context.Context, db localQueryStore, category string, limit int, collection string) ([]map[string]any, error) {
 	switch category {
 	case "missing_doi":
-		return queryMissingDOIItems(db, limit, collection)
+		return queryMissingDOIItems(ctx, db, limit, collection)
 	case "missing_abstract":
-		return queryMissingAbstractItems(db, limit, collection)
+		return queryMissingAbstractItems(ctx, db, limit, collection)
 	case "missing_pdf":
-		return queryMissingPDFItems(db, "", limit, collection)
+		return queryMissingPDFItems(ctx, db, "", limit, collection)
 	case "repair_pdf":
 		// Unreachable in practice: the command refuses --repair-pdf without a
 		// key set or scope, so this arm never sees an unkeyed queue. Name it
 		// anyway rather than returning "unknown category" for a real one.
 		return nil, fmt.Errorf("repair_pdf has no library-wide work queue: name the broken items with --keys/--keys-from/--scope")
 	case "missing_subjects":
-		return queryMissingTagsItemsScoped(db, limit, collection)
+		return queryMissingTagsItemsScoped(ctx, db, limit, collection)
 	case "missing_mesh":
-		return queryMissingMeshItems(db, limit, collection, nil)
+		return queryMissingMeshItems(ctx, db, limit, collection, nil)
 	case "missing_citation":
-		return queryCitationEnrichCandidates(db, limit, collection)
+		return queryCitationEnrichCandidates(ctx, db, limit, collection)
 	default:
 		return nil, fmt.Errorf("unknown category %q", category)
 	}
@@ -1103,7 +1105,7 @@ type enrichValidationReport struct {
 }
 
 // Validation mode uses the local enrichment selection path but narrows it to DOI-bearing items.
-func queryEnrichValidationItems(db localQueryStore, limit int, collection string) ([]map[string]any, error) {
+func queryEnrichValidationItems(ctx context.Context, db localQueryStore, limit int, collection string) ([]map[string]any, error) {
 	query := `
 SELECT
 	id AS key,
@@ -1118,7 +1120,7 @@ WHERE resource_type = 'items'
 	args := enrichCollectionFilterArgs(&query, "data", collection)
 	query += `
 ORDER BY date_added DESC`
-	return queryItemsAuditRows(db, query, limit, args...)
+	return queryItemsAuditRows(ctx, db, query, limit, args...)
 }
 
 // Read-only discrepancy pass for stored DOI metadata without building mutation operations.
@@ -1135,7 +1137,7 @@ func validateEnrichItems(ctx context.Context, db localQueryStore, s *enrichSessi
 	if keyFilter != nil {
 		queueLimit = 0
 	}
-	rows, err := queryEnrichValidationItems(db, queueLimit, collection)
+	rows, err := queryEnrichValidationItems(ctx, db, queueLimit, collection)
 	if err != nil {
 		return report, fmt.Errorf("querying validation work queue: %w", err)
 	}

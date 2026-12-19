@@ -336,7 +336,7 @@ func expectedHealthBaselineIdentities(t *testing.T, preset string) []string {
 			t.Fatalf("close expected identity store: %v", closeErr)
 		}
 	}()
-	report, err := assembleHealthReport(localQueryStore{db}, newHealthCtx(preset, false), preset, healthPresets[preset], "", scopeResult{All: true, Expr: "library"})
+	report, err := assembleHealthReport(context.Background(), localQueryStore{db}, newHealthCtx(preset, false), preset, healthPresets[preset], "", scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("assemble expected report: %v", err)
 	}

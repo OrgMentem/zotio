@@ -116,7 +116,7 @@ func TestDataHealthPartialRetractionsRemainInReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	report, err := assembleHealthReport(localQueryStore{db}, &healthContext{preset: "all", checkRetractions: true, flags: &rootFlags{timeout: time.Second}, limit: 100}, "all", []string{"retracted_item"}, "", scopeResult{All: true})
+	report, err := assembleHealthReport(context.Background(), localQueryStore{db}, &healthContext{preset: "all", checkRetractions: true, flags: &rootFlags{timeout: time.Second}, limit: 100}, "all", []string{"retracted_item"}, "", scopeResult{All: true})
 	if err != nil {
 		t.Fatal(err)
 	}

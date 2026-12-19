@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -57,7 +58,7 @@ func newItemsMissingPdfCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			rows, err := scopedAuditRows(sel, flagLimit, func(queryLimit int) ([]map[string]any, error) {
-				return queryMissingPDFItemsForKeys(db, flagItemType, queryLimit, flagCollection, keys)
+				return queryMissingPDFItemsForKeys(cmd.Context(), db, flagItemType, queryLimit, flagCollection, keys)
 			})
 			if err != nil {
 				return fmt.Errorf("querying missing PDFs: %w", err)
@@ -81,11 +82,11 @@ func newItemsMissingPdfCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func queryMissingPDFItems(db localQueryStore, itemType string, limit int, collection string) ([]map[string]any, error) {
-	return queryMissingPDFItemsForKeys(db, itemType, limit, collection, nil)
+func queryMissingPDFItems(ctx context.Context, db localQueryStore, itemType string, limit int, collection string) ([]map[string]any, error) {
+	return queryMissingPDFItemsForKeys(ctx, db, itemType, limit, collection, nil)
 }
 
-func queryMissingPDFItemsForKeys(db localQueryStore, itemType string, limit int, collection string, keys []string) ([]map[string]any, error) {
+func queryMissingPDFItemsForKeys(ctx context.Context, db localQueryStore, itemType string, limit int, collection string, keys []string) ([]map[string]any, error) {
 	// Filter on the indexed item_type/parent_key columns instead of json_extract so
 	// SQLite uses idx_resources_item_type / idx_resources_parent_key rather than
 	// scanning and JSON-parsing every row. Accept an optional collection filter for
@@ -132,7 +133,7 @@ ORDER BY date_added DESC`
 LIMIT ?`
 		args = append(args, limit)
 	}
-	return db.QueryRaw(query, args...)
+	return db.QueryRawContext(ctx, query, args...)
 }
 
 // queryRepairPDFItemsForKeys selects named top-level items REGARDLESS of
@@ -148,7 +149,7 @@ LIMIT ?`
 // Narrowing here would accept the piped key and silently return no row. The
 // cohort is named explicitly, so the report-shaping allowlist buys nothing;
 // the top-level predicate still keeps an attachment or note key out.
-func queryRepairPDFItemsForKeys(db localQueryStore, limit int, collection string, keys []string) ([]map[string]any, error) {
+func queryRepairPDFItemsForKeys(ctx context.Context, db localQueryStore, limit int, collection string, keys []string) ([]map[string]any, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -181,15 +182,15 @@ ORDER BY date_added DESC`
 LIMIT ?`
 		args = append(args, limit)
 	}
-	return db.QueryRaw(query, args...)
+	return db.QueryRawContext(ctx, query, args...)
 }
 
-func queryMissingPDFCount(db localQueryStore) (int, error) {
-	rows, err := db.QueryRaw(`
+func queryMissingPDFCount(ctx context.Context, db localQueryStore) (int, error) {
+	rows, err := db.QueryRawContext(ctx, `
 SELECT COUNT(*) AS count
 FROM resources i
 WHERE i.resource_type = 'items'
-	AND i.item_type IN (` + missingPDFItemTypesSQL + `)
+	AND i.item_type IN (`+missingPDFItemTypesSQL+`)
 	AND NOT EXISTS (
 		SELECT 1 FROM resources a
 		WHERE a.resource_type = 'items'

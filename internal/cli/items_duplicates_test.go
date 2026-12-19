@@ -37,7 +37,7 @@ func TestQueryDuplicateTitlesExcludesAttachments(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	rows, err := queryDuplicateTitles(qs)
+	rows, err := queryDuplicateTitles(context.Background(), qs)
 	if err != nil {
 		t.Fatalf("queryDuplicateTitles: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestQueryNearDuplicateTitlesReportsFoldEqualPairSeparately(t *testing.T) {
 		json.RawMessage(`{"key":"A2","version":1,"data":{"key":"A2","itemType":"attachment","parentItem":"P2","title":"PDF."}}`),
 	)
 
-	exact, err := queryDuplicateTitles(db)
+	exact, err := queryDuplicateTitles(context.Background(), db)
 	if err != nil {
 		t.Fatalf("queryDuplicateTitles: %v", err)
 	}
@@ -488,7 +488,7 @@ func TestLibraryHealthDuplicateCandidatesIgnoreNearTitles(t *testing.T) {
 		json.RawMessage(`{"key":"N2","version":1,"data":{"key":"N2","itemType":"journalArticle","title":"Attention is all you need."}}`),
 	)
 
-	findings, _, err := runDuplicateCandidates(db, &healthContext{src: FindingSource{Kind: "local"}, flags: &rootFlags{}})
+	findings, _, err := runDuplicateCandidates(context.Background(), db, &healthContext{src: FindingSource{Kind: "local"}, flags: &rootFlags{}})
 	if err != nil {
 		t.Fatalf("runDuplicateCandidates: %v", err)
 	}
@@ -747,14 +747,14 @@ func TestItemsDuplicatesMergesSharedDOIOnlyWhenTitlesAgree(t *testing.T) {
 func TestLibraryHealthReportsDOIFieldProblemsBelowHighGate(t *testing.T) {
 	db := seedPrismaStore(t, doiIdentityFixture()...)
 	library := scopeResult{All: true, Expr: "library"}
-	gated, err := assembleHealthReport(db, newHealthCtx("all", false), "all", []string{"doi_title_mismatch", "doi_invalid"}, sevHigh, library)
+	gated, err := assembleHealthReport(context.Background(), db, newHealthCtx("all", false), "all", []string{"doi_title_mismatch", "doi_invalid"}, sevHigh, library)
 	if err != nil {
 		t.Fatalf("assemble health report: %v", err)
 	}
 	if gated.Summary.Total != 3 || gated.Gate == nil || gated.Gate.Status != "passed" || healthGateExitError(gated) != nil {
 		t.Fatalf("high gate = %+v summary %+v, want passed with 3 findings: the DOI-field findings are info", gated.Gate, gated.Summary)
 	}
-	report, err := assembleHealthReport(db, newHealthCtx("all", false), "all", []string{"duplicate_candidates", "doi_title_mismatch", "doi_invalid"}, sevHigh, library)
+	report, err := assembleHealthReport(context.Background(), db, newHealthCtx("all", false), "all", []string{"duplicate_candidates", "doi_title_mismatch", "doi_invalid"}, sevHigh, library)
 	if err != nil {
 		t.Fatalf("assemble health report: %v", err)
 	}

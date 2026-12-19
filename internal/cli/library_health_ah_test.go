@@ -76,7 +76,7 @@ func ahFindings(report healthReport, kind string) []Finding {
 
 func TestAHNonportableAttachmentOnlyLinkedFilePDF(t *testing.T) {
 	db := ahStore(t, ahPortabilityItems("linked_file"))
-	report, err := assembleHealthReport(db, newHealthCtx("all", false), "all", healthPresets["all"], "", scopeResult{All: true, Expr: "library"})
+	report, err := assembleHealthReport(context.Background(), db, newHealthCtx("all", false), "all", healthPresets["all"], "", scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestAHNonportableAttachmentOnlyLinkedFilePDF(t *testing.T) {
 func TestAHNonportableAttachmentScopeAndGroupLibrary(t *testing.T) {
 	db := ahStore(t, ahPortabilityItems("linked_file"))
 
-	scoped, err := assembleHealthReport(db, newHealthCtx("all", false), "all", healthPresets["all"], "", scopeResult{Keys: []string{"PI", "PU"}, Expr: "item:PI,PU"})
+	scoped, err := assembleHealthReport(context.Background(), db, newHealthCtx("all", false), "all", healthPresets["all"], "", scopeResult{Keys: []string{"PI", "PU"}, Expr: "item:PI,PU"})
 	if err != nil {
 		t.Fatalf("scoped: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestAHNonportableAttachmentScopeAndGroupLibrary(t *testing.T) {
 
 	ctx := newHealthCtx("all", false)
 	ctx.flags = &rootFlags{group: "4242"}
-	grouped, err := assembleHealthReport(db, ctx, "all", healthPresets["all"], "", scopeResult{Keys: []string{"PL"}, Expr: "item:PL"})
+	grouped, err := assembleHealthReport(context.Background(), db, ctx, "all", healthPresets["all"], "", scopeResult{Keys: []string{"PL"}, Expr: "item:PL"})
 	if err != nil {
 		t.Fatalf("group: %v", err)
 	}
@@ -139,14 +139,14 @@ func TestAHNewAttachmentChecksStayBelowHighGate(t *testing.T) {
 	db := ahStore(t, items)
 	kinds := []string{"nonportable_attachment", duplicateAttachmentBytesKind}
 
-	high, err := assembleHealthReport(db, newHealthCtx("all", false), "all", kinds, sevHigh, scopeResult{All: true, Expr: "library"})
+	high, err := assembleHealthReport(context.Background(), db, newHealthCtx("all", false), "all", kinds, sevHigh, scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("high: %v", err)
 	}
 	if high.Summary.Total != 2 || high.Gate.Status != "passed" || healthGateExitError(high) != nil {
 		t.Fatalf("high gate = %+v summary %+v, want passed with 2 findings", high.Gate, high.Summary)
 	}
-	info, err := assembleHealthReport(db, newHealthCtx("all", false), "all", kinds, sevInfo, scopeResult{All: true, Expr: "library"})
+	info, err := assembleHealthReport(context.Background(), db, newHealthCtx("all", false), "all", kinds, sevInfo, scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("info: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestAHSystematicReviewPresetUnchanged(t *testing.T) {
 		ahAttachment("DUP2", "PL", "imported_file", "application/pdf", "abc", 10),
 	)
 	db := ahStore(t, items)
-	report, err := assembleHealthReport(db, newHealthCtx("systematic-review", false), "systematic-review", healthPresets["systematic-review"], sevHigh, scopeResult{All: true, Expr: "library"})
+	report, err := assembleHealthReport(context.Background(), db, newHealthCtx("systematic-review", false), "systematic-review", healthPresets["systematic-review"], sevHigh, scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}
@@ -321,7 +321,7 @@ func TestAHHealthDuplicateAttachmentBytesScope(t *testing.T) {
 	db := ahStore(t, ahDuplicateItems())
 	kinds := []string{duplicateAttachmentBytesKind}
 
-	all, err := assembleHealthReport(db, newHealthCtx("all", false), "all", kinds, "", scopeResult{All: true, Expr: "library"})
+	all, err := assembleHealthReport(context.Background(), db, newHealthCtx("all", false), "all", kinds, "", scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("all: %v", err)
 	}
@@ -330,7 +330,7 @@ func TestAHHealthDuplicateAttachmentBytesScope(t *testing.T) {
 	}
 
 	// X2 and X3 only: bbb (X2+X3) stays; ccc drops X1's copy and dissolves.
-	scoped, err := assembleHealthReport(db, newHealthCtx("all", false), "all", kinds, "", scopeResult{Keys: []string{"X2", "X3"}, Expr: "collection:COLO"})
+	scoped, err := assembleHealthReport(context.Background(), db, newHealthCtx("all", false), "all", kinds, "", scopeResult{Keys: []string{"X2", "X3"}, Expr: "collection:COLO"})
 	if err != nil {
 		t.Fatalf("scoped: %v", err)
 	}

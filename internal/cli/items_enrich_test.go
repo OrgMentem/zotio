@@ -1515,7 +1515,7 @@ func TestEnrichWorkQueueForKeys_CitationDoesNotDuplicateRows(t *testing.T) {
 		json.RawMessage(`{"key":"CQ2","version":1,"data":{"key":"CQ2","itemType":"journalArticle","title":"Two","creators":[{"lastName":"B","creatorType":"author"}],"date":"2020"}}`),
 	})
 
-	rows, err := enrichWorkQueueForKeys(db, "missing_citation", 0, "", map[string]bool{"CQ1": true, "CQ2": true})
+	rows, err := enrichWorkQueueForKeys(context.Background(), db, "missing_citation", 0, "", map[string]bool{"CQ1": true, "CQ2": true})
 	if err != nil {
 		t.Fatalf("work queue: %v", err)
 	}
@@ -1528,7 +1528,7 @@ func TestEnrichWorkQueueForKeys_CitationDoesNotDuplicateRows(t *testing.T) {
 	}
 
 	// The limit applies to the merged result, not to any one query.
-	rows, err = enrichWorkQueueForKeys(db, "missing_citation", 1, "", map[string]bool{"CQ1": true, "CQ2": true})
+	rows, err = enrichWorkQueueForKeys(context.Background(), db, "missing_citation", 1, "", map[string]bool{"CQ1": true, "CQ2": true})
 	if err != nil {
 		t.Fatalf("work queue with limit: %v", err)
 	}
@@ -1938,7 +1938,7 @@ func TestEnrichWorkQueueForKeysChunks(t *testing.T) {
 	items = append(items, json.RawMessage(`{"key":"KOUT","version":1,"data":{"key":"KOUT","itemType":"journalArticle","title":"Outside Selection","dateAdded":"2026-01-02T00:00:00Z"}}`))
 
 	db := seedEnrichWorkQueueStore(t, items)
-	rows, err := enrichWorkQueueForKeys(db, "missing_doi", 0, "", keys)
+	rows, err := enrichWorkQueueForKeys(context.Background(), db, "missing_doi", 0, "", keys)
 	if err != nil {
 		t.Fatalf("query key-scoped work queue: %v", err)
 	}
@@ -1952,31 +1952,19 @@ func TestEnrichWorkQueueForKeysChunks(t *testing.T) {
 	}
 }
 
-func TestBuildEnrichProposalsReportsCancelledFanoutItems(t *testing.T) {
+// A command cancelled before enrichment starts must not read its work queue:
+// the queue query returns the cancellation instead of a queue to resolve.
+func TestBuildEnrichProposalsStopsOnCancelledContext(t *testing.T) {
 	db := seedEnrichStore(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
 	proposals, skipped, err := buildEnrichProposals(ctx, db, testEnrichSession(http.DefaultClient), "missing_doi", 25, "", nil, "", false, false, "linked-url", "")
-	if err != nil {
-		t.Fatalf("build proposals: %v", err)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("build proposals error = %v, want context.Canceled", err)
 	}
-	if len(proposals) != 0 {
-		t.Fatalf("proposals = %+v, want none after cancellation", proposals)
-	}
-	if len(skipped) != 2 {
-		t.Fatalf("skipped = %+v, want one cancellation skip per queued item", skipped)
-	}
-	for _, skip := range skipped {
-		if skip.Key != "K1" && skip.Key != "K2" {
-			t.Errorf("skip key = %q, want K1 or K2", skip.Key)
-		}
-		if skip.Category != "missing_doi" {
-			t.Errorf("skip category = %q, want missing_doi", skip.Category)
-		}
-		if !strings.Contains(skip.Reason, context.Canceled.Error()) {
-			t.Errorf("skip reason = %q, want cancellation error", skip.Reason)
-		}
+	if len(proposals) != 0 || len(skipped) != 0 {
+		t.Fatalf("proposals = %+v, skipped = %+v, want none after cancellation", proposals, skipped)
 	}
 }
 
@@ -2527,7 +2515,7 @@ func TestMissingTagsQueueHonorsCollectionScope(t *testing.T) {
 	q := localQueryStore{db}
 
 	// The library-wide report keeps both: audit and health are unscoped.
-	all, err := queryMissingTagsItems(q, 0)
+	all, err := queryMissingTagsItems(context.Background(), q, 0)
 	if err != nil {
 		t.Fatalf("queryMissingTagsItems: %v", err)
 	}
@@ -2536,7 +2524,7 @@ func TestMissingTagsQueueHonorsCollectionScope(t *testing.T) {
 	}
 
 	// The enrich queue, which WRITES, must respect the collection.
-	scoped, err := enrichWorkQueue(q, "missing_subjects", 0, "CXXXXXXX")
+	scoped, err := enrichWorkQueue(context.Background(), q, "missing_subjects", 0, "CXXXXXXX")
 	if err != nil {
 		t.Fatalf("enrichWorkQueue: %v", err)
 	}
@@ -3302,11 +3290,11 @@ func TestEnrichWorkQueueScopeMatchesCollectionFlag(t *testing.T) {
 
 	matched := 0
 	for _, category := range []string{"missing_doi", "missing_abstract", "missing_pdf", "missing_citation"} {
-		viaFlag, err := enrichWorkQueue(db, category, 0, "CPPPPPPP")
+		viaFlag, err := enrichWorkQueue(context.Background(), db, category, 0, "CPPPPPPP")
 		if err != nil {
 			t.Fatalf("%s via --collection: %v", category, err)
 		}
-		viaScope, err := enrichWorkQueueForKeys(db, category, 0, "", keyFilter)
+		viaScope, err := enrichWorkQueueForKeys(context.Background(), db, category, 0, "", keyFilter)
 		if err != nil {
 			t.Fatalf("%s via --scope: %v", category, err)
 		}

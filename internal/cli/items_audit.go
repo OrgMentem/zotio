@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -252,7 +253,7 @@ func newItemsAuditCmd(flags *rootFlags) *cobra.Command {
 				if err := requireTabularOutput(flags, cmd.CommandPath()); err != nil {
 					return err
 				}
-				summary, err := itemsAuditSummaryForScope(db, sel)
+				summary, err := itemsAuditSummaryForScope(cmd.Context(), db, sel)
 				if err != nil {
 					return fmt.Errorf("querying item audit summary: %w", err)
 				}
@@ -278,7 +279,7 @@ func newItemsAuditCmd(flags *rootFlags) *cobra.Command {
 			}
 			results := make(map[string][]map[string]any, len(checks))
 			for _, check := range checks {
-				rows, err := check.query(db, flagLimit)
+				rows, err := check.query(cmd.Context(), db, flagLimit)
 				if err != nil {
 					return fmt.Errorf("querying %s: %w", check.name, err)
 				}
@@ -325,7 +326,7 @@ func newItemsAuditCmd(flags *rootFlags) *cobra.Command {
 
 type itemsAuditCheck struct {
 	name  string
-	query func(localQueryStore, int) ([]map[string]any, error)
+	query func(context.Context, localQueryStore, int) ([]map[string]any, error)
 }
 
 // selectedItemsAuditChecks binds the requested checks to one resolved cohort.
@@ -335,39 +336,39 @@ type itemsAuditCheck struct {
 func selectedItemsAuditChecks(missingPDF, missingAbstract, missingDOI, missingTags, missingCitation bool, sel scopeSelection) []itemsAuditCheck {
 	checks := make([]itemsAuditCheck, 0, 5)
 	if missingPDF {
-		checks = append(checks, itemsAuditCheck{name: "missing_pdf", query: func(db localQueryStore, limit int) ([]map[string]any, error) {
+		checks = append(checks, itemsAuditCheck{name: "missing_pdf", query: func(ctx context.Context, db localQueryStore, limit int) ([]map[string]any, error) {
 			return scopedAuditRows(sel, limit, func(queryLimit int) ([]map[string]any, error) {
-				return queryMissingPDFItems(db, "", queryLimit, "")
+				return queryMissingPDFItems(ctx, db, "", queryLimit, "")
 			})
 		}})
 	}
 	if missingAbstract {
-		checks = append(checks, itemsAuditCheck{name: "missing_abstract", query: func(db localQueryStore, limit int) ([]map[string]any, error) {
+		checks = append(checks, itemsAuditCheck{name: "missing_abstract", query: func(ctx context.Context, db localQueryStore, limit int) ([]map[string]any, error) {
 			return scopedAuditRows(sel, limit, func(queryLimit int) ([]map[string]any, error) {
-				return queryMissingAbstractItems(db, queryLimit, "")
+				return queryMissingAbstractItems(ctx, db, queryLimit, "")
 			})
 		}})
 	}
 	if missingDOI {
-		checks = append(checks, itemsAuditCheck{name: "missing_doi", query: func(db localQueryStore, limit int) ([]map[string]any, error) {
+		checks = append(checks, itemsAuditCheck{name: "missing_doi", query: func(ctx context.Context, db localQueryStore, limit int) ([]map[string]any, error) {
 			return scopedAuditRows(sel, limit, func(queryLimit int) ([]map[string]any, error) {
-				return queryMissingDOIItems(db, queryLimit, "")
+				return queryMissingDOIItems(ctx, db, queryLimit, "")
 			})
 		}})
 	}
 	if missingTags {
-		checks = append(checks, itemsAuditCheck{name: "missing_tags", query: func(db localQueryStore, limit int) ([]map[string]any, error) {
+		checks = append(checks, itemsAuditCheck{name: "missing_tags", query: func(ctx context.Context, db localQueryStore, limit int) ([]map[string]any, error) {
 			return scopedAuditRows(sel, limit, func(queryLimit int) ([]map[string]any, error) {
-				return queryMissingTagsItems(db, queryLimit)
+				return queryMissingTagsItems(ctx, db, queryLimit)
 			})
 		}})
 	}
 	// Citation-readiness check — items that cannot be cited
 	// because a core field is missing.
 	if missingCitation {
-		checks = append(checks, itemsAuditCheck{name: "missing_citation", query: func(db localQueryStore, limit int) ([]map[string]any, error) {
+		checks = append(checks, itemsAuditCheck{name: "missing_citation", query: func(ctx context.Context, db localQueryStore, limit int) ([]map[string]any, error) {
 			return scopedAuditRows(sel, limit, func(queryLimit int) ([]map[string]any, error) {
-				return queryCitationIncompleteItems(db, queryLimit, "")
+				return queryCitationIncompleteItems(ctx, db, queryLimit, "")
 			})
 		}})
 	}
@@ -455,15 +456,15 @@ func itemsAuditFindingAction(kind string) *RecommendedAction {
 // would exceed SQLite's bound-variable ceiling. It counts exactly the rows the
 // list mode returns for the same cohort, so a summary counter can never
 // disagree with the list that explains it.
-func itemsAuditSummaryForScope(db localQueryStore, sel scopeSelection) (itemsAuditSummary, error) {
+func itemsAuditSummaryForScope(ctx context.Context, db localQueryStore, sel scopeSelection) (itemsAuditSummary, error) {
 	if !sel.restricted() {
-		return queryItemsAuditSummary(db)
+		return queryItemsAuditSummary(ctx, db)
 	}
-	topLevel, err := db.QueryRaw(`
+	topLevel, err := db.QueryRawContext(ctx, `
 SELECT id AS key
 FROM resources
 WHERE resource_type = 'items'
-	AND ` + libraryTopLevelItemsPredicate)
+	AND `+libraryTopLevelItemsPredicate)
 	if err != nil {
 		return itemsAuditSummary{}, err
 	}
@@ -472,11 +473,11 @@ WHERE resource_type = 'items'
 		into  *int
 		query func(int) ([]map[string]any, error)
 	}{
-		{&summary.MissingPDF, func(limit int) ([]map[string]any, error) { return queryMissingPDFItems(db, "", limit, "") }},
-		{&summary.MissingAbstract, func(limit int) ([]map[string]any, error) { return queryMissingAbstractItems(db, limit, "") }},
-		{&summary.MissingDOI, func(limit int) ([]map[string]any, error) { return queryMissingDOIItems(db, limit, "") }},
-		{&summary.MissingTags, func(limit int) ([]map[string]any, error) { return queryMissingTagsItems(db, limit) }},
-		{&summary.MissingCitation, func(limit int) ([]map[string]any, error) { return queryCitationIncompleteItems(db, limit, "") }},
+		{&summary.MissingPDF, func(limit int) ([]map[string]any, error) { return queryMissingPDFItems(ctx, db, "", limit, "") }},
+		{&summary.MissingAbstract, func(limit int) ([]map[string]any, error) { return queryMissingAbstractItems(ctx, db, limit, "") }},
+		{&summary.MissingDOI, func(limit int) ([]map[string]any, error) { return queryMissingDOIItems(ctx, db, limit, "") }},
+		{&summary.MissingTags, func(limit int) ([]map[string]any, error) { return queryMissingTagsItems(ctx, db, limit) }},
+		{&summary.MissingCitation, func(limit int) ([]map[string]any, error) { return queryCitationIncompleteItems(ctx, db, limit, "") }},
 	}
 	for _, counter := range counters {
 		rows, err := scopedAuditRows(sel, 0, counter.query)
@@ -488,8 +489,8 @@ WHERE resource_type = 'items'
 	return summary, nil
 }
 
-func queryItemsAuditSummary(db localQueryStore) (itemsAuditSummary, error) {
-	missingPDF, err := queryMissingPDFCount(db)
+func queryItemsAuditSummary(ctx context.Context, db localQueryStore) (itemsAuditSummary, error) {
+	missingPDF, err := queryMissingPDFCount(ctx, db)
 	if err != nil {
 		return itemsAuditSummary{}, err
 	}
@@ -498,17 +499,17 @@ func queryItemsAuditSummary(db localQueryStore) (itemsAuditSummary, error) {
 	// instead of three separate COUNT scans. The PDF count keeps its own query
 	// because it needs the attachment anti-join; the DOI predicate uses the
 	// indexed item_type column.
-	rows, err := db.QueryRaw(`
+	rows, err := db.QueryRawContext(ctx, `
 SELECT
 	COUNT(*) AS top_level_items,
 	COUNT(CASE WHEN json_extract(data, '$.data.abstractNote') IS NULL OR TRIM(json_extract(data, '$.data.abstractNote')) = '' THEN 1 END) AS missing_abstract,
 	COUNT(CASE WHEN item_type IN ('journalArticle', 'conferencePaper', 'preprint')
 		AND (json_extract(data, '$.data.DOI') IS NULL OR TRIM(json_extract(data, '$.data.DOI')) = '') THEN 1 END) AS missing_doi,
 	COUNT(CASE WHEN COALESCE(json_array_length(json_extract(data, '$.data.tags')), 0) = 0 THEN 1 END) AS missing_tags,
-	COUNT(CASE WHEN ` + citationIncompletePredicate + ` THEN 1 END) AS missing_citation
+	COUNT(CASE WHEN `+citationIncompletePredicate+` THEN 1 END) AS missing_citation
 FROM resources
 WHERE resource_type = 'items'
-	AND ` + libraryTopLevelItemsPredicate)
+	AND `+libraryTopLevelItemsPredicate)
 	if err != nil {
 		return itemsAuditSummary{}, err
 	}
@@ -544,7 +545,7 @@ func printItemsAuditSummary(cmd *cobra.Command, summary itemsAuditSummary) error
 	return renderColumns(cmd.OutOrStdout(), []string{"check", "count"}, rows)
 }
 
-func queryMissingAbstractItems(db localQueryStore, limit int, collection string) ([]map[string]any, error) {
+func queryMissingAbstractItems(ctx context.Context, db localQueryStore, limit int, collection string) ([]map[string]any, error) {
 	query := `
 SELECT
 	id AS key,
@@ -560,10 +561,10 @@ WHERE resource_type = 'items'
 	args := enrichCollectionFilterArgs(&query, "data", collection)
 	query += `
 ORDER BY date_added DESC`
-	return queryItemsAuditRows(db, query, limit, args...)
+	return queryItemsAuditRows(ctx, db, query, limit, args...)
 }
 
-func queryMissingDOIItems(db localQueryStore, limit int, collection string) ([]map[string]any, error) {
+func queryMissingDOIItems(ctx context.Context, db localQueryStore, limit int, collection string) ([]map[string]any, error) {
 	query := `
 SELECT
 	id AS key,
@@ -580,19 +581,19 @@ WHERE resource_type = 'items'
 	args := enrichCollectionFilterArgs(&query, "data", collection)
 	query += `
 ORDER BY date_added DESC`
-	return queryItemsAuditRows(db, query, limit, args...)
+	return queryItemsAuditRows(ctx, db, query, limit, args...)
 }
 
 // queryMissingTagsItems is the unscoped untagged queue used by `items audit`
 // and `library health`, which report library-wide.
-func queryMissingTagsItems(db localQueryStore, limit int) ([]map[string]any, error) {
-	return queryMissingTagsItemsScoped(db, limit, "")
+func queryMissingTagsItems(ctx context.Context, db localQueryStore, limit int) ([]map[string]any, error) {
+	return queryMissingTagsItemsScoped(ctx, db, limit, "")
 }
 
 // queryMissingTagsItemsScoped adds the collection predicate `items enrich`
 // needs: --collection lowers to a scope the enrich queue must honour, and a
 // queue that ignored it would tag items outside the named collection.
-func queryMissingTagsItemsScoped(db localQueryStore, limit int, collection string) ([]map[string]any, error) {
+func queryMissingTagsItemsScoped(ctx context.Context, db localQueryStore, limit int, collection string) ([]map[string]any, error) {
 	query := `
 SELECT
 	id AS key,
@@ -607,14 +608,14 @@ WHERE resource_type = 'items'
 	args := enrichCollectionFilterArgs(&query, "data", collection)
 	query += `
 ORDER BY date_added DESC`
-	return queryItemsAuditRows(db, query, limit, args...)
+	return queryItemsAuditRows(ctx, db, query, limit, args...)
 }
 
 // queryMissingTagsItemsForKeys narrows the untagged queue to named keys. It
 // must reproduce the unkeyed predicate exactly — including
 // libraryTopLevelItemsPredicate — or a child attachment named in a key set
 // would join the queue and get subject tags of its own.
-func queryMissingTagsItemsForKeys(db localQueryStore, limit int, collection string, keys []string) ([]map[string]any, error) {
+func queryMissingTagsItemsForKeys(ctx context.Context, db localQueryStore, limit int, collection string, keys []string) ([]map[string]any, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -636,16 +637,16 @@ ORDER BY date_added DESC`
 	for _, key := range keys {
 		args = append(args, key)
 	}
-	return queryItemsAuditRows(db, query, limit, args...)
+	return queryItemsAuditRows(ctx, db, query, limit, args...)
 }
 
-func queryItemsAuditRows(db localQueryStore, query string, limit int, args ...any) ([]map[string]any, error) {
+func queryItemsAuditRows(ctx context.Context, db localQueryStore, query string, limit int, args ...any) ([]map[string]any, error) {
 	if limit > 0 {
 		query += `
 LIMIT ?`
 		args = append(args, limit)
 	}
-	return db.QueryRaw(query, args...)
+	return db.QueryRawContext(ctx, query, args...)
 }
 
 func enrichCollectionFilterArgs(query *string, dataExpr string, collection string) []any {
@@ -810,8 +811,8 @@ var citationIncompletePredicate = `(
 // queryCitationIncompleteItems lists citeable items missing core citation fields,
 // annotating each row with the specific fields it lacks. Pass a collection to
 // scope the queue for `items enrich --missing-citation --collection`.
-func queryCitationIncompleteItems(db localQueryStore, limit int, collection string) ([]map[string]any, error) {
-	return queryCitationRows(db, citationIncompletePredicate, limit, collection)
+func queryCitationIncompleteItems(ctx context.Context, db localQueryStore, limit int, collection string) ([]map[string]any, error) {
+	return queryCitationRows(ctx, db, citationIncompletePredicate, limit, collection)
 }
 
 // queryCitationEnrichCandidates is the FIXER's work queue: everything the check
@@ -820,11 +821,11 @@ func queryCitationIncompleteItems(db localQueryStore, limit int, collection stri
 // against CrossRef before proposing anything - an item whose venue simply has
 // no volume yields a recorded skip, not a finding. Widening the check the same
 // way would gate CI on a field the venue never had.
-func queryCitationEnrichCandidates(db localQueryStore, limit int, collection string) ([]map[string]any, error) {
-	return queryCitationRows(db, "("+citationIncompletePredicate+"\n\tOR "+citationRenderBlankPredicate()+")", limit, collection)
+func queryCitationEnrichCandidates(ctx context.Context, db localQueryStore, limit int, collection string) ([]map[string]any, error) {
+	return queryCitationRows(ctx, db, "("+citationIncompletePredicate+"\n\tOR "+citationRenderBlankPredicate()+")", limit, collection)
 }
 
-func queryCitationRows(db localQueryStore, predicate string, limit int, collection string) ([]map[string]any, error) {
+func queryCitationRows(ctx context.Context, db localQueryStore, predicate string, limit int, collection string) ([]map[string]any, error) {
 	query := `
 SELECT
 	id AS key,
@@ -842,7 +843,7 @@ WHERE resource_type = 'items'
 	args := enrichCollectionFilterArgs(&query, "data", collection)
 	query += `
 ORDER BY date_added DESC`
-	rows, err := queryItemsAuditRows(db, query, limit, args...)
+	rows, err := queryItemsAuditRows(ctx, db, query, limit, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -904,7 +905,7 @@ func runVerifyAttachmentFilesWithClient(cmd *cobra.Command, db localQueryStore, 
 		return refuseVerifyAttachmentFiles(cmd, flags,
 			"Zotero desktop local API is not reachable: "+localAPIRequestFailure("GET", probePath, probeErr))
 	}
-	attachments, err := queryPDFAttachments(db, sel.queryLimit(limit))
+	attachments, err := queryPDFAttachments(cmd.Context(), db, sel.queryLimit(limit))
 	if err != nil {
 		return fmt.Errorf("querying PDF attachments: %w", err)
 	}
@@ -1017,7 +1018,7 @@ func attachmentFileStatusWithError(c *client.Client, key string) (path, reason s
 
 // queryPDFAttachments lists PDF attachments that should have a local file
 // (excludes linked_url web bookmarks).
-func queryPDFAttachments(db localQueryStore, limit int) ([]map[string]any, error) {
+func queryPDFAttachments(ctx context.Context, db localQueryStore, limit int) ([]map[string]any, error) {
 	query := `
 SELECT
 	id AS key,
@@ -1038,7 +1039,7 @@ WHERE resource_type = 'items'
 	AND json_extract(data, '$.data.contentType') = 'application/pdf'
 	AND COALESCE(json_extract(data, '$.data.linkMode'), '') IN ('imported_file', 'linked_file', 'imported_url')
 ORDER BY date_added DESC`
-	return queryItemsAuditRows(db, query, limit)
+	return queryItemsAuditRows(ctx, db, query, limit)
 }
 
 // filterAuditRowsByParent narrows attachment rows to the cohort that owns them.
@@ -1061,8 +1062,8 @@ const duplicateAttachmentBytesKind = "duplicate_attachment_bytes"
 // duplicateAttachmentBytesAuditCheck reports MD5 groups whose members belong
 // to the cohort. The limit caps groups, not attachments.
 func duplicateAttachmentBytesAuditCheck(sel scopeSelection) itemsAuditCheck {
-	return itemsAuditCheck{name: duplicateAttachmentBytesKind, query: func(db localQueryStore, limit int) ([]map[string]any, error) {
-		rows, err := queryStoredAttachmentsWithMD5(db)
+	return itemsAuditCheck{name: duplicateAttachmentBytesKind, query: func(ctx context.Context, db localQueryStore, limit int) ([]map[string]any, error) {
+		rows, err := queryStoredAttachmentsWithMD5(ctx, db)
 		if err != nil {
 			return nil, err
 		}
@@ -1080,8 +1081,8 @@ func duplicateAttachmentBytesAuditCheck(sel scopeSelection) itemsAuditCheck {
 // files are excluded: Zotero never records a checksum it can trust for bytes
 // it does not hold, and deleting one frees no storage. The byte size comes
 // from the API's links.enclosure.length and is NULL when the mirror lacks it.
-func queryStoredAttachmentsWithMD5(db localQueryStore) ([]map[string]any, error) {
-	return db.QueryRaw(`
+func queryStoredAttachmentsWithMD5(ctx context.Context, db localQueryStore) ([]map[string]any, error) {
+	return db.QueryRawContext(ctx, `
 SELECT
 	a.id AS key,
 	COALESCE(a.parent_key, '') AS parent,
@@ -1207,8 +1208,8 @@ func duplicateAttachmentBytesFinding(group map[string]any, src FindingSource) Fi
 // Their bytes stay on the machine that linked them: Zotero sync and group
 // members see only the path. imported_file and imported_url children are
 // stored and travel; linked_url children are web links, not PDF files.
-func queryNonportablePDFAttachments(db localQueryStore) ([]map[string]any, error) {
-	return db.QueryRaw(`
+func queryNonportablePDFAttachments(ctx context.Context, db localQueryStore) ([]map[string]any, error) {
+	return db.QueryRawContext(ctx, `
 SELECT
 	a.id AS key,
 	a.parent_key AS parent,

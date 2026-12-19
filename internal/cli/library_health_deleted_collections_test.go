@@ -56,7 +56,7 @@ func seedDeletedCollectionStore(t *testing.T, syncCollections bool) localQuerySt
 
 func TestLibraryHealthItemInDeletedCollection(t *testing.T) {
 	db := seedDeletedCollectionStore(t, true)
-	report, err := assembleHealthReport(db, newHealthCtx("all", false), "all", healthPresets["all"], "", scopeResult{All: true, Expr: "library"})
+	report, err := assembleHealthReport(context.Background(), db, newHealthCtx("all", false), "all", healthPresets["all"], "", scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestLibraryHealthItemInDeletedCollection(t *testing.T) {
 // check must refuse loudly instead of reporting the whole library.
 func TestLibraryHealthItemInDeletedCollectionSkipsWithoutCollectionsSync(t *testing.T) {
 	db := seedDeletedCollectionStore(t, false)
-	findings, skip, err := runItemInDeletedCollection(db, newHealthCtx("all", false))
+	findings, skip, err := runItemInDeletedCollection(context.Background(), db, newHealthCtx("all", false))
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}

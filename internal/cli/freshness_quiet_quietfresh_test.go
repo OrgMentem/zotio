@@ -61,7 +61,7 @@ func healthFreshnessForTest(t *testing.T, syncedAt time.Time, requireFresh time.
 		requireFresh: requireFresh,
 		flags:        &rootFlags{},
 	}
-	report, err := assembleHealthReport(localQueryStore{db}, ctx, "quick", healthPresets["quick"], "", scopeResult{All: true, Expr: "library"})
+	report, err := assembleHealthReport(context.Background(), localQueryStore{db}, ctx, "quick", healthPresets["quick"], "", scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}

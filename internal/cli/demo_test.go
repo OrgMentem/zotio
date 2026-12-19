@@ -292,7 +292,7 @@ func TestDemoFixtureContainsRequiredResearchIntegrityData(t *testing.T) {
 	})
 
 	t.Run("duplicate_doi_pair", func(t *testing.T) {
-		rows, err := queryDuplicateDOIs(qs)
+		rows, err := queryDuplicateDOIs(context.Background(), qs)
 		if err != nil {
 			t.Fatalf("queryDuplicateDOIs: %v", err)
 		}

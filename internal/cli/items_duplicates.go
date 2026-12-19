@@ -119,12 +119,12 @@ func newItemsDuplicatesCmd(flags *rootFlags) *cobra.Command {
 			var doiTitleMismatches []map[string]any
 			if flagBy == "doi" || flagBy == "all" {
 				var scan doiFieldScan
-				scan, err = scanDOIFields(db)
+				scan, err = scanDOIFields(cmd.Context(), db)
 				results, doiTitleMismatches = scan.duplicates, scan.titleMismatches
 			}
 			if err == nil && (flagBy == "title" || flagBy == "all") {
 				var titleRows []map[string]any
-				titleRows, err = queryDuplicateTitles(db)
+				titleRows, err = queryDuplicateTitles(cmd.Context(), db)
 				results = append(results, titleRows...)
 			}
 			if err != nil {
@@ -315,8 +315,8 @@ func duplicateReportPayload(report, siblings map[string]any, flags *rootFlags) (
 // records ARE the same": resolve trashes all but one, the PRISMA flow
 // publishes their size as a removed-records count, and duplicate_candidates is
 // an autofixable health finding. See scanDOIFields for what may form one.
-func queryDuplicateDOIs(db localQueryStore, scopes ...map[string]struct{}) ([]map[string]any, error) {
-	scan, err := scanDOIFields(db, scopes...)
+func queryDuplicateDOIs(ctx context.Context, db localQueryStore, scopes ...map[string]struct{}) ([]map[string]any, error) {
+	scan, err := scanDOIFields(ctx, db, scopes...)
 	if err != nil {
 		return nil, err
 	}
@@ -368,12 +368,12 @@ type doiFieldScan struct {
 // no part in the title decision: resolve sets a trashed copy aside before it
 // merges, so a trashed record with another title must not block the live pair.
 // For the same reason a trashed item's malformed DOI is not reported as invalid.
-func scanDOIFields(db localQueryStore, scopes ...map[string]struct{}) (doiFieldScan, error) {
+func scanDOIFields(ctx context.Context, db localQueryStore, scopes ...map[string]struct{}) (doiFieldScan, error) {
 	clause, args, err := duplicateQueryScopeClause(scopes)
 	if err != nil {
 		return doiFieldScan{}, err
 	}
-	rows, err := db.QueryRaw(fmt.Sprintf(`
+	rows, err := db.QueryRawContext(ctx, fmt.Sprintf(`
 SELECT
 	id AS key,
 	TRIM(json_extract(data, '$.data.DOI')) AS doi,
@@ -459,12 +459,12 @@ func sortDOIGroupRows(rows []map[string]any) {
 // what gets trashed and what gets published. A Go-side mirror of this fold
 // existed and had drifted out of use; the fold that answers "is this title
 // close?" is a separate, advisory pass — see queryNearDuplicateTitles.
-func queryDuplicateTitles(db localQueryStore, scopes ...map[string]struct{}) ([]map[string]any, error) {
+func queryDuplicateTitles(ctx context.Context, db localQueryStore, scopes ...map[string]struct{}) ([]map[string]any, error) {
 	clause, args, err := duplicateQueryScopeClause(scopes)
 	if err != nil {
 		return nil, err
 	}
-	return db.QueryRaw(fmt.Sprintf(`
+	return db.QueryRawContext(ctx, fmt.Sprintf(`
 SELECT
 	'title' AS "group",
 	MIN(title) AS value,

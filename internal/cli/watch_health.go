@@ -294,7 +294,7 @@ func (m *watchHealthMonitor) report(ctx context.Context) (healthReport, error) {
 		}
 	}
 	if m.retractions == nil {
-		report, err := assembleHealthReport(db, healthCtx, m.preset, m.kinds, "", scope)
+		report, err := assembleHealthReport(ctx, db, healthCtx, m.preset, m.kinds, "", scope)
 		if err != nil {
 			return report, err
 		}
@@ -304,7 +304,7 @@ func (m *watchHealthMonitor) report(ctx context.Context) (healthReport, error) {
 	// runner drops every finding when any lookup fails, but a long-running
 	// watch must keep alerting on the DOIs that did resolve.
 	kinds := slices.DeleteFunc(slices.Clone(m.kinds), func(k string) bool { return k == "retracted_item" })
-	report, err := assembleHealthReport(db, healthCtx, m.preset, kinds, "", scope)
+	report, err := assembleHealthReport(ctx, db, healthCtx, m.preset, kinds, "", scope)
 	if err != nil {
 		return report, err
 	}

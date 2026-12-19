@@ -112,7 +112,7 @@ func TestLibraryHealthRemediationPlanIgnoresDisplayLimit(t *testing.T) {
 	db := seedHealthStore(t)
 	ctx := newHealthCtx("all", false)
 	ctx.limit = 1
-	report, err := assembleHealthReport(db, ctx, "all", healthPresets["all"], "", scopeResult{All: true, Expr: "library"})
+	report, err := assembleHealthReport(context.Background(), db, ctx, "all", healthPresets["all"], "", scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}

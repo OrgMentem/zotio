@@ -919,6 +919,87 @@ func TestItemsEnrichCancelledRunExitsOne(t *testing.T) {
 	}
 }
 
+// cancelOnRead cancels its context on the first read, then serves the keys:
+// stdin for --keys-from is read after the mirror opens and before the work
+// queue is queried, so the queue read sees the cancellation.
+type cancelOnRead struct {
+	cancel context.CancelFunc
+	r      *strings.Reader
+}
+
+func (c *cancelOnRead) Read(p []byte) (int, error) {
+	c.cancel()
+	return c.r.Read(p)
+}
+
+// A cancellation that stops the work-queue read is the caller's interruption,
+// not a failed provider lookup: the JSON result names it as such and exits 1.
+func TestItemsEnrichCancelledBeforeWorkQueueReportsInterruption(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	seedEnrichDOIQueue(t, map[string]string{"CANA2345": "One"})
+	cmd := newItemsEnrichCmd(&rootFlags{asJSON: true, maxChanges: -1})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{"--missing-doi", "--no-openalex", "--no-semantic-scholar", "--keys-from", "-"})
+	cmd.SetIn(&cancelOnRead{cancel: cancel, r: strings.NewReader("CANA2345\n")})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+
+	err := cmd.ExecuteContext(ctx)
+	if ExitCode(err) != 1 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("exit = %d (err %v), want 1 for the cancellation", ExitCode(err), err)
+	}
+	var env mutation.Envelope
+	if decodeErr := json.Unmarshal(out.Bytes(), &env); decodeErr != nil {
+		t.Fatalf("decode %q: %v", out.String(), decodeErr)
+	}
+	if env.OK || env.Error == nil || env.Error.Code != "enrich_interrupted" {
+		t.Fatalf("ok = %v, error = %+v, want ok:false with code enrich_interrupted", env.OK, env.Error)
+	}
+}
+
+// Items still queued when the run is cancelled are reported as skips that
+// name the cancellation, not dropped: the fan-out never starts them.
+func TestBuildEnrichProposalsSkipsItemsQueuedAtCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	withBase(t, &enrichCrossRefBase, srv.URL)
+	// More items than fan-out workers, so some are still queued when the
+	// first lookup cancels the run.
+	items := map[string]string{}
+	for _, key := range []string{"CANA2345", "CANB2345", "CANC2345", "CAND2345", "CANE2345", "CANF2345"} {
+		items[key] = "Title " + key
+	}
+	seedEnrichDOIQueue(t, items)
+	db, err := openStoreForRead(context.Background(), "zotio")
+	if err != nil || db == nil {
+		t.Fatalf("open seeded store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	proposals, skipped, _ := buildEnrichProposals(ctx, localQueryStore{db}, testEnrichSession(http.DefaultClient), "missing_doi", 0, "", nil, "", false, false, "linked-url", "")
+	if len(proposals) != 0 {
+		t.Fatalf("proposals = %+v, want none after cancellation", proposals)
+	}
+	if len(skipped) < 2 {
+		t.Fatalf("skipped = %+v, want a cancellation skip for every item the fan-out never started", skipped)
+	}
+	for _, skip := range skipped {
+		if items[skip.Key] == "" || skip.Category != "missing_doi" || skip.Outcome != enrichOutcomeSkipped {
+			t.Errorf("skip = %+v, want a missing_doi skip of a queued item", skip)
+		}
+		if !strings.Contains(skip.Reason, context.Canceled.Error()) {
+			t.Errorf("skip reason = %q, want the cancellation", skip.Reason)
+		}
+	}
+}
+
 // With --yes, resolved items are applied while others stay incomplete: a
 // partial run, exit 13.
 func TestItemsEnrichApplyWithIncompleteItemsExitsPartial(t *testing.T) {

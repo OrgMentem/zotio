@@ -178,7 +178,7 @@ func newItemsBibcheckCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			incompleteRows, err := queryCitationIncompleteItems(db, 0, "")
+			incompleteRows, err := queryCitationIncompleteItems(cmd.Context(), db, 0, "")
 			if err != nil {
 				return fmt.Errorf("querying incomplete citation items: %w", err)
 			}

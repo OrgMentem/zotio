@@ -329,17 +329,12 @@ type healthContext struct {
 	requireFresh     time.Duration
 	citekeyRows      []citekeyConflictRow
 	citekeyLoaded    bool
-	// cmdCtx carries the command context for cancellation of network-bound
-	// retraction checks. Populated from cmd.Context() in newLibraryHealthCmd
-	// so Ctrl-C / MCP deadlines propagate to CrossRef probes instead of being
-	// lost via context.Background().
-	cmdCtx context.Context
 	// scopeKeys is the health run's cohort (nil = whole library); network
 	// checks use it to skip out-of-scope items before any request.
 	scopeKeys map[string]bool
 }
 
-type healthCheckRunner func(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip, error)
+type healthCheckRunner func(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error)
 
 type healthCheck struct {
 	kind     string
@@ -348,7 +343,7 @@ type healthCheck struct {
 	// notApplicable, when set, returns why the check's subject does not
 	// exist on the plane in use ("" when it applies); the check then does
 	// not run and is reported under not_applicable instead of skipped.
-	notApplicable func(ctx *healthContext) string
+	notApplicable func(hc *healthContext) string
 }
 
 // healthCheckRegistry is the single source of truth for the available checks,
@@ -359,26 +354,36 @@ func healthCheckRegistry() []healthCheck {
 		{kind: "citekey_missing", severity: sevHigh, run: runCitekeyMissing},
 		{kind: "duplicate_candidates", severity: sevHigh, run: runDuplicateCandidates},
 		{kind: "missing_citation", severity: sevHigh, run: itemCheckRunner(
-			func(db localQueryStore) ([]map[string]any, error) { return queryCitationIncompleteItems(db, 0, "") },
+			func(ctx context.Context, db localQueryStore) ([]map[string]any, error) {
+				return queryCitationIncompleteItems(ctx, db, 0, "")
+			},
 			"missing_citation", sevHigh, true,
 			&RecommendedAction{Command: "zotio items enrich --missing-citation --keys-from -"})},
 		{kind: "missing_doi", severity: sevHigh, run: itemCheckRunner(
-			func(db localQueryStore) ([]map[string]any, error) { return queryMissingDOIItems(db, 0, "") },
+			func(ctx context.Context, db localQueryStore) ([]map[string]any, error) {
+				return queryMissingDOIItems(ctx, db, 0, "")
+			},
 			"missing_doi", sevHigh, true,
 			&RecommendedAction{Command: "zotio items enrich --missing-doi --keys-from -"})},
 		{kind: "missing_pdf", severity: sevHigh, run: itemCheckRunner(
-			func(db localQueryStore) ([]map[string]any, error) { return queryMissingPDFItems(db, "", 0, "") },
+			func(ctx context.Context, db localQueryStore) ([]map[string]any, error) {
+				return queryMissingPDFItems(ctx, db, "", 0, "")
+			},
 			"missing_pdf", sevHigh, true,
 			&RecommendedAction{Command: "zotio items enrich --missing-pdf --keys-from -"})},
 		{kind: "missing_abstract", severity: sevInfo, run: itemCheckRunner(
-			func(db localQueryStore) ([]map[string]any, error) { return queryMissingAbstractItems(db, 0, "") },
+			func(ctx context.Context, db localQueryStore) ([]map[string]any, error) {
+				return queryMissingAbstractItems(ctx, db, 0, "")
+			},
 			"missing_abstract", sevInfo, true,
 			&RecommendedAction{Command: "zotio items enrich --missing-abstract --keys-from -"})},
 		// missing_tags was the one content check with no next step at all.
 		// The fixer is DOI-gated like the other enrich routes: an item with
 		// no DOI is reported as a skip, not silently dropped.
 		{kind: "missing_tags", severity: sevInfo, run: itemCheckRunner(
-			func(db localQueryStore) ([]map[string]any, error) { return queryMissingTagsItems(db, 0) },
+			func(ctx context.Context, db localQueryStore) ([]map[string]any, error) {
+				return queryMissingTagsItems(ctx, db, 0)
+			},
 			"missing_tags", sevInfo, true,
 			&RecommendedAction{Command: "zotio items enrich --missing-subjects --keys-from -"})},
 		{kind: "tag_drift", severity: sevHigh, run: runTagDrift},
@@ -624,7 +629,7 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 					}
 				}
 			}
-			ctx := &healthContext{
+			hc := &healthContext{
 				src:              FindingSource{Kind: "local", SyncedAt: syncedAt},
 				preset:           preset,
 				limit:            flagLimit,
@@ -632,7 +637,6 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				checkRetractions: flagCheckRetractions,
 				flags:            flags,
 				requireFresh:     flagRequireFresh,
-				cmdCtx:           cmd.Context(),
 			}
 
 			scope := scopeResult{All: true, Expr: "library"}
@@ -677,7 +681,7 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 					return err
 				}
 			}
-			report, err := assembleHealthReport(db, ctx, preset, kinds, failOn, scope)
+			report, err := assembleHealthReport(cmd.Context(), db, hc, preset, kinds, failOn, scope)
 			if err != nil {
 				return err
 			}
@@ -861,18 +865,24 @@ func validateHealthItemScope(ctx context.Context, db localQueryStore, scope scop
 // and records the gate verdict in report.Gate. The returned error is only a hard
 // check failure that should abort before output; the gate outcome is mapped to
 // an exit code separately by healthGateExitError after the report is rendered.
-func assembleHealthReport(db localQueryStore, ctx *healthContext, preset string, kinds []string, failOn string, scope scopeResult) (healthReport, error) {
+// ctx bounds every store query and network probe, so a cancelled command or
+// MCP read stops the audit instead of running it to completion.
+func assembleHealthReport(ctx context.Context, db localQueryStore, hc *healthContext, preset string, kinds []string, failOn string, scope scopeResult) (healthReport, error) {
 	report := healthReport{
 		SchemaVersion: 1,
 		Preset:        preset,
 		Scope: healthScope{
 			Expr:            scope.Expr,
 			Source:          "local",
-			SyncedAt:        ctx.src.SyncedAt,
+			SyncedAt:        hc.src.SyncedAt,
 			LocalEvaluation: scope.LocalEvaluation,
 		},
 	}
-	report.Scope.Items, report.Scope.ItemsLabel, report.Scope.MirroredRows = scopeItemStats(db, scope)
+	var err error
+	report.Scope.Items, report.Scope.ItemsLabel, report.Scope.MirroredRows, err = scopeItemStats(ctx, db, scope)
+	if err != nil {
+		return report, err
+	}
 
 	var scopeSet map[string]bool
 	if !scope.All {
@@ -881,18 +891,18 @@ func assembleHealthReport(db localQueryStore, ctx *healthContext, preset string,
 			scopeSet[k] = true
 		}
 	}
-	ctx.scopeKeys = scopeSet
+	hc.scopeKeys = scopeSet
 
 	gateBlockedBySkip := false
 	for _, chk := range selectHealthChecks(kinds) {
 		if chk.notApplicable != nil {
-			if reason := chk.notApplicable(ctx); reason != "" {
+			if reason := chk.notApplicable(hc); reason != "" {
 				report.NotApplicable = append(report.NotApplicable, healthNotApplicable{Kind: chk.kind, Reason: reason})
 				report.Checks = append(report.Checks, healthCheckRun{Kind: chk.kind, NotApplicable: true})
 				continue
 			}
 		}
-		findings, skip, err := chk.run(db, ctx)
+		findings, skip, err := chk.run(ctx, db, hc)
 		if err != nil {
 			return report, fmt.Errorf("health check %s: %w", chk.kind, err)
 		}
@@ -909,7 +919,7 @@ func assembleHealthReport(db localQueryStore, ctx *healthContext, preset string,
 		// baseline writes use the complete finding identity set, not the display limit.
 		report.Summary.add(chk.severity, len(findings))
 		report.allFindings = append(report.allFindings, findings...)
-		report.Findings = append(report.Findings, truncateFindings(findings, ctx.limit)...)
+		report.Findings = append(report.Findings, truncateFindings(findings, hc.limit)...)
 	}
 	report.Summary.Total = report.Summary.Critical + report.Summary.High + report.Summary.Info
 	sortHealthFindings(report.allFindings)
@@ -934,21 +944,21 @@ func assembleHealthReport(db localQueryStore, ctx *healthContext, preset string,
 		report.Gate = gate
 	}
 
-	if ctx.requireFresh > 0 {
-		fr := &healthFreshness{RequiredMaxAgeSeconds: int(ctx.requireFresh.Seconds())}
-		switch ctx.src.SyncedAt {
+	if hc.requireFresh > 0 {
+		fr := &healthFreshness{RequiredMaxAgeSeconds: int(hc.requireFresh.Seconds())}
+		switch hc.src.SyncedAt {
 		case nil:
 			fr.Stale = true
 			fr.Reason = "local store has never been synced"
 		default:
-			age := time.Since(*ctx.src.SyncedAt)
+			age := time.Since(*hc.src.SyncedAt)
 			fr.AgeSeconds = int(age.Seconds())
 			if age < -futureSyncClockTolerance {
 				fr.Stale = true
 				fr.Reason = "last sync time is in the future; the clock changed"
-			} else if age > ctx.requireFresh {
+			} else if age > hc.requireFresh {
 				fr.Stale = true
-				fr.Reason = fmt.Sprintf("local data is %s old, older than the required %s", durationAgo(age), ctx.requireFresh)
+				fr.Reason = fmt.Sprintf("local data is %s old, older than the required %s", durationAgo(age), hc.requireFresh)
 			}
 		}
 		report.Freshness = fr
@@ -961,11 +971,17 @@ func assembleHealthReport(db localQueryStore, ctx *healthContext, preset string,
 // alongside it. A scoped run (collection/tag/query/item) already names an
 // exact resolved key set, so it needs no further qualification and no
 // mirrored-row figure.
-func scopeItemStats(db localQueryStore, scope scopeResult) (items int, label string, mirroredRows int) {
-	if scope.All {
-		return countCiteableItems(db), "top-level items", countMirroredItemRows(db)
+func scopeItemStats(ctx context.Context, db localQueryStore, scope scopeResult) (items int, label string, mirroredRows int, err error) {
+	if !scope.All {
+		return len(scope.Keys), "items", 0, nil
 	}
-	return len(scope.Keys), "items", 0
+	if items, err = countCiteableItems(ctx, db); err != nil {
+		return 0, "", 0, err
+	}
+	if mirroredRows, err = countMirroredItemRows(ctx, db); err != nil {
+		return 0, "", 0, err
+	}
+	return items, "top-level items", mirroredRows, nil
 }
 
 // filterFindingsByScope keeps only findings that reference an item in scope.
@@ -1071,9 +1087,9 @@ func selectHealthChecks(kinds []string) []healthCheck {
 
 // itemCheckRunner adapts a per-item audit query into a finding producer. It runs
 // the query unlimited so counts are accurate; output truncation happens later.
-func itemCheckRunner(query func(localQueryStore) ([]map[string]any, error), kind, severity string, autofix bool, action *RecommendedAction) healthCheckRunner {
-	return func(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip, error) {
-		rows, err := query(db)
+func itemCheckRunner(query func(context.Context, localQueryStore) ([]map[string]any, error), kind, severity string, autofix bool, action *RecommendedAction) healthCheckRunner {
+	return func(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
+		rows, err := query(ctx, db)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1084,7 +1100,7 @@ func itemCheckRunner(query func(localQueryStore) ([]map[string]any, error), kind
 				Severity:          severity,
 				ItemKey:           sqlStringValue(r["key"]),
 				Title:             sqlStringValue(r["title"]),
-				Source:            ctx.src,
+				Source:            hc.src,
 				Autofixable:       autofix,
 				RecommendedAction: action,
 			}
@@ -1104,21 +1120,21 @@ func itemCheckRunner(query func(localQueryStore) ([]map[string]any, error), kind
 	}
 }
 
-func (ctx *healthContext) loadCitekeyRows(db localQueryStore) ([]citekeyConflictRow, error) {
-	if ctx.citekeyLoaded {
-		return ctx.citekeyRows, nil
+func (hc *healthContext) loadCitekeyRows(ctx context.Context, db localQueryStore) ([]citekeyConflictRow, error) {
+	if hc.citekeyLoaded {
+		return hc.citekeyRows, nil
 	}
-	rows, err := db.QueryRaw(citekeyAuditQuery)
+	rows, err := db.QueryRawContext(ctx, citekeyAuditQuery)
 	if err != nil {
 		return nil, err
 	}
-	ctx.citekeyRows = buildCitekeyConflictRows(rows, false, false)
-	ctx.citekeyLoaded = true
-	return ctx.citekeyRows, nil
+	hc.citekeyRows = buildCitekeyConflictRows(rows, false, false)
+	hc.citekeyLoaded = true
+	return hc.citekeyRows, nil
 }
 
-func runCitekeyConflict(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip, error) {
-	rows, err := ctx.loadCitekeyRows(db)
+func runCitekeyConflict(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
+	rows, err := hc.loadCitekeyRows(ctx, db)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1133,15 +1149,15 @@ func runCitekeyConflict(db localQueryStore, ctx *healthContext) ([]Finding, *hea
 			ItemKey:           r.Key,
 			Title:             r.Title,
 			Evidence:          map[string]any{"cite_key": r.CiteKey},
-			Source:            ctx.src,
+			Source:            hc.src,
 			RecommendedAction: &RecommendedAction{Text: "Resolve the duplicate Better BibTeX citation key in Zotero"},
 		})
 	}
 	return findings, nil, nil
 }
 
-func runCitekeyMissing(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip, error) {
-	rows, err := ctx.loadCitekeyRows(db)
+func runCitekeyMissing(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
+	rows, err := hc.loadCitekeyRows(ctx, db)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1155,19 +1171,19 @@ func runCitekeyMissing(db localQueryStore, ctx *healthContext) ([]Finding, *heal
 			Severity:          sevHigh,
 			ItemKey:           r.Key,
 			Title:             r.Title,
-			Source:            ctx.src,
+			Source:            hc.src,
 			RecommendedAction: &RecommendedAction{Text: "Install Better BibTeX and assign a citation key"},
 		})
 	}
 	return findings, nil, nil
 }
 
-func runDuplicateCandidates(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip, error) {
-	doiRows, err := queryDuplicateDOIs(db)
+func runDuplicateCandidates(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
+	doiRows, err := queryDuplicateDOIs(ctx, db)
 	if err != nil {
 		return nil, nil, err
 	}
-	titleRows, err := queryDuplicateTitles(db)
+	titleRows, err := queryDuplicateTitles(ctx, db)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1187,7 +1203,7 @@ func runDuplicateCandidates(db localQueryStore, ctx *healthContext) ([]Finding, 
 			Kind:              "duplicate_candidates",
 			Severity:          sevHigh,
 			Evidence:          ev,
-			Source:            ctx.src,
+			Source:            hc.src,
 			Autofixable:       true,
 			RecommendedAction: &RecommendedAction{Command: "zotio items duplicates resolve"},
 		})
@@ -1199,8 +1215,8 @@ func runDuplicateCandidates(db localQueryStore, ctx *healthContext) ([]Finding, 
 // differ. scanDOIFields holds them out of duplicate_candidates, so without this
 // finding a chapter carrying its book's DOI would vanish from the report.
 // Info severity: a --fail-on high gate does not change, and only `all` runs it.
-func runDOITitleMismatch(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip, error) {
-	scan, err := scanDOIFields(db)
+func runDOITitleMismatch(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
+	scan, err := scanDOIFields(ctx, db)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1216,7 +1232,7 @@ func runDOITitleMismatch(db localQueryStore, ctx *healthContext) ([]Finding, *he
 				"keys":  r["keys"],
 				"items": r["items"],
 			},
-			Source:            ctx.src,
+			Source:            hc.src,
 			RecommendedAction: &RecommendedAction{Text: "These items share a DOI but not a title, so 'items duplicates resolve' will not merge them. Correct the DOI on the record that does not own it; if the records are one work, make their titles agree."},
 		})
 	}
@@ -1226,8 +1242,8 @@ func runDOITitleMismatch(db localQueryStore, ctx *healthContext) ([]Finding, *he
 // runDOIInvalid reports items whose DOI field holds text that is not a DOI.
 // Such a value groups with nothing (scanDOIFields), and missing_doi skips the
 // item because the field is not empty, so it would otherwise reach no check.
-func runDOIInvalid(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip, error) {
-	scan, err := scanDOIFields(db)
+func runDOIInvalid(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
+	scan, err := scanDOIFields(ctx, db)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1239,19 +1255,19 @@ func runDOIInvalid(db localQueryStore, ctx *healthContext) ([]Finding, *healthSk
 			ItemKey:           item.Key,
 			Title:             item.Title,
 			Evidence:          map[string]any{"doi": item.DOI, "item_type": item.ItemType},
-			Source:            ctx.src,
+			Source:            hc.src,
 			RecommendedAction: &RecommendedAction{Text: "The DOI field does not hold a DOI (expected 10.<registrant>/<suffix>). Replace it with the item's real DOI, or clear it."},
 		})
 	}
 	return findings, nil, nil
 }
 
-func runTagDrift(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip, error) {
-	tagRows, err := db.QueryRaw(tagAuditDistinctQuery)
+func runTagDrift(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
+	tagRows, err := db.QueryRawContext(ctx, tagAuditDistinctQuery)
 	if err != nil {
 		return nil, nil, err
 	}
-	countRows, err := db.QueryRaw(tagAuditCountQuery)
+	countRows, err := db.QueryRawContext(ctx, tagAuditCountQuery)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1269,7 +1285,7 @@ func runTagDrift(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip
 				"aliases":     p.Aliases,
 				"total_items": p.TotalItems,
 			},
-			Source:            ctx.src,
+			Source:            hc.src,
 			Autofixable:       true,
 			RecommendedAction: &RecommendedAction{Command: "zotio tags audit fix"},
 		})
@@ -1300,11 +1316,11 @@ func brokenAttachmentProbe() string {
 // An explicit --verify-files still runs the check, which then refuses (exit
 // 9) because the request cannot be honoured. A config that cannot be read
 // leaves the plane unknown, so the check keeps today's fail-closed skip.
-func brokenAttachmentNotApplicable(ctx *healthContext) string {
-	if ctx.verifyFiles || ctx.flags == nil {
+func brokenAttachmentNotApplicable(hc *healthContext) string {
+	if hc.verifyFiles || hc.flags == nil {
 		return ""
 	}
-	cfg, err := ctx.flags.loadConfig()
+	cfg, err := hc.flags.loadConfig()
 	if err != nil || isLocalZoteroAPI(cfg.BaseURL) {
 		return ""
 	}
@@ -1314,26 +1330,26 @@ func brokenAttachmentNotApplicable(ctx *healthContext) string {
 // runBrokenAttachmentFile is the one live_local_api check. It runs only when
 // --verify-files is set AND Zotero desktop is reachable; otherwise it returns a
 // loud skip with remediation rather than silently omitting itself.
-func runBrokenAttachmentFile(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip, error) {
-	if !ctx.verifyFiles {
+func runBrokenAttachmentFile(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
+	if !hc.verifyFiles {
 		return nil, &healthSkip{
 			Kind:         "broken_attachment_file",
 			Precondition: "live_local_api",
 			Detail:       "Broken-attachment verification is a live check (needs Zotero desktop running) and is off by default.",
 			Remediation: []healthRemediation{
-				{Action: "run_verify_files", Command: "zotio library health --for " + ctx.preset + " --verify-files"},
+				{Action: "run_verify_files", Command: "zotio library health --for " + hc.preset + " --verify-files"},
 				{Action: "open_zotero", Text: "Open Zotero desktop and enable Settings -> Advanced -> 'Allow other applications to communicate with Zotero'"},
 			},
 		}, nil
 	}
-	c, err := ctx.flags.newClient()
+	c, err := hc.flags.newClient()
 	if err != nil {
 		return nil, nil, err
 	}
-	return runBrokenAttachmentFileWithClient(db, ctx, c)
+	return runBrokenAttachmentFileWithClient(ctx, db, hc, c)
 }
 
-func runBrokenAttachmentFileWithClient(db localQueryStore, ctx *healthContext, c *client.Client) ([]Finding, *healthSkip, error) {
+func runBrokenAttachmentFileWithClient(ctx context.Context, db localQueryStore, hc *healthContext, c *client.Client) ([]Finding, *healthSkip, error) {
 	// --verify-files requires the local Zotero desktop API. Fail closed:
 	// if the configured base is not local (Web API), return a loud skip so
 	// the gate does not flood with spurious critical findings from the
@@ -1370,11 +1386,11 @@ func runBrokenAttachmentFileWithClient(db localQueryStore, ctx *healthContext, c
 	// --limit caps only the findings listed, never the work: a SQL LIMIT here
 	// would pick the newest attachments library-wide and the scope filter
 	// would then drop them, scanning none of a scoped cohort's own files.
-	attachments, err := queryPDFAttachments(db, 0)
+	attachments, err := queryPDFAttachments(ctx, db, 0)
 	if err != nil {
 		return nil, nil, fmt.Errorf("querying PDF attachments: %w", err)
 	}
-	attachments = filterAuditRowsByParent(attachments, scopeSelection{Keys: ctx.scopeKeys})
+	attachments = filterAuditRowsByParent(attachments, scopeSelection{Keys: hc.scopeKeys})
 	findings := make([]Finding, 0)
 	for _, a := range attachments {
 		key := sqlStringValue(a["key"])
@@ -1392,7 +1408,7 @@ func runBrokenAttachmentFileWithClient(db localQueryStore, ctx *healthContext, c
 		if reason == "" {
 			continue
 		}
-		findings = append(findings, brokenAttachmentFinding(a, path, reason, ctx.src))
+		findings = append(findings, brokenAttachmentFinding(a, path, reason, hc.src))
 	}
 	return findings, nil, nil
 }
@@ -1483,14 +1499,14 @@ func brokenAttachmentFinding(a map[string]any, path, reason string, src FindingS
 // finding names the PARENT (the scope cohort's unit); the attachment key and
 // path are evidence. Nothing is uploaded: converting to a stored file uses the
 // user's Zotero or WebDAV storage, so that stays the user's explicit choice.
-func runNonportableAttachment(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip, error) {
-	rows, err := queryNonportablePDFAttachments(db)
+func runNonportableAttachment(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
+	rows, err := queryNonportablePDFAttachments(ctx, db)
 	if err != nil {
 		return nil, nil, err
 	}
 	group := ""
-	if ctx.flags != nil {
-		group = ctx.flags.group
+	if hc.flags != nil {
+		group = hc.flags.group
 	}
 	text := "This PDF is a linked file: its bytes stay on the computer that linked it and do not sync. If others need it, convert it to a stored file in Zotero desktop (Tools > Manage Attachments > Convert Linked Files to Stored Files). That uses your Zotero or WebDAV storage quota; zotio does not upload it."
 	if group != "" {
@@ -1514,7 +1530,7 @@ func runNonportableAttachment(db localQueryStore, ctx *healthContext) ([]Finding
 			ItemKey:           sqlStringValue(r["parent"]),
 			Title:             sqlStringValue(r["title"]),
 			Evidence:          ev,
-			Source:            ctx.src,
+			Source:            hc.src,
 			RecommendedAction: &RecommendedAction{Text: text},
 		})
 	}
@@ -1525,67 +1541,60 @@ func runNonportableAttachment(db localQueryStore, ctx *healthContext) ([]Finding
 // MD5. Attachments whose parent is outside the scope are dropped BEFORE
 // grouping, so an out-of-scope copy neither forms a group nor inflates
 // reclaimable bytes.
-func runDuplicateAttachmentBytes(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip, error) {
-	rows, err := queryStoredAttachmentsWithMD5(db)
+func runDuplicateAttachmentBytes(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
+	rows, err := queryStoredAttachmentsWithMD5(ctx, db)
 	if err != nil {
 		return nil, nil, err
 	}
-	admit := func(parent string) bool { return ctx.scopeKeys == nil || ctx.scopeKeys[parent] }
+	admit := func(parent string) bool { return hc.scopeKeys == nil || hc.scopeKeys[parent] }
 	groups := groupDuplicateAttachmentBytes(rows, admit)
 	findings := make([]Finding, 0, len(groups))
 	for _, g := range groups {
-		findings = append(findings, duplicateAttachmentBytesFinding(g, ctx.src))
+		findings = append(findings, duplicateAttachmentBytesFinding(g, hc.src))
 	}
 	return findings, nil, nil
 }
 
-func runRetractedItem(db localQueryStore, ctx *healthContext) ([]Finding, *healthSkip, error) {
-	if !ctx.checkRetractions {
+func runRetractedItem(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
+	if !hc.checkRetractions {
 		return nil, &healthSkip{
 			Kind:         "retracted_item",
 			Precondition: "external_crossref",
 			Detail:       "CrossRef retraction checking is a live network check and is off by default; re-run with --check-retractions.",
 			Remediation: []healthRemediation{
-				{Action: "run_check_retractions", Command: "zotio library health --for " + ctx.preset + " --check-retractions"},
+				{Action: "run_check_retractions", Command: "zotio library health --for " + hc.preset + " --check-retractions"},
 			},
 		}, nil
 	}
 
-	httpClient := &http.Client{Timeout: enrichTimeout(ctx.flags.timeout)}
-	// Use the command context so Ctrl-C / MCP cancellation / deadlines abort
-	// the probe and the per-item pacing loop; fall back to Background only
-	// when assembled outside a command (e.g. unit tests).
-	retractCtx := ctx.cmdCtx
-	if retractCtx == nil {
-		retractCtx = context.Background()
-	}
-	if err := probeCrossrefRetractionAPI(retractCtx, httpClient); err != nil {
+	httpClient := &http.Client{Timeout: enrichTimeout(hc.flags.timeout)}
+	if err := probeCrossrefRetractionAPI(ctx, httpClient); err != nil {
 		return nil, &healthSkip{
 			Kind:         "retracted_item",
 			Precondition: "external_crossref",
 			Detail:       fmt.Sprintf("CrossRef retraction checking is not reachable (%s); re-run with --check-retractions after network access is restored.", err),
 			Remediation: []healthRemediation{
-				{Action: "retry_check_retractions", Command: "zotio library health --for " + ctx.preset + " --check-retractions"},
+				{Action: "retry_check_retractions", Command: "zotio library health --for " + hc.preset + " --check-retractions"},
 			},
 		}, nil
 	}
 
-	report, err := runRetractionCheckCached(retractCtx, db, httpClient, 0, "", nil, ctx.scopeKeys)
+	report, err := runRetractionCheckCached(ctx, db, httpClient, 0, "", nil, hc.scopeKeys)
 	if err != nil {
 		return nil, nil, err
 	}
 	if report.Summary.Errors > 0 {
-		return retractionHealthFindings(report.Findings, ctx.src), &healthSkip{
+		return retractionHealthFindings(report.Findings, hc.src), &healthSkip{
 			Kind:         "retracted_item",
 			Precondition: "external_crossref",
 			Detail:       fmt.Sprintf("CrossRef retraction checking encountered %d lookup error(s); cannot certify retractions.", report.Summary.Errors),
 			Remediation: []healthRemediation{
-				{Action: "retry_check_retractions", Command: "zotio library health --for " + ctx.preset + " --check-retractions"},
+				{Action: "retry_check_retractions", Command: "zotio library health --for " + hc.preset + " --check-retractions"},
 			},
 		}, nil
 	}
 
-	return retractionHealthFindings(report.Findings, ctx.src), nil, nil
+	return retractionHealthFindings(report.Findings, hc.src), nil, nil
 }
 
 // retractionHealthFindings maps retract-check rows onto health findings;
@@ -1632,16 +1641,16 @@ const libraryTopLevelItemsPredicate = `COALESCE(parent_key, '') = ''
 
 // countCiteableItems reports the library-wide top-level item count — the
 // canonical "how many items does this library have" answer.
-func countCiteableItems(db localQueryStore) int {
-	rows, err := db.QueryRaw(`
+func countCiteableItems(ctx context.Context, db localQueryStore) (int, error) {
+	rows, err := db.QueryRawContext(ctx, `
 SELECT COUNT(*) AS count
 FROM resources
 WHERE resource_type = 'items'
-	AND ` + libraryTopLevelItemsPredicate)
+	AND `+libraryTopLevelItemsPredicate)
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	return firstCount(rows)
+	return firstCount(rows), nil
 }
 
 // countMirroredItemRows reports every row this store mirrors for the items
@@ -1649,12 +1658,12 @@ WHERE resource_type = 'items'
 // the raw sync-mirror size, not "how many items are in the library"; the
 // scope line surfaces it alongside the top-level count so the two numbers
 // stop looking like a contradiction.
-func countMirroredItemRows(db localQueryStore) int {
-	rows, err := db.QueryRaw(`SELECT COUNT(*) AS count FROM resources WHERE resource_type = 'items'`)
+func countMirroredItemRows(ctx context.Context, db localQueryStore) (int, error) {
+	rows, err := db.QueryRawContext(ctx, `SELECT COUNT(*) AS count FROM resources WHERE resource_type = 'items'`)
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	return firstCount(rows)
+	return firstCount(rows), nil
 }
 
 func truncateFindings(findings []Finding, limit int) []Finding {

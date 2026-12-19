@@ -176,7 +176,59 @@ func defaultTransport() string {
 	return "stdio"
 }
 
-const maxMCPHTTPBodyBytes = 4 << 20 // Cap POST bodies before mcp-go's io.ReadAll.
+// maxMCPHTTPBodyBytes caps a POST body. mcp-go reads the body once, after its
+// Host check, and answers a larger one 413 with a JSON-RPC error.
+const maxMCPHTTPBodyBytes = 4 << 20
+
+// limitMCPPostBody makes an oversized POST end at once. net/http drains an
+// unread body before it writes a response unless the body was refused: a
+// Content-Length over the limit is refused unread by net/http itself, and a
+// body of unknown length that goes past the limit trips http.MaxBytesReader.
+// Either way the response carries Connection: close, so a client that stalls
+// after the limit cannot hold the 413 back until the read deadline.
+func limitMCPPostBody(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength > maxMCPHTTPBodyBytes {
+		closeMCPConnection(w, r)
+		return
+	}
+	r.Body = &mcpPostBody{ReadCloser: http.MaxBytesReader(w, r.Body, maxMCPHTTPBodyBytes), w: w, r: r}
+}
+
+func closeMCPConnection(w http.ResponseWriter, r *http.Request) {
+	if r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
+	}
+}
+
+// mcpPostBody hands mcp-go a body that is too long as one byte past the
+// limit, never as a read error. mcp-go reads at most the limit and one byte
+// and answers 413 when it gets that byte; http.MaxBytesReader instead fails
+// the read that crosses the limit, which mcp-go would answer as a 400 parse
+// error. The byte stands in for the rest of the body, which is not read.
+type mcpPostBody struct {
+	io.ReadCloser
+	w        http.ResponseWriter
+	r        *http.Request
+	tooLarge bool
+}
+
+func (b *mcpPostBody) Read(p []byte) (int, error) {
+	if b.tooLarge {
+		if len(p) == 0 {
+			return 0, nil
+		}
+		p[0] = 0
+		return 1, nil
+	}
+	n, err := b.ReadCloser.Read(p)
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		b.tooLarge = true
+		closeMCPConnection(b.w, b.r)
+		return n, nil
+	}
+	return n, err
+}
 
 // Route mcp-go through a custom HTTP server so POST bodies are capped,
 // browser-origin requests are constrained, and the transport can drain via
@@ -200,12 +252,14 @@ func newHardenedStreamableHTTPServer(mcpServer *server.MCPServer, addr, authToke
 			return
 		}
 		if r.Method == http.MethodPost {
-			r.Body = http.MaxBytesReader(w, r.Body, maxMCPHTTPBodyBytes)
+			limitMCPPostBody(w, r)
 		}
 		httpSrv.ServeHTTP(w, r)
 	})
 	httpServer := newMCPHTTPServer(addr, mux)
-	httpSrv = server.NewStreamableHTTPServer(mcpServer, server.WithStreamableHTTPServer(httpServer))
+	httpSrv = server.NewStreamableHTTPServer(mcpServer,
+		server.WithStreamableHTTPServer(httpServer),
+		server.WithMaxRequestBodyBytes(maxMCPHTTPBodyBytes))
 	return httpSrv, httpServer
 }
 

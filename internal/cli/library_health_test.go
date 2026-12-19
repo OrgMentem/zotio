@@ -72,7 +72,7 @@ func findingKinds(report healthReport) map[string]int {
 
 func TestLibraryHealthComposesAllChecks(t *testing.T) {
 	db := seedHealthStore(t)
-	report, err := assembleHealthReport(db, newHealthCtx("all", false), "all", healthPresets["all"], "", scopeResult{All: true, Expr: "library"})
+	report, err := assembleHealthReport(context.Background(), db, newHealthCtx("all", false), "all", healthPresets["all"], "", scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestLibraryHealthComposesAllChecks(t *testing.T) {
 
 func TestLibraryHealthGateFailsExit11(t *testing.T) {
 	db := seedHealthStore(t)
-	report, err := assembleHealthReport(db, newHealthCtx("citation", false), "citation", healthPresets["citation"], sevHigh, scopeResult{All: true, Expr: "library"})
+	report, err := assembleHealthReport(context.Background(), db, newHealthCtx("citation", false), "citation", healthPresets["citation"], sevHigh, scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestLibraryHealthGateIndeterminateExit9(t *testing.T) {
 	db := seedHealthStore(t)
 	// quick includes broken_attachment_file (critical, live). Without --verify-files
 	// it is skipped; with --fail-on critical the gate cannot be certified -> exit 9.
-	report, err := assembleHealthReport(db, newHealthCtx("quick", false), "quick", healthPresets["quick"], sevCritical, scopeResult{All: true, Expr: "library"})
+	report, err := assembleHealthReport(context.Background(), db, newHealthCtx("quick", false), "quick", healthPresets["quick"], sevCritical, scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestLibraryHealthCleanStorePassesGate(t *testing.T) {
 	}
 	qs := localQueryStore{db}
 
-	report, err := assembleHealthReport(qs, newHealthCtx("citation", false), "citation", healthPresets["citation"], sevHigh, scopeResult{All: true, Expr: "library"})
+	report, err := assembleHealthReport(context.Background(), qs, newHealthCtx("citation", false), "citation", healthPresets["citation"], sevHigh, scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestBrokenAttachmentProbeUsesALibraryEndpoint(t *testing.T) {
 }
 
 func TestBrokenAttachmentSkipsLoudlyWithoutVerifyFiles(t *testing.T) {
-	findings, skip, err := runBrokenAttachmentFile(localQueryStore{}, newHealthCtx("systematic-review", false))
+	findings, skip, err := runBrokenAttachmentFile(context.Background(), localQueryStore{}, newHealthCtx("systematic-review", false))
 	if err != nil {
 		t.Fatalf("runBrokenAttachmentFile: %v", err)
 	}
@@ -252,7 +252,7 @@ func TestBrokenAttachmentSkipsLoudlyWithoutVerifyFiles(t *testing.T) {
 }
 
 func TestRetractedItemSkipsLoudlyWithoutCheckRetractions(t *testing.T) {
-	findings, skip, err := runRetractedItem(localQueryStore{}, &healthContext{preset: "all", flags: &rootFlags{}})
+	findings, skip, err := runRetractedItem(context.Background(), localQueryStore{}, &healthContext{preset: "all", flags: &rootFlags{}})
 	if err != nil {
 		t.Fatalf("runRetractedItem: %v", err)
 	}
@@ -494,7 +494,7 @@ func TestLibraryHealthFreshnessGate(t *testing.T) {
 
 	// Stale: synced 48h ago, require 24h -> exit 12.
 	old := time.Now().Add(-48 * time.Hour)
-	stale, err := assembleHealthReport(db, freshCtx(&old), "quick", healthPresets["quick"], "", all)
+	stale, err := assembleHealthReport(context.Background(), db, freshCtx(&old), "quick", healthPresets["quick"], "", all)
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}
@@ -507,7 +507,7 @@ func TestLibraryHealthFreshnessGate(t *testing.T) {
 
 	// Fresh: synced now -> no freshness error.
 	now := time.Now()
-	fresh, err := assembleHealthReport(db, freshCtx(&now), "quick", healthPresets["quick"], "", all)
+	fresh, err := assembleHealthReport(context.Background(), db, freshCtx(&now), "quick", healthPresets["quick"], "", all)
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}
@@ -519,7 +519,7 @@ func TestLibraryHealthFreshnessGate(t *testing.T) {
 	}
 
 	// Never synced -> stale.
-	never, err := assembleHealthReport(db, freshCtx(nil), "quick", healthPresets["quick"], "", all)
+	never, err := assembleHealthReport(context.Background(), db, freshCtx(nil), "quick", healthPresets["quick"], "", all)
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}
@@ -744,11 +744,14 @@ func TestLibraryTopLevelItemDefinitionIsShared(t *testing.T) {
 	}
 	qs := localQueryStore{db}
 
-	summary, err := queryItemsAuditSummary(qs)
+	summary, err := queryItemsAuditSummary(context.Background(), qs)
 	if err != nil {
 		t.Fatalf("queryItemsAuditSummary: %v", err)
 	}
-	healthItems, healthLabel, mirroredRows := scopeItemStats(qs, scopeResult{All: true, Expr: "library"})
+	healthItems, healthLabel, mirroredRows, err := scopeItemStats(context.Background(), qs, scopeResult{All: true, Expr: "library"})
+	if err != nil {
+		t.Fatalf("scopeItemStats: %v", err)
+	}
 
 	const wantTopLevel = 2 // P1, P2 only
 	if summary.TopLevelItems != wantTopLevel {
@@ -833,7 +836,7 @@ func TestBrokenAttachmentFile_WebBaseYieldsRedactedSkip(t *testing.T) {
 		verifyFiles: true,
 		flags:       flags,
 	}
-	findings, skip, err := runBrokenAttachmentFileWithClient(db, ctx, c)
+	findings, skip, err := runBrokenAttachmentFileWithClient(context.Background(), db, ctx, c)
 	if err != nil {
 		t.Fatalf("runBrokenAttachmentFile: %v", err)
 	}
@@ -877,7 +880,7 @@ func TestBrokenAttachmentFile_LocalProbeErrorYieldsSkip(t *testing.T) {
 		verifyFiles: true,
 		flags:       flags,
 	}
-	findings, skip, runErr := runBrokenAttachmentFileWithClient(db, ctx, c)
+	findings, skip, runErr := runBrokenAttachmentFileWithClient(context.Background(), db, ctx, c)
 	if runErr != nil {
 		t.Fatalf("runBrokenAttachmentFile: %v", runErr)
 	}
@@ -922,7 +925,7 @@ func TestBrokenAttachmentFile_AttachmentRequestErrorYieldsSkip(t *testing.T) {
 		verifyFiles: true,
 		flags:       flags,
 	}
-	findings, skip, runErr := runBrokenAttachmentFileWithClient(db, ctx, c)
+	findings, skip, runErr := runBrokenAttachmentFileWithClient(context.Background(), db, ctx, c)
 	if runErr != nil {
 		t.Fatalf("runBrokenAttachmentFile: %v", runErr)
 	}
@@ -970,10 +973,9 @@ func TestRetractedItem_RespectsCancellation(t *testing.T) {
 		preset:           "all",
 		checkRetractions: true,
 		flags:            &rootFlags{timeout: 5 * time.Second},
-		cmdCtx:           ctx,
 	}
 	start := time.Now()
-	findings, skip, retErr := runRetractedItem(qs, hctx)
+	findings, skip, retErr := runRetractedItem(ctx, qs, hctx)
 	elapsed := time.Since(start)
 	if elapsed > 2*time.Second {
 		t.Fatalf("cancellation did not abort promptly, elapsed %s", elapsed)
@@ -1097,7 +1099,7 @@ func TestLibraryHealthVaultPresetRunsOnlyFilenameChecks(t *testing.T) {
 	// drift, missing DOI/PDF/abstract/tags). A vault run must still report only
 	// the three kinds its preset selects.
 	db := seedHealthStore(t)
-	report, err := assembleHealthReport(db, newHealthCtx("vault", false), "vault", healthPresets["vault"], healthPresetFailOn["vault"], scopeResult{All: true, Expr: "library"})
+	report, err := assembleHealthReport(context.Background(), db, newHealthCtx("vault", false), "vault", healthPresets["vault"], healthPresetFailOn["vault"], scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}
@@ -1165,7 +1167,7 @@ func TestLibraryHealthVaultPresetMatchesVaultFilenameCollisions(t *testing.T) {
 		t.Fatalf("fixture no longer exercises the hazard: colliding=%v keyless=%v", wantColliding, wantKeyless)
 	}
 
-	report, err := assembleHealthReport(qs, newHealthCtx("vault", false), "vault", healthPresets["vault"], healthPresetFailOn["vault"], scopeResult{All: true, Expr: "library"})
+	report, err := assembleHealthReport(context.Background(), qs, newHealthCtx("vault", false), "vault", healthPresets["vault"], healthPresetFailOn["vault"], scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}
@@ -1194,7 +1196,7 @@ func TestLibraryHealthVaultPresetMatchesVaultFilenameCollisions(t *testing.T) {
 	}
 
 	// A fresh context is required: healthContext memoizes the citekey scan.
-	clean, err := assembleHealthReport(qs, newHealthCtx("vault", false), "vault", healthPresets["vault"], healthPresetFailOn["vault"], scopeResult{All: true, Expr: "library"})
+	clean, err := assembleHealthReport(context.Background(), qs, newHealthCtx("vault", false), "vault", healthPresets["vault"], healthPresetFailOn["vault"], scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		t.Fatalf("assembleHealthReport after fixes: %v", err)
 	}

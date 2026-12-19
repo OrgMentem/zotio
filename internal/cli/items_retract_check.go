@@ -136,8 +136,8 @@ store is current.`,
 }
 
 // queryRetractionCheckItems reuses the enrichment validation selector for DOI-bearing local items.
-func queryRetractionCheckItems(db localQueryStore, limit int, collection string) ([]map[string]any, error) {
-	return queryEnrichValidationItems(db, limit, collection)
+func queryRetractionCheckItems(ctx context.Context, db localQueryStore, limit int, collection string) ([]map[string]any, error) {
+	return queryEnrichValidationItems(ctx, db, limit, collection)
 }
 
 // retractionLookupCache lets long-lived callers (watch) skip CrossRef lookups
@@ -161,7 +161,7 @@ func runRetractionCheckCached(ctx context.Context, db localQueryStore, httpClien
 	if keys != nil {
 		queryLimit = 0
 	}
-	rows, err := queryRetractionCheckItems(db, queryLimit, collection)
+	rows, err := queryRetractionCheckItems(ctx, db, queryLimit, collection)
 	if err != nil {
 		return report, fmt.Errorf("querying DOI-bearing items: %w", err)
 	}
