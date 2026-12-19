@@ -171,7 +171,67 @@ func TestHardenedHTTPServerRefusesOversizedBody413(t *testing.T) {
 				body, _ := io.ReadAll(resp.Body)
 				t.Fatalf("status = %d (%s), want %d", resp.StatusCode, body, http.StatusRequestEntityTooLarge)
 			}
+			if !resp.Close {
+				t.Error("413 without Connection: close")
+			}
 		})
+	}
+}
+
+// A POST within the limit reaches mcp-go whole, sized or chunked.
+func TestHardenedHTTPServerServesPostWithinLimit(t *testing.T) {
+	mcpServer := server.NewMCPServer("test", "1.0.0")
+	_, httpServer := newHardenedStreamableHTTPServer(mcpServer, "127.0.0.1:7777", "")
+	ts := httptest.NewServer(httpServer.Handler)
+	defer ts.Close()
+
+	const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`
+	for _, contentLength := range []int64{int64(len(initialize)), -1} {
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/mcp", io.MultiReader(strings.NewReader(initialize)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "127.0.0.1:7777"
+		req.ContentLength = contentLength
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"protocolVersion"`) {
+			t.Fatalf("content-length %d: status = %d (%s), want 200 with the initialize result", contentLength, resp.StatusCode, body)
+		}
+	}
+}
+
+// The Host check comes before the body: a foreign Host is refused 403 even
+// when its body is also over the limit.
+func TestHardenedHTTPServerRejectsForeignHostBeforeBodyLimit(t *testing.T) {
+	mcpServer := server.NewMCPServer("test", "1.0.0")
+	_, httpServer := newHardenedStreamableHTTPServer(mcpServer, "127.0.0.1:7777", "")
+	ts := httptest.NewServer(httpServer.Handler)
+	defer ts.Close()
+
+	oversized := strings.Repeat("a", maxMCPHTTPBodyBytes+1)
+	for _, contentLength := range []int64{int64(len(oversized)), -1} {
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/mcp", io.MultiReader(strings.NewReader(oversized)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "evil.example"
+		req.ContentLength = contentLength
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("content-length %d: status = %d, want %d", contentLength, resp.StatusCode, http.StatusForbidden)
+		}
 	}
 }
 
@@ -207,6 +267,9 @@ func TestHardenedHTTPServerRefusesStalledOversizedChunkedBodyAtOnce(t *testing.T
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusRequestEntityTooLarge)
+	}
+	if !resp.Close {
+		t.Error("413 without Connection: close; the unread body would be taken as the next request")
 	}
 }
 

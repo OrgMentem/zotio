@@ -3,12 +3,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,7 +26,6 @@ import (
 	"zotio/internal/cliutil"
 	mcptools "zotio/internal/mcp"
 
-	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
 
@@ -179,45 +176,58 @@ func defaultTransport() string {
 	return "stdio"
 }
 
-// maxMCPHTTPBodyBytes caps a POST body. readMCPPostBody enforces it before
-// mcp-go sees the request; mcp-go carries the same bound.
+// maxMCPHTTPBodyBytes caps a POST body. mcp-go reads the body once, after its
+// Host check, and answers a larger one 413 with a JSON-RPC error.
 const maxMCPHTTPBodyBytes = 4 << 20
 
-// readMCPPostBody buffers a POST body of at most maxMCPHTTPBodyBytes and hands
-// it on as r.Body. A larger body is answered 413 at once, with the JSON-RPC
-// error mcp-go gives, whether it declares a Content-Length or arrives chunked.
-// http.MaxBytesReader is what tells net/http to close the connection instead
-// of draining the rest of the body first, so a client that stalls after the
-// limit cannot hold the 413 back until the read deadline. It reports whether
-// the request may go on to mcp-go.
-func readMCPPostBody(w http.ResponseWriter, r *http.Request) bool {
+// limitMCPPostBody makes an oversized POST end at once. net/http drains an
+// unread body before it writes a response unless the body was refused: a
+// Content-Length over the limit is refused unread by net/http itself, and a
+// body of unknown length that goes past the limit trips http.MaxBytesReader.
+// Either way the response carries Connection: close, so a client that stalls
+// after the limit cannot hold the 413 back until the read deadline.
+func limitMCPPostBody(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength > maxMCPHTTPBodyBytes {
-		writeMCPBodyTooLarge(w)
-		return false
+		closeMCPConnection(w, r)
+		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMCPHTTPBodyBytes))
-	var tooLarge *http.MaxBytesError
-	switch {
-	case errors.As(err, &tooLarge):
-		writeMCPBodyTooLarge(w)
-		return false
-	case err != nil:
-		writeMCPJSONRPCError(w, http.StatusBadRequest, mcp.PARSE_ERROR, fmt.Sprintf("read request body error: %v", err))
-		return false
-	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	r.ContentLength = int64(len(body))
-	return true
+	r.Body = &mcpPostBody{ReadCloser: http.MaxBytesReader(w, r.Body, maxMCPHTTPBodyBytes), w: w, r: r}
 }
 
-func writeMCPBodyTooLarge(w http.ResponseWriter) {
-	writeMCPJSONRPCError(w, http.StatusRequestEntityTooLarge, mcp.INVALID_REQUEST, fmt.Sprintf("request body exceeds %d bytes", maxMCPHTTPBodyBytes))
+func closeMCPConnection(w http.ResponseWriter, r *http.Request) {
+	if r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
+	}
 }
 
-func writeMCPJSONRPCError(w http.ResponseWriter, status, code int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(mcp.NewJSONRPCError(mcp.NewRequestId(nil), code, message, nil))
+// mcpPostBody hands mcp-go a body that is too long as one byte past the
+// limit, never as a read error. mcp-go reads at most the limit and one byte
+// and answers 413 when it gets that byte; http.MaxBytesReader instead fails
+// the read that crosses the limit, which mcp-go would answer as a 400 parse
+// error. The byte stands in for the rest of the body, which is not read.
+type mcpPostBody struct {
+	io.ReadCloser
+	w        http.ResponseWriter
+	r        *http.Request
+	tooLarge bool
+}
+
+func (b *mcpPostBody) Read(p []byte) (int, error) {
+	if b.tooLarge {
+		if len(p) == 0 {
+			return 0, nil
+		}
+		p[0] = 0
+		return 1, nil
+	}
+	n, err := b.ReadCloser.Read(p)
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		b.tooLarge = true
+		closeMCPConnection(b.w, b.r)
+		return n, nil
+	}
+	return n, err
 }
 
 // Route mcp-go through a custom HTTP server so POST bodies are capped,
@@ -241,8 +251,8 @@ func newHardenedStreamableHTTPServer(mcpServer *server.MCPServer, addr, authToke
 			http.Error(w, "missing or invalid bearer token", http.StatusUnauthorized)
 			return
 		}
-		if r.Method == http.MethodPost && !readMCPPostBody(w, r) {
-			return
+		if r.Method == http.MethodPost {
+			limitMCPPostBody(w, r)
 		}
 		httpSrv.ServeHTTP(w, r)
 	})
