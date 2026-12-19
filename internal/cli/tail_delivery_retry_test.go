@@ -545,3 +545,44 @@ func TestTailKeepsOwedEventsAndCheckpointOfUnfinishedRun(t *testing.T) {
 		t.Fatalf("checkpoint removed: %v", statErr)
 	}
 }
+
+// failFirstSyncFile is a real delivery file whose first Sync fails, so the
+// rollback runs against an actual handle from openAppendEnd.
+type failFirstSyncFile struct {
+	*os.File
+	synced bool
+}
+
+func (f *failFirstSyncFile) Sync() error {
+	if !f.synced {
+		f.synced = true
+		return errors.New("injected sync failure")
+	}
+	return f.File.Sync()
+}
+
+func TestOpenAppendEndRollsBackRealFileAfterSyncFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.ndjson")
+	const original = "{\"n\":1}\n"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	f, err := openAppendEnd(path)
+	if err != nil {
+		t.Fatalf("openAppendEnd: %v", err)
+	}
+	defer f.Close()
+	if err := appendTailBatch(&failFirstSyncFile{File: f}, []byte("{\"n\":2}\n")); err == nil {
+		t.Fatal("appendTailBatch succeeded although the sync failed")
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(got) != original {
+		t.Errorf("file = %q, want rollback to %q", got, original)
+	}
+}
