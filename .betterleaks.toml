@@ -1,39 +1,41 @@
 # Betterleaks v2 config, passed explicitly with --config (v2 never auto-loads
-# it). Extends the bundled default ruleset; the global filter discards only the
-# known synthetic fixtures below, each scoped to its exact line shape so a real
-# credential anywhere else, including elsewhere in the same file, is flagged.
+# it). Extends the bundled default ruleset. The global filter discards only the
+# known synthetic fixtures listed below. Each exception names one rule, one
+# fixture path, and one exact value, so the same value anywhere else, another
+# rule on the same line, or a new value in the same file is still flagged.
 minVersion = "2.0.0"
 
-# A filter returning true discards the finding. Each pattern matches the
-# finding's source line (the v1 allowlists used regexTarget = "line").
+# A filter returning true discards the finding. The fixtures:
 #
-# 1. Synthetic JWT header in jwtshape_test.go: a fake token that exercises
-#    JWT-shape/parse logic, never a credential. Scoped to the exact token; the
-#    old whole-file path exemption blinded the gate to any real key committed
-#    to any *_test.go file.
-# 2. Better BibTeX citation keys in the demo fixture
-#    (internal/cli/testdata/demo_library.json) look like `Citation Key:
-#    hochreiter1997lstm` and trip generic-api-key. That line is bibliographic
-#    metadata, not a credential.
-# 3. doctor_test.go, security_rsec_test.go and client/transport_rsec_test.go
-#    build credential-bearing URLs to prove that `zotio doctor` and client
-#    transport errors REDACT them: the assertions check the output does not
-#    contain "sekret" or "token=abc". Scoped to the exact synthetic
-#    user:password pair.
-# 4. Redaction-sentinel values in attachments_*_test.go and
-#    helpers_gaps_test.go (`const secret = "SIGNED-SENTINEL-…"`,
-#    "MARKER_SECRET_…_9f8e7d6c"): the tests assert these never reach output.
-#    Scoped to the exact sentinel value, not the line.
+# - jwtshape_test.go: a synthetic JWT header that exercises JWT-shape/parse
+#   logic, never a credential.
+# - testdata/demo_library.json: Better BibTeX citation keys (`Citation Key:
+#   hochreiter1997lstm`) trip generic-api-key; they are bibliographic metadata.
+# - doctor_test.go, security_rsec_test.go, client/transport_rsec_test.go: the
+#   synthetic `u:sekret@` credential URLs prove that `zotio doctor` and client
+#   transport errors REDACT credentials.
+# - attachments_ca_test.go, attachments_fxd_test.go, helpers_gaps_test.go:
+#   redaction sentinels the tests assert never reach output.
+#
+# Adding a fixture means adding its exact [rule, path, value] triple here.
 filter = '''
-matchesAny(finding.line, [
-  `eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImFvNi1PYzAyQlZHTF9GbnBDeE5JMiJ9`,
-  `Citation Key: [A-Za-z][A-Za-z0-9:._-]*`,
-  `u:sekret@(localhost:(23119|12345)|example\.com)`,
-])
-|| matchesAny(finding.secret, [
-  `^SIGNED-SENTINEL-[0-9a-f]+$`,
-  `^MARKER_SECRET_([a-z0-9]+_)?9f8e7d6c$`,
-])
+let rule = finding.rule_id;
+let path = attributes["path"];
+let value = finding.secret;
+any([
+  ["generic-api-key", "internal/cliutil/jwtshape_test.go", "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImFvNi1PYzAyQlZHTF9GbnBDeE5JMiJ9."],
+  ["generic-api-key", "internal/cli/testdata/demo_library.json", "cong2013crispr"],
+  ["generic-api-key", "internal/cli/testdata/demo_library.json", "hochreiter1997lstm"],
+  ["generic-api-key", "internal/cli/testdata/demo_library.json", "jinek2012crispr"],
+  ["generic-credential-uri", "internal/cli/doctor_test.go", "sekret"],
+  ["generic-credential-uri", "internal/cli/security_rsec_test.go", "sekret"],
+  ["generic-credential-uri", "internal/client/transport_rsec_test.go", "sekret"],
+  ["generic-api-key", "internal/cli/attachments_ca_test.go", "SIGNED-SENTINEL-7f3a9c"],
+  ["generic-api-key", "internal/cli/attachments_fxd_test.go", "SIGNED-SENTINEL-c41d"],
+  ["generic-api-key", "internal/cli/helpers_gaps_test.go", "MARKER_SECRET_9f8e7d6c"],
+  ["generic-api-key", "internal/cli/helpers_gaps_test.go", "MARKER_SECRET_412_9f8e7d6c"],
+  ["generic-api-key", "internal/cli/helpers_gaps_test.go", "MARKER_SECRET_local_9f8e7d6c"],
+], { #[0] == rule && #[1] == path && #[2] == value })
 '''
 
 [extend]
