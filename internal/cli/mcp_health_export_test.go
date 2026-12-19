@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 )
 
@@ -25,5 +26,29 @@ func TestHealthJSONNoStore(t *testing.T) {
 	}
 	if got["note"] != "local store not synced; run sync" {
 		t.Fatalf("note = %v, want local store not synced note", got["note"])
+	}
+}
+
+// HealthJSON checks ctx before the audit starts, so only cancellation during
+// the audit reaches these queries. Every check the health resource runs must
+// return the request's cancellation instead of finishing its SQL; the two live
+// checks are off for MCP and skip without a query.
+func TestHealthResourceAuditHonorsCancelledContext(t *testing.T) {
+	db := seedHealthStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for _, chk := range selectHealthChecks(healthPresets["all"]) {
+		_, skip, err := chk.run(ctx, db, newHealthCtx("all", false))
+		if err == nil && skip != nil {
+			continue
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("check %s error = %v, want context.Canceled", chk.kind, err)
+		}
+	}
+
+	if _, err := assembleHealthReport(ctx, db, newHealthCtx("all", false), "all", healthPresets["all"], "", scopeResult{All: true, Expr: "library"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("assembleHealthReport error = %v, want context.Canceled", err)
 	}
 }

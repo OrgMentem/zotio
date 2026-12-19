@@ -4,6 +4,22 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Fixed
+
+- **Cancelling an MCP health or related-items read stops its queries.** The
+  `zotero://health/` and `zotero://items/{key}/related` resources passed the
+  request's cancellation only as far as opening the store; the audit and
+  relation queries then ran to completion on a large mirror. They now stop
+  when the request is cancelled or times out. `library health`, `items audit`,
+  `items enrich`, `items duplicates` and `library prisma` stop the same way on
+  Ctrl-C.
+
+### Security
+
+- **`mark3labs/mcp-go` is v1.10.0** (GO-2026-6911: SSRF and credential leak
+  through unvalidated redirects and the SSE endpoint origin). zotio did not
+  call the affected client code.
+
 ## [0.35.0] — 2026-12-11
 
 ### Added

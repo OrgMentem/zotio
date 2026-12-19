@@ -38,7 +38,7 @@ func prismaReportForTest(t *testing.T, db localQueryStore, scopeExpr, by string)
 			t.Fatalf("resolve scope %q: %v", scopeExpr, err)
 		}
 	}
-	report, err := assembleLibraryPrismaReport(db, scope, by)
+	report, err := assembleLibraryPrismaReport(context.Background(), db, scope, by)
 	if err != nil {
 		t.Fatalf("assemble PRISMA report: %v", err)
 	}

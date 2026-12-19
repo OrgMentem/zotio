@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -336,5 +337,27 @@ func TestPrintItemRelatedReportRendersHostileLibraryTextAsInertData(t *testing.T
 	assertOneRowPerRecord(t, "items related", body, "DIRECTION", 3)
 	if !strings.Contains(body, "Truncated at ") {
 		t.Fatalf("the truncation notice is gone:\n%q", body)
+	}
+}
+
+// The related-item resource reads the source item, scans incoming relations
+// and hydrates targets after the store opens; a cancelled request must stop
+// there instead of running those queries to completion.
+func TestBuildItemRelatedReportHonorsCancelledContext(t *testing.T) {
+	db, err := store.OpenWithContext(context.Background(), filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{
+		json.RawMessage(`{"key":"ABCD2345","version":1,"data":{"key":"ABCD2345","itemType":"book","title":"Source"}}`),
+	}); err != nil {
+		t.Fatalf("seed items: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := buildItemRelatedReport(ctx, localQueryStore{db}, "ABCD2345", "", graphNodeCap); !errors.Is(err, context.Canceled) {
+		t.Fatalf("buildItemRelatedReport error = %v, want context.Canceled", err)
 	}
 }

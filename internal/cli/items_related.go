@@ -94,16 +94,16 @@ func itemRelatedReportFromLocalStore(ctx context.Context, key, group string) (it
 	}
 	defer db.Close()
 
-	report, found, err := buildItemRelatedReport(localQueryStore{db}, key, group, graphNodeCap)
+	report, found, err := buildItemRelatedReport(ctx, localQueryStore{db}, key, group, graphNodeCap)
 	return report, found, true, err
 }
 
 // buildItemRelatedReport reads the edges of key in the mirror of the library
 // group selects ("" for the personal library). Relation URIs name a library as
 // well as a key; only targets in the item's own library are looked up.
-func buildItemRelatedReport(db localQueryStore, key, group string, cap int) (itemRelatedReport, bool, error) {
+func buildItemRelatedReport(ctx context.Context, db localQueryStore, key, group string, cap int) (itemRelatedReport, bool, error) {
 	report := itemRelatedReport{Key: key, Related: []itemRelationEdge{}}
-	raw, err := db.Get("items", key)
+	raw, err := db.GetContext(ctx, "items", key)
 	if errors.Is(err, store.ErrNotFound) {
 		return report, false, nil
 	}
@@ -121,7 +121,7 @@ func buildItemRelatedReport(db localQueryStore, key, group string, cap int) (ite
 	}
 
 	if !report.Truncated {
-		if err := appendIncomingRelationEdges(db, key, library, cap, &report); err != nil {
+		if err := appendIncomingRelationEdges(ctx, db, key, library, cap, &report); err != nil {
 			return report, false, err
 		}
 	}
@@ -130,7 +130,7 @@ func buildItemRelatedReport(db localQueryStore, key, group string, cap int) (ite
 		report.Truncated = true
 	}
 
-	if err := hydrateRelationEdges(db, &report); err != nil {
+	if err := hydrateRelationEdges(ctx, db, &report); err != nil {
 		return report, false, err
 	}
 	return report, true, nil
@@ -196,8 +196,8 @@ func itemRelationsFromRaw(raw json.RawMessage) (map[string]json.RawMessage, erro
 // appendIncomingRelationEdges adds the relations of other mirrored items that
 // name key in library. A relation to the same key in another library names a
 // different item and is skipped.
-func appendIncomingRelationEdges(db localQueryStore, key, library string, cap int, report *itemRelatedReport) error {
-	rows, err := db.Query(`
+func appendIncomingRelationEdges(ctx context.Context, db localQueryStore, key, library string, cap int, report *itemRelatedReport) error {
+	rows, err := db.QueryContext(ctx, `
 SELECT
 	r.id AS source_key,
 	rel.key AS predicate,
@@ -257,7 +257,7 @@ func appendCappedRelation(report *itemRelatedReport, edge itemRelationEdge, cap 
 	report.Related = append(report.Related, edge)
 }
 
-func hydrateRelationEdges(db localQueryStore, report *itemRelatedReport) error {
+func hydrateRelationEdges(ctx context.Context, db localQueryStore, report *itemRelatedReport) error {
 	keys := make(map[string]bool)
 	for _, edge := range report.Related {
 		if edge.parsedTargetKey != "" {
@@ -267,7 +267,7 @@ func hydrateRelationEdges(db localQueryStore, report *itemRelatedReport) error {
 			keys[edge.relatedKey] = true
 		}
 	}
-	summaries, err := itemSummariesForKeys(db, keys)
+	summaries, err := itemSummariesForKeys(ctx, db, keys)
 	if err != nil {
 		return err
 	}
@@ -290,7 +290,7 @@ func hydrateRelationEdges(db localQueryStore, report *itemRelatedReport) error {
 	return nil
 }
 
-func itemSummariesForKeys(db localQueryStore, keys map[string]bool) (map[string]itemRelationSummary, error) {
+func itemSummariesForKeys(ctx context.Context, db localQueryStore, keys map[string]bool) (map[string]itemRelationSummary, error) {
 	out := make(map[string]itemRelationSummary)
 	if len(keys) == 0 {
 		return out, nil
@@ -311,7 +311,7 @@ func itemSummariesForKeys(db localQueryStore, keys map[string]bool) (map[string]
 		placeholders[i] = "?"
 		args[i] = key
 	}
-	rows, err := db.QueryRaw(`
+	rows, err := db.QueryRawContext(ctx, `
 SELECT id AS key, COALESCE(json_extract(data,'$.data.title'), '') AS title, COALESCE(item_type, json_extract(data,'$.data.itemType'), '') AS item_type
 FROM resources
 WHERE resource_type='items' AND id IN (`+strings.Join(placeholders, ",")+")", args...)

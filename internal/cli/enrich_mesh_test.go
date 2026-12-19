@@ -516,7 +516,7 @@ func TestMissingMeshQueueHonorsScopeKeysAndLimit(t *testing.T) {
 		return strings.Join(keys, ",")
 	}
 
-	all, err := enrichWorkQueue(q, "missing_mesh", 0, "")
+	all, err := enrichWorkQueue(context.Background(), q, "missing_mesh", 0, "")
 	if err != nil {
 		t.Fatalf("enrichWorkQueue: %v", err)
 	}
@@ -524,22 +524,22 @@ func TestMissingMeshQueueHonorsScopeKeysAndLimit(t *testing.T) {
 	if got := keysOf(all); got != "KA,KB,KC" {
 		t.Fatalf("queue = %s, want KA,KB,KC newest first", got)
 	}
-	limited, _ := enrichWorkQueue(q, "missing_mesh", 2, "")
+	limited, _ := enrichWorkQueue(context.Background(), q, "missing_mesh", 2, "")
 	if got := keysOf(limited); got != "KA,KB" {
 		t.Errorf("limited queue = %s, want KA,KB", got)
 	}
-	scoped, _ := enrichWorkQueue(q, "missing_mesh", 0, "COLX")
+	scoped, _ := enrichWorkQueue(context.Background(), q, "missing_mesh", 0, "COLX")
 	if got := keysOf(scoped); got != "KA,KB" {
 		t.Errorf("collection queue = %s, want KA,KB", got)
 	}
-	keyed, err := enrichWorkQueueForKeys(q, "missing_mesh", 0, "", map[string]bool{"KB": true, "KC": true, "KD": true, "KE": true})
+	keyed, err := enrichWorkQueueForKeys(context.Background(), q, "missing_mesh", 0, "", map[string]bool{"KB": true, "KC": true, "KD": true, "KE": true})
 	if err != nil {
 		t.Fatalf("enrichWorkQueueForKeys: %v", err)
 	}
 	if got := keysOf(keyed); got != "KB,KC" {
 		t.Errorf("keyed queue = %s, want KB,KC (naming KD or KE does not admit them)", got)
 	}
-	keyedLimited, _ := enrichWorkQueueForKeys(q, "missing_mesh", 1, "COLX", map[string]bool{"KA": true, "KB": true, "KC": true})
+	keyedLimited, _ := enrichWorkQueueForKeys(context.Background(), q, "missing_mesh", 1, "COLX", map[string]bool{"KA": true, "KB": true, "KC": true})
 	if got := keysOf(keyedLimited); got != "KA" {
 		t.Errorf("keyed+collection+limit queue = %s, want KA", got)
 	}

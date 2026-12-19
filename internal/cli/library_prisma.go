@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -107,7 +108,7 @@ The items mirror must have a completed sync pass before this command reports cou
 				}
 			}
 
-			report, err := assembleLibraryPrismaReport(db, scope, by)
+			report, err := assembleLibraryPrismaReport(cmd.Context(), db, scope, by)
 			if err != nil {
 				return fmt.Errorf("assembling PRISMA report: %w", err)
 			}
@@ -130,8 +131,8 @@ The items mirror must have a completed sync pass before this command reports cou
 	return cmd
 }
 
-func assembleLibraryPrismaReport(db localQueryStore, scope scopeResult, by string) (libraryPrismaReport, error) {
-	items, err := queryPrismaCorpus(db, scope)
+func assembleLibraryPrismaReport(ctx context.Context, db localQueryStore, scope scopeResult, by string) (libraryPrismaReport, error) {
+	items, err := queryPrismaCorpus(ctx, db, scope)
 	if err != nil {
 		return libraryPrismaReport{}, err
 	}
@@ -144,7 +145,7 @@ func assembleLibraryPrismaReport(db localQueryStore, scope scopeResult, by strin
 		keys[item.Key] = struct{}{}
 	}
 
-	rows, err := queryPrismaDuplicateRows(db, by, keys)
+	rows, err := queryPrismaDuplicateRows(ctx, db, by, keys)
 	if err != nil {
 		return libraryPrismaReport{}, err
 	}
@@ -177,12 +178,12 @@ func assembleLibraryPrismaReport(db localQueryStore, scope scopeResult, by strin
 	}, nil
 }
 
-func queryPrismaCorpus(db localQueryStore, scope scopeResult) ([]prismaCorpusItem, error) {
+func queryPrismaCorpus(ctx context.Context, db localQueryStore, scope scopeResult) ([]prismaCorpusItem, error) {
 	clause, args, err := prismaScopeClause(scope)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryRaw(fmt.Sprintf(`
+	rows, err := db.QueryRawContext(ctx, fmt.Sprintf(`
 SELECT
 	id AS key,
 	COALESCE(NULLIF(TRIM(json_extract(data, '$.data.libraryCatalog')), ''), 'unspecified') AS source
@@ -215,18 +216,18 @@ func prismaScopeClause(scope scopeResult) (string, []any, error) {
 	return duplicateKeyScopeClause(scope.Keys)
 }
 
-func queryPrismaDuplicateRows(db localQueryStore, by string, keys map[string]struct{}) ([]map[string]any, error) {
+func queryPrismaDuplicateRows(ctx context.Context, db localQueryStore, by string, keys map[string]struct{}) ([]map[string]any, error) {
 	switch by {
 	case "doi":
-		return queryDuplicateDOIs(db, keys)
+		return queryDuplicateDOIs(ctx, db, keys)
 	case "title":
-		return queryDuplicateTitles(db, keys)
+		return queryDuplicateTitles(ctx, db, keys)
 	case "all":
-		doiRows, err := queryDuplicateDOIs(db, keys)
+		doiRows, err := queryDuplicateDOIs(ctx, db, keys)
 		if err != nil {
 			return nil, err
 		}
-		titleRows, err := queryDuplicateTitles(db, keys)
+		titleRows, err := queryDuplicateTitles(ctx, db, keys)
 		if err != nil {
 			return nil, err
 		}

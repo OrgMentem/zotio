@@ -404,7 +404,7 @@ func runInitHealthStep(cmd *cobra.Command, flags *rootFlags) (bool, initStepRepo
 		flags:       flags,
 		verifyFiles: false,
 	}
-	report, err := assembleHealthReport(db, healthCtx, "quick", healthPresets["quick"], healthPresetFailOn["quick"], scopeResult{All: true, Expr: "library"})
+	report, err := assembleHealthReport(cmd.Context(), db, healthCtx, "quick", healthPresets["quick"], healthPresetFailOn["quick"], scopeResult{All: true, Expr: "library"})
 	if err != nil {
 		return false, initStepReport{Step: initStepHealth, OK: false, Status: "failed", Detail: err.Error()}, "", nil
 	}

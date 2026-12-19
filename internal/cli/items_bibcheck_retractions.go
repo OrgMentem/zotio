@@ -129,7 +129,7 @@ func runBibcheckRetractionCheck(ctx context.Context, flags *rootFlags, db localQ
 
 	// Decide whether there is anything to ask before touching the network: a
 	// manuscript whose cited items carry no DOI must not need CrossRef.
-	rows, err := queryRetractionCheckItems(db, 0, "")
+	rows, err := queryRetractionCheckItems(ctx, db, 0, "")
 	if err != nil {
 		return result, fmt.Errorf("querying DOI-bearing items: %w", err)
 	}

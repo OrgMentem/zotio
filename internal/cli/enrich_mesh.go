@@ -339,7 +339,7 @@ WHERE resource_type = 'items'
 // the library-wide (or collection-scoped) queue; otherwise it is narrowed to
 // the named keys with the same predicate, so a --scope/--keys cohort filters
 // the queue and never redefines it.
-func queryMissingMeshItems(db localQueryStore, limit int, collection string, keys []string) ([]map[string]any, error) {
+func queryMissingMeshItems(ctx context.Context, db localQueryStore, limit int, collection string, keys []string) ([]map[string]any, error) {
 	query := meshQueueSQL
 	args := enrichCollectionFilterArgs(&query, "data", collection)
 	if keys != nil {
@@ -354,5 +354,5 @@ func queryMissingMeshItems(db localQueryStore, limit int, collection string, key
 	}
 	query += `
 ORDER BY date_added DESC`
-	return queryItemsAuditRows(db, query, limit, args...)
+	return queryItemsAuditRows(ctx, db, query, limit, args...)
 }

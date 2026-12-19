@@ -435,7 +435,7 @@ func TestLibraryHealthScopeFiltersToCohort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveScope: %v", err)
 	}
-	report, err := assembleHealthReport(db, newHealthCtx("all", false), "all", healthPresets["all"], "", scope)
+	report, err := assembleHealthReport(context.Background(), db, newHealthCtx("all", false), "all", healthPresets["all"], "", scope)
 	if err != nil {
 		t.Fatalf("assembleHealthReport: %v", err)
 	}

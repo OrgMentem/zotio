@@ -544,7 +544,7 @@ func TestTagsAuditFindingsMatchLibraryHealthVocabulary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tagAuditFindings: %v", err)
 	}
-	healthFindings, _, err := runTagDrift(db, newHealthCtx("quick", false))
+	healthFindings, _, err := runTagDrift(context.Background(), db, newHealthCtx("quick", false))
 	if err != nil {
 		t.Fatalf("runTagDrift: %v", err)
 	}

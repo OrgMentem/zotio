@@ -40,7 +40,7 @@ func seedAuditStore(t *testing.T) localQueryStore {
 func TestQueryMissingPDFItems_IndexedColumns(t *testing.T) {
 	db := seedAuditStore(t)
 
-	rows, err := queryMissingPDFItems(db, "", 0, "")
+	rows, err := queryMissingPDFItems(context.Background(), db, "", 0, "")
 	if err != nil {
 		t.Fatalf("queryMissingPDFItems: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestQueryMissingPDFItems_IndexedColumns(t *testing.T) {
 		t.Errorf("missing-PDF count = %d, want 2 (%v)", len(got), got)
 	}
 
-	count, err := queryMissingPDFCount(db)
+	count, err := queryMissingPDFCount(context.Background(), db)
 	if err != nil {
 		t.Fatalf("queryMissingPDFCount: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestQueryMissingPDFItems_IndexedColumns(t *testing.T) {
 	}
 
 	// The --type filter narrows to a single item type via the indexed column.
-	books, err := queryMissingPDFItems(db, "book", 0, "")
+	books, err := queryMissingPDFItems(context.Background(), db, "book", 0, "")
 	if err != nil {
 		t.Fatalf("queryMissingPDFItems(book): %v", err)
 	}
@@ -76,7 +76,7 @@ func TestQueryMissingPDFItems_IndexedColumns(t *testing.T) {
 		t.Errorf("missing-PDF books = %v, want [P3]", books)
 	}
 
-	collection, err := queryMissingPDFItems(db, "", 0, "COL1")
+	collection, err := queryMissingPDFItems(context.Background(), db, "", 0, "COL1")
 	if err != nil {
 		t.Fatalf("queryMissingPDFItems(collection): %v", err)
 	}
@@ -94,7 +94,7 @@ func TestQueryMissingPDFItems_IndexedColumns(t *testing.T) {
 	if _, err := parseMissingPDFKeys("P3"); ExitCode(err) != 2 {
 		t.Fatalf("parseMissingPDFKeys(P3) error = %v, want a usage error (exit 2)", err)
 	}
-	exact, err := queryMissingPDFItemsForKeys(db, "", 0, "", []string{"P3"})
+	exact, err := queryMissingPDFItemsForKeys(context.Background(), db, "", 0, "", []string{"P3"})
 	if err != nil {
 		t.Fatalf("queryMissingPDFItemsForKeys: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestQueryMissingPDFItems_IndexedColumns(t *testing.T) {
 func TestQueryItemsAuditSummary_SingleScan(t *testing.T) {
 	db := seedAuditStore(t)
 
-	summary, err := queryItemsAuditSummary(db)
+	summary, err := queryItemsAuditSummary(context.Background(), db)
 	if err != nil {
 		t.Fatalf("queryItemsAuditSummary: %v", err)
 	}
@@ -149,11 +149,11 @@ func TestQueryItemsAuditSummary_SingleScan(t *testing.T) {
 func TestItemsAuditRowQueriesSkipChildItems(t *testing.T) {
 	db := seedAuditStore(t)
 
-	abstracts, err := queryMissingAbstractItems(db, 0, "")
+	abstracts, err := queryMissingAbstractItems(context.Background(), db, 0, "")
 	if err != nil {
 		t.Fatalf("queryMissingAbstractItems: %v", err)
 	}
-	tags, err := queryMissingTagsItems(db, 0)
+	tags, err := queryMissingTagsItems(context.Background(), db, 0)
 	if err != nil {
 		t.Fatalf("queryMissingTagsItems: %v", err)
 	}
@@ -208,7 +208,7 @@ func seedCitationStore(t *testing.T) localQueryStore {
 func TestCitationAudit(t *testing.T) {
 	db := seedCitationStore(t)
 
-	rows, err := queryCitationIncompleteItems(db, 0, "")
+	rows, err := queryCitationIncompleteItems(context.Background(), db, 0, "")
 	if err != nil {
 		t.Fatalf("queryCitationIncompleteItems: %v", err)
 	}
@@ -234,7 +234,7 @@ func TestCitationAudit(t *testing.T) {
 		t.Errorf("citation-incomplete count = %d, want 3 (%v)", len(got), got)
 	}
 
-	summary, err := queryItemsAuditSummary(db)
+	summary, err := queryItemsAuditSummary(context.Background(), db)
 	if err != nil {
 		t.Fatalf("queryItemsAuditSummary: %v", err)
 	}
@@ -269,7 +269,7 @@ func TestCitationCheckIgnoresRenderFieldsButTheFixerQueueDoesNot(t *testing.T) {
 	}
 	store := localQueryStore{db}
 
-	checked, err := queryCitationIncompleteItems(store, 0, "")
+	checked, err := queryCitationIncompleteItems(context.Background(), store, 0, "")
 	if err != nil {
 		t.Fatalf("queryCitationIncompleteItems: %v", err)
 	}
@@ -277,7 +277,7 @@ func TestCitationCheckIgnoresRenderFieldsButTheFixerQueueDoesNot(t *testing.T) {
 		t.Fatalf("check reported %+v, want nothing: every item is identity-complete", checked)
 	}
 
-	queued, err := queryCitationEnrichCandidates(store, 0, "")
+	queued, err := queryCitationEnrichCandidates(context.Background(), store, 0, "")
 	if err != nil {
 		t.Fatalf("queryCitationEnrichCandidates: %v", err)
 	}
@@ -311,7 +311,7 @@ func TestQueryPDFAttachments(t *testing.T) {
 	if _, _, err := db.UpsertBatch("items", items); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	rows, err := queryPDFAttachments(localQueryStore{db}, 0)
+	rows, err := queryPDFAttachments(context.Background(), localQueryStore{db}, 0)
 	if err != nil {
 		t.Fatalf("queryPDFAttachments: %v", err)
 	}
@@ -440,7 +440,7 @@ func TestQueryPDFAttachmentsCarriesMD5(t *testing.T) {
 	if _, _, err := db.UpsertBatch("items", items); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	rows, err := queryPDFAttachments(localQueryStore{db}, 0)
+	rows, err := queryPDFAttachments(context.Background(), localQueryStore{db}, 0)
 	if err != nil {
 		t.Fatalf("queryPDFAttachments: %v", err)
 	}
@@ -475,7 +475,7 @@ func TestRepairPDFQueueReachesItemsThatAlreadyHaveAPDF(t *testing.T) {
 	}
 	q := localQueryStore{db}
 
-	missing, err := queryMissingPDFItemsForKeys(q, "", 0, "", []string{"P1"})
+	missing, err := queryMissingPDFItemsForKeys(context.Background(), q, "", 0, "", []string{"P1"})
 	if err != nil {
 		t.Fatalf("queryMissingPDFItemsForKeys: %v", err)
 	}
@@ -483,7 +483,7 @@ func TestRepairPDFQueueReachesItemsThatAlreadyHaveAPDF(t *testing.T) {
 		t.Fatalf("missing-pdf queue = %+v, want nothing: P1 already owns a PDF child", missing)
 	}
 
-	repair, err := queryRepairPDFItemsForKeys(q, 0, "", []string{"P1"})
+	repair, err := queryRepairPDFItemsForKeys(context.Background(), q, 0, "", []string{"P1"})
 	if err != nil {
 		t.Fatalf("queryRepairPDFItemsForKeys: %v", err)
 	}
@@ -497,7 +497,7 @@ func TestRepairPDFQueueReachesItemsThatAlreadyHaveAPDF(t *testing.T) {
 	// The queue is a filter on the named keys, never a broadening: an unnamed
 	// item must not be repaired, or a health run on one broken file would
 	// re-attach PDFs across the library.
-	if empty, err := queryRepairPDFItemsForKeys(q, 0, "", nil); err != nil || len(empty) != 0 {
+	if empty, err := queryRepairPDFItemsForKeys(context.Background(), q, 0, "", nil); err != nil || len(empty) != 0 {
 		t.Fatalf("unkeyed repair queue = %+v (err %v), want empty", empty, err)
 	}
 }
@@ -520,7 +520,7 @@ func TestRepairPDFQueueAcceptsEveryParentTypeTheCheckReports(t *testing.T) {
 	if _, _, err := db.UpsertBatch("items", items); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	rows, err := queryRepairPDFItemsForKeys(localQueryStore{db}, 0, "", []string{"PMAG", "PWEB", "ATT9"})
+	rows, err := queryRepairPDFItemsForKeys(context.Background(), localQueryStore{db}, 0, "", []string{"PMAG", "PWEB", "ATT9"})
 	if err != nil {
 		t.Fatalf("queryRepairPDFItemsForKeys: %v", err)
 	}
