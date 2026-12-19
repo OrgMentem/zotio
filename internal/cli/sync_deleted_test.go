@@ -66,6 +66,8 @@ type deletedFeedFake struct {
 	deletedBody      string
 	// keyedStatus, when non-zero, fails every keyed read.
 	keyedStatus int
+	// keyedExtra, when non-empty, is a raw object every keyed read appends.
+	keyedExtra string
 	// failList, when non-empty, fails ordinary listings of that list.
 	failList string
 	// onDeleted runs, under the fake's lock, before /deleted answers: it
@@ -167,6 +169,9 @@ func (f *deletedFeedFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if want[o.key] {
 				found = append(found, o.raw)
 			}
+		}
+		if f.keyedExtra != "" {
+			found = append(found, f.keyedExtra)
 		}
 		w.Header().Set("Last-Modified-Version", version)
 		w.Header().Set("Content-Type", "application/json")
@@ -447,6 +452,7 @@ func TestSyncKeepsCheckpointsWhenDeletionFeedIsUnreadable(t *testing.T) {
 		noVersion   bool
 		body        string
 		keyedStatus int
+		keyedExtra  string
 	}{
 		{name: "server error", status: http.StatusInternalServerError},
 		{name: "no version header", noVersion: true},
@@ -454,10 +460,11 @@ func TestSyncKeepsCheckpointsWhenDeletionFeedIsUnreadable(t *testing.T) {
 		{name: "null items bucket", body: `{"collections":[],"searches":[],"items":null}`},
 		{name: "object items bucket", body: `{"collections":[],"searches":[],"items":{}}`},
 		{name: "keyed read fails", keyedStatus: http.StatusInternalServerError},
+		{name: "keyed read returns unrequested key", keyedExtra: deletedFeedItem("ZZZZ2345", 10, `"itemType":"book","title":"Stray"`).raw},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake.mu.Lock()
-			fake.deletedStatus, fake.deletedNoVersion, fake.deletedBody, fake.keyedStatus = tc.status, tc.noVersion, tc.body, tc.keyedStatus
+			fake.deletedStatus, fake.deletedNoVersion, fake.deletedBody, fake.keyedStatus, fake.keyedExtra = tc.status, tc.noVersion, tc.body, tc.keyedStatus, tc.keyedExtra
 			fake.mu.Unlock()
 			events, err := runDeletedFeedSync(t, base, dbPath, "--resources", deletedFeedResources)
 			if code := ExitCode(err); code != 13 {
@@ -489,7 +496,7 @@ func TestSyncKeepsCheckpointsWhenDeletionFeedIsUnreadable(t *testing.T) {
 
 	// The next readable feed covers the same window.
 	fake.mu.Lock()
-	fake.deletedStatus, fake.deletedNoVersion, fake.deletedBody, fake.keyedStatus, fake.deletedSince = 0, false, "", 0, nil
+	fake.deletedStatus, fake.deletedNoVersion, fake.deletedBody, fake.keyedStatus, fake.keyedExtra, fake.deletedSince = 0, false, "", 0, "", nil
 	fake.mu.Unlock()
 	if _, err := runDeletedFeedSync(t, base, dbPath, "--resources", deletedFeedResources); err != nil {
 		t.Fatalf("retry sync: %v", err)

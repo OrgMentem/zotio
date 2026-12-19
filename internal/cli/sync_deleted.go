@@ -296,6 +296,10 @@ func confirmAbsent(ctx context.Context, c syncHTTPClient, path, keyParam string,
 	present := map[string]bool{}
 	for start := 0; start < len(keys); start += keyedReadBatchSize {
 		chunk := keys[start:min(start+keyedReadBatchSize, len(keys))]
+		requested := make(map[string]bool, len(chunk))
+		for _, k := range chunk {
+			requested[k] = true
+		}
 		params := map[string]string{keyParam: strings.Join(chunk, ","), "limit": strconv.Itoa(keyedReadBatchSize)}
 		for k, v := range extra {
 			params[k] = v
@@ -317,6 +321,9 @@ func confirmAbsent(ctx context.Context, c syncHTTPClient, path, keyParam string,
 			}
 			if json.Unmarshal(raw, &obj) != nil || obj.Key == "" {
 				return nil, fmt.Errorf("GET %s?%s=… returned an object without a key", path, keyParam)
+			}
+			if !requested[obj.Key] {
+				return nil, fmt.Errorf("GET %s?%s=… returned object %q that was not requested", path, keyParam, obj.Key)
 			}
 			present[obj.Key] = true
 		}
