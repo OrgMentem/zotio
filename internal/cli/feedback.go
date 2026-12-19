@@ -104,7 +104,7 @@ func appendFeedback(entry FeedbackEntry) error {
 	if err := quarantineTornFinalLine("feedback", p, isCompleteFeedbackLine); err != nil {
 		return fmt.Errorf("repairing feedback ledger: %w", err)
 	}
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := openAppendEnd(p)
 	if err != nil {
 		return fmt.Errorf("opening feedback ledger: %w", err)
 	}

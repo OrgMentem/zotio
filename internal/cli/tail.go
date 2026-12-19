@@ -869,7 +869,7 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 			if err := quarantineTornFinalLine("tail "+resource, sink.Target, nil); err != nil {
 				return emitted, fmt.Errorf("tail %s: repairing delivery file: %w", resource, err)
 			}
-			f, err := os.OpenFile(sink.Target, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+			f, err := openAppendEnd(sink.Target)
 			if err != nil {
 				return emitted, fmt.Errorf("tail %s: opening delivery file: %w", resource, err)
 			}
@@ -918,6 +918,22 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 		}
 	}
 	return emitted, nil
+}
+
+// openAppendEnd opens path for an appendTailBatch write positioned at its end.
+// It does not use O_APPEND: on Windows an append-only handle lacks
+// FILE_WRITE_DATA, so the rollback Truncate after a failed write or sync would
+// fail. Callers hold the file's writer lock, so no other writer moves the end.
+func openAppendEnd(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // tailAppendFile keeps the durable append operation testable with short writes

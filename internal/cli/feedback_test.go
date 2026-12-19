@@ -16,7 +16,7 @@ import (
 )
 
 func TestFeedbackListReportsCorruptJournalLines(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	useWriterLockTestHome(t)
 	path, err := feedbackFilePath()
 	if err != nil {
 		t.Fatalf("feedbackFilePath: %v", err)
@@ -174,7 +174,7 @@ func TestFeedbackTruncationKeepsRunesWhole(t *testing.T) {
 }
 
 func TestAppendFeedbackQuarantinesTornTail(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	useWriterLockTestHome(t)
 	path, err := feedbackFilePath()
 	if err != nil {
 		t.Fatalf("feedbackFilePath: %v", err)
@@ -215,7 +215,7 @@ func TestAppendFeedbackQuarantinesTornTail(t *testing.T) {
 }
 
 func TestAppendFeedbackTerminatesCompleteFinalLine(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	useWriterLockTestHome(t)
 	path, err := feedbackFilePath()
 	if err != nil {
 		t.Fatalf("feedbackFilePath: %v", err)
@@ -245,7 +245,7 @@ func TestAppendFeedbackTerminatesCompleteFinalLine(t *testing.T) {
 }
 
 func TestAppendFeedbackSyncsSidecarDirBeforeTruncating(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	useWriterLockTestHome(t)
 	path, err := feedbackFilePath()
 	if err != nil {
 		t.Fatalf("feedbackFilePath: %v", err)
@@ -274,7 +274,7 @@ func TestAppendFeedbackSyncsSidecarDirBeforeTruncating(t *testing.T) {
 }
 
 func TestAppendFeedbackSyncsDirAfterEveryAppend(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	useWriterLockTestHome(t)
 	calls := 0
 	orig := feedbackSyncDir
 	t.Cleanup(func() { feedbackSyncDir = orig })
