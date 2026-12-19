@@ -25,7 +25,8 @@ done
 # and the CI format job remains the exact authority.
 gofmt_output=$(mktemp "${TMPDIR:-/tmp}/zotio-gofmt.XXXXXX")
 staged_patch=$(mktemp "${TMPDIR:-/tmp}/zotio-staged.XXXXXX")
-trap 'rm -f "$gofmt_output" "$staged_patch"' 0 HUP INT TERM
+staged_config=$(mktemp "${TMPDIR:-/tmp}/zotio-betterleaks.XXXXXX")
+trap 'rm -f "$gofmt_output" "$staged_patch" "$staged_config"' 0 HUP INT TERM
 git diff --cached --name-only --diff-filter=ACMR -- '*.go' |
 while IFS= read -r f; do
   gofmt -l "$f" >>"$gofmt_output"
@@ -50,7 +51,8 @@ fi
 # The installed betterleaks must be the release CI pins (BL_VERSION in
 # ci.yml): rules change between releases, so another version can pass a
 # commit that CI fails. The pin comes from the staged ci.yml, the one this
-# commit records, not from unstaged worktree edits.
+# commit records, not from unstaged worktree edits. The scan config comes
+# from the staged .betterleaks.toml for the same reason.
 if command -v betterleaks >/dev/null 2>&1; then
   bl_ci=$(git show :.github/workflows/ci.yml)
   bl_want=$(printf '%s\n' "$bl_ci" | sed -n 's/^ *BL_VERSION=//p')
@@ -62,7 +64,8 @@ if command -v betterleaks >/dev/null 2>&1; then
   fi
   git diff --cached --no-ext-diff --no-textconv --no-color \
     --src-prefix=a/ --dst-prefix=b/ >"$staged_patch"
-  betterleaks stdin --git-diff --config .betterleaks.toml --no-banner --redact <"$staged_patch"
+  git show :.betterleaks.toml >"$staged_config"
+  betterleaks stdin --git-diff --config "$staged_config" --no-banner --redact <"$staged_patch"
 else
   echo "pre-commit: betterleaks not installed; skipping (CI still scans)" >&2
 fi
