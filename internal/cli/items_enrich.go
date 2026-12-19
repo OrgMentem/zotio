@@ -587,15 +587,17 @@ Providers, partial results and the lookup cache:
 				warnings = append(warnings, w)
 			}
 			env.Warnings = append(env.Warnings, warnings...)
-			if len(proposalErrs) > 0 || enrichOutcomeCounts(outcomes)[enrichOutcomeIncomplete] > 0 {
-				runErr = enrichLookupFailure(&env, runErr, proposalErrs, outcomes)
-			}
 			// A run stopped by its caller reports the cancellation (exit 1),
-			// not the lookups it cut short as an upstream failure, unless
-			// part of the plan already landed.
+			// not the work-queue read or lookups it cut short as an upstream
+			// failure, unless part of the plan already landed.
 			if ctxErr := cmd.Context().Err(); ctxErr != nil && (env.Result == nil || env.Result.Summary.Applied == 0) {
 				env.OK = false
+				if env.Error == nil {
+					env.Error = &mutation.Error{Code: "enrich_interrupted", Message: ctxErr.Error()}
+				}
 				runErr = fmt.Errorf("enrichment interrupted: %w", ctxErr)
+			} else if len(proposalErrs) > 0 || enrichOutcomeCounts(outcomes)[enrichOutcomeIncomplete] > 0 {
+				runErr = enrichLookupFailure(&env, runErr, proposalErrs, outcomes)
 			}
 			err = renderMutationResult(cmd, flags, env, runErr, nil)
 			if out := cmd.OutOrStdout(); !flags.quiet && !flags.asJSON && isTerminal(out) {
