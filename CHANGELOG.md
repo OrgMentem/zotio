@@ -23,6 +23,8 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **The MCP HTTP transport refuses every oversized POST with 413.** A body
   over 4 MiB sent chunked, without a `Content-Length`, got a 400 JSON-RPC
   parse error; it now gets the same 413 as a body that declares its length.
+  The 413 goes out as soon as the body passes the limit, also when the
+  client then stops sending.
 
 ### Security
 

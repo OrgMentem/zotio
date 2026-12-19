@@ -3,10 +3,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,6 +28,7 @@ import (
 	"zotio/internal/cliutil"
 	mcptools "zotio/internal/mcp"
 
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
 
@@ -176,10 +179,46 @@ func defaultTransport() string {
 	return "stdio"
 }
 
-// maxMCPHTTPBodyBytes caps a POST body. mcp-go enforces it and answers a
-// larger body 413 with a JSON-RPC error, whether or not it carries a
-// Content-Length; the handler adds no limit of its own.
+// maxMCPHTTPBodyBytes caps a POST body. readMCPPostBody enforces it before
+// mcp-go sees the request; mcp-go carries the same bound.
 const maxMCPHTTPBodyBytes = 4 << 20
+
+// readMCPPostBody buffers a POST body of at most maxMCPHTTPBodyBytes and hands
+// it on as r.Body. A larger body is answered 413 at once, with the JSON-RPC
+// error mcp-go gives, whether it declares a Content-Length or arrives chunked.
+// http.MaxBytesReader is what tells net/http to close the connection instead
+// of draining the rest of the body first, so a client that stalls after the
+// limit cannot hold the 413 back until the read deadline. It reports whether
+// the request may go on to mcp-go.
+func readMCPPostBody(w http.ResponseWriter, r *http.Request) bool {
+	if r.ContentLength > maxMCPHTTPBodyBytes {
+		writeMCPBodyTooLarge(w)
+		return false
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMCPHTTPBodyBytes))
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		writeMCPBodyTooLarge(w)
+		return false
+	case err != nil:
+		writeMCPJSONRPCError(w, http.StatusBadRequest, mcp.PARSE_ERROR, fmt.Sprintf("read request body error: %v", err))
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
+	return true
+}
+
+func writeMCPBodyTooLarge(w http.ResponseWriter) {
+	writeMCPJSONRPCError(w, http.StatusRequestEntityTooLarge, mcp.INVALID_REQUEST, fmt.Sprintf("request body exceeds %d bytes", maxMCPHTTPBodyBytes))
+}
+
+func writeMCPJSONRPCError(w http.ResponseWriter, status, code int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(mcp.NewJSONRPCError(mcp.NewRequestId(nil), code, message, nil))
+}
 
 // Route mcp-go through a custom HTTP server so POST bodies are capped,
 // browser-origin requests are constrained, and the transport can drain via
@@ -200,6 +239,9 @@ func newHardenedStreamableHTTPServer(mcpServer *server.MCPServer, addr, authToke
 		if authToken != "" && !validBearerToken(r, authToken) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "missing or invalid bearer token", http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodPost && !readMCPPostBody(w, r) {
 			return
 		}
 		httpSrv.ServeHTTP(w, r)

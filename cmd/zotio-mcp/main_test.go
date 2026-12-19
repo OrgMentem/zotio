@@ -175,6 +175,41 @@ func TestHardenedHTTPServerRefusesOversizedBody413(t *testing.T) {
 	}
 }
 
+// A chunked body that goes past the limit and then stalls gets its 413 at
+// once: the server must not wait to drain the rest of the body first.
+func TestHardenedHTTPServerRefusesStalledOversizedChunkedBodyAtOnce(t *testing.T) {
+	mcpServer := server.NewMCPServer("test", "1.0.0")
+	_, httpServer := newHardenedStreamableHTTPServer(mcpServer, "127.0.0.1:7777", "")
+	ts := httptest.NewServer(httpServer.Handler)
+	defer ts.Close()
+
+	conn, err := net.Dial("tcp", ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	go func() {
+		// One chunk one byte past the limit, then no terminating chunk:
+		// the client holds the connection open and sends nothing more.
+		w := bufio.NewWriter(conn)
+		fmt.Fprint(w, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7777\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n")
+		fmt.Fprintf(w, "%x\r\n%s\r\n", maxMCPHTTPBodyBytes+1, strings.Repeat("a", maxMCPHTTPBodyBytes+1))
+		_ = w.Flush()
+	}()
+
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("no response while the body stalls past the limit: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusRequestEntityTooLarge)
+	}
+}
+
 func TestValidBearerToken(t *testing.T) {
 	t.Parallel()
 
