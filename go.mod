@@ -6,7 +6,7 @@ module zotio
 go 1.26.5
 
 require (
-	github.com/mark3labs/mcp-go v1.2.1 // GHSA-xf6j-693p-wqxx fix; keeps Shutdown-closes-sessions (PR 926)
+	github.com/mark3labs/mcp-go v1.10.0 // GHSA-xf6j-693p-wqxx and GO-2026-6911 fixes; keeps Shutdown-closes-sessions (PR 926)
 	github.com/pelletier/go-toml/v2 v2.3.1 // fuzz-found datetime-unmarshal panic fix
 	github.com/spf13/cobra v1.10.2 // keep Cobra coordinated with pflag 1.0.10
 	github.com/spf13/pflag v1.0.10 // coordinated Cobra/pflag bump
@@ -33,6 +33,7 @@ require (
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2 // indirect
 	github.com/spf13/cast v1.7.1 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
+	golang.org/x/time v0.14.0 // indirect
 	modernc.org/libc v1.72.3 // indirect; MUST equal the version modernc.org/sqlite's go.mod pins (gitlab.com/cznic/sqlite#177) — gated by `make lockstep`
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
