@@ -49,9 +49,11 @@ fi
 #
 # The installed betterleaks must be the release CI pins (BL_VERSION in
 # ci.yml): rules change between releases, so another version can pass a
-# commit that CI fails.
+# commit that CI fails. The pin comes from the staged ci.yml, the one this
+# commit records, not from unstaged worktree edits.
 if command -v betterleaks >/dev/null 2>&1; then
-  bl_want=$(sed -n 's/^ *BL_VERSION=//p' .github/workflows/ci.yml)
+  bl_ci=$(git show :.github/workflows/ci.yml)
+  bl_want=$(printf '%s\n' "$bl_ci" | sed -n 's/^ *BL_VERSION=//p')
   bl_have=$(betterleaks version)
   if [ "$bl_have" != "$bl_want" ]; then
     echo "pre-commit: betterleaks $bl_have is installed but CI pins $bl_want" >&2
