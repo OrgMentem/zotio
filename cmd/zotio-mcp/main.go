@@ -176,7 +176,10 @@ func defaultTransport() string {
 	return "stdio"
 }
 
-const maxMCPHTTPBodyBytes = 4 << 20 // Cap POST bodies before mcp-go's io.ReadAll.
+// maxMCPHTTPBodyBytes caps a POST body. mcp-go enforces it and answers a
+// larger body 413 with a JSON-RPC error, whether or not it carries a
+// Content-Length; the handler adds no limit of its own.
+const maxMCPHTTPBodyBytes = 4 << 20
 
 // Route mcp-go through a custom HTTP server so POST bodies are capped,
 // browser-origin requests are constrained, and the transport can drain via
@@ -199,13 +202,12 @@ func newHardenedStreamableHTTPServer(mcpServer *server.MCPServer, addr, authToke
 			http.Error(w, "missing or invalid bearer token", http.StatusUnauthorized)
 			return
 		}
-		if r.Method == http.MethodPost {
-			r.Body = http.MaxBytesReader(w, r.Body, maxMCPHTTPBodyBytes)
-		}
 		httpSrv.ServeHTTP(w, r)
 	})
 	httpServer := newMCPHTTPServer(addr, mux)
-	httpSrv = server.NewStreamableHTTPServer(mcpServer, server.WithStreamableHTTPServer(httpServer))
+	httpSrv = server.NewStreamableHTTPServer(mcpServer,
+		server.WithStreamableHTTPServer(httpServer),
+		server.WithMaxRequestBodyBytes(maxMCPHTTPBodyBytes))
 	return httpSrv, httpServer
 }
 

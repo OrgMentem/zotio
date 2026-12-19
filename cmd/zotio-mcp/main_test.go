@@ -136,6 +136,45 @@ func TestHardenedHTTPServerRejectsForeignHostOnLoopback(t *testing.T) {
 	}
 }
 
+// An oversized POST is refused 413 whether the client declares its length
+// or streams it chunked; a chunked body must not surface as a parse error.
+func TestHardenedHTTPServerRefusesOversizedBody413(t *testing.T) {
+	mcpServer := server.NewMCPServer("test", "1.0.0")
+	_, httpServer := newHardenedStreamableHTTPServer(mcpServer, "127.0.0.1:7777", "")
+	ts := httptest.NewServer(httpServer.Handler)
+	defer ts.Close()
+
+	oversized := strings.Repeat("a", maxMCPHTTPBodyBytes+1)
+	for _, tc := range []struct {
+		name          string
+		body          io.Reader
+		contentLength int64
+	}{
+		{"content-length", strings.NewReader(oversized), int64(len(oversized))},
+		// A body of unknown length goes out with chunked transfer encoding.
+		{"chunked", io.MultiReader(strings.NewReader(oversized)), -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, ts.URL+"/mcp", tc.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Host = "127.0.0.1:7777"
+			req.ContentLength = tc.contentLength
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := ts.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusRequestEntityTooLarge {
+				body, _ := io.ReadAll(resp.Body)
+				t.Fatalf("status = %d (%s), want %d", resp.StatusCode, body, http.StatusRequestEntityTooLarge)
+			}
+		})
+	}
+}
+
 func TestValidBearerToken(t *testing.T) {
 	t.Parallel()
 

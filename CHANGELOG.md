@@ -14,6 +14,16 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   `items enrich`, `items duplicates` and `library prisma` stop the same way on
   Ctrl-C.
 
+- **A cancelled `items enrich` run reports `enrich_interrupted`.** A run
+  stopped before anything applied exits 1 with `error.code`
+  `enrich_interrupted` in the JSON result. Before, a cancellation that cut
+  short the work-queue read or the lookups was reported as
+  `enrich_lookup_failed`.
+
+- **The MCP HTTP transport refuses every oversized POST with 413.** A body
+  over 4 MiB sent chunked, without a `Content-Length`, got a 400 JSON-RPC
+  parse error; it now gets the same 413 as a body that declares its length.
+
 ### Security
 
 - **`mark3labs/mcp-go` is v1.10.0** (GO-2026-6911: SSRF and credential leak
