@@ -30,7 +30,7 @@ audit:
 # Secret scan; no-op-skips when betterleaks is absent so local `verify` never blocks
 # on a missing tool (CI installs it explicitly).
 secrets:
-	@if command -v betterleaks >/dev/null 2>&1; then betterleaks git . --no-banner --redact; \
+	@if command -v betterleaks >/dev/null 2>&1; then betterleaks git . --no-banner --redact --config .betterleaks.toml; \
 	else echo "betterleaks not installed; skipping (CI still checks)"; fi
 
 # --- CI parity -------------------------------------------------------------
