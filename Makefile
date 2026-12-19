@@ -28,10 +28,17 @@ audit:
 	govulncheck ./...
 
 # Secret scan; no-op-skips when betterleaks is absent so local `verify` never blocks
-# on a missing tool (CI installs it explicitly).
+# on a missing tool (CI installs it explicitly). A betterleaks that is present must
+# be the release ci.yml pins (BL_VERSION): rules change between releases, so any
+# other version can pass what CI fails.
 secrets:
-	@if command -v betterleaks >/dev/null 2>&1; then betterleaks git . --no-banner --redact --config .betterleaks.toml; \
-	else echo "betterleaks not installed; skipping (CI still checks)"; fi
+	@want=$$(sed -n 's/^ *BL_VERSION=//p' .github/workflows/ci.yml); \
+	if ! command -v betterleaks >/dev/null 2>&1; then \
+		echo "betterleaks not installed; skipping (CI still checks)"; \
+	elif [ "$$(betterleaks version)" != "$$want" ]; then \
+		echo "betterleaks $$(betterleaks version) is installed but CI pins $$want (BL_VERSION in .github/workflows/ci.yml); install betterleaks $$want" >&2; \
+		exit 1; \
+	else betterleaks git . --no-banner --redact --config .betterleaks.toml; fi
 
 # --- CI parity -------------------------------------------------------------
 # Each target below mirrors one job in .github/workflows/ci.yml. A gate that

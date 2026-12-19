@@ -41,7 +41,23 @@ fi
 # Betterleaks v2 dropped `git --pre-commit --staged`; it scans a staged patch
 # on stdin instead. The patch goes through a file, not a pipe, so a failed
 # `git diff` fails the hook under plain sh (no pipefail).
+#
+# The text patch carries no binary content, so staged archives (zip, tar.gz,
+# ...) are not scanned here. That coverage is CI-only: the secrets job runs
+# `betterleaks git .` over full history, which opens archive blobs in every
+# commit, and blocks the PR.
+#
+# The installed betterleaks must be the release CI pins (BL_VERSION in
+# ci.yml): rules change between releases, so another version can pass a
+# commit that CI fails.
 if command -v betterleaks >/dev/null 2>&1; then
+  bl_want=$(sed -n 's/^ *BL_VERSION=//p' .github/workflows/ci.yml)
+  bl_have=$(betterleaks version)
+  if [ "$bl_have" != "$bl_want" ]; then
+    echo "pre-commit: betterleaks $bl_have is installed but CI pins $bl_want" >&2
+    echo "fix: install betterleaks $bl_want (BL_VERSION in .github/workflows/ci.yml)" >&2
+    exit 1
+  fi
   git diff --cached --no-ext-diff --no-textconv --no-color \
     --src-prefix=a/ --dst-prefix=b/ >"$staged_patch"
   betterleaks stdin --git-diff --config .betterleaks.toml --no-banner --redact <"$staged_patch"
