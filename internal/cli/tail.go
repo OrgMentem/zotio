@@ -467,6 +467,11 @@ func (h *tailTriggerHook) acknowledge(pendingPath, runID string) error {
 // removal of an owed marker durable.
 var ackSyncDir = cliutil.SyncDir
 
+// tornSidecarSyncDir is the directory barrier that makes a torn-line sidecar
+// durable before the fragment is truncated away; a variable so tests can
+// observe it.
+var tornSidecarSyncDir = cliutil.SyncDir
+
 // saveTailPendingTrigger durably publishes the owed events, or removes the
 // record when nothing is owed. Callers hold the installation writer lock.
 func saveTailPendingTrigger(path string, batch tailChangeBatch) error {
@@ -861,10 +866,10 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 					return emitted, fmt.Errorf("tail %s: creating delivery directory: %w", resource, err)
 				}
 			}
-			if err := quarantineTornTailDelivery(resource, sink.Target); err != nil {
+			if err := quarantineTornFinalLine("tail "+resource, sink.Target, nil); err != nil {
 				return emitted, fmt.Errorf("tail %s: repairing delivery file: %w", resource, err)
 			}
-			f, err := os.OpenFile(sink.Target, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+			f, err := openAppendEnd(sink.Target)
 			if err != nil {
 				return emitted, fmt.Errorf("tail %s: opening delivery file: %w", resource, err)
 			}
@@ -915,6 +920,22 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 	return emitted, nil
 }
 
+// openAppendEnd opens path for an appendTailBatch write positioned at its end.
+// It does not use O_APPEND: on Windows an append-only handle lacks
+// FILE_WRITE_DATA, so the rollback Truncate after a failed write or sync would
+// fail. Callers hold the file's writer lock, so no other writer moves the end.
+func openAppendEnd(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // tailAppendFile keeps the durable append operation testable with short writes
 // and sync failures, without replacing process-wide filesystem functions.
 type tailAppendFile interface {
@@ -948,8 +969,8 @@ func appendTailBatch(f tailAppendFile, batch []byte) error {
 	return err
 }
 
-// quarantineTornTailDelivery repairs the delivery file before the next
-// append. A killed append, or a failed append whose rollback also failed,
+// quarantineTornFinalLine repairs an append-only JSONL file (tail delivery,
+// feedback ledger) before the next append. A killed append, or a failed append whose rollback also failed,
 // leaves a final fragment with no newline; the batch that follows is a
 // redelivery of the same window (the cursor never moved past it), and
 // appended as is it would glue its first event to the fragment. The bytes
@@ -958,7 +979,7 @@ func appendTailBatch(f tailAppendFile, batch []byte) error {
 // does for a torn record. A fragment is never terminated in place: its batch
 // is redelivered in full, so keeping it would duplicate an event. Callers
 // hold the delivery file's writer lock.
-func quarantineTornTailDelivery(resource, path string) error {
+func quarantineTornFinalLine(label, path string, keep func([]byte) bool) error {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -1003,6 +1024,15 @@ func quarantineTornTailDelivery(resource, path string) error {
 	if _, err := f.ReadAt(torn, prefixLen); err != nil {
 		return fmt.Errorf("reading the final line: %w", err)
 	}
+	if keep != nil && keep(torn) {
+		if _, err := f.WriteAt([]byte{'\n'}, size); err != nil {
+			return fmt.Errorf("terminating the final line: %w", err)
+		}
+		if err := f.Sync(); err != nil {
+			return fmt.Errorf("syncing the terminated final line: %w", err)
+		}
+		return nil
+	}
 	sidecar, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".torn-*")
 	if err != nil {
 		return fmt.Errorf("quarantining the incomplete final line: %w", err)
@@ -1032,6 +1062,11 @@ func quarantineTornTailDelivery(resource, path string) error {
 	if err := sidecar.Close(); err != nil {
 		return fmt.Errorf("closing the incomplete final line: %w", err)
 	}
+	// Make the sidecar entry durable before the fragment leaves the file, so a
+	// crash cannot lose both copies.
+	if err := tornSidecarSyncDir(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("syncing the incomplete final line's directory: %w", err)
+	}
 	if err := f.Truncate(prefixLen); err != nil {
 		return fmt.Errorf("truncating the incomplete final line: %w", err)
 	}
@@ -1041,6 +1076,6 @@ func quarantineTornTailDelivery(resource, path string) error {
 	if err := f.Sync(); err != nil {
 		return fmt.Errorf("syncing the repaired file: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "warning: tail %s: %s ended in an incomplete line from an earlier failed append; moved its %d byte(s) to %s so this batch starts on a new line\n", resource, path, len(torn), sidecar.Name())
+	fmt.Fprintf(os.Stderr, "warning: %s: %s ended in an incomplete line from an earlier failed append; moved its %d byte(s) to %s so the next append starts on a new line\n", label, path, len(torn), sidecar.Name())
 	return nil
 }

@@ -5,16 +5,18 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestFeedbackListReportsCorruptJournalLines(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	useWriterLockTestHome(t)
 	path, err := feedbackFilePath()
 	if err != nil {
 		t.Fatalf("feedbackFilePath: %v", err)
@@ -168,5 +170,125 @@ func TestFeedbackTruncationKeepsRunesWhole(t *testing.T) {
 	}
 	if got, kept := truncateFeedbackText(strings.Repeat("a", feedbackMaxTextLen)); kept || len(got) != feedbackMaxTextLen {
 		t.Fatalf("text at the cap was changed: truncated=%v len=%d", kept, len(got))
+	}
+}
+
+func TestAppendFeedbackQuarantinesTornTail(t *testing.T) {
+	useWriterLockTestHome(t)
+	path, err := feedbackFilePath()
+	if err != nil {
+		t.Fatalf("feedbackFilePath: %v", err)
+	}
+	first, err := json.Marshal(FeedbackEntry{Text: "first", CLI: "zotio", Version: "test"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	// A kill mid-append leaves a fragment with no trailing newline.
+	if err := os.WriteFile(path, append(append(first, '\n'), []byte(`{"text":"torn`)...), 0o600); err != nil {
+		t.Fatalf("seed ledger: %v", err)
+	}
+	if err := appendFeedback(FeedbackEntry{Text: "second", CLI: "zotio", Version: "test"}); err != nil {
+		t.Fatalf("appendFeedback: %v", err)
+	}
+
+	cmd := newFeedbackListCmd(&rootFlags{asJSON: true})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("feedback list: %v", err)
+	}
+	// A clean ledger lists as a bare array; a skipped corrupt line would make
+	// the command fail as degraded instead.
+	var entries []FeedbackEntry
+	if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
+		t.Fatalf("decode %q: %v", out.String(), err)
+	}
+	var texts []string
+	for _, e := range entries {
+		texts = append(texts, e.Text)
+	}
+	if strings.Join(texts, ",") != "first,second" && strings.Join(texts, ",") != "second,first" {
+		t.Errorf("entries = %v, want first and second", texts)
+	}
+}
+
+func TestAppendFeedbackTerminatesCompleteFinalLine(t *testing.T) {
+	useWriterLockTestHome(t)
+	path, err := feedbackFilePath()
+	if err != nil {
+		t.Fatalf("feedbackFilePath: %v", err)
+	}
+	first, err := json.Marshal(FeedbackEntry{Text: "first", CLI: "zotio", Version: "test"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	// The kill landed after the record but before its newline.
+	if err := os.WriteFile(path, first, 0o600); err != nil {
+		t.Fatalf("seed ledger: %v", err)
+	}
+	if err := appendFeedback(FeedbackEntry{Text: "second", CLI: "zotio", Version: "test"}); err != nil {
+		t.Fatalf("appendFeedback: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read ledger: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(lines) != 2 || lines[0] != string(first) || !strings.Contains(lines[1], `"second"`) {
+		t.Fatalf("ledger = %q, want the kept first entry then second", data)
+	}
+	if torn, _ := filepath.Glob(path + ".torn-*"); len(torn) != 0 {
+		t.Errorf("sidecars = %v, want none for a complete entry", torn)
+	}
+}
+
+func TestAppendFeedbackSyncsSidecarDirBeforeTruncating(t *testing.T) {
+	useWriterLockTestHome(t)
+	path, err := feedbackFilePath()
+	if err != nil {
+		t.Fatalf("feedbackFilePath: %v", err)
+	}
+	const fragment = `{"text":"torn`
+	if err := os.WriteFile(path, []byte(fragment), 0o600); err != nil {
+		t.Fatalf("seed ledger: %v", err)
+	}
+	synced := false
+	orig := tornSidecarSyncDir
+	t.Cleanup(func() { tornSidecarSyncDir = orig })
+	tornSidecarSyncDir = func(dir string) error {
+		synced = true
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != fragment {
+			t.Errorf("ledger at sidecar dir sync = %q (%v), want fragment still in place", data, err)
+		}
+		return orig(dir)
+	}
+	if err := appendFeedback(FeedbackEntry{Text: "second", CLI: "zotio", Version: "test"}); err != nil {
+		t.Fatalf("appendFeedback: %v", err)
+	}
+	if !synced {
+		t.Error("sidecar directory was not synced")
+	}
+}
+
+func TestAppendFeedbackSyncsDirAfterEveryAppend(t *testing.T) {
+	useWriterLockTestHome(t)
+	calls := 0
+	orig := feedbackSyncDir
+	t.Cleanup(func() { feedbackSyncDir = orig })
+	feedbackSyncDir = func(dir string) error { calls++; return orig(dir) }
+	for _, text := range []string{"first", "second"} {
+		if err := appendFeedback(FeedbackEntry{Text: text, CLI: "zotio", Version: "test"}); err != nil {
+			t.Fatalf("appendFeedback(%s): %v", text, err)
+		}
+	}
+	if calls != 2 {
+		t.Errorf("directory syncs = %d, want 2 (one per append)", calls)
+	}
+	feedbackSyncDir = func(string) error { return errors.New("disk gone") }
+	if err := appendFeedback(FeedbackEntry{Text: "third", CLI: "zotio", Version: "test"}); err == nil {
+		t.Error("appendFeedback succeeded although the directory sync failed")
 	}
 }
