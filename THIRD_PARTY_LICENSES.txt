@@ -121,7 +121,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-github.com/gofrs/flock v0.13.1
+github.com/gofrs/flock v0.13.2
 LICENSE
 
 Copyright (c) 2018-2025, The Gofrs
@@ -991,7 +991,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-golang.org/x/sys v0.48.0
+golang.org/x/sys v0.51.0
 LICENSE, PATENTS
 
 Copyright 2009 The Go Authors.
@@ -1105,7 +1105,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 
 ================================================================================
-golang.org/x/text v0.43.0
+golang.org/x/text v0.45.0
 LICENSE, PATENTS
 
 Copyright 2009 The Go Authors.
