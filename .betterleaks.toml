@@ -1,0 +1,40 @@
+# Betterleaks v2 config, passed explicitly with --config (v2 never auto-loads
+# it). Extends the bundled default ruleset; the global filter discards only the
+# known synthetic fixtures below, each scoped to its exact line shape so a real
+# credential anywhere else, including elsewhere in the same file, is flagged.
+minVersion = "2.0.0"
+
+# A filter returning true discards the finding. Each pattern matches the
+# finding's source line (the v1 allowlists used regexTarget = "line").
+#
+# 1. Synthetic JWT header in jwtshape_test.go: a fake token that exercises
+#    JWT-shape/parse logic, never a credential. Scoped to the exact token; the
+#    old whole-file path exemption blinded the gate to any real key committed
+#    to any *_test.go file.
+# 2. Better BibTeX citation keys in the demo fixture
+#    (internal/cli/testdata/demo_library.json) look like `Citation Key:
+#    hochreiter1997lstm` and trip generic-api-key. That line is bibliographic
+#    metadata, not a credential.
+# 3. doctor_test.go, security_rsec_test.go and client/transport_rsec_test.go
+#    build credential-bearing URLs to prove that `zotio doctor` and client
+#    transport errors REDACT them: the assertions check the output does not
+#    contain "sekret" or "token=abc". Scoped to the exact synthetic
+#    user:password pair.
+# 4. Redaction-sentinel values in attachments_*_test.go and
+#    helpers_gaps_test.go (`const secret = "SIGNED-SENTINEL-…"`,
+#    "MARKER_SECRET_…_9f8e7d6c"): the tests assert these never reach output.
+#    Scoped to the exact sentinel value, not the line.
+filter = '''
+matchesAny(finding.line, [
+  `eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImFvNi1PYzAyQlZHTF9GbnBDeE5JMiJ9`,
+  `Citation Key: [A-Za-z][A-Za-z0-9:._-]*`,
+  `u:sekret@(localhost:(23119|12345)|example\.com)`,
+])
+|| matchesAny(finding.secret, [
+  `^SIGNED-SENTINEL-[0-9a-f]+$`,
+  `^MARKER_SECRET_([a-z0-9]+_)?9f8e7d6c$`,
+])
+'''
+
+[extend]
+useDefault = true
