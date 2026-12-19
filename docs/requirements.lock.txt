@@ -4,21 +4,17 @@ click==8.5.1 \
     --hash=sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37 \
     --hash=sha256:9bbfada76703fd1d784b83eea012e3e8c6a001a876543ef104fa56aaaeb072b4
     # via zensical
-deepmerge==4.0.1 \
-    --hash=sha256:202ddf31db72511b14999f3a80e2067c410ee56a32a2030316a9fe529b6d7438 \
-    --hash=sha256:6da2dd853cc51abb3968436b22bc0e9e72783c563e8116157822f81a50092b00
-    # via zensical
 jinja2==3.1.6 \
     --hash=sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d \
     --hash=sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67
     # via zensical
-Markdown==3.11.4 \
+markdown==3.11.4 \
     --hash=sha256:2e30b19cead1968f391206e184ca67dfe6805c2eb8f383fb07b4dc90f8288075 \
     --hash=sha256:c911a757f33d64a2578bed2d20c57e007b2aedd8a67bceabd593b31143d54ead
     # via
     #   pymdown-extensions
     #   zensical
-MarkupSafe==3.0.4 \
+markupsafe==3.0.4 \
     --hash=sha256:007e1ffd9bf65bb6ee96df7b258fc632a4868dd5566037986c64781f35a36e98 \
     --hash=sha256:02fa4acbc6a3fc5c693c34d4dd8c1130b7fe99cc915181b0ddd6f72aeb296002 \
     --hash=sha256:03470d1a8268e692ecf79ecd565593e59d44219377a7ead61f1f1b94c1f7ff6b \
@@ -183,7 +179,7 @@ pymdown-extensions==14.0 \
     --hash=sha256:575da9cdb2b196a919896c14a549fc337bb5ec04331f7e9e02cc635cfcbec8b1 \
     --hash=sha256:d2bc372f0e6ebd9b47ceaca2ff135caa52332852fa75179a6bdc69d8bd9ab326
     # via zensical
-PyYAML==6.0.5 \
+pyyaml==6.0.5 \
     --hash=sha256:00c1e74dbc5ce2b78be70ec547d311b31b7598f8eb5b0375a5925431f7e6e71b \
     --hash=sha256:01bc28a0460b74fb5125d953cb8fcbccb5ecf56e8d8774d9f0f9e9e366181fb5 \
     --hash=sha256:02659ca813c5fcd9927f99c156c02f0f350a779be99147391bc6180466729e3f \
@@ -340,3 +336,7 @@ zensical==0.1.7 \
     --hash=sha256:eed260a2da1b5003e0b85c7bd059fbec260e603a3edee34e17fa577962204eea \
     --hash=sha256:f8179a46f1ff18db1425f517bfa579948d7c17adbc7a89440c597f5415eb329f
     # via -r docs/requirements.txt
+zensical-ui==0.0.46 \
+    --hash=sha256:ba90f90210f3856fc6a82e82cab720cb285df26c22f395f9b9fd1a026fd4155d \
+    --hash=sha256:fcd32f439e61b19e4afcfc18ddc93824923dc1a7ee55257c6e29d21b8c08294d
+    # via zensical
