@@ -467,6 +467,11 @@ func (h *tailTriggerHook) acknowledge(pendingPath, runID string) error {
 // removal of an owed marker durable.
 var ackSyncDir = cliutil.SyncDir
 
+// tornSidecarSyncDir is the directory barrier that makes a torn-line sidecar
+// durable before the fragment is truncated away; a variable so tests can
+// observe it.
+var tornSidecarSyncDir = cliutil.SyncDir
+
 // saveTailPendingTrigger durably publishes the owed events, or removes the
 // record when nothing is owed. Callers hold the installation writer lock.
 func saveTailPendingTrigger(path string, batch tailChangeBatch) error {
@@ -861,7 +866,7 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 					return emitted, fmt.Errorf("tail %s: creating delivery directory: %w", resource, err)
 				}
 			}
-			if err := quarantineTornFinalLine("tail "+resource, sink.Target); err != nil {
+			if err := quarantineTornFinalLine("tail "+resource, sink.Target, nil); err != nil {
 				return emitted, fmt.Errorf("tail %s: repairing delivery file: %w", resource, err)
 			}
 			f, err := os.OpenFile(sink.Target, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -958,7 +963,7 @@ func appendTailBatch(f tailAppendFile, batch []byte) error {
 // does for a torn record. A fragment is never terminated in place: its batch
 // is redelivered in full, so keeping it would duplicate an event. Callers
 // hold the delivery file's writer lock.
-func quarantineTornFinalLine(label, path string) error {
+func quarantineTornFinalLine(label, path string, keep func([]byte) bool) error {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -1003,6 +1008,15 @@ func quarantineTornFinalLine(label, path string) error {
 	if _, err := f.ReadAt(torn, prefixLen); err != nil {
 		return fmt.Errorf("reading the final line: %w", err)
 	}
+	if keep != nil && keep(torn) {
+		if _, err := f.WriteAt([]byte{'\n'}, size); err != nil {
+			return fmt.Errorf("terminating the final line: %w", err)
+		}
+		if err := f.Sync(); err != nil {
+			return fmt.Errorf("syncing the terminated final line: %w", err)
+		}
+		return nil
+	}
 	sidecar, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".torn-*")
 	if err != nil {
 		return fmt.Errorf("quarantining the incomplete final line: %w", err)
@@ -1031,6 +1045,11 @@ func quarantineTornFinalLine(label, path string) error {
 	}
 	if err := sidecar.Close(); err != nil {
 		return fmt.Errorf("closing the incomplete final line: %w", err)
+	}
+	// Make the sidecar entry durable before the fragment leaves the file, so a
+	// crash cannot lose both copies.
+	if err := tornSidecarSyncDir(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("syncing the incomplete final line's directory: %w", err)
 	}
 	if err := f.Truncate(prefixLen); err != nil {
 		return fmt.Errorf("truncating the incomplete final line: %w", err)

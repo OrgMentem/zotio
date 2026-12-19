@@ -86,6 +86,10 @@ func feedbackAutoSend() bool {
 	return v == "1" || v == "true" || v == "yes"
 }
 
+// feedbackSyncDir makes the ledger's directory entry durable after each
+// append; a variable so tests can observe the barrier.
+var feedbackSyncDir = cliutil.SyncDir
+
 func appendFeedback(entry FeedbackEntry) error {
 	p, err := feedbackFilePath()
 	if err != nil {
@@ -97,11 +101,9 @@ func appendFeedback(entry FeedbackEntry) error {
 	}
 	// A killed earlier append leaves a final fragment with no newline; appending
 	// after it would glue this entry onto it and lose both.
-	if err := quarantineTornFinalLine("feedback", p); err != nil {
+	if err := quarantineTornFinalLine("feedback", p, isCompleteFeedbackLine); err != nil {
 		return fmt.Errorf("repairing feedback ledger: %w", err)
 	}
-	_, statErr := os.Stat(p)
-	created := errors.Is(statErr, os.ErrNotExist)
 	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("opening feedback ledger: %w", err)
@@ -110,12 +112,17 @@ func appendFeedback(entry FeedbackEntry) error {
 	if err := appendTailBatch(f, append(line, '\n')); err != nil {
 		return fmt.Errorf("appending feedback ledger: %w", err)
 	}
-	if created {
-		if err := syncDirectory(filepath.Dir(p)); err != nil {
-			return fmt.Errorf("syncing feedback ledger directory: %w", err)
-		}
+	if err := feedbackSyncDir(filepath.Dir(p)); err != nil {
+		return fmt.Errorf("syncing feedback ledger directory: %w", err)
 	}
 	return f.Close()
+}
+
+// isCompleteFeedbackLine reports whether a final line that lacks only its
+// newline is a whole entry, which is kept and terminated, not quarantined.
+func isCompleteFeedbackLine(line []byte) bool {
+	var entry FeedbackEntry
+	return json.Unmarshal(line, &entry) == nil
 }
 
 func postFeedback(endpoint string, entry FeedbackEntry) error {
