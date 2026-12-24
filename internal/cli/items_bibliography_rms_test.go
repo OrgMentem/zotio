@@ -227,3 +227,26 @@ func TestItemsCiteCSLJSONHonorsQuiet(t *testing.T) {
 		t.Fatalf("err = %v, output = %q; want none", err, out.String())
 	}
 }
+
+func TestItemsBibliographyTagScopeIsLiteral(t *testing.T) {
+	isolateCSLTestEnv(t)
+	var tags []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tags = append(tags, r.URL.Query().Get("tag"))
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+	t.Setenv("ZOTERO_API_KEY", "testkey")
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	if _, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography", "--scope", "tag:-draft"}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(tags, []string{`\-draft`}) {
+		t.Fatalf("tag queries = %q, want the escaped literal", tags)
+	}
+	tags = nil
+	_, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography", "--scope", "tag:a || b"})
+	if ExitCode(err) != 2 || len(tags) != 0 {
+		t.Fatalf("err = %v, requests = %q; want exit 2 and no request", err, tags)
+	}
+}
