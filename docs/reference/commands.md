@@ -53,7 +53,7 @@ These flags are available on every command.
 | `--dry-run` | `bool` | `false` | Preview writes without sending them; read requests still run |
 | `--group` | `string` |  | Operate on a Zotero group library by numeric group ID, or 'all' to fan one read/diagnostic out across the personal library and every accessible group (default: personal library) |
 | `--human-friendly` | `bool` | `false` | Force colored output (auto-enabled on terminals; NO_COLOR and --no-color still win) |
-| `--idempotent` | `bool` | `false` | Treat already-existing create results as a successful no-op |
+| `--idempotent` | `bool` | `false` | Accepted for compatibility; it has no effect, because Zotero never reports that a created object already exists |
 | `--ignore-missing` | `bool` | `false` | Treat missing delete targets as a successful no-op |
 | `--json` | `bool` | `false` | Output as JSON |
 | `--max-changes` | `int` | `-1` | Max write operations a single mutation may apply before refusing (0 refuses all writes; -1 = default: 500, or 50 under --agent; values below -1 are invalid) |
@@ -4241,8 +4241,9 @@ ${trigger.json:PATH} and "stdin_trigger": "PATH" select from
 Pass --yes once to apply the whole workflow. A step may declare
 --allow-destructive, but apply also requires --allow-destructive on workflow run.
 The preview marks destructive steps and shows their plans.
-Steps inherit --group unless they set their own. Resume requires the same outer
-group as the original run.
+Steps inherit --group and --config unless they set their own. --max-changes caps
+each mutation of every step; a step can only lower it. Resume requires the same
+outer group and config as the original run.
 Each mutation gets its own journal run_id. All mutations share a workflow_run_id
 (zotio journal list --workflow &lt;workflow-run-id&gt;); undo each entry by its run_id.
 Steps apply in order. There is no rollback: if a step fails, earlier writes stay
