@@ -23,7 +23,7 @@ func TestListNarrowHintNamesOnlyAcceptedFlags(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/users/0/items/ABCD2345" {
-			fmt.Fprintf(w, `{"key":"ABCD2345","data":{"tags":[%s]}}`, strings.Join(rows, ","))
+			fmt.Fprintf(w, `{"key":"ABCD2345","data":{"itemType":"attachment","contentType":"application/pdf","tags":[%s]}}`, strings.Join(rows, ","))
 			return
 		}
 		if r.URL.Path == "/users/0/collections/ABCD2345" {

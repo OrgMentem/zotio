@@ -262,11 +262,34 @@ func (r *annotationReader) cohortRows(ctx context.Context, cohort []annotationCo
 	return rows, nil
 }
 
-// itemRows returns the annotations of one top-level item. Zotero attaches an
+// childAnnotations returns every annotation of the item key. Zotero attaches an
 // annotation to the attachment (the PDF), not to the item, so this reads the
 // item's children and then the annotation children of each attachment.
 // Annotations that are direct children (the item is itself an attachment) are
 // kept as they are.
+func (r *annotationReader) childAnnotations(ctx context.Context, key string) ([]map[string]any, error) {
+	// Page through the children: an item with many attachments spans pages.
+	children, err := r.fetchAll(ctx, "/items/"+url.PathEscape(key)+"/children", nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	annotations := directAnnotationChildren(children)
+	for _, child := range children {
+		attachmentKey := zoteroString(child, "key")
+		if zoteroString(child, "itemType") != "attachment" || attachmentKey == "" {
+			continue
+		}
+		// Page through the annotations: Zotero returns one page at a time.
+		items, err := r.fetchAll(ctx, "/items/"+url.PathEscape(attachmentKey)+"/children", map[string]string{"itemType": "annotation"}, 0)
+		if err != nil {
+			return nil, err
+		}
+		annotations = append(annotations, items...)
+	}
+	return annotations, nil
+}
+
+// itemRows returns the annotations of one top-level item.
 func (r *annotationReader) itemRows(ctx context.Context, ci annotationCohortItem) ([]annotationRow, error) {
 	item := ci.Item
 	if item == nil {
@@ -284,24 +307,11 @@ func (r *annotationReader) itemRows(ctx context.Context, ci annotationCohortItem
 	if r.current().dataSource != "local" && zoteroString(item, "itemType") != "attachment" && !zoteroItemHasChildren(item) {
 		return nil, nil
 	}
-	// Page through the children: an item with many attachments spans pages.
-	children, err := r.fetchAll(ctx, "/items/"+url.PathEscape(ci.Key)+"/children", nil, 0)
+	annotations, err := r.childAnnotations(ctx, ci.Key)
 	if err != nil {
 		return nil, err
 	}
-	summaries := annotationSummariesFromItems(directAnnotationChildren(children))
-	for _, child := range children {
-		attachmentKey := zoteroString(child, "key")
-		if zoteroString(child, "itemType") != "attachment" || attachmentKey == "" {
-			continue
-		}
-		// Page through the annotations: Zotero returns one page at a time.
-		annotationItems, err := r.fetchAll(ctx, "/items/"+url.PathEscape(attachmentKey)+"/children", map[string]string{"itemType": "annotation"}, 0)
-		if err != nil {
-			return nil, err
-		}
-		summaries = append(summaries, annotationSummariesFromItems(annotationItems)...)
-	}
+	summaries := annotationSummariesFromItems(annotations)
 	title := zoteroString(item, "title")
 	rows := make([]annotationRow, 0, len(summaries))
 	for _, summary := range summaries {
