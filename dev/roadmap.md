@@ -10,7 +10,7 @@
 - **Intent:** maximize end-user value and UX, **not** match the issue tracker. This document is
   the source of truth for sequencing; the source records are raw material, not a checklist.
 - **Grounding rule:** every item here is feasible against Zotero's *actual* API. The hard
-  constraints (local API is GET-only; writes route to the Web API with a key; stale local reads
+  constraints (zotio uses the local API for reads only; writes route to the Web API with a key; stale local reads
   vs. cloud writes race to `412`; schema endpoints are global; `/items/new` is Web-only; fast
   6–10 week release cadence) live in `docs/zotero-api-coverage.md` and are assumed throughout.
 - **Ledger reconciliation (2026-08-17).** The feature-opportunity ledger had drifted from this
@@ -503,7 +503,7 @@ already exist as primitives, so the flagship is mostly composition + the finding
 
 Zotero docs the feasibility calls rest on (see also `docs/zotero-api-coverage.md`):
 
-- Local API (GET-only, no auth, local file paths): https://www.zotero.org/support/dev/web_api/v3/local_api
+- Local API (reads need no auth; Zotero 10 adds writes with a local key, which zotio does not use; local file paths): https://www.zotero.org/support/dev/web_api/v3/local_api
 - Write requests (versions/preconditions, `412`): https://www.zotero.org/support/dev/web_api/v3/write_requests
 - File uploads (multi-step stored-file protocol): https://www.zotero.org/support/dev/web_api/v3/file_upload
 - Attaching files (linked vs stored, sync/mobile limits): https://www.zotero.org/support/attaching_files

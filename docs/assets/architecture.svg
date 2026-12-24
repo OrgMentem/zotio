@@ -1,6 +1,6 @@
 <svg class="zotio-diagram" xmlns="http://www.w3.org/2000/svg" width="960" height="658" viewBox="0 0 960 658" role="img" aria-labelledby="zd1-title zd1-desc">
   <title id="zd1-title">zotio hybrid routing architecture</title>
-  <desc id="zd1-desc">Hero diagram showing zotio routing reads locally without an API key, writes to Zotero Web API with a key, external metadata providers, local-only desktop commands, local version reads before writes, and replay into the SQLite mirror.</desc>
+  <desc id="zd1-desc">Hero diagram showing zotio routing reads locally without an API key, writes to Zotero Web API with a key, external metadata providers, local-only desktop commands, Web API version reads before writes, and replay into the SQLite mirror.</desc>
   <defs>
     <filter id="zd1-softShadow" x="-10%" y="-12%" width="120%" height="130%">
       <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#1e2a44" flood-opacity="0.10"/>

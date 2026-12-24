@@ -15,7 +15,7 @@ flowchart LR
 ```
 
 - **Reads** are served locally and are **keyless**, except Web-only reads such as `items bibliography`, which need a key. `zotio` also keeps a synced SQLite mirror so reads can run offline — see [Local read parity](local-read-parity.md).
-- **New items** (with attachments/PDFs) prefer the keyless local desktop connector. `items new` always needs a Web API key, including on the connector route, because it fetches its template from the Web-only `/items/new` endpoint.
+- **New items** (with attachments/PDFs) prefer the keyless local desktop connector. `items new` always needs a Web API key, including on the connector route, because it fetches its template from the Web-only `/items/new` endpoint. `import apply` creates items through the Web API and needs a key, except for `recognize` entries, `--fetch-pdf` and `--attach-mode stored`, which can use the connector.
 - **Other writes** — field edits, deletes, enrichment, tag ops, collection changes, note write-back — use the Zotero **Web API** and need a key. `attachments add --via connector` saves bytes through the desktop, then uses the Web API to move the attachment to an existing item. See [Authentication](../guide/authentication.md).
 
 ## zotio only reads through the local API
@@ -33,7 +33,7 @@ Zotero 10 and later also accept writes on the local API, after you allow them in
 
 ## Enable the local API
 
-Reads and keyless item creation require the local API to be turned on once:
+Reads require the local API; keyless item creation uses it to confirm the new item. Turn it on once:
 
 **Zotero → Settings → Advanced → "Allow other applications on this computer to communicate with Zotero."**
 

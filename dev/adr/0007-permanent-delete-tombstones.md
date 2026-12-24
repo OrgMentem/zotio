@@ -7,7 +7,7 @@
 ## Context
 
 zotio's two planes are asymmetric by design. Reads go to Zotero's **local
-desktop API**, which is GET-only and implements no `/deleted` feed. Writes are
+desktop API**, which zotio only reads and which has no `/deleted` feed. Writes are
 auto-routed to **api.zotero.org**, and they reach the desktop only when Zotero
 itself next syncs. Every locally-applied write therefore spends a window —
 normally seconds to minutes — being invisible to the plane `sync` reads from.
@@ -610,8 +610,8 @@ or drops a row):
 
 - ADR-0005 — Single-writer concurrency contract: the reap, the sweep and their
   commands stay inside it; readers remain lock-free.
-- AGENTS.md — "Zotero API Surface": local API is GET-only, has no `/deleted`
-  feed, and Web API writes reach the desktop only on the next Zotero sync.
+- `dev/api-routing-contracts.md`: zotio only reads the local API, it has no
+  `/deleted` feed, and Web API writes reach the desktop only on the next Zotero sync.
 - Finding `zotio-ec7c129c5d58bd24`; commit `8b22538` (atomic reap, which closed
   the torn state only).
 - **2026-12-25 — a moved listing must be read whole before the checkpoint
