@@ -340,19 +340,6 @@ func isSyncAccessWarning(err error) (*accessWarning, bool) {
 	return nil, false
 }
 
-type noopResult struct {
-	Status string `json:"status"`
-	Reason string `json:"reason"`
-}
-
-func writeNoop(out, errOut io.Writer, flags *rootFlags, reason, prose string) error {
-	if flags != nil && flags.asJSON {
-		return json.NewEncoder(out).Encode(noopResult{Status: "noop", Reason: reason})
-	}
-	fmt.Fprintln(errOut, prose)
-	return nil
-}
-
 func printListNarrowHint(cmd *cobra.Command, count int) {
 	if count < 25 {
 		return
@@ -419,11 +406,11 @@ func classifyAPIError(err error, flags *rootFlags) error {
 	// exit-code wrapping stay CLI-specific.
 	switch cliutil.ClassifyHTTPError(msg) {
 	case cliutil.HTTPErrConflict:
-		if flags != nil && flags.idempotent {
-			return writeNoop(flags.out(), flags.errOut(), flags, "already_exists", "already exists (no-op)")
-		}
-		classified := apiErr(redactedAPIError(err, msg, secrets, ""))
-		return classified
+		// Zotero answers 409 for a locked library or a reference to a missing
+		// collection or parent, never for an object that already exists, so
+		// --idempotent must not turn it into a success.
+		return apiErr(redactedAPIError(err, msg, secrets, "\nhint: Zotero refused this request because the target library is locked, or because it names a collection or parent that no longer exists."+
+			"\n      Read the server message above; retry later if the library is locked."))
 	case cliutil.HTTPErrBadRequestAuth:
 		return authErr(redactedAPIError(err, msg, secrets, "\nhint: the API rejected the request — this usually means auth is missing or invalid."+
 			"\n      Set your API key: export ZOTERO_API_KEY=<your-key> or run zotio auth set-token --stdin"+

@@ -647,7 +647,9 @@ func TestHelpersTruncateJSONArray(t *testing.T) {
 	}
 }
 
-func TestHelpersWriteNoopAndAPIErrorEnvelopeUseCommandWriters(t *testing.T) {
+// Zotero answers 409 for a locked library, so --idempotent must neither turn
+// it into a success nor print a second document next to the command's own.
+func TestClassifyAPIErrorConflictStaysAnErrorUnderIdempotent(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	flags := &rootFlags{}
 	root := newRootCmd(flags)
@@ -656,118 +658,22 @@ func TestHelpersWriteNoopAndAPIErrorEnvelopeUseCommandWriters(t *testing.T) {
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
 	root.AddCommand(&cobra.Command{
-		Use: "capture-writers",
+		Use: "conflict",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			if err := writeNoop(flags.out(), flags.errOut(), flags, "already_deleted", "already deleted (no-op)"); err != nil {
-				return err
-			}
-			return classifyAPIError(helpersTestAPIError(409, "already exists"), flags)
+			return classifyAPIError(helpersTestAPIError(409, "Library is locked"), flags)
 		},
 	})
-	root.SetArgs([]string{"--json", "capture-writers"})
+	root.SetArgs([]string{"--json", "--idempotent", "conflict"})
 
-	processStdout, err := os.CreateTemp(t.TempDir(), "stdout")
-	if err != nil {
-		t.Fatalf("create process stdout capture: %v", err)
+	err := root.Execute()
+	if err == nil || ExitCode(err) != 5 {
+		t.Fatalf("error = %v (exit %d), want an API error at exit 5", err, ExitCode(err))
 	}
-	processStderr, err := os.CreateTemp(t.TempDir(), "stderr")
-	if err != nil {
-		t.Fatalf("create process stderr capture: %v", err)
+	if !strings.Contains(err.Error(), "Library is locked") {
+		t.Errorf("error = %q, want the server's reason", err)
 	}
-	originalStdout, originalStderr := os.Stdout, os.Stderr
-	os.Stdout, os.Stderr = processStdout, processStderr
-	defer func() {
-		os.Stdout, os.Stderr = originalStdout, originalStderr
-		_ = processStdout.Close()
-		_ = processStderr.Close()
-	}()
-
-	classified := root.Execute()
-	if classified == nil {
-		t.Fatal("capture-writers command succeeded, want API conflict")
-	}
-
-	// The API error object is no longer written by the classifier: the central
-	// error printer renders it once, from main.
-	lines := strings.Split(strings.TrimSuffix(stdout.String(), "\n"), "\n")
-	if len(lines) != 1 {
-		t.Fatalf("command stdout lines = %q, want only the JSON no-op", stdout.String())
-	}
-	if lines[0] != `{"status":"noop","reason":"already_deleted"}` {
-		t.Fatalf("JSON no-op = %q", lines[0])
-	}
-	if stderr.Len() != 0 {
-		t.Fatalf("command stderr = %q, want no JSON output", stderr.String())
-	}
-	flags.asJSON = false
-	if err := writeNoop(root.OutOrStdout(), root.ErrOrStderr(), flags, "already_deleted", "already deleted (no-op)"); err != nil {
-		t.Fatalf("write prose no-op: %v", err)
-	}
-	if stderr.String() != "already deleted (no-op)\n" {
-		t.Fatalf("command stderr = %q, want prose no-op", stderr.String())
-	}
-
-	if err := processStdout.Sync(); err != nil {
-		t.Fatalf("sync process stdout capture: %v", err)
-	}
-	if err := processStderr.Sync(); err != nil {
-		t.Fatalf("sync process stderr capture: %v", err)
-	}
-	processOut, err := os.ReadFile(processStdout.Name())
-	if err != nil {
-		t.Fatalf("read process stdout capture: %v", err)
-	}
-	processErr, err := os.ReadFile(processStderr.Name())
-	if err != nil {
-		t.Fatalf("read process stderr capture: %v", err)
-	}
-	if len(processOut) != 0 || len(processErr) != 0 {
-		t.Fatalf("process streams received output: stdout=%q stderr=%q", processOut, processErr)
-	}
-}
-
-func TestHelpersWriterAccessorsFallBackForBareFlags(t *testing.T) {
-	processStdout, err := os.CreateTemp(t.TempDir(), "stdout")
-	if err != nil {
-		t.Fatalf("create process stdout capture: %v", err)
-	}
-	processStderr, err := os.CreateTemp(t.TempDir(), "stderr")
-	if err != nil {
-		t.Fatalf("create process stderr capture: %v", err)
-	}
-	originalStdout, originalStderr := os.Stdout, os.Stderr
-	os.Stdout, os.Stderr = processStdout, processStderr
-	defer func() {
-		os.Stdout, os.Stderr = originalStdout, originalStderr
-		_ = processStdout.Close()
-		_ = processStderr.Close()
-	}()
-
-	flags := &rootFlags{asJSON: true}
-	if err := writeNoop(flags.out(), flags.errOut(), flags, "already_exists", "already exists (no-op)"); err != nil {
-		t.Fatalf("write JSON no-op: %v", err)
-	}
-	flags.asJSON = false
-	if err := writeNoop(flags.out(), flags.errOut(), flags, "already_deleted", "already deleted (no-op)"); err != nil {
-		t.Fatalf("write prose no-op: %v", err)
-	}
-
-	if err := processStdout.Sync(); err != nil {
-		t.Fatalf("sync process stdout capture: %v", err)
-	}
-	if err := processStderr.Sync(); err != nil {
-		t.Fatalf("sync process stderr capture: %v", err)
-	}
-	processOut, err := os.ReadFile(processStdout.Name())
-	if err != nil {
-		t.Fatalf("read process stdout capture: %v", err)
-	}
-	processErr, err := os.ReadFile(processStderr.Name())
-	if err != nil {
-		t.Fatalf("read process stderr capture: %v", err)
-	}
-	if len(processOut) == 0 || len(processErr) == 0 {
-		t.Fatalf("bare flags did not use fallback writers: stdout=%q stderr=%q", processOut, processErr)
+	if stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Errorf("classifier printed stdout=%q stderr=%q, want nothing", stdout.String(), stderr.String())
 	}
 }
 
