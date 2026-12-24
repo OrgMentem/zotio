@@ -107,6 +107,13 @@ func runInit(cmd *cobra.Command, flags *rootFlags, launch bool) (initReport, err
 		report.Steps = append(report.Steps, initStepReport{Step: "config", OK: false, Status: "error", Detail: err.Error()})
 		return report, configErr(err)
 	}
+	// Setup is for the real library: refuse before it asks for a key that a
+	// demo config cannot store, or syncs the desktop library into demo.db.
+	if demoActive() {
+		report.OK = false
+		report.Steps = append(report.Steps, initStepReport{Step: "config", OK: false, Status: "demo_mode", Detail: config.ErrDemoConfig.Error()})
+		return report, configErr(config.ErrDemoConfig)
+	}
 
 	if cfg.Updates == nil && !flags.noInput && !flags.agent && cfg.Path != "" {
 		updatesOK, updatesStep := runInitUpdateCheckStep(cmd, in, cfg)

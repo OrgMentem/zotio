@@ -315,5 +315,5 @@ func printDemoTour(cmd *cobra.Command, report demoReport) {
 	}
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "For a real library, run: zotio init")
-	fmt.Fprintf(out, "Remove the demo library: zotio demo --reset  (or delete %s)\n", report.DBPath)
+	fmt.Fprintf(out, "Restore the demo library: zotio demo --reset. Remove it: delete %s\n", report.DBPath)
 }
