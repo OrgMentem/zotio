@@ -280,6 +280,13 @@ func TestResolveEnrichmentCitationVenueFieldFollowsItemType(t *testing.T) {
 		})
 	}
 
+	series := crossRefWork{ContainerTitle: []string{"Lecture Notes", "The Volume"}}
+	for field, want := range map[string]string{"bookTitle": "The Volume", "proceedingsTitle": "The Volume", "publicationTitle": "Lecture Notes"} {
+		if got := citationVenueFromCrossRef(field, series); got != want {
+			t.Errorf("%s = %q, want %q", field, got, want)
+		}
+	}
+
 	// A preprint missing only its repository resolves to nothing, so it is
 	// reported rather than filled with a guessed value.
 	data := map[string]any{

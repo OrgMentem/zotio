@@ -547,6 +547,16 @@ func TestCrossRefItemFromWorkReadsDepositedForms(t *testing.T) {
 			wantNoDate: true,
 		},
 		{
+			name: "chapter in a book series",
+			work: `{"type":"book-chapter","title":["C"],"container-title":["Lecture Notes in Computer Science","Computer Vision &amp; ECCV 2014"]}`,
+			want: map[string]any{"bookTitle": "Computer Vision & ECCV 2014", "series": "Lecture Notes in Computer Science"},
+		},
+		{
+			name: "proceedings paper without a series",
+			work: `{"type":"proceedings-article","title":["P"],"container-title":["Proceedings of X"]}`,
+			want: map[string]any{"proceedingsTitle": "Proceedings of X", "series": nil},
+		},
+		{
 			name: "edited book",
 			work: `{"type":"book","title":["Handbook"],"published":{"date-parts":[[2020,5]]},"editor":[{"given":"E.","family":"Ditor"}]}`,
 			want: map[string]any{
