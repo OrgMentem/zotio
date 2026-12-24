@@ -281,14 +281,19 @@ func (p *enrichProvider) refused(status int, now time.Time) int {
 // the current interval: a faster pace adopted later cannot undercut it. It
 // reports false, and holds nothing, when the server's own delay (never
 // clamped first) exceeds the remaining budget. The wait itself is paid when
-// a worker waits it out (see acquire).
+// a worker waits it out (see acquire); the part already paid for, by a worker
+// waiting out an earlier refusal, does not count again.
 func (p *enrichProvider) hold(now time.Time, wait time.Duration) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if wait > p.budget {
+	until, unpaidFrom := now.Add(wait), now
+	if p.chargedUntil.After(now) {
+		unpaidFrom = p.chargedUntil
+	}
+	if until.Sub(unpaidFrom) > p.budget {
 		return false
 	}
-	if until := now.Add(wait); until.After(p.holdUntil) {
+	if until.After(p.holdUntil) {
 		p.holdUntil = until
 	}
 	return true

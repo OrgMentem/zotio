@@ -462,6 +462,27 @@ func TestEnrichLastRefusalStillHoldsTheProvider(t *testing.T) {
 	}
 }
 
+// Two requests in flight are refused with the same Retry-After: the window is
+// paid once, so the second refusal must not give the provider up.
+func TestEnrichConcurrentRefusalsPayOneWindow(t *testing.T) {
+	clock := newFakeEnrichClock()
+	p := clock.session(http.DefaultClient).provider(providerOpenAlex)
+	p.budget = time.Minute
+	now := clock.Now()
+	if !p.hold(now, 40*time.Second) {
+		t.Fatal("first hold refused inside the budget")
+	}
+	if wait, _, err := p.acquire(now); err != nil || wait != 40*time.Second {
+		t.Fatalf("acquire = %s, %v; want the 40s window", wait, err)
+	}
+	if !p.hold(now.Add(100*time.Millisecond), 40*time.Second) {
+		t.Fatal("second refusal of the same window gave the provider up")
+	}
+	if p.hold(now.Add(100*time.Millisecond), 61*time.Second) {
+		t.Fatal("a window 21s beyond the paid one fits a 20s budget")
+	}
+}
+
 // Retry-After as an HTTP date is honoured; a date already past falls back
 // to the backoff instead of retrying at once.
 func TestEnrichRetryAfterHTTPDateAndPastDate(t *testing.T) {
