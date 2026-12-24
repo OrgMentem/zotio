@@ -1881,7 +1881,13 @@ translators. CSL-JSON ids are rewritten to unique Better BibTeX citation keys
 so Pandoc and Quarto citations resolve against the output.
 
 The Web API limits itemKey batches, so large scopes are fetched in stable
-50-key chunks and merged in scope order.
+50-key chunks and merged in scope order. A bib bibliography is never merged,
+because the style sorts and numbers within one request: beyond 50 entries a
+library, collection, tag, or query scope renders in one request of up to 150
+items, and other selections fail. Notes and attachments are not
+entries and are not counted. When the Web API does not return a selected item
+(missing, trashed, or not yet synced to zotero.org), the command fails and
+renders nothing.
 
 --manuscript selects the items a manuscript cites instead of a scope. It reads
 .tex, .md, .markdown, and .qmd files with the items bibcheck parser and
