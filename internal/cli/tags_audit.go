@@ -213,9 +213,10 @@ func newTagsAuditFixCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-// tagAuditDistinctQuery and tagAuditCountQuery enumerate library tags and their
-// item counts. They are shared by `tags audit` and the `library health`
-// tag-drift check so the two never drift.
+// tagAuditDistinctQuery and tagAuditCountQuery enumerate library tags and the
+// items carrying each (one row per tag and item, so a drift group can count
+// its items once however many of its spellings they carry). They are shared by
+// `tags audit` and the `library health` tag-drift check so the two never drift.
 var tagAuditDistinctQuery = `
 SELECT DISTINCT json_extract(tags.value, '$.tag') AS tag_name
 FROM resources, json_each(json_extract(data, '$.data.tags')) AS tags
@@ -223,11 +224,10 @@ WHERE resource_type = 'items' AND tag_name IS NOT NULL AND tag_name != ''
 	AND ` + store.ItemNotTrashedSQL("resources")
 
 var tagAuditCountQuery = `
-SELECT json_extract(tags.value, '$.tag') AS tag_name, COUNT(*) AS item_count
+SELECT DISTINCT json_extract(tags.value, '$.tag') AS tag_name, resources.id AS item_key
 FROM resources, json_each(json_extract(data, '$.data.tags')) AS tags
 WHERE resource_type = 'items' AND tag_name IS NOT NULL AND tag_name != ''
-	AND ` + store.ItemNotTrashedSQL("resources") + `
-GROUP BY tag_name ORDER BY item_count DESC`
+	AND ` + store.ItemNotTrashedSQL("resources")
 
 // tagAuditAutomaticQuery names every distinct tag that carries Zotero's
 // automatic type (type: 1) on at least one item. A non-frequency --prefer
@@ -463,13 +463,13 @@ func buildTagAuditPlans(tagRows, countRows []map[string]any, prefer tagAuditPref
 // buildTagAuditPlansFor builds the plans with rename commands for group's
 // library ("" for the personal library).
 func buildTagAuditPlansFor(group string, tagRows, countRows []map[string]any, prefer tagAuditPrefer, automaticTags map[string]bool) []tagAuditPlan {
-	counts := make(map[string]int, len(countRows))
+	items := make(map[string][]string, len(tagRows))
 	for _, row := range countRows {
 		name := sqlStringValue(row["tag_name"])
 		if name == "" {
 			continue
 		}
-		counts[name] = sqlIntValue(row["item_count"])
+		items[name] = append(items[name], sqlStringValue(row["item_key"]))
 	}
 
 	groups := make(map[string][]countedTag)
@@ -484,7 +484,7 @@ func buildTagAuditPlansFor(group string, tagRows, countRows []map[string]any, pr
 		if normalized == "" {
 			continue
 		}
-		groups[normalized] = append(groups[normalized], countedTag{name: name, count: counts[name]})
+		groups[normalized] = append(groups[normalized], countedTag{name: name, count: len(items[name])})
 	}
 
 	plans := make([]tagAuditPlan, 0)
@@ -519,9 +519,11 @@ func buildTagAuditPlansFor(group string, tagRows, countRows []map[string]any, pr
 		canonical := tagAuditCanonicalName(effectivePrefer, normalized, tags)
 		aliases := make([]string, 0, len(tags)-1)
 		commands := make([]string, 0, len(tags))
-		total := 0
+		groupItems := map[string]bool{}
 		for _, tag := range tags {
-			total += tag.count
+			for _, key := range items[tag.name] {
+				groupItems[key] = true
+			}
 			if tag.name == canonical {
 				continue
 			}
@@ -534,7 +536,7 @@ func buildTagAuditPlansFor(group string, tagRows, countRows []map[string]any, pr
 		plans = append(plans, tagAuditPlan{
 			Canonical:        canonical,
 			Aliases:          aliases,
-			TotalItems:       total,
+			TotalItems:       len(groupItems),
 			RenameCommands:   commands,
 			AutomaticSkipped: automaticSkipped,
 		})
@@ -549,9 +551,16 @@ func buildTagAuditPlansFor(group string, tagRows, countRows []map[string]any, pr
 	return plans
 }
 
+// tagAuditCleanSpacing reports whether a tag is trimmed and single-spaced.
+func tagAuditCleanSpacing(tag string) bool {
+	return tag == strings.Join(strings.Fields(tag), " ")
+}
+
 // tagAuditCanonicalName picks the group's canonical spelling for the given
-// (already-resolved) policy. Frequency keeps today's behavior exactly: the
-// most-used spelling, tied broken alphabetically by sort.Slice above. The
+// (already-resolved) policy. Frequency picks the most-used spelling; among
+// equally used ones a trimmed, single-spaced spelling wins, so a clean tag is
+// never rewritten to a damaged one, and the alphabetic order of sort.Slice
+// above decides the rest. The
 // case policies instead rewrite the group's normalized name (lowercase,
 // single-spaced) into one consistent convention, independent of which
 // spelling happens to be most common -- that's the point of --prefer: one
@@ -565,6 +574,14 @@ func tagAuditCanonicalName(prefer tagAuditPrefer, normalized string, tags []coun
 	case tagAuditPreferLower:
 		return normalized
 	default:
+		for _, tag := range tags {
+			if tag.count != tags[0].count {
+				break
+			}
+			if tagAuditCleanSpacing(tag.name) {
+				return tag.name
+			}
+		}
 		return tags[0].name
 	}
 }
