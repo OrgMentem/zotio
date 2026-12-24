@@ -115,8 +115,12 @@ func resolveConnectorTargetForItem(ctx context.Context, flags *rootFlags, conn *
 // save target. Desktop lists editable libraries in its target tree with the
 // personal library first ("L1"); group libraries follow.
 func connectorLibraryRootTarget(ctx context.Context, flags *rootFlags, conn *connector.Client) (string, error) {
-	if strings.TrimSpace(flags.group) != "" {
-		return "", fmt.Errorf("cannot name a group library's root as a connector target; pass --to KEY or --connector-target ID")
+	group, err := namesGroupLibrary(flags)
+	if err != nil {
+		return "", err
+	}
+	if group {
+		return "", fmt.Errorf("cannot name a group library's root as a connector target; use --via web or --connector-target ID")
 	}
 	selected, err := conn.SelectedCollection(ctx)
 	if err != nil {
@@ -133,6 +137,36 @@ func personalRootTarget(selected connector.SelectedCollection) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("Zotero desktop listed no library save target; pass --to KEY or --connector-target ID")
+}
+
+// namesGroupLibrary reports whether --group or a /groups/<id> base URL points
+// the command at a group library.
+func namesGroupLibrary(flags *rootFlags) (bool, error) {
+	if strings.TrimSpace(flags.group) != "" {
+		return true, nil
+	}
+	cfg, err := config.Load(flags.configPath)
+	if err != nil {
+		return false, configErr(err)
+	}
+	kind, _, ok := baseURLLibraryPrefix(cfg.BaseURL)
+	return ok && kind == "groups", nil
+}
+
+// personalLibraryTargets cuts desktop's target tree to the personal library:
+// its row, listed first, and the collections before the next library's row.
+func personalLibraryTargets(targets []connector.SelectedTarget) []connector.SelectedTarget {
+	start := -1
+	for i, target := range targets {
+		if !strings.HasPrefix(target.ID, "L") {
+			continue
+		}
+		if start >= 0 {
+			return targets[start:i]
+		}
+		start = i
+	}
+	return targets
 }
 
 // connectorUnfiledTarget is the save target of a connector create that names no
@@ -156,6 +190,13 @@ func connectorUnfiledTarget(ctx context.Context, flags *rootFlags, conn *connect
 }
 
 func resolveConnectorTarget(ctx context.Context, flags *rootFlags, conn *connector.Client, collectionKey string) (string, error) {
+	group, err := namesGroupLibrary(flags)
+	if err != nil {
+		return "", err
+	}
+	if group {
+		return "", fmt.Errorf("cannot map group library collection %s to a desktop connector target; use --via web or --connector-target C<n>", collectionKey)
+	}
 	apiPath, err := apiCollectionPath(flags, collectionKey)
 	if err != nil {
 		return "", err
@@ -164,6 +205,8 @@ func resolveConnectorTarget(ctx context.Context, flags *rootFlags, conn *connect
 	if err != nil {
 		return "", err
 	}
+	// A group may hold a collection of the same path.
+	selected.Targets = personalLibraryTargets(selected.Targets)
 	targets := connectorTargetPaths(selected)
 	var matches []connectorTargetInfo
 	for _, target := range targets {

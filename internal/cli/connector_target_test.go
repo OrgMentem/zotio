@@ -819,3 +819,51 @@ func TestUnfiledConnectorCreateStaysInPersonalLibrary(t *testing.T) {
 		}
 	}
 }
+
+// A group library with a collection of the same path must not make a personal
+// --to ambiguous, and a group base URL must never map into the personal tree.
+func TestConnectorTargetsStayInPersonalLibrary(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fake := newConnectorTargetFake(t)
+	fake.collectionPages = [][]string{{apiCollectionRowJSON("AAAAAAA2", "Reading", "")}}
+	fake.targets = []fakeConnectorTarget{
+		{id: "L1", name: "My Library"}, {id: "C1", name: "Reading", level: 1},
+		{id: "L5", name: "Group"}, {id: "C9", name: "Reading", level: 1},
+	}
+	got, err := resolveConnectorTarget(context.Background(), fake.flags(t, ""), fake.connectorClient(), "AAAAAAA2")
+	if err != nil || got != "C1" {
+		t.Fatalf("target = %q, err = %v, want C1", got, err)
+	}
+
+	group := fake.flags(t, "")
+	group.configPath = testConfigFile(t, fake.srv.URL+"/groups/5")
+	if got, err := connectorLibraryRootTarget(context.Background(), group, fake.connectorClient()); err == nil {
+		t.Fatalf("group base URL root target = %q, want a refusal", got)
+	}
+	if got, err := resolveConnectorTarget(context.Background(), group, fake.connectorClient(), "AAAAAAA2"); err == nil || !strings.Contains(err.Error(), "group library") {
+		t.Fatalf("group base URL target = %q, err = %v, want a group library refusal", got, err)
+	}
+}
+
+// An item listing several collections cannot go through a one-target connector
+// session, even in a run with no destination. --via connector refuses it;
+// --via auto takes the Web API, whose stored upload this WebDAV desktop refuses.
+func TestImportApplyConnectorRefusesItemListingSeveralCollections(t *testing.T) {
+	for _, via := range []string{"connector", "auto"} {
+		t.Run(via, func(t *testing.T) {
+			fake := startLocalZoteroFake(t)
+			stubZoteroFileStorage(t, "webdav", true)
+			manifest := writeImportApplyTestManifest(t, importManifest{SchemaVersion: importManifestSchemaVersion, Entries: []importManifestEntry{{
+				Path: writeUploadFixture(t, "paper.pdf", []byte(uploadFixturePDF)), Action: "create", Status: "resolved", Title: "Paper A",
+				Item: map[string]any{"itemType": "book", "title": "Paper A", "collections": []any{"ABCD2345", "EFGH2345"}},
+			}}})
+			_, _, err := runImportApplyTestCmdWithFlags(t, fake.flags(t, via), []string{"--attach-mode", "stored", manifest})
+			if err == nil || !strings.Contains(err.Error(), "several collections") {
+				t.Fatalf("err = %v, want a refusal naming several collections", err)
+			}
+			if fake.saveItems != 0 || len(fake.webCreates) != 0 {
+				t.Fatalf("saveItems=%d webCreates=%d, want no write", fake.saveItems, len(fake.webCreates))
+			}
+		})
+	}
+}

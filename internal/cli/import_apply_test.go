@@ -2136,33 +2136,6 @@ func TestImportApplyConnectorRefusesItemListingOtherCollection(t *testing.T) {
 	}
 }
 
-// An item listing several collections cannot go through a one-target connector
-// session, even in a run with no destination. --via connector refuses it;
-// --via auto takes the Web API, whose stored upload this WebDAV desktop refuses.
-func TestImportApplyConnectorRefusesItemListingSeveralCollections(t *testing.T) {
-	for _, via := range []string{"connector", "auto"} {
-		t.Run(via, func(t *testing.T) {
-			stubZoteroFileStorage(t, "webdav", true)
-			m := importApplyCollectionManifest("")
-			m.Collection = ""
-			m.Entries[1].Item["collections"] = []any{"C1", "C2"}
-			flags := importApplyConnectorTestFlags(t)
-			flags.via = via
-			fake, _, err := runImportApplyConnectorRun(t, context.Background(), m, flags, nil, "--attach-mode", "stored")
-			if err == nil {
-				t.Fatal("apply succeeded, want a refusal")
-			}
-			want := "several collections"
-			if !strings.Contains(err.Error(), want) {
-				t.Fatalf("err = %v, want it to name %q", err, want)
-			}
-			if fake.saveItems != 0 {
-				t.Fatalf("saveItems = %d, want no connector save", fake.saveItems)
-			}
-		})
-	}
-}
-
 func importApplyRecognizeManifest() importManifest {
 	return importManifest{SchemaVersion: importManifestSchemaVersion, Entries: []importManifestEntry{{
 		Classification: "unidentified", Action: "recognize", Status: "unresolved", Title: "Scan",
