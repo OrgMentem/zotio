@@ -56,7 +56,7 @@ var itemSortColumns = map[string]string{
 // migrationLockTimeout on context.Background().
 //
 // Items in the trash are excluded, as on the live item lists: see
-// itemNotTrashedSQL. The trash itself is QueryTrashContext.
+// ItemNotTrashedSQL. The trash itself is QueryTrashContext.
 func (s *Store) QueryItemsContext(ctx context.Context, q ItemQuery) ([]json.RawMessage, error) {
 	var sb strings.Builder
 	var args []any
@@ -67,7 +67,7 @@ func (s *Store) QueryItemsContext(ctx context.Context, q ItemQuery) ([]json.RawM
 		sb.WriteString(" JOIN resources_fts f ON r.id = f.id AND r.resource_type = f.resource_type")
 	}
 	sb.WriteString(" WHERE r.resource_type = 'items'")
-	sb.WriteString(" AND " + itemNotTrashedSQL("r"))
+	sb.WriteString(" AND " + ItemNotTrashedSQL("r"))
 
 	if useFTS {
 		sb.WriteString(" AND resources_fts MATCH ?")
@@ -125,7 +125,7 @@ func (s *Store) QueryItemsContext(ctx context.Context, q ItemQuery) ([]json.RawM
 	return results, rows.Err()
 }
 
-// itemNotTrashedSQL is the one trash predicate of the local item reads (lists,
+// ItemNotTrashedSQL is the one trash predicate of the local item reads (lists,
 // children, collection members, search, full text, annotations, similarity).
 // The row aliased alias is in the trash when it, its parent, or its
 // grandparent sits under items-trash (zotio's trash write-through keeps the
@@ -133,8 +133,9 @@ func (s *Store) QueryItemsContext(ctx context.Context, q ItemQuery) ([]json.RawM
 // takes its notes, attachments and annotations with it), or when it or its
 // parent carries the deleted flag without a trash row. Every lookup is by the
 // primary key (resource_type, id). QueryTrashContext and the collection
-// repair read the trash on purpose and do not use it.
-func itemNotTrashedSQL(alias string) string {
+// repair read the trash on purpose and do not use it. alias must be a literal
+// SQL alias, never input: it is spliced into the statement.
+func ItemNotTrashedSQL(alias string) string {
 	return strings.ReplaceAll(`COALESCE(json_extract(@.data, '$.data.deleted'), 0) IN (0, '0', '')
 	AND NOT EXISTS (
 		SELECT 1 FROM resources trashed
@@ -449,7 +450,7 @@ FROM resources r
 WHERE r.resource_type = 'items'
 	AND COALESCE(r.parent_key, '') = ''
 	AND COALESCE(r.item_type, '') NOT IN ('attachment', 'note', 'annotation')
-	AND `+itemNotTrashedSQL("r")+`
+	AND `+ItemNotTrashedSQL("r")+`
 ORDER BY r.id`)
 	if err != nil {
 		return nil, err
@@ -491,7 +492,7 @@ FROM resources ft
 JOIN resources att ON att.resource_type = 'items' AND att.id = ft.id
 WHERE ft.resource_type = 'fulltext'
 	AND COALESCE(att.parent_key, '') <> ''
-	AND `+itemNotTrashedSQL("att")+`
+	AND `+ItemNotTrashedSQL("att")+`
 ORDER BY att.parent_key, ft.id`)
 	if err != nil {
 		return err
@@ -568,7 +569,7 @@ JOIN resources parent
 WHERE resources_fts MATCH ?
 	AND resources_fts.resource_type = 'fulltext'
 	AND COALESCE(parent.item_type, '') NOT IN ('attachment', 'note', 'annotation')
-	AND ` + itemNotTrashedSQL("attachment"))
+	AND ` + ItemNotTrashedSQL("attachment"))
 	args = append(args, "content : ("+ftsMatchQuery(q.Query)+")")
 	if q.ParentKeys != nil {
 		// One JSON-array parameter expanded by json_each keeps a large
@@ -627,7 +628,7 @@ JOIN resources attachment
 WHERE ft.resource_type = 'fulltext'
 	AND attachment.parent_key IN (SELECT value FROM json_each(?))
 	AND trim(COALESCE(json_extract(ft.data, '$.content'), '')) <> ''
-	AND `+itemNotTrashedSQL("attachment"), string(keys))
+	AND `+ItemNotTrashedSQL("attachment"), string(keys))
 	if err != nil {
 		return nil, err
 	}
@@ -734,7 +735,7 @@ LEFT JOIN resources item
 	AND COALESCE(item.item_type, '') NOT IN ('attachment', 'note', 'annotation')
 WHERE a.resource_type = 'items'
 	AND a.item_type = 'annotation'
-	AND ` + itemNotTrashedSQL("a"))
+	AND ` + ItemNotTrashedSQL("a"))
 	if query != "" {
 		sb.WriteString("\n\tAND resources_fts MATCH ?")
 		args = append(args, "content : ("+ftsMatchQuery(query)+")")
