@@ -943,6 +943,9 @@ func TestVaultSyncDamagedAnnotationMarkersLeaveNoteAlone(t *testing.T) {
 			"end moved below notes": func(s string) string {
 				return strings.Replace(s, vaultAnnEnd+"\n", "", 1) + vaultAnnEnd + "\n"
 			},
+			"markers share a line": func(s string) string {
+				return strings.NewReplacer(vaultAnnBegin, "- "+vaultAnnBegin, vaultAnnEnd, "- "+vaultAnnEnd).Replace(s)
+			},
 			"block duplicated": func(s string) string { return s + "\n" + vaultAnnBegin + "\n" + vaultAnnEnd + "\n" },
 		} {
 			t.Run(format+"/"+name, func(t *testing.T) {

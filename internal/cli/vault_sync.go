@@ -1685,7 +1685,9 @@ func annotationBlockSpan(s string) (start, end int, found, ok bool) {
 		offset += len(ln)
 	}
 	if begins == 0 && ends == 0 {
-		return 0, 0, false, true
+		// A marker that shares its line with other text is damaged too: a
+		// second block beside it would leave the old one stale.
+		return 0, 0, false, !strings.Contains(s, vaultAnnBegin) && !strings.Contains(s, vaultAnnEnd)
 	}
 	if begins != 1 || ends != 1 || end < start ||
 		wholeLineCount(s[start:end], vaultNotesBegin)+wholeLineCount(s[start:end], vaultNotesEnd) > 0 {
