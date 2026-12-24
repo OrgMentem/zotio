@@ -68,7 +68,7 @@ func newItemsUnfiledCmd(flags *rootFlags) *cobra.Command {
 				return fmt.Errorf("querying unfiled items: %w", err)
 			}
 			if flagSuggest {
-				if err := addUnfiledSuggestions(cmd.Context(), db, rows, flagSuggestLimit, flagSuggestMinScore); err != nil {
+				if err := addUnfiledSuggestions(cmd.Context(), flags, db, rows, flagSuggestLimit, flagSuggestMinScore); err != nil {
 					return fmt.Errorf("suggesting collections: %w", err)
 				}
 			}
@@ -164,7 +164,7 @@ func keepBestUnfiledMembers(members []unfiledMemberMatch, match unfiledMemberMat
 // suggestions.
 const unfiledSuggestMinScore = 0.05
 
-func addUnfiledSuggestions(ctx context.Context, db localQueryStore, rows []map[string]any, limit int, minScore float64) error {
+func addUnfiledSuggestions(ctx context.Context, flags *rootFlags, db localQueryStore, rows []map[string]any, limit int, minScore float64) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -283,7 +283,7 @@ ORDER BY r.id`)
 		}
 		row["suggestions"] = suggestions
 		if len(suggestions) > 0 {
-			row["recommended_action"] = fmt.Sprintf("zotio items move %s --to %s", sqlStringValue(row["key"]), suggestions[0].Collection)
+			row["recommended_action"] = libraryScopedCommand(flags, fmt.Sprintf("zotio items move %s --to %s", sqlStringValue(row["key"]), suggestions[0].Collection))
 		}
 	}
 	return nil
