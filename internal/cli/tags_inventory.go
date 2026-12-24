@@ -144,7 +144,10 @@ func buildTagInventory(scopedRows, libraryRows []map[string]any, collection stri
 		if out[i].CollectionCount != out[j].CollectionCount {
 			return out[i].CollectionCount > out[j].CollectionCount
 		}
-		return strings.ToLower(out[i].Tag) < strings.ToLower(out[j].Tag)
+		if a, b := strings.ToLower(out[i].Tag), strings.ToLower(out[j].Tag); a != b {
+			return a < b
+		}
+		return out[i].Tag < out[j].Tag
 	})
 	return out
 }
