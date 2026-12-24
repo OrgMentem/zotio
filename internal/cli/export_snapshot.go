@@ -180,6 +180,22 @@ func snapshotReplacedPaths(paths ...string) ([]string, error) {
 	return replaced, nil
 }
 
+// checkSnapshotTargets refuses unpublishable output and staging paths, and
+// returns the published files a run would replace. The run and --dry-run share
+// it, so a preview never promises what the run refuses.
+func checkSnapshotTargets(outputFile string) ([]string, error) {
+	replaced, err := snapshotReplacedPaths(outputFile, snapshotManifestPath(outputFile))
+	if err != nil {
+		return nil, err
+	}
+	for _, staging := range []string{snapshotPartialPath(outputFile), snapshotManifestPartialPath(outputFile)} {
+		if err := checkSnapshotStagingFile(staging); err != nil {
+			return nil, err
+		}
+	}
+	return replaced, nil
+}
+
 // publishStagedFile renames a completed staging file over target.
 func publishStagedFile(staged, target string) error {
 	if _, err := checkAtomicOutputTarget(target); err != nil {
@@ -334,15 +350,9 @@ func finishSnapshotRecovery(cmd *cobra.Command, flags *rootFlags, displayOutput,
 
 func exportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, displayOutput, path string, params map[string]string, scopeLabel string, pageSize, limit int, resume bool, format string) error {
 	checkpointFile := snapshotCheckpointPath(outputFile)
-	manifestPath := snapshotManifestPath(outputFile)
-	replaced, err := snapshotReplacedPaths(outputFile, manifestPath)
+	replaced, err := checkSnapshotTargets(outputFile)
 	if err != nil {
 		return err
-	}
-	for _, staging := range []string{snapshotPartialPath(outputFile), snapshotManifestPartialPath(outputFile)} {
-		if err := checkSnapshotStagingFile(staging); err != nil {
-			return err
-		}
 	}
 	if format != "jsonl" {
 		params["format"] = "json"
@@ -441,6 +451,15 @@ func previewExportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, pat
 		params["include"] = "data," + format
 	}
 	r := snapshotRequest{path: path, scope: scopeLabel, format: format, params: params, pageSize: pageSize, limit: limit}
+	wouldReplace, err := checkSnapshotTargets(outputFile)
+	if err != nil {
+		return err
+	}
+	if format != "jsonl" {
+		if err := checkSnapshotStagingFile(checkpointFile + ".items.jsonl"); err != nil {
+			return err
+		}
+	}
 	pending, err := recoverPendingSnapshot(cmd, flags, outputFile, outputFile, checkpointFile, r, resume, true)
 	if err != nil {
 		return err
@@ -498,10 +517,6 @@ func previewExportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, pat
 	}
 	if format != "jsonl" {
 		sidecars = append(sidecars, checkpointFile+".items.jsonl")
-	}
-	wouldReplace, err := existingSnapshotPaths(outputFile, manifestPath)
-	if err != nil {
-		return err
 	}
 	wouldDelete, err := existingSnapshotPaths(sidecars...)
 	if err != nil {
