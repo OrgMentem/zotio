@@ -73,17 +73,9 @@ preprint-check fix.`,
 				return usageErr(fmt.Errorf("--interval must be at least 10s"))
 			}
 			// Reject an unknown resource name once, before any cycle runs:
-			// watch forwards these to sync every interval, and a name sync
-			// cannot dispatch would otherwise fail every cycle. Same
-			// dispatch as syncResource: dependent schema resources first,
-			// then the flat resource registry that tail also validates against.
-			for _, resource := range args {
-				if _, dependent := dependentSchemaSyncResources[resource]; dependent {
-					continue
-				}
-				if _, err := syncResourcePath(resource); err != nil {
-					return usageErr(err)
-				}
+			// watch forwards these to sync every interval.
+			if err := validateSyncResources(args); err != nil {
+				return err
 			}
 			if workflowOnChange && workflowPath == "" {
 				return usageErr(fmt.Errorf("--workflow-on-change requires --workflow"))

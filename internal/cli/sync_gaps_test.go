@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1310,8 +1311,77 @@ func TestSyncResourceErrorEventEscapesControlCharacters(t *testing.T) {
 	if err := json.Unmarshal(lines[1], &event); err != nil {
 		t.Fatalf("sync_error line is not valid JSON: %v; line=%q", err, lines[1])
 	}
+	wantErr = "fetching items: " + wantErr
 	if event.Event != "sync_error" || event.Resource != "items" || event.Error != wantErr {
 		t.Fatalf("sync_error event = %#v, want event sync_error resource items error %q", event, wantErr)
+	}
+}
+
+func runSyncPromiseCLI(t *testing.T, handler http.HandlerFunc, args ...string) (string, string, error) {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	root := RootCmd()
+	var out, errOut bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errOut)
+	root.SetArgs(append([]string{"--no-cache"}, args...))
+	err := ExecuteRootInProcess(context.Background(), root)
+	return out.String(), errOut.String(), err
+}
+
+func TestSyncAndWatchRejectUnknownResourceBeforeAnyRequest(t *testing.T) {
+	for _, args := range [][]string{
+		{"sync", "--resources", "items,colections"},
+		{"sync", "--resources", ""},
+		{"sync", "--resources", "items,"},
+		{"watch", "--once", "colections"},
+		{"watch", "--once", ""},
+	} {
+		var requests atomic.Int64
+		_, _, err := runSyncPromiseCLI(t, func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			http.Error(w, "unexpected", http.StatusInternalServerError)
+		}, args...)
+		if err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "collections-top") {
+			t.Errorf("%q: err = %v, want a usage error listing the valid names", args, err)
+		}
+		if got := requests.Load(); got != 0 {
+			t.Errorf("%q: %d request(s), want none", args, got)
+		}
+	}
+}
+
+func TestSyncEveryFailedResourceHasOneErrorEvent(t *testing.T) {
+	// A capped full pass fails on an early return that no request error
+	// reaches, searches fail on the fetch path, and the item types arrive in a
+	// body that is no listing.
+	out, _, _ := runSyncPromiseCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/searches") {
+			http.Error(w, "boom", http.StatusBadRequest)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/itemTypes") {
+			_, _ = io.WriteString(w, `"not a list"`)
+			return
+		}
+		w.Header().Set("Last-Modified-Version", "1")
+		w.Header().Set("Total-Results", "500")
+		rows := make([]string, 100)
+		for i := range rows {
+			rows[i] = fmt.Sprintf(`{"key":"C%07d","version":1,"data":{"name":"n"}}`, i)
+		}
+		_, _ = fmt.Fprintf(w, "[%s]", strings.Join(rows, ","))
+	}, "sync", "--resources", "collections,searches,schema", "--full", "--max-pages", "1")
+	for _, resource := range []string{"collections", "searches", "schema"} {
+		want := `{"event":"sync_error","resource":"` + resource + `"`
+		if got := strings.Count(out, want); got != 1 {
+			t.Errorf("%s: %d sync_error events, want 1; stdout:\n%s", resource, got, out)
+		}
 	}
 }
 

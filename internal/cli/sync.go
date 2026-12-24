@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -70,6 +71,24 @@ func (s *syncEventWriter) Write(p []byte) (int, error) {
 	return s.w.Write(p)
 }
 
+// emitSyncResourceError emits the sync_error event of one failed resource.
+// Every syncResult carrying an error passes here exactly once: from
+// syncResourcePass, or from the pool for a resource it never ran.
+func emitSyncResourceError(ctx context.Context, resource string, err error) {
+	if humanFriendly {
+		return
+	}
+	emitSyncEvent(ctx, struct {
+		Event    string `json:"event"`
+		Resource string `json:"resource"`
+		Error    string `json:"error"`
+	}{
+		Event:    "sync_error",
+		Resource: resource,
+		Error:    err.Error(),
+	})
+}
+
 // errSyncNotRun marks a resource the pool never executed. Cancellation is the
 // only way that happens today, but a nil error here would read as success, so
 // the result carries this instead of ctx.Err() when the context is somehow
@@ -81,6 +100,7 @@ func processDequeuedSyncResource(ctx context.Context, resource string, results c
 		// Report the dequeued-but-unrun resource rather than dropping it: a
 		// resource missing from the result set is indistinguishable from one
 		// the caller never asked for.
+		emitSyncResourceError(ctx, resource, ctx.Err())
 		results <- syncResult{Resource: resource, Err: ctx.Err()}
 		return false
 	}
@@ -98,11 +118,15 @@ func reportUnrunSyncResources(ctx context.Context, work <-chan string, notEnqueu
 	if err == nil {
 		err = errSyncNotRun
 	}
-	for resource := range work {
+	report := func(resource string) {
+		emitSyncResourceError(ctx, resource, err)
 		results <- syncResult{Resource: resource, Err: err}
 	}
+	for resource := range work {
+		report(resource)
+	}
 	for _, resource := range notEnqueued {
-		results <- syncResult{Resource: resource, Err: err}
+		report(resource)
 	}
 }
 
@@ -297,6 +321,9 @@ Exit codes & warnings:
   line carrying status, reason, and message fields, and a final
   {"event":"sync_summary",...} aggregates the run.
 
+  An unknown or blank name in --resources exits 2 before any request. In JSON
+  output each failed resource has one {"event":"sync_error",...} line.
+
   A dependent per-item-type schema resource exits 13 when any fan-out request
   fails after another request succeeds. An incremental sync whose deletion feed
   fails or reports no library version exits 13 and keeps its checkpoints, so
@@ -334,6 +361,15 @@ Exit codes & warnings:
 			}
 			if sinceVersion < 0 {
 				return usageErr(fmt.Errorf("invalid --since-version %d: must be 0 (use the stored checkpoint) or greater", sinceVersion))
+			}
+			// A blank --resources value parses to no names, which must not
+			// read as "sync the default set".
+			requested := resources
+			if cmd.Flags().Changed("resources") && len(requested) == 0 {
+				requested = []string{""}
+			}
+			if err := validateSyncResources(requested); err != nil {
+				return err
 			}
 			c, err := flags.newClient()
 			if err != nil {
@@ -1279,17 +1315,6 @@ func dependentSchemaCacheComplete(db *store.Store, spec dependentSchemaSyncSpec,
 func syncDependentSchemaResource(ctx context.Context, c syncHTTPClient, db *store.Store, resource string, full bool, started time.Time) syncResult {
 	spec := dependentSchemaSyncResources[resource]
 	fail := func(err error, count int) syncResult {
-		if !humanFriendly {
-			emitSyncEvent(ctx, struct {
-				Event    string `json:"event"`
-				Resource string `json:"resource"`
-				Error    string `json:"error"`
-			}{
-				Event:    "sync_error",
-				Resource: resource,
-				Error:    err.Error(),
-			})
-		}
 		return syncResult{Resource: resource, Count: count, Err: err, Duration: time.Since(started)}
 	}
 
@@ -1542,9 +1567,18 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 	return res
 }
 
-// syncResourcePass handles one complete or resumable paginated resource pass.
-// Resumption requires exact plane, mode, and since-filter provenance.
+// syncResourcePass runs one resource pass and reports its failure, if any.
 func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, resource string, sinceVersion int, full bool, maxPages int, inlineProgress, headRefresh bool) syncResult {
+	res := runSyncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, inlineProgress, headRefresh)
+	if res.Err != nil {
+		emitSyncResourceError(ctx, resource, res.Err)
+	}
+	return res
+}
+
+// runSyncResourcePass handles one complete or resumable paginated resource pass.
+// Resumption requires exact plane, mode, and since-filter provenance.
+func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, resource string, sinceVersion int, full bool, maxPages int, inlineProgress, headRefresh bool) syncResult {
 	started := time.Now()
 
 	if !humanFriendly {
@@ -1651,7 +1685,7 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 	if !itemResource {
 		clearVersions = full
 		if !clearVersions {
-			planeChanged, planeErr := db.PlaneChanged(resource, c.Plane())
+			planeChanged, planeErr := db.PlaneChanged(storeResource, c.Plane())
 			if planeErr != nil {
 				return syncResult{Resource: resource, Err: fmt.Errorf("checking cursor plane for %s: %w", resource, planeErr), Duration: time.Since(started)}
 			}
@@ -1773,17 +1807,6 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 		if restartErr := db.RestartSyncCursorContext(ctx, resource, scope); restartErr != nil {
 			err = errors.Join(err, fmt.Errorf("restarting rejected sync pass: %w", restartErr))
 		}
-		if !humanFriendly {
-			emitSyncEvent(ctx, struct {
-				Event    string `json:"event"`
-				Resource string `json:"resource"`
-				Error    string `json:"error"`
-			}{
-				Event:    "sync_error",
-				Resource: resource,
-				Error:    err.Error(),
-			})
-		}
 		return syncResult{Resource: resource, Count: totalCount, Err: err, Duration: time.Since(started)}
 	}
 	// Later pages are read ahead, but this loop still receives every page one
@@ -1873,17 +1896,6 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 				}
 				return syncResult{Resource: resource, Count: totalCount, Warn: fmt.Errorf("skipped %s: %s", resource, w.Reason), Duration: time.Since(started)}
 			}
-			if !humanFriendly {
-				emitSyncEvent(ctx, struct {
-					Event    string `json:"event"`
-					Resource string `json:"resource"`
-					Error    string `json:"error"`
-				}{
-					Event:    "sync_error",
-					Resource: resource,
-					Error:    err.Error(),
-				})
-			}
 			return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("fetching %s: %w", resource, err), Duration: time.Since(started)}
 		}
 		// Pin the pass to its first response, including after a resume offset
@@ -1929,19 +1941,7 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 			extractErr = errors.New("expected a tag list")
 		}
 		if extractErr != nil {
-			err := fmt.Errorf("decoding page for %s: %w", resource, extractErr)
-			if !humanFriendly {
-				emitSyncEvent(ctx, struct {
-					Event    string `json:"event"`
-					Resource string `json:"resource"`
-					Error    string `json:"error"`
-				}{
-					Event:    "sync_error",
-					Resource: resource,
-					Error:    err.Error(),
-				})
-			}
-			return syncResult{Resource: resource, Count: totalCount, Err: err, Duration: time.Since(started)}
+			return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("decoding page for %s: %w", resource, extractErr), Duration: time.Since(started)}
 		}
 		// Check the page against Total-Results before it is stored or the pass
 		// can end on it. A contradiction means the response is not the
@@ -2015,7 +2015,7 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 					return failPass(fmt.Errorf("clearing regressed versions for %s: %w", resource, err))
 				}
 			}
-			return syncResourcePass(ctx, c, db, resource, 0, true, maxPages, inlineProgress, headRefresh)
+			return runSyncResourcePass(ctx, c, db, resource, 0, true, maxPages, inlineProgress, headRefresh)
 		}
 		if !versionFixed && libraryVersion == 0 && pageVersion > 0 {
 			libraryVersion = pageVersion
@@ -2054,17 +2054,6 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 		if len(items) == 0 {
 			// A validated object response is a singleton resource record.
 			if err := upsertSingleObject(ctx, db, resource, data); err != nil {
-				if !humanFriendly {
-					emitSyncEvent(ctx, struct {
-						Event    string `json:"event"`
-						Resource string `json:"resource"`
-						Error    string `json:"error"`
-					}{
-						Event:    "sync_error",
-						Resource: resource,
-						Error:    err.Error(),
-					})
-				}
 				return syncResult{Resource: resource, Err: err, Duration: time.Since(started)}
 			}
 			totalCount++
@@ -2091,17 +2080,6 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 		}
 		stored, extractFailures, err := upsertResourceBatch(ctx, db, resource, items)
 		if err != nil {
-			if !humanFriendly {
-				emitSyncEvent(ctx, struct {
-					Event    string `json:"event"`
-					Resource string `json:"resource"`
-					Error    string `json:"error"`
-				}{
-					Event:    "sync_error",
-					Resource: resource,
-					Error:    err.Error(),
-				})
-			}
 			return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("upserting batch for %s: %w", resource, err), Duration: time.Since(started)}
 		}
 
@@ -3217,22 +3195,40 @@ func defaultSyncResources() []string {
 // For REST APIs this is typically "/<resource>". For non-REST APIs (e.g., Steam)
 // this preserves the actual endpoint path like "/ISteamApps/GetAppList/v2".
 func syncResourcePath(resource string) (string, error) {
-	paths := map[string]string{
-		"collections":           "/collections",
-		"collections-top":       "/collections/top",
-		"items":                 "/items",
-		"items-top":             "/items/top",
-		"items-trash":           "/items/trash",
-		"schema":                "/itemTypes",
-		"schema-creator-fields": "/creatorFields",
-		"schema-item-fields":    "/itemFields",
-		"searches":              "/searches",
-		"tags":                  "/tags",
-	}
-	if p, ok := paths[resource]; ok {
+	if p, ok := syncResourcePaths[resource]; ok {
 		return p, nil
 	}
 	return "", fmt.Errorf("unknown sync resource %q", resource)
+}
+
+var syncResourcePaths = map[string]string{
+	"collections":           "/collections",
+	"collections-top":       "/collections/top",
+	"items":                 "/items",
+	"items-top":             "/items/top",
+	"items-trash":           "/items/trash",
+	"schema":                "/itemTypes",
+	"schema-creator-fields": "/creatorFields",
+	"schema-item-fields":    "/itemFields",
+	"searches":              "/searches",
+	"tags":                  "/tags",
+}
+
+// validateSyncResources refuses, as a usage error naming the valid ones, any
+// resource sync cannot dispatch: the per-item-type schema resources and the
+// flat registry. sync and watch share it.
+func validateSyncResources(resources []string) error {
+	for _, resource := range resources {
+		if _, dependent := dependentSchemaSyncResources[resource]; dependent {
+			continue
+		}
+		if _, err := syncResourcePath(resource); err != nil {
+			names := slices.AppendSeq(slices.Collect(maps.Keys(syncResourcePaths)), maps.Keys(dependentSchemaSyncResources))
+			slices.Sort(names)
+			return usageErr(fmt.Errorf("%w; valid names: %s", err, strings.Join(names, ", ")))
+		}
+	}
+	return nil
 }
 
 // resourceIDFieldOverrides is the store's shared map: both sync and the
