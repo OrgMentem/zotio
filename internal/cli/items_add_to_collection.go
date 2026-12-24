@@ -315,6 +315,7 @@ func topLevelCollectionsByName(c *client.Client) (map[string][]string, error) {
 			Name string `json:"name"`
 			// false (or absent) at top level, else the parent's key.
 			ParentCollection any `json:"parentCollection"`
+			Deleted          any `json:"deleted"`
 		} `json:"data"`
 	}
 
@@ -332,6 +333,10 @@ func topLevelCollectionsByName(c *client.Client) (map[string][]string, error) {
 			return nil, err
 		}
 		for _, row := range rows {
+			// The API lists trashed collections; nothing may be filed into one.
+			if deletedFlagTruthy(row.Data.Deleted) {
+				continue
+			}
 			if parent, ok := row.Data.ParentCollection.(string); ok && parent != "" {
 				continue
 			}
