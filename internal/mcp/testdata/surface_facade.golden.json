@@ -5,7 +5,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments only; raw flags rejected.",
+          "description": "Additional positional arguments only; raw flags rejected. Shell quoting applies: double-quote a value with spaces or an apostrophe.",
           "type": "string"
         },
         "flags": {
@@ -88,7 +88,7 @@
     "inputSchema": {
       "properties": {
         "query": {
-          "description": "SQL query (SELECT or WITH...SELECT). Tables match resource names.",
+          "description": "SQL query (SELECT or WITH...SELECT). Every synced record is a row of resources (resource_type, id, data as JSON); for example SELECT json_extract(data, '$.data.title') FROM resources WHERE resource_type = 'items'. Read zotero://schema for the other tables.",
           "type": "string"
         }
       },
@@ -117,7 +117,7 @@
             "additionalProperties": false,
             "properties": {
               "args": {
-                "description": "Positional arguments only.",
+                "description": "Positional arguments only. Shell quoting applies: double-quote a value with spaces or an apostrophe.",
                 "type": "string"
               },
               "command": {

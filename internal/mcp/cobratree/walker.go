@@ -69,8 +69,8 @@ func RegisterAll(s *server.MCPServer, rootFactory func() *cobra.Command) {
 //   - openWorldHint=false marks commands the registry says read only the
 //     local mirror; every other command may reach Zotero or the network.
 //
-// A command the registry cannot classify as read or write keeps the MCP
-// defaults.
+// "other" is `items open`, which hands a link to the desktop: neither
+// read-only nor destructive.
 func mirrorHintOptions(cmd *cobra.Command, path []string) []mcplib.ToolOption {
 	joined := strings.Join(path, " ")
 	operation, _, destructive := orchestrationCapability(cmd, joined)
@@ -80,7 +80,7 @@ func mirrorHintOptions(cmd *cobra.Command, path []string) []mcplib.ToolOption {
 		opts = append(opts, mcplib.WithReadOnlyHintAnnotation(false), mcplib.WithDestructiveHintAnnotation(true))
 	case isMCPReadOnly(cmd):
 		opts = append(opts, mcplib.WithReadOnlyHintAnnotation(true), mcplib.WithDestructiveHintAnnotation(false))
-	case operation == "write" || operation == "sync":
+	case operation == "write" || operation == "sync" || operation == "other":
 		opts = append(opts, mcplib.WithReadOnlyHintAnnotation(false), mcplib.WithDestructiveHintAnnotation(false))
 	}
 	if cli.CommandLocalOnly(joined) {

@@ -292,9 +292,9 @@ var capabilityOverrides = map[string]capabilityEntry{
 	// items new fetches /items/new from the Web API before either create route.
 	"items new":                connectorTemplateCreateCapability,
 	"items preprint-check fix": {Operation: "write", WriteTarget: "web_api", Requires: []string{preconditionWebAPIKey}},
-	// import apply can create items through either route. Some manifest
-	// actions add stronger runtime checks, but every connector create needs
-	// only the desktop_connector precondition at the registry level.
+	// The connector route of import apply covers runs whose every write goes
+	// through the desktop: creates with --attach-mode stored or --fetch-pdf,
+	// and recognize entries. Any other create or attach is a Web API write.
 	"import apply": connectorCreateCapability,
 	// Snapshot reconciliation can overwrite existing records without a safe inverse.
 	"import snapshot": {Operation: "write", WriteTarget: "web_api", Destructive: true, Requires: []string{preconditionWebAPIKey}},

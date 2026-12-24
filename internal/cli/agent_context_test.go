@@ -87,7 +87,7 @@ func TestAgentContextCmdEmitsTheVersionedEnvelope(t *testing.T) {
 				Kind:        "per_call",
 				Required:    false,
 				Sensitive:   true,
-				Description: "Only for the Zotero web API (group libraries or while the desktop app is closed); local desktop at localhost:23119 needs no key.",
+				Description: "Needed for reads and writes through the Zotero Web API; local desktop reads (localhost:23119) and creates with --via connector need no key.",
 			}}
 			if got.Auth.Mode != "api_key" || !reflect.DeepEqual(got.Auth.EnvVars, wantEnv) {
 				t.Fatalf("auth = %+v, want api_key mode with %+v", got.Auth, wantEnv)

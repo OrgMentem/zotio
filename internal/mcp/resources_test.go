@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -793,8 +794,7 @@ func TestPrepareCitationExportPromptFormatHandling(t *testing.T) {
 		{name: "bibtex", format: "bibtex", want: " in bibtex."},
 		{name: "ris", format: "ris", want: " in ris."},
 		{name: "csljson", format: "csljson", want: " in csljson."},
-		{name: "atom", format: "atom", want: " in atom."},
-		{name: "coins", format: "coins", want: " in coins."},
+		{name: "json", format: "json", want: " in json."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := getPromptText(t, s, "prepare-citation-export", map[string]string{"format": tc.format})
@@ -839,7 +839,8 @@ func TestPrepareCitationExportPromptFormatHandling(t *testing.T) {
 			t.Fatalf("whitespace format missing placeholder; got %q", text)
 		}
 	})
-	for _, raw := range []string{`; rm -rf /`, "evil", "bibtex; drop table", "json"} {
+	// atom is a Zotero API format that `collections export` refuses.
+	for _, raw := range []string{`; rm -rf /`, "evil", "bibtex; drop table", "atom"} {
 		t.Run("rejected "+raw, func(t *testing.T) {
 			msg, ok := getPromptError(t, s, "prepare-citation-export", map[string]string{"format": raw})
 			if !ok {
@@ -983,6 +984,48 @@ func TestMCPResourceRequestsForwardCancellation(t *testing.T) {
 		e := rpcErrorContext(t, ctx, s, uri)
 		if msg, _ := e["message"].(string); !strings.Contains(msg, context.Canceled.Error()) {
 			t.Errorf("%s error = %q, want cancellation", uri, msg)
+		}
+	}
+}
+
+// The default surface registers no per-command tools, so a prompt that names
+// one (items_summarize) sends the agent to a tool that does not exist.
+func TestPromptsNameNoMirrorOnlyTools(t *testing.T) {
+	s := qfuqServer(t)
+	mirrorName := regexp.MustCompile("`(annotations|collections|import|items|library|tags|vault)_[a-z_]+`")
+	prompts, _ := rpc(t, s, "prompts/list", nil)["prompts"].([]any)
+	if len(prompts) == 0 {
+		t.Fatal("no prompts registered")
+	}
+	for _, entry := range prompts {
+		name, _ := entry.(map[string]any)["name"].(string)
+		text, err := json.Marshal(rpc(t, s, "prompts/get", map[string]any{"name": name}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found := mirrorName.FindAllString(string(text), -1); found != nil {
+			t.Errorf("prompt %s names mirror-only tools %v", name, found)
+		}
+	}
+}
+
+// The quoted, labelled scope is prompt data; inside a resource URI it would
+// name a scope that does not exist.
+func TestHealthPromptKeepsQuotedScopeOutOfTheURI(t *testing.T) {
+	text := getPromptText(t, qfuqServer(t), "prepare-library-health", map[string]string{"scope": "collection:ABCD2345"})
+	if strings.Contains(text, `zotero://health/"`) || !strings.Contains(text, "collection:ABCD2345") {
+		t.Fatalf("prompt = %q, want the scope named once, outside the URI", text)
+	}
+}
+
+// The mirror surface has no command_run, so its prompts say what to call.
+func TestPromptsExplainCommandToolsOnTheMirrorSurface(t *testing.T) {
+	const note = "`command_run` is not available"
+	s := qfuqServer(t)
+	for surface, want := range map[string]bool{"": false, "mirror": true} {
+		t.Setenv("ZOTIO_MCP_SURFACE", surface)
+		if got := strings.Contains(getPromptText(t, s, "sync-vault-safely", nil), note); got != want {
+			t.Errorf("surface %q: note present = %v, want %v", surface, got, want)
 		}
 	}
 }

@@ -798,3 +798,27 @@ func TestSearchStoreContextHonorsCancelledContext(t *testing.T) {
 		t.Fatalf("cancelled search error = %v, want context.Canceled", err)
 	}
 }
+
+// Rows are keyed by column name: a repeated name would lose a value.
+func TestHandleSQLRefusesRepeatedColumnNames(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	db, err := store.OpenWithContext(context.Background(), mustDBPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	for query, wantError := range map[string]bool{
+		"SELECT 'parent' AS id, 'child' AS id":       true,
+		"SELECT 'parent' AS id, 'child' AS child_id": false,
+	} {
+		req := mcplib.CallToolRequest{}
+		req.Params.Arguments = map[string]any{"query": query}
+		res, err := mustLibrary(t).handleSQL(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.IsError != wantError {
+			t.Errorf("%s: isError = %v, want %v: %s", query, res.IsError, wantError, toolResultText(t, res))
+		}
+	}
+}
