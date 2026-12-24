@@ -29,6 +29,9 @@ type Finding struct {
 	Source            FindingSource      `json:"source"`
 	Autofixable       bool               `json:"autofixable"`
 	RecommendedAction *RecommendedAction `json:"recommended_action,omitempty"`
+	// identityType is the item type of a duplicate title group. Such groups
+	// are per type, so it is part of their identity; it is not published.
+	identityType string
 }
 
 // FindingsReport is the common machine-readable diagnostic envelope.

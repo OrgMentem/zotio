@@ -93,11 +93,19 @@ func applyHealthBaseline(report *healthReport, path, library string) error {
 		if identity == "" {
 			continue
 		}
-		baselineIDs[identity] = struct{}{}
+		baselineIDs[canonicalHealthIdentity(identity)] = struct{}{}
 	}
+	matched := make(map[string]bool, len(currentIDs))
 	for _, finding := range current {
 		identity := watchHealthFindingKey(finding)
-		if _, seen := baselineIDs[identity]; seen {
+		known := false
+		for _, candidate := range []string{identity, watchHealthLegacyFindingKey(finding)} {
+			if _, seen := baselineIDs[candidate]; seen {
+				matched[candidate] = true
+				known = true
+			}
+		}
+		if known {
 			continue
 		}
 		if _, alreadyNew := out.NewIDs[identity]; alreadyNew {
@@ -112,7 +120,7 @@ func applyHealthBaseline(report *healthReport, path, library string) error {
 			// A skipped check observed nothing; its known findings are not resolved.
 			continue
 		}
-		if _, stillPresent := currentIDs[identity]; !stillPresent {
+		if !matched[identity] {
 			out.ResolvedCount++
 		}
 	}
@@ -244,8 +252,15 @@ func writeHealthBaseline(path, preset, library string, findings []Finding, skipp
 			for _, id := range identities {
 				set[id] = struct{}{}
 			}
+			// A status-less identity of an item this run did observe is
+			// replaced by the precise one, or it would hide a later change.
+			superseded := make(map[string]bool)
+			for _, finding := range findings {
+				superseded[watchHealthLegacyFindingKey(finding)] = true
+			}
 			for _, id := range prior.Identities {
-				if _, skippedKind := skippedKinds[healthIdentityKind(id)]; skippedKind && id != "" {
+				id = canonicalHealthIdentity(id)
+				if _, skippedKind := skippedKinds[healthIdentityKind(id)]; skippedKind && id != "" && !superseded[id] {
 					set[id] = struct{}{}
 				}
 			}
