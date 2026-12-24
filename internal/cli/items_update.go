@@ -131,8 +131,13 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 				},
 			}}
 			env, runErr := runMutation(cmd.Context(), flags, "items.update", ops)
-			if runErr != nil && applyErr != nil {
-				runErr = applyErr
+			// A conflict keeps exit 1; any other failed write exits with its
+			// HTTP class, redacted and with its hint.
+			if applyErr != nil {
+				if env.Result == nil || env.Result.Summary.Conflicts == 0 {
+					applyErr = classifyAPIError(applyErr, flags)
+				}
+				runErr = preferApplyErr(runErr, applyErr)
 			}
 			if env.Mode == "preview" && !flags.quiet && wantsHumanTable(cmd.OutOrStdout(), flags) {
 				for _, change := range changes {
