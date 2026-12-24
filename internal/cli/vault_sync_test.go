@@ -280,10 +280,10 @@ func TestVaultSyncCreatesObsidianNote(t *testing.T) {
 }
 
 func TestVaultZoteroLinksEscapeKeys(t *testing.T) {
-	if got, want := zoteroSelectLink("K/1?x#frag"), "zotero://select/library/items/K%2F1%3Fx%23frag"; got != want {
-		t.Fatalf("zoteroSelectLink escaped key = %q, want %q", got, want)
+	if got, want := zoteroSelectLinkIn("", "K/1?x#frag"), "zotero://select/library/items/K%2F1%3Fx%23frag"; got != want {
+		t.Fatalf("zoteroSelectLinkIn escaped key = %q, want %q", got, want)
 	}
-	if got, want := zoteroOpenPDFLink("ATT/1?x", "ANN 1&frag"), "zotero://open-pdf/library/items/ATT%2F1%3Fx?annotation=ANN+1%26frag"; got != want {
+	if got, want := zoteroOpenPDFLink("", "ATT/1?x", "ANN 1&frag"), "zotero://open-pdf/library/items/ATT%2F1%3Fx?annotation=ANN+1%26frag"; got != want {
 		t.Fatalf("zoteroOpenPDFLink escaped key/query = %q, want %q", got, want)
 	}
 }
@@ -1039,6 +1039,31 @@ func TestVaultSyncSymlinkedNoteDoesNotAbortRun(t *testing.T) {
 		t.Errorf("note after the symlink was not synced:\n%s", got)
 	}
 	vltAssertUnchanged(t, target, []byte(kept))
+}
+
+// The library can come from base_url or the mirrored rows with no --group.
+func TestVaultSyncGroupLibraryLinksWithoutGroupFlag(t *testing.T) {
+	seedVaultLibraries(t, "42", []json.RawMessage{
+		vaultLibraryItem(groupLibraryJSON, "AAAA1111", "a", "A", `{"dc:relation":"http://zotero.org/groups/77/items/ZZZZ9999"}`),
+		json.RawMessage(`{"key":"ATT1","version":1,"data":{"key":"ATT1","itemType":"attachment","parentItem":"AAAA1111","contentType":"application/pdf"}}`),
+		json.RawMessage(`{"key":"AN1","version":1,"data":{"key":"AN1","itemType":"annotation","parentItem":"ATT1","annotationText":"t"}}`),
+	}, nil)
+	for _, format := range []string{"obsidian", "logseq"} {
+		vault := t.TempDir()
+		if _, err := syncVaultRun(t, "--vault", vault, "--format", format); err != nil {
+			t.Fatalf("%s sync: %v", format, err)
+		}
+		got := readNote(t, filepath.Join(vault, "a.md"))
+		for _, want := range []string{
+			"zotero://select/groups/77/items/AAAA1111",
+			"zotero://select/groups/77/items/ZZZZ9999",
+			"zotero://open-pdf/groups/77/items/ATT1?annotation=AN1",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s note missing %q\n%s", format, want, got)
+			}
+		}
+	}
 }
 
 func TestVaultSyncLogseqTrimmedEmptyPropertyKeepsIdentity(t *testing.T) {
