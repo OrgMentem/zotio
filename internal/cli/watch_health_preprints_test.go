@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"zotio/internal/store"
 )
 
 func watchPreprintItem(key, arxivID string) json.RawMessage {
@@ -513,6 +515,27 @@ func TestWatchHealthPreprintEmptyArxivFeedIsReportedAndRetried(t *testing.T) {
 	}
 	if watchPreprintSkipOf(report) != nil {
 		t.Fatalf("cycle 2 skip = %+v, want it cleared", watchPreprintSkipOf(report))
+	}
+}
+
+// An item that is not typed as a preprint and names arXiv only in its url is
+// still watched: the candidate scan reads the identifier fields, which the item
+// list's quick search does not.
+func TestWatchHealthPreprintWatchesArxivURLOfNonPreprintItem(t *testing.T) {
+	seedWatchPreprintEnv(t, []json.RawMessage{
+		json.RawMessage(`{"key":"ARTICLE1","version":1,"data":{"key":"ARTICLE1","itemType":"journalArticle","title":"Deep nets","url":"https://arxiv.org/abs/2401.00001"}}`),
+	})
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer db.Close()
+	candidates, err := watchPreprintCandidates(context.Background(), db)
+	if err != nil {
+		t.Fatalf("candidates: %v", err)
+	}
+	if len(candidates) != 1 || zoteroString(candidates[0], "key") != "ARTICLE1" {
+		t.Errorf("candidates = %v, want ARTICLE1", candidates)
 	}
 }
 

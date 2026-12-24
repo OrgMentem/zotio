@@ -263,28 +263,32 @@ func (m *watchHealthMonitor) withPreprintCheck(ctx context.Context, db localQuer
 	return report, nil
 }
 
-// watchPreprintLocalItems serves the candidate selection's /items queries from
-// the synced mirror, so the monitor sees the same cohort as the rest of the
-// health report and costs no Zotero API traffic per cycle.
-type watchPreprintLocalItems struct {
-	ctx context.Context
-	db  *store.Store
-}
-
-func (g watchPreprintLocalItems) Get(path string, params map[string]string) (json.RawMessage, error) {
-	data, handled, err := resolveLocalItemList(g.ctx, g.db, path, params)
+// watchPreprintCandidates reads every synced item that names an arXiv ID, so
+// the monitor sees the same mirror as the rest of the health report and costs
+// no Zotero API traffic per cycle. It does not use the item list's quick
+// search, which reads titles, creators and years only, not the url or extra
+// fields that carry the ID.
+func watchPreprintCandidates(ctx context.Context, db *store.Store) ([]map[string]any, error) {
+	rows, err := db.QueryItemsContext(ctx, store.ItemQuery{})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading mirrored items: %w", err)
 	}
-	if !handled {
-		return nil, fmt.Errorf("local store cannot serve %s", path)
+	candidates := make([]map[string]any, 0)
+	for _, raw := range rows {
+		var item map[string]any
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, fmt.Errorf("parsing mirrored item: %w", err)
+		}
+		if extractArxivID(item) != "" {
+			candidates = append(candidates, item)
+		}
 	}
-	return data, nil
+	return candidates, nil
 }
 
-// watchPreprintParentItem keeps bibliographic items. The candidate selection
-// also returns child attachments of arXiv items (their titles and URLs name
-// arXiv), and a published-DOI alert for an attachment key is not actionable.
+// watchPreprintParentItem keeps bibliographic items. Child attachments of arXiv
+// items carry the ID in their URL, and a published-DOI alert for an attachment
+// key is not actionable.
 func watchPreprintParentItem(item map[string]any) bool {
 	switch zoteroString(item, "itemType") {
 	case "attachment", "note", "annotation":
@@ -365,7 +369,7 @@ func (p *watchPreprintMonitor) dueIDs(cohort []map[string]any, now time.Time) []
 // this cycle's lookups alone, so a failed lookup cannot clear a published
 // preprint: it keeps its last known answer and the skip names the failure.
 func (p *watchPreprintMonitor) check(ctx context.Context, db localQueryStore, flags *rootFlags, scopeSet map[string]bool) (watchPreprintOutcome, error) {
-	candidates, err := fetchArxivPreprintCandidates(watchPreprintLocalItems{ctx: ctx, db: db.Store}, 0)
+	candidates, err := watchPreprintCandidates(ctx, db.Store)
 	if err != nil {
 		return watchPreprintOutcome{}, err
 	}

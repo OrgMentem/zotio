@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -903,7 +904,6 @@ func resolveLocalItemList(ctx context.Context, db *store.Store, path string, par
 		Collection: collectionKey,
 		Parent:     parentKey,
 		TopOnly:    topOnly,
-		Query:      params["q"],
 		Sort:       params["sort"],
 		Direction:  params["direction"],
 	}
@@ -913,6 +913,15 @@ func resolveLocalItemList(ctx context.Context, db *store.Store, path string, par
 	}
 	q.Limit = limit
 	q.Start = start
+	if params["q"] != "" {
+		q.Keys, err = localQuickSearch(ctx, db, params["q"], params["qmode"], topOnly)
+		if err != nil {
+			return nil, true, err
+		}
+		// The quick search already applied the top-level restriction, and keeps
+		// a child that was named by its key.
+		q.TopOnly = false
+	}
 	items, err := db.QueryItemsContext(ctx, q)
 	if err != nil {
 		return nil, true, fmt.Errorf("local item query: %w", err)
@@ -925,6 +934,153 @@ func resolveLocalItemList(ctx context.Context, db *store.Store, path string, par
 		return nil, true, fmt.Errorf("marshaling local items: %w", err)
 	}
 	return data, true, nil
+}
+
+var (
+	// quickSearchSplit and quickSearchKey are parseSearchString and
+	// isValidObjectKey from the desktop's searchConditions.js and utilities.
+	quickSearchSplit = regexp.MustCompile(`(?m)[\s\p{Z}]*("[^"]*")[\s\p{Z}]*|"[\s\p{Z}]|[\s\p{Z}]"|^"|"$|'[\s\p{Z}]|[\s\p{Z}]'|^'|'$|[\s\p{Z}]`)
+	quickSearchKey   = regexp.MustCompile(`^[23456789ABCDEFGHIJKLMNPQRSTUVWXYZ]{8}$`)
+)
+
+// quickSearchTerms splits a quick search into the words and quoted phrases
+// that must all match.
+func quickSearchTerms(query string) []string {
+	var terms []string
+	add := func(part string) {
+		if part == "" {
+			return
+		}
+		if len(part) >= 2 && part[0] == '"' && part[len(part)-1] == '"' {
+			part = part[1 : len(part)-1]
+		}
+		terms = append(terms, part)
+	}
+	last := 0
+	for _, m := range quickSearchSplit.FindAllStringSubmatchIndex(query, -1) {
+		add(query[last:m[0]])
+		if m[2] >= 0 {
+			add(query[m[2]:m[3]])
+		}
+		last = m[1]
+	}
+	add(query[last:])
+	return terms
+}
+
+// quickSearchContains is the desktop's `value LIKE '%term%'` over normalized
+// text, where % and _ in the term are wildcards.
+func quickSearchContains(term string) func(string) bool {
+	needle := savedSearchNormalize(term)
+	if !strings.ContainsAny(needle, "%_") {
+		return func(value string) bool { return strings.Contains(savedSearchNormalize(value), needle) }
+	}
+	pattern := strings.NewReplacer("%", ".*", "_", ".").Replace(regexp.QuoteMeta(needle))
+	like := regexp.MustCompile("(?s)" + pattern)
+	return func(value string) bool { return like.MatchString(savedSearchNormalize(value)) }
+}
+
+// localQuickSearch returns the keys the desktop's default quick search
+// (qmode=titleCreatorYear) selects: every term is a substring of a title,
+// publication title, short title, court, citation key, year or creator name,
+// or is the item's key. Only top-level items match, except a child named by
+// its key; outside a /top list that child's other terms may match its parent.
+func localQuickSearch(ctx context.Context, db *store.Store, query, qmode string, topOnly bool) ([]string, error) {
+	if qmode != "" && qmode != "titleCreatorYear" {
+		// "everything" also searches attachment full text through Zotero's own
+		// word index, which the mirror cannot reproduce.
+		return nil, preconditionErr(fmt.Errorf("qmode=%s requires the live API; local item reads cannot reproduce this search", qmode))
+	}
+	rows, err := db.QueryItemsContext(ctx, store.ItemQuery{})
+	if err != nil {
+		return nil, fmt.Errorf("local item query: %w", err)
+	}
+	items := make([]*savedSearchItem, 0, len(rows))
+	byKey := make(map[string]*savedSearchItem, len(rows))
+	for _, raw := range rows {
+		if it, ok := decodeSavedSearchItem(raw); ok {
+			items = append(items, it)
+			byKey[it.key] = it
+		}
+	}
+
+	var fields []string
+	for _, name := range []string{"title", "publicationTitle", "shortTitle"} {
+		fields = append(fields, savedSearchTextFields[name]...)
+	}
+	fields = append(fields, "court", "citationKey")
+
+	terms := quickSearchTerms(query)
+	matchers := make([]func(*savedSearchItem) bool, len(terms))
+	keyTerms := make(map[string]bool)
+	for i, term := range terms {
+		if quickSearchKey.MatchString(term) {
+			keyTerms[term] = true
+		}
+		contains := quickSearchContains(term)
+		// Only digits and LIKE wildcards can match a year, and only a term of
+		// at most four characters unless one of them is "%". Reading the year
+		// decodes the item again, so no other term asks for it.
+		yearTerm := strings.Trim(term, "0123456789%_") == "" && (len(term) <= 4 || strings.Contains(term, "%"))
+		matchers[i] = func(it *savedSearchItem) bool {
+			if it.key == term {
+				return true
+			}
+			for _, field := range fields {
+				if value, ok := it.fields[field]; ok && contains(value) {
+					return true
+				}
+			}
+			for _, creator := range it.creators {
+				if contains(creator.name) {
+					return true
+				}
+			}
+			if !yearTerm {
+				return false
+			}
+			year := localItemYear(it)
+			return year != "" && contains(year)
+		}
+	}
+
+	keys := []string{}
+item:
+	for _, it := range items {
+		if it.isChild() && !keyTerms[it.key] {
+			continue
+		}
+		for _, matches := range matchers {
+			if matches(it) {
+				continue
+			}
+
+			if parent := byKey[it.parent]; topOnly || !it.canHaveParentLink() || parent == nil || !matches(parent) {
+				continue item
+			}
+		}
+		keys = append(keys, it.key)
+	}
+	return keys, nil
+}
+
+// localItemYear is the year Zotero's quick search reads: that of the parsed
+// date, or "" when the item has no date this mirror can parse.
+func localItemYear(it *savedSearchItem) string {
+	var row struct {
+		Meta struct {
+			ParsedDate string `json:"parsedDate"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(it.raw, &row); err == nil && len(row.Meta.ParsedDate) >= 4 {
+		return row.Meta.ParsedDate[:4]
+	}
+	for _, field := range []string{"date", "dateDecided", "dateEnacted", "issueDate"} {
+		if date, ok := savedSearchItemDate(it.fields[field]); ok {
+			return date[:4]
+		}
+	}
+	return ""
 }
 
 // localItemFilters parses the itemType and tag parameters into store filters,
