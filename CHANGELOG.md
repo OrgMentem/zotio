@@ -230,6 +230,42 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   BibTeX and biber reject. The later entry now gets a suffix (`key-1`), and a
   resumed run writes the same bytes as an uninterrupted one.
 
+- **`items bibliography --format bib` returns one sorted bibliography.** Above
+  50 entries it joined blocks that were sorted and numbered separately. Up to
+  150 entries of a library, collection, tag or query scope now come from one
+  request. Larger selections, and manuscripts that cite more than 50 works, are
+  refused with exit 2; use another `--format` for those.
+
+- **`items bibliography` reports what it could not include.** It fails when
+  Zotero omits a selected item, `count` counts only entries, and a tag scope
+  such as `tag:-draft` matches that tag literally.
+
+- **BibTeX exports keep entry keys unique** across batches and after a `%` in a
+  URL. A manuscript export refuses to rename a key that the manuscript cites.
+
+- **`collections export` is complete and consistent.** An item filed in several
+  collections appears once. The export fails if the library changes while it
+  runs, and never mixes live and mirror pages. CSL-JSON also works from the Web
+  API and no longer holds records for notes and attachments.
+
+- **More manuscript citations are read correctly.** Citations in Strict Open XML
+  `.docx` files are found, and deleted citations in `.odt` tracked changes are
+  ignored.
+
+- **`items summarize` gives the same text for one item and for a collection.**
+  It falls back to EPUB and snapshot text, empty annotations do not use up
+  `--max-annotations`, and a partly indexed document is marked as truncated.
+  `--quiet` prints nothing, and an empty cohort gives `"items": []`.
+
+- **Live `items fulltext` tries every PDF of the item**, and `items cite --style
+  csljson` obeys `--quiet`.
+
+- **`--deliver file:` refuses the command's own output file** for every output
+  flag, as a usage error. A webhook URL no longer appears in an error message.
+
+- **`export` refuses extra arguments**, and `import url` and `import translators`
+  stop a redirect loop after ten hops.
+
 - **`export snapshot verify` refuses a file that is not an intact manifest.**
   Any JSON object, and a manifest with item entries removed or edited, passed
   `--fail-on-drift`. The item count and digest must now match the item list.
