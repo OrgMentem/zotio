@@ -947,6 +947,7 @@ func planDuplicateResolveMerge(kept, dup duplicateResolveItem, uriPrefix string,
 	for _, uri := range omitted {
 		m.notes = append(m.notes, "Skip dc:relation link to another merge member: "+uri)
 	}
+	m.notes = append(m.notes, duplicateResolveUncopiedRelationNotes(kept, dup)...)
 	m.planChildren(kept, dup)
 	return m
 }
@@ -1071,6 +1072,24 @@ func duplicateResolveRelations(kept, dup duplicateResolveItem, prefix string, gr
 		}
 	}
 	return next, added, removed, omitted
+}
+
+// The merge carries only dc:replaces and dc:relation. Name every other link the
+// kept item does not already have, since it stays with the duplicate.
+func duplicateResolveUncopiedRelationNotes(kept, dup duplicateResolveItem) []string {
+	base, _ := kept.Data["relations"].(map[string]any)
+	source, _ := dup.Data["relations"].(map[string]any)
+	var notes []string
+	for _, predicate := range slices.Sorted(maps.Keys(source)) {
+		if predicate == "dc:replaces" || predicate == "dc:relation" {
+			continue
+		}
+		_, missing := duplicateResolveUnionStrings(duplicateResolveRelationValues(base[predicate]), duplicateResolveRelationValues(source[predicate]))
+		for _, uri := range missing {
+			notes = append(notes, fmt.Sprintf("Skip %s link that the merge does not copy: %s", predicate, uri))
+		}
+	}
+	return notes
 }
 
 func duplicateResolveRelationValues(value any) []string {
