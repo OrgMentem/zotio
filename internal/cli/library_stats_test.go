@@ -93,7 +93,7 @@ func TestLibraryStatsReadsYearsFromFreeformDates(t *testing.T) {
 		json.RawMessage(`{"key":"D","meta":{"parsedDate":"2019-05"},"data":{"key":"D","itemType":"book","date":"5/19","collections":["COL"]}}`),
 		json.RawMessage(`{"key":"E","data":{"key":"E","itemType":"book","date":"5/2019","collections":["COL"]}}`),
 		json.RawMessage(`{"key":"F","data":{"key":"F","itemType":"book","date":"n.d.","collections":["COL"]}}`),
-		json.RawMessage(`{"key":"G","data":{"key":"G","itemType":"book","date":"1455","collections":["COL"]}}`),
+		json.RawMessage(`{"key":"G","data":{"key":"G","itemType":"book","date":"1455-1501","collections":["COL"]}}`),
 		json.RawMessage(`{"key":"H","data":{"key":"H","itemType":"book","date":"20210315","collections":["COL"]}}`),
 	})
 
