@@ -2,7 +2,7 @@
 
 Grouping = backend / data routing. **`*` = added or changed in the write-safety platform work.**
 Core architecture: **reads stay local; writes auto-route to the Zotero Web API** (hybrid routing —
-the version read happens locally, the write goes to the cloud, and only with an `api_key`).
+the version precondition is read from the Web API, where the write goes, and only with an `api_key`).
 
 ```mermaid
 flowchart TB
@@ -69,7 +69,7 @@ flowchart TB
 
   enr -. "lookups" .-> EXT
   imp -. "lookups" .-> EXT
-  WEB -. "hybrid: reads version locally, writes to cloud" .-> LAPI
+  WEB -. "hybrid: local reads; version and write on the Web API" .-> LAPI
   wf -. "dispatches commands in-process" .-> CLI
 
   classDef new fill:#d6f5e3,stroke:#0a7,stroke-width:2px,color:#000;
@@ -104,5 +104,4 @@ Color coding: **green = new (`*`)**, **red = write**, **blue = read**, **yellow 
 per-command MCP safety annotations. `--agent` no longer implies `--yes`.
 
 **Validated by:** `gofmt` / `go build` / `go vet` / `go test` (unit tests over `httptest` mock Zotero + real local
-SQLite), plus CLI smoke (registration, `workflow run` exit codes, `agent-context`/MCP mirror). **Not** validated
-against a live Zotero Web API (offline; mocks only).
+SQLite), plus CLI smoke (registration, `workflow run` exit codes, `agent-context`/MCP mirror).

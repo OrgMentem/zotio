@@ -139,3 +139,9 @@ dishonest.
   fields, in the journal. Undo explicitly refuses these uncertain writes rather
   than silently omitting them. Guarded single-item writes reconcile through a
   bounded context that survives cancellation of the write request.
+
+- **2026-12-11 — more commands accept `--batch`.** This supersedes
+  "`items enrich` is **not** batched." `items enrich --batch` batches field
+  fills under the rules above; PDF attachments, tags and `--strip-provenance`
+  stay one request per item. `journal undo`, `tags delete` and `tags prune`
+  accept `--batch` too.

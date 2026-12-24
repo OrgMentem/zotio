@@ -260,10 +260,10 @@ claim distributed locking across machines, NFS, or iCloud-backed paths.
   of deadlocking on a non-reentrant mutex. The lease is per-`Store`, is only
   visible to writes that take a context (a writer without one — the
   context-less wrappers such as `Upsert` and `UpsertMirroredWrite`, and
-  `RecordPendingWrite`, `ExpirePendingWrites`, `ClearPendingWrite`,
-  `ReapResource`, `ReapMirroredItem` and `RestoreMirroredItem`, which lock
-  `writeMu` directly — waits for the held lock and must not be called inside
-  one), and must not be used from a goroutine the leased body starts.
+  `RecordPendingWrite`, `ReapResource`, `ReapMirroredItem` and
+  `RestoreMirroredItem`, which lock `writeMu` directly — waits for the held
+  lock and must not be called inside one), and must not be used from a
+  goroutine the leased body starts.
   Reads stay lock-free, so "Lock all reads" remains rejected: a lease serializes
   writers, and the reads inside one are the writer's own.
 - **2026-11-05 — a handed-off installation lock has two more releasers.** The

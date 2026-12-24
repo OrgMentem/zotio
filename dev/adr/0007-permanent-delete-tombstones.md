@@ -105,7 +105,7 @@ whose key carries one.**
 
 6. **The sweep requires total observation, verified counts, and an order that
    edits cannot change.** `--full` states the user's intent but does not prove
-   those properties. `syncResource` requires all four conditions:
+   those properties. `syncResource` requires all five conditions:
 
    - **The requests do not exclude objects.**
      `syncRequestObservesEveryObject` allows pagination (`limit`, `start`) and
@@ -123,8 +123,16 @@ whose key carries one.**
      on both planes. Edits change `dateModified` and version, but not
      `dateAdded`. Other resources need a complete one-page listing or the
      unpaginated schema response. If an API rejects the item sort, sync retries
-     without it but does not sweep. The count check remains necessary because
-     additions and deletions can still move offsets.
+     without it, and that walk cannot sweep. The count check remains
+     necessary because additions and deletions can still move offsets.
+   - **The pages come from one snapshot** (`snapshotVerified`). A multi-page
+     walk needs one unchanged `Last-Modified-Version`, and the walk must see as
+     many distinct keys as `Total-Results` reports.
+
+   When an unfiltered, complete `--full` walk of an item resource fails the
+   count, order or snapshot condition, sync reads one `format=keys` listing
+   (`readPlaneKeySet`). If its key count matches its `Total-Results`, the sweep
+   uses that listing instead of the walk. Otherwise there is no sweep.
 
 7. **`--full --since-version N` runs without sweeping, and says so.** It is not refused.
    The sweep is the only part of `--full` that requires a total observation;
@@ -142,6 +150,11 @@ whose key carries one.**
    - `sweep_skipped_unverified_total` means the API omitted `Total-Results`.
      Run `zotio sync --full` against an API that supplies it on every page.
      `TestFullSyncSkipsSweepWithoutTotalResults` pins this behavior.
+   - `sweep_skipped_unverified_snapshot` means nothing proved that the walk was
+     one snapshot: the library changed during a multi-page walk, the API sent no
+     `Last-Modified-Version` (the desktop omits it), or the walk saw a different
+     number of keys than `Total-Results`. For item resources the `format=keys`
+     listing failed too.
    - `sweep_skipped_unstable_order` means the API rejected the stable item
      sort, or another resource required multiple pages without a stable order.
      Use an API that supports the stable item sort, or a complete one-page
