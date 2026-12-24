@@ -20,6 +20,21 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   short the work-queue read or the lookups was reported as
   `enrich_lookup_failed`.
 
+- **Highlights of trashed items no longer appear in item bundles.** `items
+  summarize`, note templates, vault sync, `collections bundle` and the MCP item
+  bundle still printed highlights whose annotation, PDF or item was in the
+  trash. The same outputs now include the highlights of a standalone PDF.
+
+- **A write waits for another zotio process.** A sync, a cache write or a
+  permanent delete that overlapped another process's write failed at once with
+  "database is locked". It now waits for the other writer.
+
+- **A data directory path may contain `?`, `#` or `%`.** Writes went to a
+  different file than reads when the path contained `?`.
+
+- **Unconfirmed local writes expire after 7 days in every time zone.** The age
+  check was off by the UTC offset.
+
 - **The MCP HTTP transport refuses every oversized POST with 413.** A body
   over 4 MiB sent chunked, without a `Content-Length`, got a 400 JSON-RPC
   parse error; it now gets the same 413 as a body that declares its length.
