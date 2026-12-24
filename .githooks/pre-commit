@@ -27,7 +27,8 @@ gofmt_output=$(mktemp "${TMPDIR:-/tmp}/zotio-gofmt.XXXXXX")
 staged_patch=$(mktemp "${TMPDIR:-/tmp}/zotio-staged.XXXXXX")
 staged_config=$(mktemp "${TMPDIR:-/tmp}/zotio-betterleaks.XXXXXX")
 trap 'rm -f "$gofmt_output" "$staged_patch" "$staged_config"' 0 HUP INT TERM
-git diff --cached --name-only --diff-filter=ACMR -- '*.go' |
+# quotePath=false: git otherwise quotes non-ASCII names, which no tool can open.
+git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR -- '*.go' |
 while IFS= read -r f; do
   gofmt -l "$f" >>"$gofmt_output"
 done
@@ -73,7 +74,7 @@ fi
 # --- Internal tooling names in public prose -----------------------------
 # Changelogs, docs, and READMEs are published; private tooling (glean, beads)
 # must never be referenced there. Code/CI/agent files are exempt.
-staged_prose=$(git diff --cached --name-only --diff-filter=ACMR -- \
+staged_prose=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR -- \
   'CHANGELOG.md' 'README.md' 'docs/*.md' 'docs/**/*.md')
 if [ -n "$staged_prose" ]; then
   hits=$(printf '%s\n' "$staged_prose" |
