@@ -399,6 +399,11 @@ func TestItemsRelatedAndGraphExcludeTrashedItems(t *testing.T) {
 
 	library := mustResolveMCPLibrary(t)
 	ctx := context.Background()
+	for _, read := range []func(context.Context, string) ([]byte, error){library.ItemChildrenJSON, library.ItemAttachmentsJSON, library.ItemContextJSON} {
+		if out, err := read(ctx, "PDF00001"); err == nil || !strings.Contains(err.Error(), "item is in trash: PDF00001") {
+			t.Errorf("trashed item resource = %s, %v; want an in-trash error", out, err)
+		}
+	}
 	for name, read := range map[string]func(context.Context, string) ([]byte, error){
 		"children": library.ItemChildrenJSON, "attachments": library.ItemAttachmentsJSON,
 		"context": library.ItemContextJSON, "tree": library.CollectionTreeJSON,

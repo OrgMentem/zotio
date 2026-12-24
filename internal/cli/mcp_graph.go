@@ -292,6 +292,9 @@ func (l MCPLibrary) ItemContextJSON(ctx context.Context, key string) ([]byte, er
 	defer db.Close()
 
 	qs := localQueryStore{db}
+	if _, err := graphItemExists(ctx, qs, key); err != nil {
+		return nil, err
+	}
 	rows, err := qs.QueryRawContext(ctx, `
 SELECT id AS key,
        item_type,
@@ -371,16 +374,25 @@ func (l MCPLibrary) ItemRelatedJSON(ctx context.Context, key string) ([]byte, er
 	return json.MarshalIndent(report, "", "  ")
 }
 
+// graphItemExists refuses an item in the trash: its children count as trashed
+// too, so an empty list would read as "this item has none".
 func graphItemExists(ctx context.Context, qs localQueryStore, key string) (bool, error) {
 	rows, err := qs.QueryRawContext(ctx, `
-SELECT id
-FROM resources
+SELECT (`+store.ItemNotTrashedSQL("r")+`) AS live
+FROM resources r
 WHERE resource_type='items' AND id=?
 LIMIT 1`, key)
-	if err != nil {
+	if err != nil || len(rows) == 0 {
 		return false, err
 	}
-	return len(rows) > 0, nil
+	if sqlIntValue(rows[0]["live"]) == 0 {
+		return false, itemInTrashError(key)
+	}
+	return true, nil
+}
+
+func itemInTrashError(key string) error {
+	return fmt.Errorf("item is in trash: %s", key)
 }
 
 func graphStringList(ctx context.Context, qs localQueryStore, query string, key string) ([]string, bool, error) {
