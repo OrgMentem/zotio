@@ -446,7 +446,7 @@ func htmlNoteToMarkdown(noteHTML string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return escapeMarkdownHTML(noteSpaceDecoder.Replace(md)), nil
+	return escapeMarkdownHTML(decodeNoteSpaces(md)), nil
 }
 
 func isBlankText(n *noteNode) bool {
