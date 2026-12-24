@@ -48,6 +48,9 @@ const (
 	vaultAbstractEnd   = "<!-- /zotio:abstract -->"
 	vaultNotesBegin    = "<!-- zotio:notes-begin -->"
 	vaultNotesEnd      = "<!-- zotio:notes-end -->"
+
+	// Some Windows editors start a file with a byte order mark.
+	utf8BOM = "\ufeff"
 )
 
 // vaultMeta is the per-item data rendered into a note.
@@ -723,6 +726,7 @@ func frontmatterKeyValue(content, key string) string {
 // frontmatter or the contiguous Logseq property block at the beginning of a note.
 // Logseq spells the managed underscore-separated keys with hyphens.
 func vaultNoteKeyValue(content, key string) string {
+	content = strings.TrimPrefix(content, utf8BOM)
 	if value := frontmatterKeyValue(content, key); value != "" {
 		return value
 	}
@@ -1534,11 +1538,30 @@ func renderLogseqNote(meta vaultMeta, annBlock string) string {
 
 // --- idempotent merge (existing files) ---
 
+// mergeVaultNote merges with the byte order mark removed and LF line endings,
+// then restores what the note had: the mark would hide the first property, and
+// lines written with LF would mix into a CRLF note.
 func mergeVaultNote(existing string, meta vaultMeta, annBlock, format string) (string, bool) {
-	if format == "logseq" {
-		return mergeLogseqNote(existing, managedLogseqProps(meta), annBlock)
+	text, hasBOM := strings.CutPrefix(existing, utf8BOM)
+	first, _, multiline := strings.Cut(text, "\n")
+	crlf := multiline && strings.HasSuffix(first, "\r")
+	if crlf {
+		text = strings.ReplaceAll(text, "\r\n", "\n")
 	}
-	return mergeObsidianNote(existing, meta, managedObsidianFrontmatter(meta), annBlock)
+	var merged string
+	var boundary bool
+	if format == "logseq" {
+		merged, boundary = mergeLogseqNote(text, managedLogseqProps(meta), annBlock)
+	} else {
+		merged, boundary = mergeObsidianNote(text, meta, managedObsidianFrontmatter(meta), annBlock)
+	}
+	if crlf {
+		merged = strings.ReplaceAll(merged, "\n", "\r\n")
+	}
+	if hasBOM {
+		merged = utf8BOM + merged
+	}
+	return merged, boundary
 }
 
 func mergeObsidianNote(existing string, meta vaultMeta, managed []fmEntry, annBlock string) (string, bool) {
