@@ -994,7 +994,7 @@ type exportLibrary struct {
 	version     int
 	noVersion   bool // the desktop local API reports no library version
 	// onItemPage runs before each rendered (not format=keys) collection page;
-	// returning false drops the connection.
+	// returning false cuts the response short.
 	onItemPage func(l *exportLibrary, collKey string, start int) bool
 }
 
@@ -1022,6 +1022,11 @@ func (l *exportLibrary) start(t *testing.T) {
 			return
 		case len(parts) == 3 && parts[2] == "items":
 			if q.Get("format") != "keys" && l.onItemPage != nil && !l.onItemPage(l, parts[1], start) {
+				// A body cut short is what the client reports as a
+				// network failure.
+				w.Header().Set("Content-Length", "1024")
+				_, _ = w.Write([]byte("["))
+				w.(http.Flusher).Flush()
 				panic(http.ErrAbortHandler)
 			}
 			keys = l.collections[parts[1]]
