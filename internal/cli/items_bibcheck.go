@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 
 	"zotio/internal/store"
 
@@ -51,8 +52,8 @@ var latexCiteCommands = func() map[string]latexCiteShape {
 	return commands
 }()
 
-// Pandoc citekey token finder; code spans/blocks are stripped before this runs.
-var pandocCitationRE = regexp.MustCompile(`(^|[^\\A-Za-z0-9_])-?@([A-Za-z0-9][A-Za-z0-9_:.#$%&+?<>~/.-]*)`)
+// A line that ends the paragraph an inline code span can wrap over.
+var markdownBlockStartRE = regexp.MustCompile("^[ \t\r]*(?:$|[-*+>|#]|[0-9]+[.)][ \t]|```|~~~|:::)")
 
 type bibcheckSummary struct {
 	Total      int `json:"total"`
@@ -836,24 +837,196 @@ func texLiteralArg(line, name string, p int) (int, int) {
 	return 0, 0
 }
 
+// parsePandocMarkdownCitationOccurrences finds Pandoc citations in one pass,
+// outside code blocks, code spans, HTML comments, link destinations and URLs.
+// YAML metadata is read too: Pandoc reads its values as Markdown, nocite among
+// them.
 func parsePandocMarkdownCitationOccurrences(path, content string) []bibcheckOccurrence {
-	content = markdownWithoutCode(content)
-	lines := strings.Split(content, "\n")
 	out := make([]bibcheckOccurrence, 0)
-	for i, line := range lines {
-		matches := pandocCitationRE.FindAllStringSubmatch(line, -1)
-		for _, match := range matches {
-			if len(match) < 3 {
+	line, lineStart := 1, true
+	var fenceChar byte
+	fenceLen := 0
+	// Each records how far a search for a closer already failed, so that
+	// unclosed openers cannot make the pass quadratic.
+	noTicks := map[int]int{}
+	noParen, noBrace, noCommentEnd := 0, 0, false
+	// skip moves past a masked region, keeping the line count.
+	i := 0
+	skip := func(end int) {
+		line += strings.Count(content[i:end], "\n")
+		i = end
+	}
+	for i < len(content) {
+		if lineStart {
+			lineStart = false
+			end := lineEnd(content, i)
+			ch, n, fence := bibcheckMarkdownFence(strings.TrimSpace(content[i:end]))
+			switch {
+			case fenceLen > 0:
+				if fence && ch == fenceChar && n >= fenceLen {
+					fenceLen = 0
+				}
+				i = end
+				continue
+			case fence:
+				fenceChar, fenceLen = ch, n
+				i = end
 				continue
 			}
-			key := trimPandocCiteKey(match[2])
-			if key == "" || key == "*" {
+		}
+		switch content[i] {
+		case '\n':
+			line++
+			lineStart = true
+			i++
+		case '\\':
+			i++
+			if i < len(content) && content[i] != '\n' {
+				i++
+			}
+		case '`':
+			n := countSameByte(content, i, '`')
+			if i < noTicks[n] {
+				i += n
 				continue
 			}
-			out = append(out, bibcheckOccurrence{CiteKey: key, File: path, Line: i + 1, Format: "pandoc-markdown"})
+			end, stopped := findClosingBackticks(content, i+n, n)
+			if end < 0 {
+				noTicks[n] = stopped
+				i += n
+				continue
+			}
+			skip(end + n)
+		case '<':
+			if !noCommentEnd && strings.HasPrefix(content[i:], "<!--") {
+				if end := strings.Index(content[i+4:], "-->"); end >= 0 {
+					skip(i + 4 + end + 3)
+					continue
+				}
+				noCommentEnd = true
+			}
+			i++
+		case ']': // ](destination "title")
+			i++
+			if i < noParen || i >= len(content) || content[i] != '(' {
+				continue
+			}
+			if end := closingOnLine(content, i, '(', ')'); end >= 0 {
+				i = end + 1
+			} else {
+				noParen = lineEnd(content, i)
+			}
+		case ':':
+			if i > 0 && isASCIILetter(content[i-1]) && strings.HasPrefix(content[i:], "://") {
+				i = skipMarkdownURL(content, i+3)
+				continue
+			}
+			i++
+		case '@':
+			prev, _ := utf8.DecodeLastRuneInString(content[:i])
+			i++
+			if isCiteKeyRune(prev) { // an email address
+				continue
+			}
+			var key string
+			if i < len(content) && content[i] == '{' {
+				if i < noBrace {
+					continue
+				}
+				end := closingOnLine(content, i, '{', '}')
+				if end < 0 {
+					noBrace = lineEnd(content, i)
+					continue
+				}
+				key, i = content[i+1:end], end+1
+			} else {
+				end := pandocCiteKeyEnd(content, i)
+				key, i = content[i:end], end
+			}
+			if key != "" && key != "*" {
+				out = append(out, bibcheckOccurrence{CiteKey: key, File: path, Line: line, Format: "pandoc-markdown"})
+			}
+		default:
+			i++
 		}
 	}
 	return out
+}
+
+// isCiteKeyRune reports whether r is a letter, digit or underscore. Combining
+// marks count, so that decomposed diacritics do not cut a key.
+func isCiteKeyRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r)
+}
+
+// pandocCiteKeyEnd applies Pandoc's unbraced citekey grammar from start: a
+// letter, digit or _, then those and single internal punctuation marks.
+func pandocCiteKeyEnd(s string, start int) int {
+	end := start
+	for end < len(s) {
+		r, size := utf8.DecodeRuneInString(s[end:])
+		if isCiteKeyRune(r) {
+			end += size
+			continue
+		}
+		if end == start || !strings.ContainsRune(":.#$%&-+?<>~/", r) {
+			break
+		}
+		if next, _ := utf8.DecodeRuneInString(s[end+size:]); !isCiteKeyRune(next) {
+			break
+		}
+		end += size
+	}
+	return end
+}
+
+func lineEnd(s string, i int) int {
+	if n := strings.IndexByte(s[i:], '\n'); n >= 0 {
+		return i + n
+	}
+	return len(s)
+}
+
+// closingOnLine returns the offset that balances the opener at start before
+// the line ends, or -1.
+func closingOnLine(s string, start int, open, closer byte) int {
+	depth := 0
+	for i := start; i < len(s) && s[i] != '\n'; i++ {
+		switch s[i] {
+		case open:
+			depth++
+		case closer:
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// skipMarkdownURL returns the end of the bare or angle-bracketed URL that
+// continues at i. An unbalanced ) or ] belongs to the surrounding text.
+func skipMarkdownURL(s string, i int) int {
+	parens, brackets := 0, 0
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case ' ', '\t', '\r', '\n', '<', '>', '"', '`':
+			return i
+		case '(':
+			parens++
+		case '[':
+			brackets++
+		case ')':
+			if parens--; parens < 0 {
+				return i
+			}
+		case ']':
+			if brackets--; brackets < 0 {
+				return i
+			}
+		}
+	}
+	return i
 }
 
 func lineStartOffsets(content string) []int {
@@ -886,51 +1059,6 @@ func appendCiteKeyList(keys []string, raw string) []string {
 	return keys
 }
 
-func trimPandocCiteKey(key string) string {
-	end := -1
-	for i, r := range key {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
-			end = i + len(string(r))
-		}
-	}
-	if end < 0 {
-		return ""
-	}
-	return key[:end]
-}
-
-func markdownWithoutCode(content string) string {
-	var b strings.Builder
-	inFence := false
-	var fenceChar byte
-	fenceLen := 0
-
-	for _, line := range strings.SplitAfter(content, "\n") {
-		plainLine := strings.TrimRight(line, "\r\n")
-		trimmed := strings.TrimSpace(plainLine)
-		if !inFence {
-			if ch, n, ok := bibcheckMarkdownFence(trimmed); ok {
-				inFence = true
-				fenceChar = ch
-				fenceLen = n
-				b.WriteByte('\n')
-				continue
-			}
-			b.WriteString(stripMarkdownInlineCode(plainLine))
-			if strings.HasSuffix(line, "\n") {
-				b.WriteByte('\n')
-			}
-			continue
-		}
-
-		if ch, n, ok := bibcheckMarkdownFence(trimmed); ok && ch == fenceChar && n >= fenceLen {
-			inFence = false
-		}
-		b.WriteByte('\n')
-	}
-	return b.String()
-}
-
 func bibcheckMarkdownFence(trimmed string) (byte, int, bool) {
 	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
 		return 0, 0, false
@@ -940,26 +1068,11 @@ func bibcheckMarkdownFence(trimmed string) (byte, int, bool) {
 	for n < len(trimmed) && trimmed[n] == ch {
 		n++
 	}
-	return ch, n, n >= 3
-}
-
-func stripMarkdownInlineCode(line string) string {
-	var b strings.Builder
-	for i := 0; i < len(line); {
-		if line[i] != '`' {
-			b.WriteByte(line[i])
-			i++
-			continue
-		}
-		n := countSameByte(line, i, '`')
-		end := findClosingBackticks(line, i+n, n)
-		if end < 0 {
-			b.WriteString(line[i:])
-			break
-		}
-		i = end + n
+	// A backtick fence cannot hold a backtick after it: ```x``` is a code span.
+	if ch == '`' && strings.IndexByte(trimmed[n:], '`') >= 0 {
+		return 0, 0, false
 	}
-	return b.String()
+	return ch, n, n >= 3
 }
 
 func countSameByte(s string, start int, ch byte) int {
@@ -970,13 +1083,24 @@ func countSameByte(s string, start int, ch byte) int {
 	return n
 }
 
-func findClosingBackticks(s string, start, n int) int {
-	needle := strings.Repeat("`", n)
-	idx := strings.Index(s[start:], needle)
-	if idx < 0 {
-		return -1
+// findClosingBackticks returns the offset of the run of exactly n backticks
+// that closes a code span, or -1 and where the paragraph ended.
+func findClosingBackticks(s string, start, n int) (int, int) {
+	for i := start; i < len(s); i++ {
+		switch s[i] {
+		case '`':
+			m := countSameByte(s, i, '`')
+			if m == n {
+				return i, 0
+			}
+			i += m - 1
+		case '\n':
+			if markdownBlockStartRE.MatchString(s[i+1 : lineEnd(s, i+1)]) {
+				return -1, i
+			}
+		}
 	}
-	return start + idx
+	return -1, len(s)
 }
 
 // Cross-reference manuscript keys against the shared Better BibTeX citekey inventory.
