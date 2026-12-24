@@ -577,3 +577,21 @@ func TestExecuteRootInProcessDeliversAndRemovesSpoolAfterRunEError(t *testing.T)
 	}
 	assertNoDeliverTemp(t, target)
 }
+
+// --data-source live asks for the current answer; the Web read client must not
+// serve it from the response cache.
+func TestWebReadClientSkipsCacheForLiveSource(t *testing.T) {
+	isolateAuthHome(t)
+	t.Setenv("ZOTERO_API_KEY", "test-key")
+	t.Setenv("ZOTERO_USER_ID", "1")
+	for source, want := range map[string]bool{"auto": false, "live": true} {
+		flags := &rootFlags{dataSource: source}
+		c, err := flags.newWebReadClient(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.NoCache != want {
+			t.Errorf("--data-source %s: NoCache = %v, want %v", source, c.NoCache, want)
+		}
+	}
+}
