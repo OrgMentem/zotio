@@ -57,6 +57,8 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 			// The destroyed-children count must not come from a cached page.
 			c.NoCache = c.NoCache || permanent
 			var applyErr error
+			// Set when a permanent delete covers an attachment.
+			attachments := false
 			links := map[string]itemLink{}
 			plan := func(key string) (mutation.Op, error) {
 				path := replacePathParam("/items/{itemKey}", "itemKey", key)
@@ -159,7 +161,7 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 						if err := json.Unmarshal(body, &state); err != nil {
 							return op, apiErr(fmt.Errorf("decoding item %s: %w", key, err))
 						}
-						destroyed, err := countDescendants(c, key, state, map[string]bool{key: true})
+						destroyed, err := countDescendants(c, key, state, map[string]bool{key: true}, &attachments)
 						if err != nil {
 							return op, classifyAPIError(err, flags)
 						}
@@ -220,6 +222,11 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 				ops = ordered
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "items.delete", ops)
+			// The desktop API reports no children for an attachment and lists no
+			// annotations, so a count read there leaves them out.
+			if attachments && isLocalZoteroAPI(c.BaseURL) {
+				env.Warnings = append(env.Warnings, "the count of destroyed child items does not include annotations; counting them needs a Zotero Web API key")
+			}
 			if permanent && env.Mode == "preview" && !flags.quiet && wantsHumanTable(cmd.OutOrStdout(), flags) {
 				for _, op := range ops {
 					for _, change := range op.Changes {
@@ -246,11 +253,15 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 // countDescendants counts what a permanent delete of item destroys below it,
 // trashed rows included. meta.numChildren alone cannot say: the server omits it
 // for EPUB and snapshot attachments, and it never counts grandchildren. seen
-// holds the keys already counted.
-func countDescendants(c *client.Client, key string, item undoItemState, seen map[string]bool) (int, error) {
+// holds the keys already counted; attachment is set when one of the items read
+// is an attachment.
+func countDescendants(c *client.Client, key string, item undoItemState, seen map[string]bool, attachment *bool) (int, error) {
 	itemType := item.Data.ItemType
 	if itemType == "" {
 		itemType = item.ItemType
+	}
+	if itemType == "attachment" {
+		*attachment = true
 	}
 	if itemType == "annotation" || (itemType == "attachment" && !item.annotatable()) || item.childless() {
 		return 0, nil
@@ -276,7 +287,7 @@ func countDescendants(c *client.Client, key string, item undoItemState, seen map
 				continue
 			}
 			seen[childKey] = true
-			below, err := countDescendants(c, childKey, child, seen)
+			below, err := countDescendants(c, childKey, child, seen, attachment)
 			if err != nil {
 				return 0, err
 			}
