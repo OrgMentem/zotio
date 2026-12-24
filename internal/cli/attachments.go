@@ -152,8 +152,14 @@ By default this previews the planned attachment; apply with --yes.`,
 			// "auto", because creating and trashing an item in the operator's
 			// library is not a routing detail they should discover afterwards.
 			viaConnector := usesConnectorReparentRoute(mode, flags)
-			if viaConnector && flags.group != "" {
-				return usageErr(fmt.Errorf("--via connector cannot honor --group; the desktop connector has no group parameter"))
+			if viaConnector {
+				cfg, err := flags.loadConfig()
+				if err != nil {
+					return err
+				}
+				if writeGroupID(cfg, flags.group) != "" {
+					return usageErr(fmt.Errorf("--via connector cannot honor --group or a group base URL; the desktop connector has no group parameter"))
+				}
 			}
 
 			kind := "attachment_upload"
@@ -642,13 +648,10 @@ func findStoredSibling(c *client.Client, req storedUploadRequest) (storedSibling
 			return sibling, nil
 		case "":
 			// A desktop attachment whose file has not synced yet has no md5
-			// either. Only the title and content type our create sends mark a
-			// child as ours to upload into.
-			ours, err := pendingChildIsOurs(c, row.Key, req)
-			if err != nil {
-				return storedSibling{}, err
-			}
-			if !ours {
+			// either, and the API marks no owner. A child without the title and
+			// content type our create sends is not ours to upload into; one that
+			// has both is taken as our unfinished upload.
+			if row.Data.Title != req.Title || row.Data.ContentType != req.ContentType {
 				sibling.ConflictKey, sibling.ConflictMD5 = row.Key, ""
 			} else if sibling.PendingKey == "" {
 				sibling.PendingKey = row.Key
@@ -659,25 +662,6 @@ func findStoredSibling(c *client.Client, req storedUploadRequest) (storedSibling
 		}
 	}
 	return sibling, nil
-}
-
-// pendingChildIsOurs reports whether an unregistered child carries the title and
-// content type our create for req sends.
-func pendingChildIsOurs(c *client.Client, key string, req storedUploadRequest) (bool, error) {
-	data, err := c.Get(replacePathParam("/items/{itemKey}", "itemKey", key), nil)
-	if err != nil {
-		return false, fmt.Errorf("reading unregistered attachment %s: %w", key, err)
-	}
-	var item struct {
-		Data struct {
-			Title       string `json:"title"`
-			ContentType string `json:"contentType"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(data, &item); err != nil {
-		return false, fmt.Errorf("reading unregistered attachment %s: %w", key, err)
-	}
-	return item.Data.Title == req.Title && item.Data.ContentType == req.ContentType, nil
 }
 
 // createStoredAttachmentChild POSTs the imported_file child under the parent.

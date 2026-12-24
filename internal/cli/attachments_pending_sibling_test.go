@@ -39,3 +39,18 @@ func TestAttachmentsAddStoredLeavesForeignPendingChildAlone(t *testing.T) {
 		})
 	}
 }
+
+// The connector writes only the personal library, so a base URL that names a
+// group is refused like --group, before any request.
+func TestAttachmentsAddViaConnectorRefusesGroupBase(t *testing.T) {
+	f := newFakeZoteroUpload(t, "PARENTAB")
+	setUploadTestEnv(t, f)
+	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1/api/groups/42")
+	path := writeUploadFixture(t, "paper.pdf", []byte(uploadFixturePDF))
+	flags := applyFlags()
+	flags.via = "connector"
+	_, _, err := runAttachmentsAdd(t, flags, []string{"add", "PARENTAB", path})
+	if ExitCode(err) != 2 || !strings.Contains(err.Error(), "group base URL") {
+		t.Fatalf("attachments add = %v, want usage exit 2 naming the group base URL", err)
+	}
+}

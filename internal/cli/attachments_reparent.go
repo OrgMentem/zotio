@@ -1047,14 +1047,16 @@ func attachmentChildKeys(c *client.Client, parentKey string) ([]string, error) {
 type childRow struct {
 	Key  string `json:"key"`
 	Data struct {
-		ItemType string `json:"itemType"`
-		LinkMode string `json:"linkMode"`
-		Filename string `json:"filename"`
-		Path     string `json:"path"`
-		MD5      string `json:"md5"`
-		URL      string `json:"url"`
-		Note     string `json:"note"`
-		Deleted  int    `json:"deleted"`
+		ItemType    string `json:"itemType"`
+		LinkMode    string `json:"linkMode"`
+		Title       string `json:"title"`
+		ContentType string `json:"contentType"`
+		Filename    string `json:"filename"`
+		Path        string `json:"path"`
+		MD5         string `json:"md5"`
+		URL         string `json:"url"`
+		Note        string `json:"note"`
+		Deleted     int    `json:"deleted"`
 	} `json:"data"`
 }
 
