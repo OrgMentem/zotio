@@ -77,6 +77,65 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **A data directory path may contain `?`, `#` or `%`.** Writes went to a
   different file than reads when the path contained `?`.
 
+- **`sync` no longer misses objects that move while it reads.** An unchanged item
+  could be skipped for good when items were deleted and added during a large
+  listing. The skipped objects are now fetched, or the checkpoint stays. `sync
+  --since-version` above the stored version no longer skips the changes between
+  the two.
+
+- **A first sync of a large library completes.** A first items sync that stops at
+  `--max-pages` (above 10,000 items) continues where it stopped. Before, each
+  rerun started over and never finished.
+
+- **Erased and moved items are mirrored correctly.** Emptying the Zotero trash no
+  longer brings the notes, attachments and full text of the erased items back
+  into search and local lists. `sync --full` removes the full text of erased
+  attachments. A note or attachment that moved before its old parent was deleted
+  for good is no longer hidden. On the desktop API, items of an erased collection
+  are repaired also when they have children or sit in the trash.
+
+- **`sync --fulltext` sees text that Zotero indexed again locally**, and keeps the
+  stored copy when Zotero has lost its own.
+
+- **An unconfirmed local write that expires takes Zotero's current copy.** After 7
+  days the marker went away, but the old local value stayed.
+
+- **Local lists sort like Zotero.** With `--data-source local`, and with `auto`
+  when Zotero is closed, `date` sorts newest first and as dates, `--direction`
+  works without `--sort`, and institutional authors sort by name. A sort that the
+  mirror cannot reproduce (`addedBy`, `numItems`) exits 9.
+
+- **Local lists filter and search like Zotero.** `--item-type` and `--tag` accept
+  `-x`, `a || b` and `\-x`, and tags match without regard to case and accents.
+  `--query` searches the title, creators and year of top-level items. `collections
+  items` and `collections tags` include child notes and attachments, and `items
+  get` and `items children` work for items in the trash. `items get --format
+  bibtex` and other rendered formats exit 9 offline instead of printing item JSON,
+  and `collections top` exits 9 offline (it was 5).
+
+- **Rendered lists are complete.** `items list`, `items top` and `collections
+  items` with a format such as `bibtex`, `ris` or `csljson` returned only the
+  first 25 records from the Web API. They now return all of them. A format that is
+  one document is refused above 100 records.
+
+- **Saved-search results are read as one state.** `searches materialize --prune`
+  and `saved-search:` scopes start over when the result changes while it is read,
+  and exit 9 if it keeps changing. Offline, a search over a collection leaves out
+  subcollections in the trash.
+
+- **`--scope collection:KEY` refuses an unknown key.** It exits 3, or 9 if
+  collections were never synced, instead of reporting an empty, clean result.
+  `query:` scopes count items only, and items just moved to the trash are left
+  out.
+
+- **`watch` and `tail` stop cleanly.** They exit 0 on Ctrl-C or SIGTERM also in the
+  middle of a cycle; `--once` and `--follow=false` still fail when interrupted.
+  `watch --health` no longer blocks other zotio commands while it looks up
+  retractions and preprints.
+
+- **`--keys-from` accepts a file with a byte order mark**, as Windows PowerShell
+  writes it.
+
 - **Unconfirmed local writes expire after 7 days in every time zone.** The age
   check was off by the UTC offset.
 
