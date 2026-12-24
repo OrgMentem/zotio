@@ -32,7 +32,7 @@ func RegisterOrchestration(s *server.MCPServer, rootFactory func() *cobra.Comman
 		mcplib.WithDescription("Run one mirrorable Cobra command by its space-separated command path."),
 		mcplib.WithString("name", mcplib.Required(), mcplib.Description("Exact space-separated command path to run, such as \"items enrich\".")),
 		mcplib.WithObject("flags", mcplib.Description("Safe flags to pass by name: command-local flags plus, for mutating commands, the write-safety gate flags (yes, dry-run, allow-destructive, allow-zotero-cloud, max-changes, continue-on-error, max-failures); read-only commands that write local files expose dry-run only. \"yes\": Apply writes (otherwise preview only) — pass {\"yes\": true} to apply a write. Inspect available flags via command_search."), mcplib.AdditionalProperties(true)),
-		mcplib.WithString("args", mcplib.Description("Additional positional arguments only; raw flags rejected.")),
+		mcplib.WithString("args", mcplib.Description("Additional positional arguments only; raw flags rejected. Shell quoting applies: double-quote a value with spaces or an apostrophe.")),
 		mcplib.WithDestructiveHintAnnotation(true),
 	), commandRunHandler(rootFactory))
 }
@@ -134,7 +134,11 @@ func commandRunHandler(rootFactory func() *cobra.Command) server.ToolHandlerFunc
 		if err := validateMirrorArguments(execArgs, allowed); err != nil {
 			return mcplib.NewToolResultError(err.Error()), nil
 		}
-		if err := positionalBindingError(root, path, positionalPathForArgs(path, execArgs)); err != nil {
+		positionalPath, err := positionalPathForArgs(path, execArgs)
+		if err != nil {
+			return mcplib.NewToolResultError(err.Error()), nil
+		}
+		if err := positionalBindingError(root, path, positionalPath); err != nil {
 			return mcplib.NewToolResultError(err.Error()), nil
 		}
 		return runMirroredInProcess(ctx, rootFactory, path, execArgs), nil

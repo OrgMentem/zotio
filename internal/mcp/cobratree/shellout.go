@@ -86,8 +86,9 @@ func runMirroredInProcess(ctx context.Context, rootFactory func() *cobra.Command
 		if !ok {
 			return mcplib.NewToolResultError(mirrorArgsTypeError(rawArgs).Error())
 		}
-		if strings.TrimSpace(text) != "" {
-			positionals = splitShellArgs(text)
+		var err error
+		if positionals, err = splitShellArgs(text); err != nil {
+			return mcplib.NewToolResultError(err.Error())
 		}
 	}
 	return runMirroredWithPositionals(ctx, rootFactory, commandPath, args, positionals)
@@ -219,8 +220,10 @@ func cliArgsFromMCP(args map[string]any) []string {
 }
 
 // splitShellArgs whitespace-splits with shell-safe double- and single-quoted
-// token preservation and backslash escapes.
-func splitShellArgs(s string) []string {
+// token preservation and backslash escapes. An unclosed quote is refused, as a
+// shell refuses it: dropping it would turn "Alzheimer's" into the name of a
+// different tag and act on that one.
+func splitShellArgs(s string) ([]string, error) {
 	var tokens []string
 	var cur []rune
 	inSingleQuote := false
@@ -243,7 +246,7 @@ func splitShellArgs(s string) []string {
 		case r == '"' && !inSingleQuote:
 			inDoubleQuote = !inDoubleQuote
 			hasToken = true
-		case (r == ' ' || r == '\t') && !inSingleQuote && !inDoubleQuote:
+		case (r == ' ' || r == '\t' || r == '\n' || r == '\r') && !inSingleQuote && !inDoubleQuote:
 			if hasToken {
 				tokens = append(tokens, string(cur))
 				cur = cur[:0]
@@ -254,11 +257,14 @@ func splitShellArgs(s string) []string {
 			hasToken = true
 		}
 	}
+	if inSingleQuote || inDoubleQuote {
+		return nil, fmt.Errorf("args has an unclosed quote: %q; args follows shell quoting, so put a value that contains an apostrophe in double quotes", s)
+	}
 	if escaped {
 		cur = append(cur, '\\')
 	}
 	if hasToken {
 		tokens = append(tokens, string(cur))
 	}
-	return tokens
+	return tokens, nil
 }

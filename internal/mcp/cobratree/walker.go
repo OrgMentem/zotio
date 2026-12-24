@@ -48,7 +48,7 @@ func RegisterAll(s *server.MCPServer, rootFactory func() *cobra.Command) {
 		if commandTakesArgs(cmd) {
 			// Keep positional arguments for mirrored commands, but do not advertise this
 			// as a raw flag escape hatch.
-			options = append(options, mcplib.WithString("args", mcplib.Description("Additional positional arguments to append to the command. Raw CLI flags are rejected.")))
+			options = append(options, mcplib.WithString("args", mcplib.Description("Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.")))
 		}
 		options = append(options, mirrorHintOptions(cmd, path)...)
 		s.AddTool(mcplib.NewTool(toolName, options...), safeInProcessHandler(rootFactory, path, allowedFlags))
@@ -229,7 +229,10 @@ func safeInProcessHandler(rootFactory func() *cobra.Command, commandPath []strin
 		if err := validateMirrorArguments(callArgs, allowedFlags); err != nil {
 			return mcplib.NewToolResultError(err.Error()), nil
 		}
-		positionalPath := positionalPathForArgs(commandPath, callArgs)
+		positionalPath, err := positionalPathForArgs(commandPath, callArgs)
+		if err != nil {
+			return mcplib.NewToolResultError(err.Error()), nil
+		}
 		if len(positionalPath) > len(commandPath) {
 			root, err := orchestrationRoot(ctx, rootFactory)
 			if err != nil {
@@ -268,7 +271,11 @@ func validateMirrorArguments(args map[string]any, allowedFlags map[string]string
 		if !ok {
 			return mirrorArgsTypeError(rawValue)
 		}
-		for _, token := range splitShellArgs(raw) {
+		tokens, err := splitShellArgs(raw)
+		if err != nil {
+			return err
+		}
+		for _, token := range tokens {
 			if strings.HasPrefix(token, "-") {
 				return fmt.Errorf("MCP command mirror args accepts positional arguments only; raw flag %q is not allowed", token)
 			}

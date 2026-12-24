@@ -48,7 +48,7 @@ func RegisterWorkflowSubmit(s *server.MCPServer, rootFactory func() *cobra.Comma
 			"properties": map[string]any{
 				"command":      map[string]any{"type": "string", "description": "Mirrorable command path, such as items enrich."},
 				"flags":        map[string]any{"type": "object", "description": "Safe command flags by name.", "additionalProperties": true},
-				"args":         map[string]any{"type": "string", "description": "Positional arguments only."},
+				"args":         map[string]any{"type": "string", "description": "Positional arguments only. Shell quoting applies: double-quote a value with spaces or an apostrophe."},
 				"name":         map[string]any{"type": "string", "description": "Optional step name."},
 				"stdin_from":   map[string]any{"type": "string", "description": "Name of an earlier step whose output becomes stdin."},
 				"stdin_select": map[string]any{"type": "string", "description": "JSON selector over the stdin_from step's output, such as findings[kind=missing_doi].item_key; each selected value becomes one stdin line. Missing, malformed, or incompatible selections fail the step; no values skip it."},
@@ -202,7 +202,10 @@ func workflowSubmitSteps(ctx context.Context, rootFactory func() *cobra.Command,
 		argv := append([]string{}, path...)
 		argv = append(argv, cliArgsFromMCP(execArgs)...)
 		if positionalArgs, _ := execArgs["args"].(string); positionalArgs != "" {
-			positionals := splitShellArgs(positionalArgs)
+			positionals, err := splitShellArgs(positionalArgs)
+			if err != nil {
+				return nil, workflowSubmitStepError(index, err.Error())
+			}
 			positionalPath = append(positionalPath, positionals...)
 			argv = append(argv, positionals...)
 		}
@@ -245,17 +248,21 @@ func positionalBindingError(root *cobra.Command, expectedPath, positionalPath []
 // command path. Non-string values are left for validateMirrorArguments to
 // refuse; nil and blank stay on the validated path so the binding check is a
 // no-op for calls without positionals.
-func positionalPathForArgs(commandPath []string, args map[string]any) []string {
+func positionalPathForArgs(commandPath []string, args map[string]any) ([]string, error) {
 	base := append([]string{}, commandPath...)
 	raw, exists := args["args"]
 	if !exists || raw == nil {
-		return base
+		return base, nil
 	}
 	text, ok := raw.(string)
-	if !ok || strings.TrimSpace(text) == "" {
-		return base
+	if !ok {
+		return base, nil
 	}
-	return append(base, splitShellArgs(text)...)
+	positionals, err := splitShellArgs(text)
+	if err != nil {
+		return nil, err
+	}
+	return append(base, positionals...), nil
 }
 
 func workflowSubmitVars(raw any) (map[string]string, error) {
