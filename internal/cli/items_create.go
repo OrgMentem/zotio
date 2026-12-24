@@ -78,6 +78,34 @@ governs only Web API requests and does not pace connector calls.`,
 			// journaled count are always the same N.
 			ops := itemsCreatePreflightOps(body)
 			gated := mutation.CheckGates(mutationOptions(flags), ops) != nil
+			// A connector target means nothing to the Web API, so a web route
+			// would file the items elsewhere and still exit 0.
+			var route createRoute
+			if strings.TrimSpace(flags.connectorTarget) != "" && !gated {
+				reason := "the input carries client keys that the desktop connector cannot honor"
+				if !keyedAuto {
+					route, err = flags.resolveCreateRoute(cmd.Context(), false)
+					if err != nil {
+						return err
+					}
+					reason = ""
+					if route.via == "web" {
+						switch route.cause {
+						case webRouteCauseExplicitWeb:
+							reason = "--via web was given"
+						case webRouteCauseGroup:
+							reason = "--group targets a group library"
+						case webRouteCauseConnectorUnavailable:
+							reason = route.detail
+						default:
+							reason = "the configured base URL is not a local Zotero API"
+						}
+					}
+				}
+				if reason != "" {
+					return usageErr(fmt.Errorf("--connector-target needs the desktop connector, but this create goes through the Web API (%s); start Zotero desktop, or remove --connector-target and set \"collections\" on each item", reason))
+				}
+			}
 			var c *client.Client
 			if keyedAuto && !gated {
 				c, err = flags.newClient()
@@ -87,8 +115,7 @@ governs only Web API requests and does not pace connector calls.`,
 				if c.Config.AuthHeader() == "" {
 					return preconditionErr(fmt.Errorf("the input carries client keys that the desktop connector cannot honor; set ZOTERO_API_KEY or remove the key fields: %w", errMissingWriteKey))
 				}
-				if flags.group == "" && isLocalZoteroAPI(c.Config.BaseURL) &&
-					(!itemsCreateHasCollections(body) || strings.TrimSpace(flags.connectorTarget) != "") {
+				if flags.group == "" && isLocalZoteroAPI(c.Config.BaseURL) && !itemsCreateHasCollections(body) {
 					otherwise, routeErr := flags.resolveCreateVia(cmd.Context(), false)
 					connectorBypassed = routeErr == nil && otherwise == "connector"
 				}
@@ -98,7 +125,9 @@ governs only Web API requests and does not pace connector calls.`,
 				return render(env, runErr)
 			}
 			via := "web"
-			if !keyedAuto {
+			if route.via != "" {
+				via = route.via
+			} else if !keyedAuto {
 				via, err = flags.resolveCreateVia(cmd.Context(), false)
 				if err != nil {
 					return err
