@@ -105,7 +105,7 @@ func (f *rootFlags) resolveCreateRoute(ctx context.Context, collectionRequested 
 		if err != nil {
 			return createRoute{}, configErr(err)
 		}
-		if f.group != "" {
+		if writeGroupID(cfg, f.group) != "" {
 			// The desktop connector has no group parameter; keep group writes on Web API.
 			return createRoute{via: "web", cause: webRouteCauseGroup}, nil
 		}
@@ -127,8 +127,12 @@ func (f *rootFlags) resolveCreateRoute(ctx context.Context, collectionRequested 
 	case "web":
 		return createRoute{via: "web", cause: webRouteCauseExplicitWeb}, nil
 	case "connector":
-		if f.group != "" {
-			return createRoute{}, fmt.Errorf("--via connector cannot honor --group; use --via web for group writes")
+		cfg, err := config.Load(f.configPath)
+		if err != nil {
+			return createRoute{}, configErr(err)
+		}
+		if writeGroupID(cfg, f.group) != "" {
+			return createRoute{}, fmt.Errorf("--via connector cannot honor --group or a group base URL; use --via web for group writes")
 		}
 		conn, err := f.newConnector()
 		if err != nil {
@@ -145,6 +149,20 @@ func (f *rootFlags) resolveCreateRoute(ctx context.Context, collectionRequested 
 
 var errMissingWriteKey = errors.New("writes require a Zotero Web API key: the local API is read-only; run zotio auth set-token --stdin or set ZOTERO_API_KEY")
 
+// writeGroupID names the group library a write belongs to: the --group selector,
+// or the group a base URL such as http://localhost:23119/api/groups/123 names.
+// Reads follow that base, so a write that ignored it would land in the personal
+// library.
+func writeGroupID(cfg *config.Config, group string) string {
+	if group != "" || cfg == nil {
+		return group
+	}
+	if kind, id, ok := baseURLLibraryPrefix(cfg.BaseURL); ok && kind == "groups" {
+		return id
+	}
+	return ""
+}
+
 // resolveWebWriteBase returns the Web API base URL writes should target.
 // A missing key is a precondition failure with credential setup guidance.
 // For a group the path needs only the group ID; for a personal library it needs
@@ -154,7 +172,7 @@ func resolveWebWriteBase(ctx context.Context, cfg *config.Config, group string, 
 	if cfg == nil || cfg.AuthHeader() == "" {
 		return "", preconditionErr(errMissingWriteKey)
 	}
-	if group != "" {
+	if group = writeGroupID(cfg, group); group != "" {
 		return zoteroWebAPIBase + "/groups/" + group, nil
 	}
 	id := cfg.UserID
@@ -181,7 +199,7 @@ func resolveWebWriteBaseWithoutPersist(ctx context.Context, cfg *config.Config, 
 	if cfg == nil || cfg.AuthHeader() == "" {
 		return "", nil
 	}
-	if group != "" {
+	if group = writeGroupID(cfg, group); group != "" {
 		return zoteroWebAPIBase + "/groups/" + group, nil
 	}
 	id := cfg.UserID

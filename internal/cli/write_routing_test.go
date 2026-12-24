@@ -33,6 +33,16 @@ func TestResolveWebWriteBase(t *testing.T) {
 	if err != nil || got != zoteroWebAPIBase+"/groups/12345" {
 		t.Errorf("group: got (%q, %v)", got, err)
 	}
+	// Reads follow a local base that names a group, so writes must too, even
+	// when the key's own user ID is known.
+	for name, resolve := range map[string]func(context.Context, *config.Config, string, time.Duration) (string, error){
+		"apply": resolveWebWriteBase, "preview": resolveWebWriteBaseWithoutPersist,
+	} {
+		cfg := &config.Config{ZoteroApiKey: "k", UserID: "99999", BaseURL: "http://localhost:23119/api/groups/123"}
+		if got, err := resolve(context.Background(), cfg, "", time.Second); err != nil || got != zoteroWebAPIBase+"/groups/123" {
+			t.Errorf("%s with a local group base: got (%q, %v), want /groups/123", name, got, err)
+		}
+	}
 }
 
 func TestResolveWebWriteBaseResolvesAndCachesUserID(t *testing.T) {
@@ -495,6 +505,16 @@ func TestResolveCreateVia(t *testing.T) {
 	explicitGroupFlags := rootFlags{configPath: testConfigFile(t, "http://localhost:23119/api/users/0"), via: "connector", group: "12345", timeout: time.Second}
 	if got, err := explicitGroupFlags.resolveCreateVia(context.Background(), false); err == nil || got != "" {
 		t.Fatalf("explicit connector group = (%q, %v), want error", got, err)
+	}
+
+	groupBase := testConfigFile(t, "http://localhost:23119/api/groups/123")
+	groupBaseFlags := rootFlags{configPath: groupBase, via: "auto", timeout: time.Second}
+	if got, err := groupBaseFlags.resolveCreateVia(context.Background(), false); err != nil || got != "web" {
+		t.Fatalf("auto group base = (%q, %v), want web", got, err)
+	}
+	groupBaseFlags.via = "connector"
+	if got, err := groupBaseFlags.resolveCreateVia(context.Background(), false); err == nil || got != "" {
+		t.Fatalf("explicit connector group base = (%q, %v), want error", got, err)
 	}
 
 	webFlags := rootFlags{configPath: testConfigFile(t, "https://api.zotero.org/users/5847066"), via: "connector", timeout: time.Second}

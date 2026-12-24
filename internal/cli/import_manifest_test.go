@@ -230,15 +230,24 @@ func TestImportApplyChecksTheLibraryOfTheWriteClient(t *testing.T) {
 			t.Fatalf("apply = %v with %d writes, want the writes attempted", err, fake.writes.Load())
 		}
 	})
-	t.Run("desktop base names a group, writes reach the key owner", func(t *testing.T) {
+	t.Run("desktop base names a group, writes reach that group", func(t *testing.T) {
 		isolateImportWriteEnv(t, "http://localhost:23119/api/groups/42", "")
 		t.Setenv("ZOTERO_API_KEY", "owner-333-key")
 		fake := keyOwnerServer(t, "333")
 		m := boundImportManifest()
 		m.Library = "groups/42"
+		// Attach and skip only: the attach writes through the fake.
+		m.Entries = m.Entries[1:]
 		err := apply(t, writeImportApplyTestManifest(t, m))
-		if ExitCode(err) != 2 || !strings.Contains(err.Error(), "groups/42") || !strings.Contains(err.Error(), "users/333") || fake.writes.Load() != 0 {
-			t.Fatalf("apply = %v, want usage exit 2: the manifest is groups/42's, the writes reach users/333", err)
+		if err != nil && strings.Contains(err.Error(), "resolved against library") || fake.writes.Load() == 0 {
+			t.Fatalf("apply = %v with %d writes, want the writes attempted in groups/42", err, fake.writes.Load())
+		}
+		// A manifest of the key owner's library no longer matches.
+		m.Library = "users/333"
+		writes := fake.writes.Load()
+		err = apply(t, writeImportApplyTestManifest(t, m))
+		if ExitCode(err) != 2 || !strings.Contains(err.Error(), "groups/42") || fake.writes.Load() != writes {
+			t.Fatalf("apply = %v, want usage exit 2 naming groups/42 and no write", err)
 		}
 	})
 	// A failed resolution is the write path's own error: no check that warns

@@ -496,16 +496,17 @@ func duplicateResolvePreviewURI(ctx context.Context, flags *rootFlags) (string, 
 	}
 	base := c.BaseURL
 	if c.ResolveWriteBase != nil {
-		if flags.group != "" || c.Config.UserID != "" {
+		group := writeGroupID(c.Config, flags.group)
+		if group != "" || c.Config.UserID != "" {
 			// Both values come from the same rules as resolveWebWriteBase;
 			// there is no need to look up the key when we already know the ID.
-			if flags.group != "" {
-				base = zoteroWebAPIBase + "/groups/" + flags.group
+			if group != "" {
+				base = zoteroWebAPIBase + "/groups/" + group
 			} else {
 				base = zoteroWebAPIBase + "/users/" + c.Config.UserID
 			}
 		} else {
-			base, err = resolveWebWriteBaseWithoutPersist(ctx, c.Config, flags.group, flags.timeout)
+			base, err = resolveWebWriteBaseWithoutPersist(ctx, c.Config, group, flags.timeout)
 			if err != nil {
 				return "", preconditionErr(fmt.Errorf("cannot resolve the Zotero library ID for duplicate merge relations: %w", err))
 			}
