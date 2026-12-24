@@ -288,8 +288,13 @@ func ExecuteRootInProcess(ctx context.Context, root *cobra.Command) (err error) 
 	if deliverErr != nil && isCobraUsageError(deliverErr) {
 		deliverErr = usageErr(deliverErr)
 	}
-	if derr := deliverCapturedOutput(deliverErr, deliverCtx, flags.deliverSink, flags.deliverSpool, flags.compact); derr != nil && err == nil {
-		return derr
+	if derr := deliverCapturedOutput(deliverErr, deliverCtx, flags.deliverSink, flags.deliverSpool, flags.compact); derr != nil {
+		if err == nil {
+			return derr
+		}
+		// The command's own failure keeps the exit code, but an alert that a
+		// failed gate should have sent must not disappear without a word.
+		fmt.Fprintf(root.ErrOrStderr(), "warning: %v\n", derr)
 	}
 	return err
 }
