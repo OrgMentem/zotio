@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"io"
 	"reflect"
 	"testing"
 )
@@ -17,11 +18,11 @@ func TestParseBibTeXItemsQuoteInsideBraces(t *testing.T) {
 		{"one quote per entry stays two entries",
 			"@article{a, title = {Alpha 5\" disk}, year = {1}}\n@article{b, title = {Beta 3\" disk}, year = {2}}",
 			[]string{`Alpha 5" disk`, `Beta 3" disk`}},
-		{"quoted string value still delimits", `@article{a, title = "Say {\"hi\"}, now", year = {1}}`, []string{`Say {"hi"}, now`}},
-		{"brace inside quoted value", `@article{a, title = "A {B}, C", year = {1}}`, []string{`A {B}, C`}},
+		{"quoted string value still delimits", `@article{a, title = "Say {"}hi{"}, now", year = {1}}`, []string{`Say "hi", now`}},
+		{"brace inside quoted value", `@article{a, title = "A {B}, C", year = {1}}`, []string{`A B, C`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			items, err := parseBibTeXItems(tc.bib, "")
+			items, err := parseBibTeXItems(tc.bib, "", io.Discard)
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
@@ -53,7 +54,7 @@ func TestBibTeXMetaBlocksAreNotRecords(t *testing.T) {
 		{"only meta blocks", "@string{a = {b}}\n@comment{c}", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			items, err := parseBibTeXItems(tc.bib, "")
+			items, err := parseBibTeXItems(tc.bib, "", io.Discard)
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
@@ -83,7 +84,7 @@ func TestBibTeXAuthorBraceProtection(t *testing.T) {
 		{"quoted corporate", `"{World Health Organization}"`, []map[string]any{org("World Health Organization")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			items, err := parseBibTeXItems("@article{k, title={T}, author = "+tc.author+"}", "")
+			items, err := parseBibTeXItems("@article{k, title={T}, author = "+tc.author+"}", "", io.Discard)
 			if err != nil || len(items) != 1 {
 				t.Fatalf("parse: %v %v", items, err)
 			}

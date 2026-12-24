@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +12,7 @@ import (
 
 func TestImportFileEncoding(t *testing.T) {
 	for _, format := range []string{"bibtex", "ris"} {
-		if _, err := parseImportFileItems("@book{a, title={M\xfcller}}\nTY  - BOOK\n", format, ""); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
+		if _, err := parseImportFileItems("@book{a, title={M\xfcller}}\nTY  - BOOK\n", format, "", io.Discard); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
 			t.Fatalf("%s latin-1 err = %v", format, err)
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -466,7 +467,7 @@ func TestImportFileRejectsCSLJSONWithoutConnector(t *testing.T) {
 func TestImportFile_RIS(t *testing.T) {
 	t.Run("dispatchThroughParseImportFileItems", func(t *testing.T) {
 		ris := "TY  - JOUR\nTI  - Dispatch Title\nAU  - Doe, John\nPY  - 2020/05/10\nER  -\n"
-		items, err := parseImportFileItems(ris, "ris", "")
+		items, err := parseImportFileItems(ris, "ris", "", io.Discard)
 		if err != nil {
 			t.Fatalf("parseImportFileItems ris = %v, want nil", err)
 		}
@@ -479,8 +480,8 @@ func TestImportFile_RIS(t *testing.T) {
 		if got := items[0]["title"]; got != "Dispatch Title" {
 			t.Fatalf("dispatch title = %v, want %v", got, "Dispatch Title")
 		}
-		if got := items[0]["date"]; got != "2020" {
-			t.Fatalf("dispatch date = %v, want %v", got, "2020")
+		if got := items[0]["date"]; got != "2020-05-10" {
+			t.Fatalf("dispatch date = %v, want %v", got, "2020-05-10")
 		}
 	})
 
@@ -507,7 +508,7 @@ func TestImportFile_RIS(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				ris := "TY  - " + tc.ty + "\nTI  - Title\nER  -\n"
-				items, err := parseRISItems(ris, "")
+				items, err := parseRISItems(ris, "", io.Discard)
 				if err != nil {
 					t.Fatalf("parseRISItems TY %q = %v, want nil", tc.ty, err)
 				}
@@ -568,7 +569,7 @@ func TestImportFile_RIS(t *testing.T) {
 			"ER  -",
 		}, "\n") + "\n"
 
-		items, err := parseRISItems(ris, "")
+		items, err := parseRISItems(ris, "", io.Discard)
 		if err != nil {
 			t.Fatalf("parseRISItems multi = %v, want nil", err)
 		}
@@ -623,7 +624,7 @@ func TestImportFile_RIS(t *testing.T) {
 			t.Fatalf("countImportFileRecords ris = %d, want 8", got)
 		}
 		// Same through the extension dispatch.
-		dispatched, err := parseImportFileItems(ris, "ris", "")
+		dispatched, err := parseImportFileItems(ris, "ris", "", io.Discard)
 		if err != nil {
 			t.Fatalf("parseImportFileItems multi = %v, want nil", err)
 		}
@@ -647,7 +648,7 @@ func TestImportFile_RIS(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				ris := "TY  - JOUR\n" + tc.field + "  - Title via " + tc.field + "\nER  -\n"
-				items, err := parseRISItems(ris, "")
+				items, err := parseRISItems(ris, "", io.Discard)
 				if err != nil {
 					t.Fatalf("parseRISItems %s = %v, want nil", tc.field, err)
 				}
@@ -671,7 +672,7 @@ func TestImportFile_RIS(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				ris := "TY  - JOUR\n" + tc.tag + "  - Smith, John\nER  -\n"
-				items, err := parseRISItems(ris, "")
+				items, err := parseRISItems(ris, "", io.Discard)
 				if err != nil {
 					t.Fatalf("parseRISItems %s = %v, want nil", tc.tag, err)
 				}
@@ -707,7 +708,7 @@ func TestImportFile_RIS(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				ris := "TY  - JOUR\nAU  - " + tc.raw + "\nER  -\n"
-				items, err := parseRISItems(ris, "")
+				items, err := parseRISItems(ris, "", io.Discard)
 				if err != nil {
 					t.Fatalf("parseRISItems author %q = %v, want nil", tc.raw, err)
 				}
@@ -742,7 +743,7 @@ func TestImportFile_RIS(t *testing.T) {
 
 	t.Run("multipleAuthors", func(t *testing.T) {
 		ris := "TY  - JOUR\nAU  - Smith, John\nAU  - Jane Doe\nAU  - Plato\nER  -\n"
-		items, err := parseRISItems(ris, "")
+		items, err := parseRISItems(ris, "", io.Discard)
 		if err != nil {
 			t.Fatalf("parseRISItems multi authors = %v, want nil", err)
 		}
@@ -773,14 +774,14 @@ func TestImportFile_RIS(t *testing.T) {
 		}{
 			{name: "PY plain year", tag: "PY", val: "2020", want: "2020"},
 			{name: "Y1 plain year", tag: "Y1", val: "2019", want: "2019"},
-			{name: "PY slash YYYY/MM/DD", tag: "PY", val: "2020/05/15", want: "2020"},
-			{name: "Y1 slash YYYY/MM/DD", tag: "Y1", val: "2018/12/01", want: "2018"},
-			{name: "PY slash YYYY/MM", tag: "PY", val: "2021/12", want: "2021"},
-			{name: "PY slash with spaces", tag: "PY", val: " 2022 / 01 / 03 ", want: "2022"},
+			{name: "PY slash YYYY/MM/DD", tag: "PY", val: "2020/05/15", want: "2020-05-15"},
+			{name: "Y1 slash YYYY/MM/DD", tag: "Y1", val: "2018/12/01", want: "2018-12-01"},
+			{name: "PY slash YYYY/MM", tag: "PY", val: "2021/12", want: "2021-12"},
+			{name: "PY slash with spaces", tag: "PY", val: " 2022 / 01 / 03 ", want: "2022-01-03"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				ris := "TY  - JOUR\n" + tc.tag + "  - " + tc.val + "\nER  -\n"
-				items, err := parseRISItems(ris, "")
+				items, err := parseRISItems(ris, "", io.Discard)
 				if err != nil {
 					t.Fatalf("parseRISItems date %s %q = %v, want nil", tc.tag, tc.val, err)
 				}
@@ -808,7 +809,7 @@ func TestImportFile_RIS(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				ris := "TY  - JOUR\n" + tc.tag + "  - " + tc.value + "\nER  -\n"
-				items, err := parseRISItems(ris, "")
+				items, err := parseRISItems(ris, "", io.Discard)
 				if err != nil {
 					t.Fatalf("parseRISItems %s = %v, want nil", tc.tag, err)
 				}
@@ -822,7 +823,7 @@ func TestImportFile_RIS(t *testing.T) {
 	t.Run("recordBoundariesER", func(t *testing.T) {
 		// ER ends a record; missing final ER still flushes the last record.
 		ris := "TY  - JOUR\nTI  - First\nER  -\nTY  - BOOK\nTI  - Second\nER  -\nTY  - CONF\nTI  - Third without ER\n"
-		items, err := parseRISItems(ris, "")
+		items, err := parseRISItems(ris, "", io.Discard)
 		if err != nil {
 			t.Fatalf("parseRISItems boundaries = %v, want nil", err)
 		}
@@ -843,7 +844,7 @@ func TestImportFile_RIS(t *testing.T) {
 		}
 		// Stray blank lines between records must not create phantom records.
 		risBlanks := "TY  - JOUR\nTI  - A\nER  -\n\n\nTY  - BOOK\nTI  - B\nER  -\n"
-		items, err = parseRISItems(risBlanks, "")
+		items, err = parseRISItems(risBlanks, "", io.Discard)
 		if err != nil {
 			t.Fatalf("parseRISItems blanks = %v, want nil", err)
 		}
@@ -874,11 +875,11 @@ func TestImportFile_RIS(t *testing.T) {
 		// Insert an extra stray CRLF blank line between records to mimic reference-manager export.
 		risCRLF = strings.ReplaceAll(risCRLF, "ER  -\r\nTY", "ER  -\r\n\r\nTY")
 
-		itemsLF, err := parseRISItems(risLF, "")
+		itemsLF, err := parseRISItems(risLF, "", io.Discard)
 		if err != nil {
 			t.Fatalf("parseRISItems LF = %v, want nil", err)
 		}
-		itemsCRLF, err := parseRISItems(risCRLF, "")
+		itemsCRLF, err := parseRISItems(risCRLF, "", io.Discard)
 		if err != nil {
 			t.Fatalf("parseRISItems CRLF = %v, want nil", err)
 		}
@@ -900,7 +901,7 @@ func TestImportFile_RIS(t *testing.T) {
 			t.Fatalf("countImportFileRecords CRLF = %d, want 3", got)
 		}
 		// Also via dispatch.
-		dispatched, err := parseImportFileItems(risCRLF, "ris", "")
+		dispatched, err := parseImportFileItems(risCRLF, "ris", "", io.Discard)
 		if err != nil {
 			t.Fatalf("parseImportFileItems CRLF = %v, want nil", err)
 		}
@@ -912,7 +913,7 @@ func TestImportFile_RIS(t *testing.T) {
 	t.Run("collectionCarried", func(t *testing.T) {
 		ris := "TY  - JOUR\nTI  - With Collection\nER  -\nTY  - BOOK\nTI  - Second\nER  -\n"
 		const coll = "ABC12345"
-		items, err := parseRISItems(ris, coll)
+		items, err := parseRISItems(ris, coll, io.Discard)
 		if err != nil {
 			t.Fatalf("parseRISItems collection = %v, want nil", err)
 		}
@@ -926,7 +927,7 @@ func TestImportFile_RIS(t *testing.T) {
 			}
 		}
 		// Dispatch path also carries it.
-		dispatched, err := parseImportFileItems(ris, "ris", coll)
+		dispatched, err := parseImportFileItems(ris, "ris", coll, io.Discard)
 		if err != nil {
 			t.Fatalf("parseImportFileItems collection = %v, want nil", err)
 		}
@@ -937,7 +938,7 @@ func TestImportFile_RIS(t *testing.T) {
 			}
 		}
 		// Empty collection adds nothing.
-		empty, err := parseRISItems(ris, "")
+		empty, err := parseRISItems(ris, "", io.Discard)
 		if err != nil {
 			t.Fatalf("parseRISItems empty collection = %v, want nil", err)
 		}
@@ -1020,6 +1021,7 @@ func TestImportFileTypeAwareFields(t *testing.T) {
 		"conferencePaper": {"proceedingsTitle": true, "volume": true, "issue": true, "pages": true},
 		"book":            {"volume": true},
 		"document":        {},
+		"report":          {"pages": true},
 	}
 	forbidden := []string{"publicationTitle", "bookTitle", "proceedingsTitle", "volume", "issue", "pages"}
 	check := func(t *testing.T, item map[string]any) {
@@ -1031,7 +1033,7 @@ func TestImportFileTypeAwareFields(t *testing.T) {
 			}
 		}
 	}
-	items, err := parseRISItems("TY  - CHAP\nT2  - Container Book\nER  -\nTY  - CONF\nT2  - Proc\nER  -\nTY  - BOOK\nJF  - Series\nER  -\n", "")
+	items, err := parseRISItems("TY  - CHAP\nT2  - Container Book\nER  -\nTY  - CONF\nT2  - Proc\nER  -\nTY  - BOOK\nJF  - Series\nER  -\n", "", io.Discard)
 	if err != nil || len(items) != 3 {
 		t.Fatalf("parseRISItems = %v, %v", items, err)
 	}
@@ -1047,7 +1049,7 @@ func TestImportFileTypeAwareFields(t *testing.T) {
 		"inproceedings": {"booktitle": "Proc", "number": "7", "pages": "1-2"},
 		"incollection":  {"booktitle": "Book", "number": "7", "pages": "1-2"},
 	} {
-		item := bibTeXItemFromFields(entryType, fields)
+		item := bibTeXItemFromFields(entryType, fields, &importWarnings{})
 		check(t, item)
 		switch entryType {
 		case "inproceedings":
@@ -1067,7 +1069,7 @@ func TestParseRISItemsIgnoresTagsOutsideRecords(t *testing.T) {
 		"TI  - Orphan\nTY  - JOUR\nTI  - Real\nER  -\n",
 		"TY  - JOUR\nTI  - Real\nER  -\nTI  - Orphan\n",
 	} {
-		items, err := parseRISItems(ris, "")
+		items, err := parseRISItems(ris, "", io.Discard)
 		if err != nil || len(items) != 1 || items[0]["itemType"] != "journalArticle" || items[0]["title"] != "Real" {
 			t.Fatalf("parseRISItems(%q) = %v, %v", ris, items, err)
 		}
