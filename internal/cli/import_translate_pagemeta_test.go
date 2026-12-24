@@ -727,8 +727,8 @@ func TestItemFromEmbeddedMeta_ContainerFieldPerType(t *testing.T) {
 
 func TestVisibleTextDropsHiddenBlocks(t *testing.T) {
 	for body, want := range map[string]string{
-		`<p>a</p><SCRIPT src=x>no</script><style>no</style><!-- no --><b>b</b>`: "a b",
-		`a<!---->b<script>never closed`:                                         "a b",
+		`<p>a</p><SCRIPT src=x>no</script ><style>no</style><!-- no --><b>b</b>`: "a b",
+		`a<!---->b<script>never closed`:                                          "a b",
 	} {
 		if got := visibleText(body); got != want {
 			t.Errorf("visibleText(%q) = %q, want %q", body, got, want)

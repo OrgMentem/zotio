@@ -119,15 +119,28 @@ func setImportField(item map[string]any, base, value string) bool {
 	return true
 }
 
+// addImportExtra adds a line to Extra, which stays a builder until
+// finishImportItem: a record can hold any number of notes.
 func addImportExtra(item map[string]any, line string) {
 	line = strings.TrimSpace(line)
 	if line == "" {
 		return
 	}
-	if extra, _ := item["extra"].(string); extra != "" {
-		line = extra + "\n" + line
+	extra, ok := item["extra"].(*strings.Builder)
+	if ok {
+		extra.WriteByte('\n')
+	} else {
+		extra = &strings.Builder{}
+		item["extra"] = extra
 	}
-	item["extra"] = line
+	extra.WriteString(line)
+}
+
+func finishImportItem(item map[string]any) map[string]any {
+	if extra, ok := item["extra"].(*strings.Builder); ok {
+		item["extra"] = extra.String()
+	}
+	return item
 }
 
 // importCreatorType maps a role to a creator type the item type accepts.
@@ -178,17 +191,14 @@ func importCreator(creatorType, first, last string) map[string]any {
 	return nil
 }
 
-func addImportTag(item map[string]any, tag string) {
+// addImportTag adds a tag once; seen holds the tags of the item so far.
+func addImportTag(item map[string]any, seen map[string]bool, tag string) {
 	tag = strings.TrimSpace(tag)
-	if tag == "" {
+	if tag == "" || seen[tag] {
 		return
 	}
+	seen[tag] = true
 	tags, _ := item["tags"].([]map[string]any)
-	for _, existing := range tags {
-		if existing["tag"] == tag {
-			return
-		}
-	}
 	item["tags"] = append(tags, map[string]any{"tag": tag})
 }
 

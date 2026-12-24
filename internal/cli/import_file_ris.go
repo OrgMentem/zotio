@@ -51,7 +51,17 @@ func parseRISItems(content, collection string, warn io.Writer) ([]map[string]any
 	var fields []risField
 	open := false
 
+	// wrapped holds the further lines of the last field's value.
+	var wrapped []string
+	endValue := func() {
+		if len(wrapped) > 0 {
+			last := &fields[len(fields)-1]
+			last.value = strings.TrimSpace(last.value + " " + strings.Join(wrapped, " "))
+			wrapped = wrapped[:0]
+		}
+	}
 	flush := func() {
+		endValue()
 		if !open {
 			return
 		}
@@ -72,7 +82,7 @@ func parseRISItems(content, collection string, warn io.Writer) ([]map[string]any
 			}
 			last := &fields[len(fields)-1]
 			if continuable {
-				last.value = strings.TrimSpace(last.value + " " + text)
+				wrapped = append(wrapped, text)
 			} else if last.tag == "KW" {
 				// EndNote writes one KW tag and then a keyword per line.
 				fields = append(fields, risField{"KW", text})
@@ -91,6 +101,7 @@ func parseRISItems(content, collection string, warn io.Writer) ([]map[string]any
 			// A tagged line outside a TY..ER record is not a record: only TY
 			// starts one, matching countImportFileRecords.
 			if open {
+				endValue()
 				fields = append(fields, risField{tag, value})
 				continuable = risTextTags[tag]
 			}
@@ -155,6 +166,7 @@ func risItemFromFields(itemType string, fields []risField, warnings *importWarni
 	var startPage, endPage, date string
 	datePrecision := -1
 	containers := make(map[string]string)
+	seenTags := map[string]bool{}
 	var links []risField
 
 	for _, field := range fields {
@@ -202,7 +214,7 @@ func risItemFromFields(itemType string, fields []risField, warnings *importWarni
 				set("ISSN")
 			}
 		case "KW":
-			addImportTag(item, value)
+			addImportTag(item, seenTags, value)
 		case "N1":
 			addImportExtra(item, value)
 		case "M3":
@@ -258,7 +270,7 @@ func risItemFromFields(itemType string, fields []risField, warnings *importWarni
 	if len(creators) > 0 {
 		item["creators"] = creators
 	}
-	return item
+	return finishImportItem(item)
 }
 
 // setRISContainers places the best container title. An abbreviation tag beside

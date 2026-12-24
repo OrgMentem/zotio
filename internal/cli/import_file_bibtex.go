@@ -123,18 +123,19 @@ func findClosingParen(s string, open int) (int, error) {
 var bibTeXMonths = [...]string{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
 
 const (
-	// What macros, xdata and crossref may add to a file. "@string{b = a # a}"
-	// doubles with every line, so a small file could fill the memory.
-	bibTeXMaxExpansion = 64 << 20
+	// What macros, xdata and crossref may add to a file; a large file may add
+	// more. "@string{b = a # a}" doubles with every line, so without a limit a
+	// small file could fill the memory.
+	bibTeXMinExpansion = 64 << 20
 	bibTeXMaxParents   = 16
 )
 
 // bibTeXExpansion counts the bytes that macros and parents have added.
-type bibTeXExpansion struct{ used int }
+type bibTeXExpansion struct{ used, limit int }
 
 func (e *bibTeXExpansion) add(n int) error {
-	if e.used += n; e.used > bibTeXMaxExpansion {
-		return fmt.Errorf("the BibTeX macros and cross-references expand to more than %d MB", bibTeXMaxExpansion>>20)
+	if e.used += n; e.used > e.limit {
+		return fmt.Errorf("the BibTeX macros and cross-references expand to more than %d MB", e.limit>>20)
 	}
 	return nil
 }
@@ -156,7 +157,7 @@ func parseBibTeXItems(content, collection string, warn io.Writer) ([]map[string]
 		macros[strings.ToLower(month[:3])] = month
 	}
 	warnings := &importWarnings{}
-	expansion := &bibTeXExpansion{}
+	expansion := &bibTeXExpansion{limit: max(bibTeXMinExpansion, 16*len(content))}
 	records := make([]*bibTeXRecord, 0, len(blocks))
 	byKey := make(map[string]*bibTeXRecord, len(blocks))
 	for _, block := range blocks {
@@ -231,7 +232,7 @@ func (b *bibTeXInheritance) fields(record *bibTeXRecord, depth int) (map[string]
 	inherit := func(name, value string) {
 		if _, ok := fields[name]; !ok && value != "" {
 			fields[name] = value
-			lentBytes += len(value)
+			lentBytes += len(name) + len(value) + 32 // about what a map entry takes
 		}
 	}
 	// parentOf returns nil without an error for a parent that is missing, too
@@ -254,6 +255,10 @@ func (b *bibTeXInheritance) fields(record *bibTeXRecord, depth int) (map[string]
 			}
 			for name, value := range lent {
 				inherit(name, value)
+			}
+			// Reading a parent costs as much as inheriting from it.
+			if err := b.expansion.add(32 * len(lent)); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -602,14 +607,15 @@ func bibTeXItemFromFields(entryType string, fields map[string]string, warnings *
 		if strings.Contains(keywords, ";") {
 			separator = ";"
 		}
+		seen := map[string]bool{}
 		for keyword := range strings.SplitSeq(keywords, separator) {
-			addImportTag(item, keyword)
+			addImportTag(item, seen, keyword)
 		}
 	}
 	for name := range fields {
 		warnings.skip(name)
 	}
-	return item
+	return finishImportItem(item)
 }
 
 // setBibTeXDate prefers BibLaTeX's date, then year with month and day as an
