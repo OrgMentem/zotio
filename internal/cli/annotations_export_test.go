@@ -436,3 +436,52 @@ func TestAnnotationsExportCompactKeepsAnnotations(t *testing.T) {
 		t.Fatalf("results = %+v, want PAPER1 with its 3 annotations", env.Results)
 	}
 }
+
+// The mirror's meta.numChildren stays at its old value until the item itself
+// changes, so it must not decide whether the mirrored children are read.
+func TestAnnotationsExportLocalIgnoresStaleChildCount(t *testing.T) {
+	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1")
+	seedAnnotationSearchStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"PAPR2345","meta":{"numChildren":0},"data":{"key":"PAPR2345","itemType":"journalArticle","title":"Stale"}}`),
+		json.RawMessage(`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","parentItem":"PAPR2345"}}`),
+		json.RawMessage(`{"key":"ANNA2345","data":{"key":"ANNA2345","itemType":"annotation","parentItem":"PDFA2345","annotationText":"new highlight"}}`),
+	})
+	out, err := runAnnotationsExportTest(t, &rootFlags{asJSON: true, dataSource: "local"}, "--scope", "item:PAPR2345")
+	if err != nil {
+		t.Fatalf("annotations export: %v", err)
+	}
+	if !strings.Contains(out, "new highlight") {
+		t.Fatalf("output = %s, want the mirrored annotation", out)
+	}
+}
+
+// Zotero reports numChildren only for regular items, so a standalone PDF in a
+// collection has none and its annotations must still be read.
+func TestAnnotationsExportReadsStandaloneAttachment(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/users/0/collections/CDEF2345":
+			_, _ = w.Write([]byte(`{"key":"CDEF2345","data":{"key":"CDEF2345"}}`))
+		case "/users/0/collections/CDEF2345/items/top":
+			_, _ = w.Write([]byte(`[{"key":"PDFS2345","data":{"key":"PDFS2345","itemType":"attachment","title":"Solo"}}]`))
+		case "/users/0/items/PDFS2345/children":
+			_, _ = w.Write([]byte(`[{"key":"ANNS2345","data":{"key":"ANNS2345","itemType":"annotation","parentItem":"PDFS2345","annotationText":"solo highlight"}}]`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.String())
+			http.Error(w, "unexpected request", http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+
+	out, err := runAnnotationsExportTest(t, &rootFlags{asJSON: true, dataSource: "live", noCache: true}, "--collection", "CDEF2345")
+	if err != nil {
+		t.Fatalf("annotations export: %v", err)
+	}
+	if !strings.Contains(out, "solo highlight") {
+		t.Fatalf("output = %s, want the standalone PDF's annotation", out)
+	}
+}
