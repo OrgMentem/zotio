@@ -24,7 +24,7 @@
     "zotero_api_key": {
       "type": "string",
       "title": "ZOTERO_API_KEY",
-      "description": "Optional. Leave blank for read-only use with the Zotero desktop app. Required to edit your library, to reach group libraries, and to work while the desktop app is closed.",
+      "description": "Optional. Without a key you can read your library through the Zotero desktop app, search the synced copy, and add new items to your personal library while Zotero is running. A key is required to edit, move or delete items, and to write to group libraries.",
       "sensitive": true,
       "required": false
     }

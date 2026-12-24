@@ -65,8 +65,8 @@ ZOTIO_DEMO=1 zotio --data-source local items retract-check  # check every DOI ag
 
 ```console
 KEY         STATUS      TYPE        NOTICE DOI                     DATE        SOURCE            TITLE
-WAKE2235   correction  correction  10.1016/s0140-6736(04)15715-2  2004-03-06  retraction-watch  Ileal-Lymphoid-Nodular Hyperplasia, Non-Speci...
 WAKE2235   retracted   retraction  10.1016/s0140-6736(10)60175-4  2010-02-06  retraction-watch  Ileal-Lymphoid-Nodular Hyperplasia, Non-Speci...
+WAKE2235   correction  correction  10.1016/s0140-6736(04)15715-2  2004-03-06  retraction-watch  Ileal-Lymphoid-Nodular Hyperplasia, Non-Speci...
 FAIR222U  correction  addendum    10.1038/s41597-019-0009-6      2019-03-19  publisher         The FAIR Guiding Principles for Scientific Da...
 Checked 21 DOI-bearing items; 3 update notices flagged; 2 DOI(s) not registered with CrossRef.
 ```
@@ -169,7 +169,7 @@ Three properties make it suitable for gating:
 
 ### CI for your bibliography
 
-`--badge` renders any health run as a [shields.io endpoint](https://shields.io/badges/endpoint-badge) JSON artifact — `healthy` green, findings yellow, gate-failure red, `setup required` orange:
+`--badge` renders any health run as a [shields.io endpoint](https://shields.io/badges/endpoint-badge) JSON artifact — `healthy` green, findings yellow, gate-failure red, `setup required` orange, and grey `no findings (N checks skipped)` when a selected check did not run:
 
 ```yaml
 # .github/workflows/bibliography.yml (excerpt)
