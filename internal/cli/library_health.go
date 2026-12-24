@@ -2020,7 +2020,9 @@ func printHealthReport(cmd *cobra.Command, report healthReport) {
 		fmt.Fprintln(out, bold("Remediation plan (preview-first)"))
 		for _, step := range report.RemediationPlan {
 			scope := "global"
-			if step.Scoped {
+			if step.Kind == itemInDeletedCollectionKind && !step.Scoped {
+				scope = "one item"
+			} else if step.Scoped {
 				scope = fmt.Sprintf("%d exact keys via stdin", step.Count)
 			}
 			fmt.Fprintf(out, "  %s — %s (%s)\n", step.Kind, cyan(step.Command), scope)
