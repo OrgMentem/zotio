@@ -362,7 +362,7 @@ func (r *annotationReader) attachOwners(ctx context.Context, rows []annotationRo
 		func(fctx context.Context, key string) (annotationAttachmentInfo, error) {
 			data, err := r.get(fctx, "items", "/items/"+url.PathEscape(key), nil)
 			if err != nil {
-				if apiStatus(err) == 404 {
+				if annotationOwnerMissing(err) {
 					return annotationAttachmentInfo{}, nil
 				}
 				return annotationAttachmentInfo{}, err
@@ -390,7 +390,7 @@ func (r *annotationReader) attachOwners(ctx context.Context, rows []annotationRo
 		func(fctx context.Context, key string) (map[string]any, error) {
 			data, err := r.get(fctx, "items", "/items/"+url.PathEscape(key), nil)
 			if err != nil {
-				if apiStatus(err) == 404 {
+				if annotationOwnerMissing(err) {
 					return nil, nil
 				}
 				return nil, err
@@ -421,6 +421,12 @@ func (r *annotationReader) attachOwners(ctx context.Context, rows []annotationRo
 		rows[i].Summary.ItemTitle = zoteroString(owner, "title")
 	}
 	return rows, nil
+}
+
+// annotationOwnerMissing reports that an owner lookup found nothing: an API 404,
+// or the local mirror's not-found error.
+func annotationOwnerMissing(err error) bool {
+	return apiStatus(err) == 404 || ExitCode(err) == 3
 }
 
 // resolveCohort maps a scope expression to the top-level items it names.

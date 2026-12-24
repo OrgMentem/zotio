@@ -575,3 +575,29 @@ func TestAnnotationsTabularOutput(t *testing.T) {
 		t.Fatalf("export --csv err = %v, want usage error (exit 2)", err)
 	}
 }
+
+// A parent that the mirror does not hold leaves the row without an owner; it
+// used to fail the whole export with "not found".
+func TestAnnotationsExportLocalKeepsOrphanAnnotation(t *testing.T) {
+	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1")
+	seedAnnotationSearchStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","parentItem":"GNEX2345"}}`),
+		json.RawMessage(`{"key":"ANNA2345","data":{"key":"ANNA2345","itemType":"annotation","parentItem":"PDFA2345","annotationText":"orphan highlight"}}`),
+	})
+	// A synced mirror answers "not found" for the missing parent.
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	err = db.SaveSyncState("items", "", 2)
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatalf("save sync state: %v / %v", err, closeErr)
+	}
+	out, err := runAnnotationsExportTest(t, &rootFlags{asJSON: true, dataSource: "local"})
+	if err != nil {
+		t.Fatalf("annotations export: %v", err)
+	}
+	if !strings.Contains(out, "orphan highlight") {
+		t.Fatalf("output = %s, want the orphan annotation", out)
+	}
+}
