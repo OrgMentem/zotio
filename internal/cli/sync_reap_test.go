@@ -372,6 +372,7 @@ func TestSyncIncrementalReconciliationSkippedOnFull(t *testing.T) {
 			keysListings.Add(1)
 			_, _ = w.Write([]byte(``))
 		case r.URL.Path == "/users/0/collections" || r.URL.Path == "/users/0/items/trash":
+			w.Header().Set("Total-Results", "0")
 			_, _ = w.Write([]byte(`[]`))
 		case r.URL.Path == "/users/0/items":
 			_, _ = w.Write([]byte(`[` + memberUnfiled + `]`))

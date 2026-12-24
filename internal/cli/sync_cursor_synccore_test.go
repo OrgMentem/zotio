@@ -795,6 +795,47 @@ func TestFullSyncSkipsSweepForUnstableMultiPageResource(t *testing.T) {
 	}
 }
 
+// A saved-search listing has no edit-stable order, but one complete key listing
+// proves which searches are gone, however many pages the walk took.
+func TestFullSyncSweepsMultiPageSearchesByKeyListing(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	db := syncTestOpenStore(t)
+	defer db.Close()
+	erased := synccoreKey(220)
+	if _, err := db.UpsertKeyed("searches", []string{erased}, []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"key":%q,"data":{"key":%q,"name":"Erased"}}`, erased, erased))}); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Total-Results", "101")
+		w.Header().Set("Last-Modified-Version", "9")
+		if r.URL.Query().Get("format") == "keys" {
+			for index := range 101 {
+				fmt.Fprintln(w, synccoreKey(index))
+			}
+			return
+		}
+		start, _ := strconv.Atoi(r.URL.Query().Get("start"))
+		rows := make([]json.RawMessage, 0, 100)
+		for index := start; index < min(start+100, 101); index++ {
+			key := synccoreKey(index)
+			rows = append(rows, json.RawMessage(fmt.Sprintf(`{"key":%q,"version":9,"data":{"key":%q,"name":"Listed"}}`, key, key)))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(rows)
+	}))
+	defer server.Close()
+	if result := syncResource(context.Background(), syncTestClient(server.URL), db, "searches", 0, true, 0, false); result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	ids, err := db.ResourceIDs("searches")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids[erased] || len(ids) != 101 {
+		t.Errorf("mirror holds %d searches, the erased one present = %v; want the 101 listed ones", len(ids), ids[erased])
+	}
+}
+
 func TestSyncResumeRestartsEqualTotalReplacement(t *testing.T) {
 	for _, mode := range []string{"changed header", "missing first header", "missing resumed header", "missing both headers"} {
 		t.Run(mode, func(t *testing.T) {
