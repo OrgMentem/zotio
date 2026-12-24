@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -522,5 +523,72 @@ func TestResolverPDFFailureDoesNotClaimUncommittedParent(t *testing.T) {
 	}
 	if strings.Contains(fmt.Sprint(detail["message"]), "parent item committed") {
 		t.Fatalf("resolver failure falsely claimed a committed parent: %#v", detail)
+	}
+}
+
+// Organisations sign as "name", editors carry a book, an unknown date is
+// [[null]], and titles arrive with deposited XML entities.
+func TestCrossRefItemFromWorkReadsDepositedForms(t *testing.T) {
+	for _, tc := range []struct {
+		name, work string
+		want       map[string]any
+		wantNoDate bool
+	}{
+		{
+			name: "consortium and entities",
+			work: `{"type":"journal-article","title":["Dark &amp; bright\n   <i>muons</i>"],"container-title":["Astronomy &amp; Astrophysics"],"published":{"date-parts":[[null]]},"author":[{"name":"ATLAS Collaboration"},{"given":"M.","family":"Aaboud"}],"editor":[{"given":"E.","family":"Ditor"}]}`,
+			want: map[string]any{
+				"title": "Dark & bright <i>muons</i>", "publicationTitle": "Astronomy & Astrophysics",
+				"creators": []map[string]any{
+					{"creatorType": "author", "name": "ATLAS Collaboration"},
+					{"creatorType": "author", "firstName": "M.", "lastName": "Aaboud"},
+				},
+			},
+			wantNoDate: true,
+		},
+		{
+			name: "edited book",
+			work: `{"type":"book","title":["Handbook"],"published":{"date-parts":[[2020,5]]},"editor":[{"given":"E.","family":"Ditor"}]}`,
+			want: map[string]any{
+				"date":     "2020",
+				"creators": []map[string]any{{"creatorType": "editor", "firstName": "E.", "lastName": "Ditor"}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var work crossRefWork
+			if err := json.Unmarshal([]byte(tc.work), &work); err != nil {
+				t.Fatal(err)
+			}
+			item := crossRefItemFromWork(work, "10.1/x")
+			for field, want := range tc.want {
+				if !reflect.DeepEqual(item[field], want) {
+					t.Errorf("%s = %#v, want %#v", field, item[field], want)
+				}
+			}
+			if date, ok := item["date"]; tc.wantNoDate && ok {
+				t.Errorf("date = %v, want none", date)
+			}
+		})
+	}
+}
+
+// Every form normalizeDOI accepts must be looked up as the bare DOI.
+func TestImportDoiLooksUpTheNormalizedDOI(t *testing.T) {
+	var path string
+	crossRef := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		_, _ = w.Write([]byte(`{"message":{"type":"journal-article","title":["Bare"]}}`))
+	}))
+	t.Cleanup(crossRef.Close)
+	withBase(t, &enrichCrossRefBase, crossRef.URL)
+	for _, arg := range []string{"doi:10.1234/bare", "https://doi.org/10.1234/bare", "10.1234/bare."} {
+		out, err := runImportValidationCmd(t, newImportDoiCmd, arg)
+		if err != nil {
+			t.Fatalf("import doi %s: %v", arg, err)
+		}
+		if path != "/works/10.1234/bare" || strings.Contains(out, `"`+arg+`"`) || !strings.Contains(out, `"10.1234/bare"`) {
+			t.Errorf("import doi %s looked up %q; output %s", arg, path, out)
+		}
 	}
 }
