@@ -291,6 +291,10 @@ func newAuthLogoutCmd(flags *rootFlags) *cobra.Command {
 				return configErr(err)
 			}
 
+			if demoActive() {
+				return configErr(config.ErrDemoConfig)
+			}
+
 			// Preview by default; --yes applies. --dry-run always previews.
 			if !flags.yes || flags.dryRun {
 				if flags.quiet {

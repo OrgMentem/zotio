@@ -31,6 +31,10 @@ type Config struct {
 	// credential-source fallback below reports where config-stored
 	// credentials actually live. Unexported: never persisted.
 	configOwner string
+	// demo marks the ZOTIO_DEMO sandbox config. It has no file of its own, but
+	// the credentials path still names the user's real store, so every write
+	// refuses it.
+	demo bool
 	// legacyConfigPath is the pre-relocation config location, recorded for
 	// every non-explicit Load whether or not that load read it. ClearTokens
 	// scrubs it even when the primary config already exists, so a logout that
@@ -95,6 +99,9 @@ func (c *Config) SetUpdateChecksEnabled(enabled bool) error {
 	return nil
 }
 
+// ErrDemoConfig refuses a config or credential write in demo mode.
+var ErrDemoConfig = errors.New("demo mode (ZOTIO_DEMO) has no configuration of its own and never changes your real one; unset ZOTIO_DEMO first")
+
 // demoModeFromEnv mirrors cli.demoActive. The config package
 // cannot import cli (import cycle), so it reads ZOTIO_DEMO directly. Demo mode
 // is on when ZOTIO_DEMO is set to a non-empty value other than "0".
@@ -104,12 +111,13 @@ func demoModeFromEnv() bool {
 }
 
 // demoConfig is the sandbox configuration — no api key, no
-// user ID, the default local base URL, and AuthSource "demo". It is not backed
-// by any file, so a write attempt fails like an unconfigured install.
+// user ID, the default local base URL, and AuthSource "demo". Every write of it
+// fails with ErrDemoConfig.
 func demoConfig() *Config {
 	return &Config{
 		BaseURL:    "http://localhost:23119/api/users/0",
 		AuthSource: "demo",
+		demo:       true,
 	}
 }
 
@@ -398,6 +406,9 @@ func (c *Config) applyCredentials(creds *cliutil.Credentials) {
 // destination is the config path and separate is false. It mirrors the branch
 // in saveCredentialsFirst, which owns the decision.
 func (c *Config) CredentialDestination() (path string, separate bool, err error) {
+	if c.demo {
+		return "", false, ErrDemoConfig
+	}
 	if c.AgentcookieManagedByExternalStore() {
 		return c.Path, false, nil
 	}
@@ -657,6 +668,9 @@ func (c *Config) save() error {
 }
 
 func (c *Config) validateConfigWriteTarget() error {
+	if c.demo {
+		return ErrDemoConfig
+	}
 	if err := cliutil.ValidateWriterLockOutputPath(c.Path); err != nil {
 		return fmt.Errorf("%w; rename the config file to %q and update --config or ZOTERO_CONFIG", err, c.Path+".toml")
 	}
