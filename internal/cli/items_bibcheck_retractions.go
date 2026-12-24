@@ -304,9 +304,13 @@ func printBibcheckRetractionStatus(out io.Writer, report bibcheckReport) {
 		return
 	}
 	s := report.Retractions
-	fmt.Fprintf(out, "\nRetraction check: %d cited item(s), %d checked, %d flagged", s.CitedItems, s.Checked, s.Flagged)
-	if s.Unchecked > 0 {
-		fmt.Fprintf(out, ", %d not checked", s.Unchecked)
+	// CrossRef having no record of a DOI answers the lookup but checks nothing.
+	fmt.Fprintf(out, "\nRetraction check: %d cited item(s), %d checked, %d flagged", s.CitedItems, s.Checked-s.Unregistered, s.Flagged)
+	if unchecked := s.Unchecked + s.Unregistered; unchecked > 0 {
+		fmt.Fprintf(out, ", %d not checked", unchecked)
+	}
+	if s.Unregistered > 0 {
+		fmt.Fprintf(out, " (%d DOI(s) not registered with CrossRef)", s.Unregistered)
 	}
 	if s.Errors > 0 {
 		fmt.Fprintf(out, ", %d lookup error(s)", s.Errors)

@@ -414,3 +414,13 @@ func TestBibcheckCheckRetractionsAmbiguousKeyIsNotAPass(t *testing.T) {
 		t.Fatalf("retractions = %+v, want the ambiguous citation counted as not checked", report.Retractions)
 	}
 }
+
+// CrossRef having no record of a DOI is not a check of it.
+func TestPrintBibcheckRetractionStatusShowsUnregisteredAsNotChecked(t *testing.T) {
+	var out strings.Builder
+	printBibcheckRetractionStatus(&out, bibcheckReport{Retractions: &bibcheckRetractionSummary{CitedItems: 3, Checked: 2, Unregistered: 1, Unchecked: 1}})
+	want := "\nRetraction check: 3 cited item(s), 1 checked, 0 flagged, 2 not checked (1 DOI(s) not registered with CrossRef)\n"
+	if out.String() != want {
+		t.Fatalf("output = %q, want %q", out.String(), want)
+	}
+}
