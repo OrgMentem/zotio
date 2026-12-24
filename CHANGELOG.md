@@ -22,6 +22,35 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   paper, and it finds arXiv records stored under other item types. On the Web
   API it can still miss an item that names arXiv only in its URL or Extra.
 
+- **`library health --fail-on-new` compares findings more precisely.** A
+  retraction that follows an expression of concern is new, and title-duplicate
+  groups of different item types are separate findings. A change of case, of the
+  most frequent tag spelling, or of the data directory no longer makes a known
+  finding new. Old baseline files still work, but they cannot tell a concern
+  from a retraction, or the item type of a title group. The first
+  `--write-baseline` records both, so review the findings before you rewrite.
+
+- **A health baseline no longer resolves what a run did not check.** A narrower
+  `--for` or another `--scope` counted unchecked findings as resolved. A
+  baseline now records its scope, a mismatch prints a warning, and a rewrite in
+  another scope starts fresh for that scope.
+
+- **A health badge no longer looks clean when a check was skipped.** It is grey
+  and shows the number of skipped checks instead of a green `healthy` or `no new
+  findings`. A refused `--badge` run prints a badge (`setup required` or `empty
+  scope`) instead of an error object.
+
+- **`library health` reports are more accurate.** A paper with several
+  retraction notices counts once, a scoped run reports `tag_drift` as not
+  applicable, an item just trashed through zotio is not counted, and a clean
+  report has `"findings": []` instead of `null`. The recommended commands now
+  work for title duplicates, incomplete citations, group libraries read over
+  MCP, and items in several deleted collections.
+
+- **`zotero://freshness` reports how many rows the mirror holds.** It showed the
+  size of the last sync, so a full mirror read as empty after a sync without
+  changes.
+
 - **Cancelling an MCP health or related-items read stops its queries.** The
   `zotero://health/` and `zotero://items/{key}/related` resources passed the
   request's cancellation only as far as opening the store; the audit and
