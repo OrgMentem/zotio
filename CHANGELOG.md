@@ -26,6 +26,21 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   The 413 goes out as soon as the body passes the limit, also when the
   client then stops sending.
 
+- **`export snapshot --format bibtex` keeps citation keys unique.** Two works
+  with the same generated key were written as two entries with one key, which
+  BibTeX and biber reject. The later entry now gets a suffix (`key-1`), and a
+  resumed run writes the same bytes as an uninterrupted one.
+
+- **`export snapshot verify` refuses a file that is not an intact manifest.**
+  Any JSON object, and a manifest with item entries removed or edited, passed
+  `--fail-on-drift`. The item count and digest must now match the item list.
+  Manifests written before v0.5.0 hold no item digests and are refused too;
+  before, verify reported every item in them as changed.
+
+- **`export snapshot --dry-run` refuses the paths the real run refuses.** The
+  preview listed a symlink or a directory as a file it would replace and
+  exited 0.
+
 ### Security
 
 - **`mark3labs/mcp-go` is v1.10.0** (GO-2026-6911: SSRF and credential leak
