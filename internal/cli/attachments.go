@@ -549,8 +549,10 @@ func attachmentFileDetails(path, title string) (string, os.FileInfo, string, str
 		return "", nil, "", "", usageErr(fmt.Errorf("attachment %s is empty", absPath))
 	}
 	filename := filepath.Base(absPath)
-	if strings.TrimSpace(title) == "" {
-		title = filename
+	// The server trims field values. Send the title it will store, so that a
+	// retry recognises its own unfinished upload.
+	if title = trimTagName(title); title == "" {
+		title = trimTagName(filename)
 	}
 	return absPath, info, filename, title, nil
 }
