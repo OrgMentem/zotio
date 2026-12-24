@@ -41,6 +41,33 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   bundle still printed highlights whose annotation, PDF or item was in the
   trash. The same outputs now include the highlights of a standalone PDF.
 
+- **Renaming a creator keeps the surname split.** `creators rename` and
+  `creators audit fix` split the new name at its last space, so "John van der
+  Berg" became first name "John van der", and an institution stored as a
+  surname only was cut in two. The split now comes from the stored records.
+  `--to "Last, First"` sets it explicitly. Renaming a name to itself changes
+  nothing.
+
+- **`creators audit` proposes fewer wrong merges.** It no longer prefers a name
+  in capitals as the canonical spelling, except for one-word names such as
+  UNESCO. It no longer reads a one-character Chinese, Japanese or Korean given
+  name as an initial, and no longer merges institutions whose names only start
+  alike. With `--orcid`, a group is promoted only when every alias shares an
+  ORCID with the canonical name.
+
+- **`creators audit fix --map` replaces an automatic rename of the same alias**
+  instead of refusing. A circular set of mappings is a usage error.
+
+- **Items just trashed through zotio leave the creator audit and the item
+  graph.** Until the next sync, `creators audit`, `items related` and the MCP
+  graph resources still counted them. `items related` on a trashed item exits 1
+  with "item is in trash", also after a sync, where it exited 3. The MCP
+  children, attachments and context resources refuse a trashed item.
+
+- **`items related` honours its source and output flags.** It refuses
+  `--data-source live`, which silently read the mirror, and `--csv`, `--plain`
+  and `--quiet` no longer print the table.
+
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
   "database is locked". It now waits for the other writer.
