@@ -598,3 +598,30 @@ func TestWebReadClientSkipsCacheForLiveSource(t *testing.T) {
 		}
 	}
 }
+
+// A command that refused to start has no result: its refusal envelope must not
+// replace the file a previous run delivered.
+func TestPreconditionRefusalKeepsThePreviousDeliveredFile(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "refs.bib")
+	if err := os.WriteFile(target, []byte("PREVIOUS"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	flags := &rootFlags{}
+	root := newRootCmd(flags)
+	root.SilenceErrors, root.SilenceUsage = true, true
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.AddCommand(&cobra.Command{Use: "refuse", RunE: func(cmd *cobra.Command, _ []string) error {
+		return emitPreconditionUnmetWithRemediation(cmd.OutOrStdout(), flags, "refuse", preconditionLiveLocalAPI, "Zotero is closed", nil)
+	}})
+	root.SetArgs([]string{"refuse", "--json", "--deliver", "file:" + target})
+	if err := ExecuteRootInProcess(context.Background(), root); ExitCode(err) != 9 {
+		t.Fatalf("error = %v (exit %d), want exit 9", err, ExitCode(err))
+	}
+	if !strings.Contains(out.String(), "precondition_unmet") {
+		t.Fatalf("stdout = %q, want the refusal", out.String())
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "PREVIOUS" {
+		t.Fatalf("delivered file = %q, %v; want the previous content", got, err)
+	}
+}
