@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -538,7 +540,7 @@ func TestImportApplyStoredConnectorCreateRefusesAmbiguousParent(t *testing.T) {
 func TestImportApplyStoredWebCreateReportsOrphanedParentOnUploadFailure(t *testing.T) {
 	fake := newFakeZoteroUpload(t, "")
 	fake.quotaOnAuth = true // 413 at upload authorization, after the parent exists
-	pdf := writeUploadFixture(t, "orphan-paper.pdf", []byte("%PDF-1.4\norphan\n%%EOF"))
+	pdf := writeUploadFixture(t, "orphan's $(echo INJECTED) paper.pdf", []byte("%PDF-1.4\norphan\n%%EOF"))
 	manifest := importManifest{
 		SchemaVersion: importManifestSchemaVersion,
 		Dir:           filepath.Dir(pdf),
@@ -580,6 +582,15 @@ func TestImportApplyStoredWebCreateReportsOrphanedParentOnUploadFailure(t *testi
 	}
 	if !strings.Contains(message, "zotio attachments add PARENTAB") {
 		t.Fatalf("message = %q, want a deterministic next step", message)
+	}
+	// The command is pasted into a shell, which must read the path as written.
+	if runtime.GOOS != "windows" {
+		_, command, _ := strings.Cut(message, "zotio attachments add ")
+		command, _, _ = strings.Cut(command, " --attach-mode")
+		out, err := exec.Command("sh", "-c", "set -- "+command+"; printf %s \"$2\"").Output()
+		if err != nil || string(out) != pdf {
+			t.Fatalf("the shell reads the path as %q (err %v), want %q; message = %q", out, err, pdf, message)
+		}
 	}
 	// reasonText prints only "message"; without it a person sees a Go map.
 	if rendered := mutation.Rows(env); !strings.Contains(strings.Join(rendered, " "), "file upload did not finish with a confirmed outcome") {
