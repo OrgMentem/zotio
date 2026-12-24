@@ -188,9 +188,8 @@ func noteMetadataFromItem(raw json.RawMessage) (itemNoteMetadata, error) {
 		DOI:      doi,
 		Abstract: strings.TrimSpace(abstractNote),
 		// One parser for "what is this item's citekey": resolveCiteKey reads
-		// the Better BibTeX citationKey field first and falls back to both
-		// Extra spellings. This callsite has no field to offer, only Extra.
-		CiteKey: resolveCiteKey("", extra),
+		// the citationKey field first and falls back to both Extra spellings.
+		CiteKey: resolveCiteKey(jsonStringFieldFromMap(dataObj, "citationKey"), extra),
 	}
 	return meta, nil
 }

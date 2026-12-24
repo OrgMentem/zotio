@@ -945,3 +945,10 @@ func TestYAMLStringArray(t *testing.T) {
 		})
 	}
 }
+
+func TestNoteTemplateUsesNativeCitationKey(t *testing.T) {
+	meta, err := noteMetadataFromItem(json.RawMessage(`{"data":{"citationKey":"a2026"}}`))
+	if err != nil || meta.CiteKey != "a2026" {
+		t.Fatalf("cite key = %q, %v; want a2026", meta.CiteKey, err)
+	}
+}
