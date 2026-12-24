@@ -189,9 +189,6 @@ releases feed at most once a day.`,
 			authEnvSet := []string{}
 			authEnvRequiredMissing := []string{}
 			authEnvInfo := []string{}
-			authEnvOptionalNames := []string{}
-			// Validation rejects multi-OR-group specs upstream, so the single optional-satisfied state is sufficient at runtime.
-			authEnvOptionalSatisfied := false
 			if os.Getenv("ZOTERO_API_KEY") != "" {
 				authEnvSet = append(authEnvSet, "ZOTERO_API_KEY")
 			} else if authConfigured {
@@ -209,8 +206,6 @@ releases feed at most once a day.`,
 			switch {
 			case len(authEnvRequiredMissing) > 0:
 				report["env_vars"] = "ERROR missing required: " + strings.Join(authEnvRequiredMissing, ", ")
-			case len(authEnvOptionalNames) > 1 && !authEnvOptionalSatisfied:
-				report["env_vars"] = "INFO set one of: " + strings.Join(authEnvOptionalNames, " or ")
 			case len(authEnvInfo) > 0 && authConfigured:
 				report["env_vars"] = "OK " + strings.Join(authEnvInfo, "; ")
 			case len(authEnvInfo) > 0:
@@ -236,7 +231,10 @@ releases feed at most once a day.`,
 				if clientErr != nil {
 					report["api"] = fmt.Sprintf("client init error: %s", clientErr)
 				} else {
-					// Step 1: Basic reachability via the configured transport.
+					// Step 1: Basic reachability via the configured transport. A
+					// cached body from an earlier run is not reachability.
+					c.NoCache = true
+					blocked := false
 					reachBody, reachErr := c.Get(doctorAPIProbePath, map[string]string{"limit": "1"})
 					var reachAPIErr *client.APIError
 					switch {
@@ -245,7 +243,8 @@ releases feed at most once a day.`,
 						// body for a known interstitial; some bot walls return
 						// 200 with a JS challenge page.
 						if vendor := looksLikeDoctorInterstitial(reachBody); vendor != "" {
-							report["api"] = fmt.Sprintf("blocked by %s interstitial — the configured transport reached the wall. Try a different network, wait for the IP-level rate limit to clear, or check that the browser-chrome transport is bound correctly.", vendor)
+							report["api"] = fmt.Sprintf("error: blocked by %s interstitial — the configured transport reached the wall. Try a different network, wait for the IP-level rate limit to clear, or check that the browser-chrome transport is bound correctly.", vendor)
+							blocked = true
 						} else {
 							report["api"] = "reachable"
 						}
@@ -254,7 +253,8 @@ releases feed at most once a day.`,
 						// a known interstitial first; otherwise report the status.
 						status := reachAPIErr.StatusCode
 						if vendor := looksLikeDoctorInterstitial([]byte(reachAPIErr.Body)); vendor != "" {
-							report["api"] = fmt.Sprintf("blocked by %s interstitial (HTTP %d) — the configured transport reached the wall.", vendor, status)
+							report["api"] = fmt.Sprintf("error: blocked by %s interstitial (HTTP %d) — the configured transport reached the wall.", vendor, status)
+							blocked = true
 						} else {
 							report["api"] = doctorAPIStatusReport(status)
 						}
@@ -275,6 +275,10 @@ releases feed at most once a day.`,
 					case reachErr != nil && !errors.As(reachErr, &reachAPIErr):
 						if authHeader != "" {
 							report["credentials"] = "skipped (API unreachable)"
+						}
+					case blocked:
+						if authHeader != "" {
+							report["credentials"] = "skipped (the request did not reach the API)"
 						}
 					default:
 						if msg := doctorCredentialProbe(c, authHeader != "", localAPI); msg != "" {
