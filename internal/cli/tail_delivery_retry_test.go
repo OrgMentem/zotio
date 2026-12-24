@@ -505,7 +505,7 @@ func TestTailKeepsCompletionRecordWhenOwedRecordRemovalIsNotDurable(t *testing.T
 	if runID == "" {
 		t.Fatal("the run ID was not recorded before the run")
 	}
-	if done, err := workflowRunCompleted(specPath, runID); err != nil || !done {
+	if done, err := workflowRunCompleted(specPath, runID, ""); err != nil || !done {
 		t.Fatalf("completion record after a failed sync = %v, %v; want it kept", done, err)
 	}
 }

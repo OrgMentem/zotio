@@ -549,6 +549,7 @@ See README.md or the bundled SKILL.md for recipes.`,
 		if flags.maxChanges < -1 {
 			return usageErr(fmt.Errorf("invalid --max-changes value %d: must be -1 (default), 0 (refuse all writes), or greater", flags.maxChanges))
 		}
+		flags.maxChanges = workflowRunStepFrom(cmd.Context()).capMaxChanges(flags.maxChanges)
 		if flags.maxFailures < 0 {
 			return usageErr(fmt.Errorf("invalid --max-failures value %d: must be 0 (unlimited) or greater", flags.maxFailures))
 		}
@@ -843,6 +844,9 @@ func rejectWriteFlagsOnReadCommand(cmd *cobra.Command, flags *rootFlags) error {
 		fl := cmd.Flags().Lookup(name)
 		if fl == nil || !fl.Changed || fl != root.PersistentFlags().Lookup(name) {
 			continue
+		}
+		if name == "max-changes" && path == "tail" && cmd.Flags().Changed("workflow") {
+			continue // It caps the writes of the triggered workflow.
 		}
 		return usageErr(fmt.Errorf("--%s has no effect on %s (read-only)", name, path))
 	}

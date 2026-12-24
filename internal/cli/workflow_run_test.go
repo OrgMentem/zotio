@@ -128,9 +128,10 @@ func TestWorkflowRunReportsSuccessfulSteps(t *testing.T) {
 	}
 }
 
-// A step whose command rejects --dry-run (sync, watch, init) is skipped in a
-// preview with an explicit reason, and later steps still run. Running it would
-// perform the write; injecting --dry-run would fail the preview with exit 2.
+// A step whose command rejects --dry-run (sync, watch, init)
+// is skipped in a preview with an explicit reason, and later steps still run.
+// Running it would perform the write; injecting --dry-run would fail the
+// preview with exit 2.
 func TestWorkflowRunPreviewSkipsStepsThatCannotPreview(t *testing.T) {
 	report, stderr, err := runWorkflowRunTestCmd(t, workflowRunSpec{Steps: []workflowRunStepSpec{
 		{Name: "refresh", Args: []string{"sync"}},
@@ -1696,10 +1697,10 @@ func TestRunWorkflowRunFileCompletionRecordIsOwnedByItsRunID(t *testing.T) {
 	if _, err := os.Stat(workflowRunCheckpointPath(path)); !os.IsNotExist(err) {
 		t.Fatalf("checkpoint after a completed caller-owned run: %v, want it removed", err)
 	}
-	if done, err := workflowRunCompleted(path, "run-1"); err != nil || !done {
+	if done, err := workflowRunCompleted(path, "run-1", ""); err != nil || !done {
 		t.Fatalf("workflowRunCompleted(run-1) = %v, %v; want true", done, err)
 	}
-	if other, err := workflowRunCompleted(path, "run-2"); err != nil || other {
+	if other, err := workflowRunCompleted(path, "run-2", ""); err != nil || other {
 		t.Fatalf("workflowRunCompleted(run-2) = %v, %v; want false", other, err)
 	}
 
@@ -1714,19 +1715,19 @@ func TestRunWorkflowRunFileCompletionRecordIsOwnedByItsRunID(t *testing.T) {
 		if err != nil || len(report.Steps) != 1 {
 			t.Fatalf("run %+v = %+v, %v; want a new run", inv, report, err)
 		}
-		if done, err := workflowRunCompleted(path, "run-1"); err != nil || !done {
+		if done, err := workflowRunCompleted(path, "run-1", ""); err != nil || !done {
 			t.Fatalf("after run %+v run-1's completion record is gone (%v, %v)", inv, done, err)
 		}
 	}
 
 	// Acknowledging one run keeps the others.
-	if releaseErr, err := acknowledgeWorkflowRun(path, "run-1", func() error { return nil }); err != nil || releaseErr != nil {
+	if releaseErr, err := acknowledgeWorkflowRun(path, "run-1", "", func() error { return nil }); err != nil || releaseErr != nil {
 		t.Fatalf("acknowledge run-1: release=%v err=%v", releaseErr, err)
 	}
-	if done, _ := workflowRunCompleted(path, "run-1"); done {
+	if done, _ := workflowRunCompleted(path, "run-1", ""); done {
 		t.Fatal("run-1's completion record survived its release")
 	}
-	if done, _ := workflowRunCompleted(path, "run-2"); !done {
+	if done, _ := workflowRunCompleted(path, "run-2", ""); !done {
 		t.Fatal("releasing run-1 removed run-2's completion record")
 	}
 }
@@ -1774,7 +1775,7 @@ func TestAcknowledgeWorkflowRunOrder(t *testing.T) {
 	t.Cleanup(func() { workflowRunSyncDir = oldSync })
 	workflowRunSyncDir = func(dir string) error { syncedDirs = append(syncedDirs, dir); return nil }
 	boom := errors.New("marker not durable")
-	_, err := acknowledgeWorkflowRun(path, "run-1", func() error {
+	_, err := acknowledgeWorkflowRun(path, "run-1", "", func() error {
 		if exists(checkpointPath) {
 			t.Error("the orphan checkpoint still exists when the marker is cleared")
 		}
@@ -1797,7 +1798,7 @@ func TestAcknowledgeWorkflowRunOrder(t *testing.T) {
 	seed("run-1")
 	workflowRunSyncDir = func(string) error { return boom }
 	cleared := false
-	if _, err := acknowledgeWorkflowRun(path, "run-1", func() error { cleared = true; return nil }); !errors.Is(err, boom) || cleared {
+	if _, err := acknowledgeWorkflowRun(path, "run-1", "", func() error { cleared = true; return nil }); !errors.Is(err, boom) || cleared {
 		t.Fatalf("err = %v, marker cleared = %v; want the sync failure before any marker clear", err, cleared)
 	}
 	if !exists(recordPath) {
@@ -1807,7 +1808,7 @@ func TestAcknowledgeWorkflowRunOrder(t *testing.T) {
 	// A retry completes the sequence; another run's checkpoint is never removed.
 	workflowRunSyncDir = func(string) error { return nil }
 	seed("other-run")
-	if releaseErr, err := acknowledgeWorkflowRun(path, "run-1", func() error { return nil }); err != nil || releaseErr != nil {
+	if releaseErr, err := acknowledgeWorkflowRun(path, "run-1", "", func() error { return nil }); err != nil || releaseErr != nil {
 		t.Fatalf("acknowledge: release=%v err=%v", releaseErr, err)
 	}
 	if !exists(checkpointPath) {
@@ -1833,7 +1834,7 @@ func TestAcknowledgeWorkflowRunSyncsCheckpointDirWhenFileIsGone(t *testing.T) {
 	var synced []string
 	workflowRunSyncDir = func(dir string) error { synced = append(synced, dir); return nil }
 	markerSawSync := false
-	if _, err := acknowledgeWorkflowRun(path, "run-1", func() error { markerSawSync = len(synced) == 1; return nil }); err != nil {
+	if _, err := acknowledgeWorkflowRun(path, "run-1", "", func() error { markerSawSync = len(synced) == 1; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if !markerSawSync || synced[0] != filepath.Dir(workflowRunCheckpointPath(path)) {
@@ -1843,7 +1844,7 @@ func TestAcknowledgeWorkflowRunSyncsCheckpointDirWhenFileIsGone(t *testing.T) {
 	boom := errors.New("fsync failed")
 	workflowRunSyncDir = func(string) error { return boom }
 	cleared := false
-	if _, err := acknowledgeWorkflowRun(path, "run-1", func() error { cleared = true; return nil }); !errors.Is(err, boom) || cleared {
+	if _, err := acknowledgeWorkflowRun(path, "run-1", "", func() error { cleared = true; return nil }); !errors.Is(err, boom) || cleared {
 		t.Fatalf("err = %v, marker cleared = %v; want the sync failure before the marker clear", err, cleared)
 	}
 }
@@ -1860,7 +1861,7 @@ func TestAcknowledgeWorkflowRunKeepsUnfinishedRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	cleared := false
-	_, err := acknowledgeWorkflowRun(path, "run-1", func() error { cleared = true; return nil })
+	_, err := acknowledgeWorkflowRun(path, "run-1", "", func() error { cleared = true; return nil })
 	if !errors.Is(err, errWorkflowRunIncomplete) {
 		t.Fatalf("err = %v, want errWorkflowRunIncomplete", err)
 	}
@@ -2206,11 +2207,11 @@ func TestAcknowledgeWorkflowRunLeavesAnotherLibrarysCompletion(t *testing.T) {
 			}
 			setActiveGroupID(active.group)
 			t.Setenv("ZOTERO_BASE_URL", active.base)
-			if done, err := workflowRunCompleted(path, "run-a"); done || ExitCode(err) != 2 {
+			if done, err := workflowRunCompleted(path, "run-a", ""); done || ExitCode(err) != 2 {
 				t.Fatalf("workflowRunCompleted = %t, %v; want usage exit 2 for another library's run", done, err)
 			}
 			cleared := false
-			if _, err := acknowledgeWorkflowRun(path, "run-a", func() error { cleared = true; return nil }); err == nil || cleared {
+			if _, err := acknowledgeWorkflowRun(path, "run-a", "", func() error { cleared = true; return nil }); err == nil || cleared {
 				t.Fatalf("acknowledge = %v, cleared=%t; want refused with the marker kept", err, cleared)
 			}
 			assertWorkflowCheckpointUntouched(t, workflowRunCompletionPath(path, "run-a"), record)
@@ -2225,11 +2226,11 @@ func TestAcknowledgeWorkflowRunLeavesAnotherLibrarysCompletion(t *testing.T) {
 	}
 	checkpointPath, _, _ := write("42", "groups/42")
 	setActiveGroupID("042")
-	if done, err := workflowRunCompleted(path, "run-a"); !done || err != nil {
+	if done, err := workflowRunCompleted(path, "run-a", ""); !done || err != nil {
 		t.Fatalf("workflowRunCompleted for group 042 = %t, %v; want group 42's run", done, err)
 	}
 	cleared := false
-	if _, err := acknowledgeWorkflowRun(path, "run-a", func() error { cleared = true; return nil }); err != nil || !cleared {
+	if _, err := acknowledgeWorkflowRun(path, "run-a", "", func() error { cleared = true; return nil }); err != nil || !cleared {
 		t.Fatalf("acknowledge for the group = %v, cleared=%t", err, cleared)
 	}
 	for _, gone := range []string{checkpointPath, workflowRunCompletionPath(path, "run-a")} {
@@ -2405,7 +2406,7 @@ func TestAcknowledgeWorkflowRunWarnsWhenTheLibraryIsUnknown(t *testing.T) {
 	writeWorkflowLibraryCheckpoint(t, workflowRunCompletionPath(path, "run-1"), workflowRunCheckpoint{
 		SchemaVersion: workflowRunCheckpointSchemaVersion, RunID: "run-1", Done: true, Library: "users/555",
 	})
-	if releaseErr, err := acknowledgeWorkflowRun(path, "run-1", func() error { return nil }); err != nil || releaseErr != nil {
+	if releaseErr, err := acknowledgeWorkflowRun(path, "run-1", "", func() error { return nil }); err != nil || releaseErr != nil {
 		t.Fatalf("acknowledge = %v, %v", releaseErr, err)
 	}
 	if !strings.Contains(warnings.String(), "users/555") {

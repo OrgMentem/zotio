@@ -192,6 +192,8 @@ native streaming instead of polling.`,
 						DryRun:           flags.dryRun,
 						Agent:            flags.agent,
 						NoInput:          flags.noInput,
+						Config:           flags.configPath,
+						MaxChanges:       workflowRunMaxChanges(flags),
 						RunID:            batch.RunID,
 					}
 					// A spec that cannot be read is reported by the run
@@ -210,6 +212,7 @@ native streaming instead of polling.`,
 				if err != nil {
 					return err
 				}
+				hook.configPath = flags.configPath
 			}
 
 			poll := func() error {
@@ -394,7 +397,9 @@ type tailTriggerHook struct {
 	// dbPath is the local database with symlinks resolved, so every spelling
 	// of one database finds the same record; specPath is absolute.
 	dbPath, specPath string
-	run              func(batch tailChangeBatch) error
+	// configPath is tail's own --config, which the workflow inherits.
+	configPath string
+	run        func(batch tailChangeBatch) error
 }
 
 func newTailTriggerHook(dbPath, specPath string, run func(batch tailChangeBatch) error) (*tailTriggerHook, error) {
@@ -449,7 +454,7 @@ func (h *tailTriggerHook) settleCompleted(pendingPath string, owed tailChangeBat
 	if owed.RunID == "" {
 		return owed, nil
 	}
-	done, err := workflowRunCompleted(h.specPath, owed.RunID)
+	done, err := workflowRunCompleted(h.specPath, owed.RunID, h.configPath)
 	if err != nil {
 		return owed, err
 	}
@@ -466,7 +471,7 @@ func (h *tailTriggerHook) settleCompleted(pendingPath string, owed tailChangeBat
 // A failure to remove the completion record is only reported: the run is
 // acknowledged and the leftover record is harmless.
 func (h *tailTriggerHook) acknowledge(pendingPath, runID string) error {
-	releaseErr, err := acknowledgeWorkflowRun(h.specPath, runID, func() error {
+	releaseErr, err := acknowledgeWorkflowRun(h.specPath, runID, h.configPath, func() error {
 		return saveTailPendingTrigger(pendingPath, tailChangeBatch{})
 	})
 	if releaseErr != nil {

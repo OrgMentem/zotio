@@ -544,8 +544,8 @@ func commandWritesFiles(cmd *cobra.Command) bool {
 }
 
 // registryRejectsDryRun lists the commands that cannot preview at all and
-// reject --dry-run with a usage error.
-var registryRejectsDryRun = map[string]bool{"init": true, "sync": true, "watch": true}
+// reject --dry-run with a usage error. `workflow archive` runs sync.
+var registryRejectsDryRun = map[string]bool{"init": true, "sync": true, "watch": true, "workflow archive": true}
 
 // localMirrorOnly lists the commands that read only the synced local mirror:
 // no Zotero API, no network. MCP hints report them openWorldHint=false. The

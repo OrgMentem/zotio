@@ -160,7 +160,7 @@ preprint-check fix.`,
 					// before clearing the marker. Settle that before this
 					// cycle adds changes the finished run never saw.
 					if pending.RunID != "" {
-						done, doneErr := workflowRunCompleted(workflowPath, pending.RunID)
+						done, doneErr := workflowRunCompleted(workflowPath, pending.RunID, flags.configPath)
 						if doneErr != nil {
 							return fmt.Errorf("checking the previous workflow run %s: %w", pending.RunID, doneErr)
 						}
@@ -232,6 +232,8 @@ preprint-check fix.`,
 							AllowDestructive: flags.allowDestructive,
 							Agent:            flags.agent,
 							NoInput:          flags.noInput,
+							Config:           flags.configPath,
+							MaxChanges:       workflowRunMaxChanges(flags),
 							RunID:            runID,
 						}); werr != nil {
 							return fmt.Errorf("triggered workflow failed: %w", werr)
@@ -379,7 +381,7 @@ func watchWorkflowSkipReason(summary *syncChangeSummary, pending watchWorkflowOw
 // marker, then the completion record. A failure to remove the completion record
 // is only reported: the run is acknowledged and the leftover record is harmless.
 func acknowledgeWatchWorkflowRun(cmd *cobra.Command, flags *rootFlags, specPath, owedPath, runID string) error {
-	releaseErr, err := acknowledgeWorkflowRun(specPath, runID, func() error {
+	releaseErr, err := acknowledgeWorkflowRun(specPath, runID, flags.configPath, func() error {
 		return saveWatchWorkflowOwed(cmd, flags, owedPath, watchWorkflowOwed{}, false)
 	})
 	if releaseErr != nil {

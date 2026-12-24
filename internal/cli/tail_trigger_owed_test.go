@@ -317,7 +317,7 @@ func TestTailManualResumeAcknowledgesOnlyOriginalBatch(t *testing.T) {
 	if err != nil || report.RunID != runID {
 		t.Fatalf("manual resume = %+v, %v; stderr=%s", report, err, stderr)
 	}
-	if done, err := workflowRunCompleted(path, runID); !done || err != nil {
+	if done, err := workflowRunCompleted(path, runID, ""); !done || err != nil {
 		t.Fatalf("completion of %s = %t, %v; want a published record", runID, done, err)
 	}
 	if _, err := poll(); err != nil {
