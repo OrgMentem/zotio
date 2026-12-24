@@ -160,6 +160,16 @@ func TestAnnotationsSearchLocalScopeFiltersBeforeLimit(t *testing.T) {
 		json.RawMessage(`{"key":"INA1","version":1,"data":{"key":"INA1","itemType":"annotation","parentItem":"INPDF","annotationText":"needle needle among a few words"}}`),
 		json.RawMessage(`{"key":"INA2","version":1,"data":{"key":"INA2","itemType":"annotation","parentItem":"INPDF","annotationText":"a long passage with one needle among many other words here"}}`),
 	})
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Upsert("collections", "EMPT2345", json.RawMessage(`{"key":"EMPT2345","version":1,"data":{"key":"EMPT2345","name":"Empty"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		args []string
 		want string

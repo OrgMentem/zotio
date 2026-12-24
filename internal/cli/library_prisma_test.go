@@ -147,6 +147,9 @@ func TestLibraryPrismaZeroItemScopeIsAValidReport(t *testing.T) {
 	db := seedPrismaStore(t,
 		json.RawMessage(`{"key":"P1","version":1,"data":{"key":"P1","itemType":"journalArticle","title":"Outside scope"}}`),
 	)
+	if err := db.Upsert("collections", "empty", json.RawMessage(`{"key":"empty","version":1,"data":{"key":"empty","name":"Empty"}}`)); err != nil {
+		t.Fatal(err)
+	}
 
 	report := prismaReportForTest(t, db, "collection:empty", "all")
 	if report.Identified.Total != 0 || report.DuplicateClusters != 0 || report.DuplicateRecordsRemoved != 0 || report.RecordsAfterDeduplication != 0 {

@@ -33,6 +33,9 @@ func TestRssSearchFulltextCollectionScopeBeforeLimit(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed full text: %v", err)
 	}
+	if err := db.Upsert("collections", "EMPTY", json.RawMessage(`{"key":"EMPTY","data":{"key":"EMPTY","name":"Empty"}}`)); err != nil {
+		t.Fatalf("seed collection: %v", err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
@@ -44,7 +47,7 @@ func TestRssSearchFulltextCollectionScopeBeforeLimit(t *testing.T) {
 	}{
 		{name: "unscoped stronger hit", want: "OUT"},
 		{name: "collection weaker hit", scope: "collection:COLL", want: "IN"},
-		{name: "empty cohort", scope: "collection:MISSING"},
+		{name: "empty cohort", scope: "collection:EMPTY"},
 		{name: "explicit whole library", scope: "library", want: "OUT"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

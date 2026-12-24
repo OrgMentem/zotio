@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"zotio/internal/client"
+	"zotio/internal/store"
 )
 
 // --- the one --scope flag registration ---
@@ -346,9 +347,16 @@ func resolveScope(db localQueryStore, spec scopeSpec) (scopeResult, error) {
 			return scopeResult{}, fmt.Errorf("scope %q requires a value", spec.Type)
 		}
 		result.Expr = "collection:" + spec.Value
-		rows, err := db.QueryRaw(`SELECT id AS key FROM resources WHERE resource_type='items' AND EXISTS (SELECT 1 FROM json_each(json_extract(data,'$.data.collections')) WHERE value = ?)`, spec.Value)
+		rows, err := db.QueryRaw(`SELECT r.id AS key FROM resources r WHERE r.resource_type='items' AND EXISTS (SELECT 1 FROM json_each(json_extract(r.data,'$.data.collections')) WHERE value = ?) AND `+store.ItemNotTrashedSQL("r"), spec.Value)
 		if err != nil {
 			return scopeResult{}, fmt.Errorf("resolving collection scope: %w", err)
+		}
+		if len(rows) == 0 {
+			// An empty collection is an empty cohort; a mistyped key is an
+			// error, or a check over it would pass without reading anything.
+			if err := verifyMirrorCollectionExists(context.Background(), db.Store, spec.Value); err != nil {
+				return scopeResult{}, err
+			}
 		}
 		for _, row := range rows {
 			if key := sqlStringValue(row["key"]); key != "" {
@@ -361,7 +369,7 @@ func resolveScope(db localQueryStore, spec scopeSpec) (scopeResult, error) {
 			return scopeResult{}, fmt.Errorf("scope %q requires a value", spec.Type)
 		}
 		result.Expr = "tag:" + spec.Value
-		rows, err := db.QueryRaw(`SELECT DISTINCT r.id AS key FROM resources r, json_each(json_extract(r.data,'$.data.tags')) t WHERE r.resource_type='items' AND json_extract(t.value,'$.tag') = ?`, spec.Value)
+		rows, err := db.QueryRaw(`SELECT DISTINCT r.id AS key FROM resources r, json_each(json_extract(r.data,'$.data.tags')) t WHERE r.resource_type='items' AND json_extract(t.value,'$.tag') = ? AND `+store.ItemNotTrashedSQL("r"), spec.Value)
 		if err != nil {
 			return scopeResult{}, fmt.Errorf("resolving tag scope: %w", err)
 		}
@@ -382,12 +390,18 @@ func resolveScope(db localQueryStore, spec scopeSpec) (scopeResult, error) {
 		}
 		for _, raw := range items {
 			var item struct {
-				Key string `json:"key"`
+				Key      string `json:"key"`
+				ItemType string `json:"itemType"`
+				Data     struct {
+					ItemType string `json:"itemType"`
+				} `json:"data"`
 			}
 			if err := json.Unmarshal(raw, &item); err != nil {
 				return scopeResult{}, fmt.Errorf("decoding query scope item: %w", err)
 			}
-			if item.Key != "" {
+			// The search also covers collections, saved searches and tags,
+			// which are not items and must not count towards the cohort.
+			if item.Key != "" && (item.Data.ItemType != "" || item.ItemType != "") {
 				result.Keys = append(result.Keys, item.Key)
 			}
 		}

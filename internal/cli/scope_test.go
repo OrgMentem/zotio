@@ -910,3 +910,48 @@ func TestItemsAuditScopeIntersectionCountsOnlyTheIntersection(t *testing.T) {
 		t.Fatalf("library AND tag: err = %v (exit %d), want a usage error naming the library rule", err, ExitCode(err))
 	}
 }
+
+// A gated check over a scope passes when the cohort reads clean, so a scope
+// that names nothing, or counts rows that are not live items, must not look
+// like a checked cohort.
+func TestResolveScopeCountsOnlyLiveItems(t *testing.T) {
+	db := seedScopeStore(t)
+	upsert := func(resource, row string) {
+		t.Helper()
+		if _, _, err := db.UpsertBatch(resource, []json.RawMessage{json.RawMessage(row)}); err != nil {
+			t.Fatalf("seed %s: %v", resource, err)
+		}
+	}
+	trashed := `{"key":"P3","version":1,"data":{"key":"P3","itemType":"book","title":"Dissertation draft","collections":["COLL1"],"tags":[{"tag":"AI"}]}}`
+	upsert("items", trashed)
+	upsert("items-trash", trashed)
+	upsert("collections", `{"key":"EMPTYCOL","version":1,"data":{"key":"EMPTYCOL","name":"Dissertation","parentCollection":false}}`)
+
+	_, err := resolveScope(db, mustParseScope(t, "collection:TYPO2345"))
+	if ExitCode(err) != 9 {
+		t.Errorf("unknown key before any collections sync: exit %d (%v), want 9", ExitCode(err), err)
+	}
+	if err := db.SaveSyncState("collections", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		expr string
+		want string
+		exit int
+	}{
+		{"collection:TYPO2345", "", 3},
+		{"collection:EMPTYCOL", "", 0},
+		{"collection:COLL1", "P1", 0},
+		{"tag:AI", "P1", 0},
+		{"query:Dissertation", "", 0},
+		{"query:One", "P1", 0},
+	} {
+		got, err := resolveScope(db, mustParseScope(t, tc.expr))
+		if (err == nil) != (tc.exit == 0) || err != nil && ExitCode(err) != tc.exit {
+			t.Errorf("%s: error = %v, want exit %d", tc.expr, err, tc.exit)
+		}
+		if keys := strings.Join(got.Keys, ","); keys != tc.want {
+			t.Errorf("%s: keys = %q, want %q", tc.expr, keys, tc.want)
+		}
+	}
+}

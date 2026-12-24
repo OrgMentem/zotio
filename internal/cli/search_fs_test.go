@@ -26,6 +26,9 @@ func fsSeedScopedFulltextStore(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	if err := db.Upsert("collections", "EMPTY", json.RawMessage(`{"key":"EMPTY","version":1,"data":{"key":"EMPTY","name":"Empty"}}`)); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := db.UpsertBatch("items", []json.RawMessage{
 		json.RawMessage(`{"key":"IN1","version":1,"data":{"key":"IN1","itemType":"journalArticle","title":"Alpha Paper","collections":["COLL"],"tags":[{"tag":"to-read"}]}}`),
 		json.RawMessage(`{"key":"IN2","version":1,"data":{"key":"IN2","itemType":"journalArticle","title":"Beta Paper","collections":["COLL"]}}`),
@@ -122,7 +125,7 @@ func TestFsSearchFulltextScopeArms(t *testing.T) {
 		{scope: "query:Alpha", want: "IN1"},
 		{scope: "library", want: "OUT,IN2,IN1"},
 		// An empty cohort is an empty answer, never the unscoped one.
-		{scope: "collection:NOSUCH", want: ""},
+		{scope: "collection:EMPTY", want: ""},
 	} {
 		t.Run(tc.scope, func(t *testing.T) {
 			got := fsSearchItemKeys(t, "calibration", "--fulltext", "--db", dbPath, "--scope", tc.scope)
