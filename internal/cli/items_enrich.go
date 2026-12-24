@@ -575,9 +575,11 @@ Providers, partial results and the lookup cache:
 			var mutator apiMutator
 			if mode.Apply && enrichNeedsAPIMutator(proposals) {
 				newClient := flags.newClient
-				if flagBatch {
-					// The batched planning read lists items with c.Get, which
-					// must read the write plane the array POST is guarded by.
+				if flagBatch || wantsPDF && attachMode == "linked-file" {
+					// The batched planning read and the linked-file check for an
+					// existing child use c.Get, which must read the plane the
+					// POST goes to: the desktop shows neither the version nor a
+					// child that Zotero got a moment ago.
 					newClient = flags.newWriteClient
 				}
 				c, err := newClient()
@@ -1871,6 +1873,9 @@ func applyEnrichProposalWithContext(ctx context.Context, downloader enrichPDFDow
 			if err := os.MkdirAll(filepath.Dir(p.PDFPath), 0o755); err != nil {
 				return "failed", err.Error(), err
 			}
+			// Only a file this call wrote may be removed again: an earlier
+			// attachment may point to one that was already here.
+			downloaded := false
 			// Reuse a PDF left by a prior attempt (e.g. an ambiguous create
 			// whose response was lost): ensureLinkedAttachment reconciles the
 			// write token idempotently, while re-downloading would abort on the
@@ -1881,6 +1886,8 @@ func applyEnrichProposalWithContext(ctx context.Context, downloader enrichPDFDow
 				}
 			} else if err := downloader.download(ctx, p.DownloadURL, p.PDFPath, maxEnrichPDFBytes); err != nil {
 				return "failed", err.Error(), err
+			} else {
+				downloaded = true
 			}
 			writeClient, ok := c.(*client.Client)
 			if !ok {
@@ -1893,7 +1900,9 @@ func applyEnrichProposalWithContext(ctx context.Context, downloader enrichPDFDow
 			}
 			key, created, err := ensureLinkedAttachment(writeClient, req, flags)
 			if err != nil {
-				if linkedAttachmentCreationConfirmedAbsent(err) {
+				if !downloaded {
+					err = fmt.Errorf("creating linked-file attachment: %w; kept %s, which was there before this run", err, p.PDFPath)
+				} else if linkedAttachmentCreationConfirmedAbsent(err) {
 					if cleanupErr := os.Remove(p.PDFPath); cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
 						err = fmt.Errorf("creating linked-file attachment: %w; could not remove downloaded file %s: %w", err, p.PDFPath, cleanupErr)
 					} else {
