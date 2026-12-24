@@ -210,6 +210,12 @@ func TestImportFileBoundsHostileText(t *testing.T) {
 		fmt.Fprintf(&xdata, "@xdata{x%d, xdata={x%d,x%d}}\n", i, i+1, i+1)
 	}
 	xdata.WriteString(`@xdata{x40, year={1999}}`)
+	var commands strings.Builder
+	commands.WriteString(`@string{a0="\a[\a[\a[\a[\a["}`)
+	for i := range 20 {
+		fmt.Fprintf(&commands, "@string{a%d=a%d#a%d}\n", i+1, i, i)
+	}
+	commands.WriteString("@misc{r, title=a20}")
 	var wide strings.Builder
 	wide.WriteString("@xdata{p")
 	for i := range 20_000 {
@@ -231,6 +237,7 @@ func TestImportFileBoundsHostileText(t *testing.T) {
 		{"accents in accents", "bibtex", "@misc{a, title={" + long(`\'`, 200_000) + "e}}", ""},
 		{"accent groups in groups", "bibtex", "@misc{a, title={" + long(`\'{`, 100_000) + "e" + long("}", 100_000) + "}}", ""},
 		{"unclosed arguments", "bibtex", "@misc{a, title={" + long(`\a[`, 100_000) + long(`\(`, 100_000) + "}}", ""},
+		{"unclosed arguments in doubled macros", "bibtex", commands.String(), ""},
 		{"spaces in a name", "bibtex", "@misc{a, author={A" + long(" ", 200_000) + "B}}", ""},
 		{"braces around a doi", "bibtex", "@misc{a, doi={" + long("{", 100_000) + "10.1/a" + long("}", 100_000) + "}}", ""},
 	} {

@@ -45,7 +45,7 @@ var latexStyleCommands = map[string]bool{
 // commands make the decoder read the rest of the value again and again.
 const (
 	latexMaxNesting  = 32
-	latexMaxArgument = 10_000
+	latexMaxArgument = 500 // bytes
 )
 
 // decodeLaTeX turns a BibTeX text value into plain NFC text: accents and
