@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -181,56 +182,115 @@ func fetchPreprintCheckFixCandidates(c zoteroGetter, limit int) ([]map[string]an
 	return fetchPreprintCheckCandidates(c, limit, false)
 }
 
-// fetchPreprintCheckCandidates shares paging/deduping while allowing fix to report no_arxiv_id skips.
+// fetchPreprintCheckCandidates shares paging/deduping while allowing fix to
+// report no_arxiv_id skips. Only bibliographic items are candidates, and limit
+// counts candidates, so each source is paged until it is filled or exhausted;
+// zero or negative means no cap.
 func fetchPreprintCheckCandidates(c zoteroGetter, limit int, requireArxivID bool) ([]map[string]any, error) {
-	// A positive limit still fetches at least one full page per source so the
-	// arXiv-ID filter has headroom; zero or negative means no cap, matching the
-	// "0 = all" convention of the other check commands.
-	fetchLimit := limit
-	if limit > 0 && limit < 100 {
-		fetchLimit = 100
-	}
-	sources := []map[string]string{
-		{"itemType": "preprint"},
-		{"q": "arxiv"},
+	const pageSize = 100
+	admit := func(item map[string]any) bool { return !requireArxivID || extractArxivID(item) != "" }
+	sources := []struct {
+		path   string
+		params map[string]string
+		admit  func(map[string]any) bool
+	}{
+		{"/items", map[string]string{"itemType": "preprint"}, admit},
+		// Zotero's default quick search reads only title, creator and year.
+		// qmode=everything adds every field on the desktop, but only full
+		// text on the Web API, so an ID held in URL or Extra alone can still
+		// be missed there. /items/top keeps child PDFs that merely cite arXiv
+		// out of the pages. A hit does not make an item a preprint: it has to
+		// name its own arXiv record and carry no published DOI.
+		{"/items/top", map[string]string{"q": "arxiv", "qmode": "everything"}, isUnpublishedArxivRecord},
 	}
 	seen := map[string]bool{}
 	candidates := make([]map[string]any, 0)
-	for _, params := range sources {
-		items, err := fetchZoteroItems(c, "/items", params, fetchLimit)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			key := zoteroString(item, "key")
-			if key == "" || seen[key] {
-				continue
+	for _, source := range sources {
+		params := cloneStringMap(source.params)
+		params["limit"] = strconv.Itoa(pageSize)
+		for start := 0; ; start += pageSize {
+			params["start"] = strconv.Itoa(start)
+			data, err := c.Get(source.path, params)
+			if err != nil {
+				return nil, err
 			}
-			if requireArxivID && extractArxivID(item) == "" {
-				continue
+			items, err := decodeZoteroItems(data)
+			if err != nil {
+				return nil, err
 			}
-			seen[key] = true
-			candidates = append(candidates, item)
-			if limit > 0 && len(candidates) >= limit {
-				return candidates, nil
+			for _, item := range items {
+				key := zoteroString(item, "key")
+				if key == "" || seen[key] || !watchPreprintParentItem(item) {
+					continue
+				}
+				if !source.admit(item) {
+					continue
+				}
+				seen[key] = true
+				candidates = append(candidates, item)
+				if limit > 0 && len(candidates) >= limit {
+					return candidates, nil
+				}
+			}
+			if len(items) < pageSize {
+				break
 			}
 		}
 	}
 	return candidates, nil
 }
 
+// extractArxivID prefers an ID that names the item's own record over one that
+// Extra mentions in passing.
 func extractArxivID(item map[string]any) string {
-	for _, value := range []string{
-		zoteroString(item, "url"),
-		zoteroString(item, "extra"),
-		zoteroString(item, "archiveID"),
-		zoteroString(item, "repository"),
-	} {
-		if id := extractArxivIDFromString(value); id != "" {
+	if id := ownArxivID(item); id != "" {
+		return id
+	}
+	return extractArxivIDFromString(zoteroString(item, "extra"))
+}
+
+// ownArxivID returns the arXiv ID of the item itself: its URL, an Extra line
+// that starts with "arXiv:", or its archive fields. An ID inside a sentence of
+// Extra ("Comment on arXiv:…") can belong to another paper.
+func ownArxivID(item map[string]any) string {
+	if id := extractArxivIDFromString(zoteroString(item, "url")); id != "" {
+		return id
+	}
+	for _, line := range strings.Split(zoteroString(item, "extra"), "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) > 5 && strings.EqualFold(line[:5], "arxiv") {
+			if id := extractArxivIDFromString(line); id != "" {
+				return id
+			}
+		}
+	}
+	for _, field := range []string{"archiveID", "repository"} {
+		if id := extractArxivIDFromString(zoteroString(item, field)); id != "" {
 			return id
 		}
 	}
 	return ""
+}
+
+// isUnpublishedArxivRecord reports an item that is an arXiv record and holds
+// no DOI other than arXiv's own, in the DOI field or in a "DOI:" line of Extra.
+func isUnpublishedArxivRecord(item map[string]any) bool {
+	if ownArxivID(item) == "" {
+		return false
+	}
+	dois := []string{zoteroString(item, "DOI")}
+	for _, line := range strings.Split(zoteroString(item, "extra"), "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) > 4 && strings.EqualFold(line[:4], "doi:") {
+			dois = append(dois, line[4:])
+		}
+	}
+	for _, doi := range dois {
+		if doi = normalizeDOI(strings.TrimSpace(doi)); doi != "" && !isArxivSelfDOI(doi) {
+			return false
+		}
+	}
+	return true
 }
 
 func extractArxivIDFromString(value string) string {
