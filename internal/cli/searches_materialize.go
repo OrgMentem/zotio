@@ -4,7 +4,9 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -64,7 +66,7 @@ func runSearchesMaterializeMutation(cmd *cobra.Command, flags *rootFlags, search
 	// child attachments despite their empty data.collections; only explicit
 	// memberships count. Apply-time reads and PATCHes use the write plane.
 	searchPath := "/searches/" + url.PathEscape(searchKey) + "/items"
-	searchItems, err := searchesMaterializeItems(readClient, searchPath, "saved search "+searchKey)
+	searchItems, err := searchesMaterializeItems(cmd.Context(), readClient, searchPath, "saved search "+searchKey)
 	if err != nil {
 		if isAPIStatus(err, http.StatusNotFound) {
 			// A missing search is not a missing Zotero: the desktop answered.
@@ -85,7 +87,7 @@ func runSearchesMaterializeMutation(cmd *cobra.Command, flags *rootFlags, search
 		return classifyAPIError(fmt.Errorf("cannot read target collection %s; refusing refresh: %w", toCollection, err), flags)
 	}
 	collectionPath := "/collections/" + url.PathEscape(toCollection) + "/items"
-	collectionItems, err := searchesMaterializeItems(readClient, collectionPath, "collection "+toCollection)
+	collectionItems, err := searchesMaterializeItems(cmd.Context(), readClient, collectionPath, "collection "+toCollection)
 	if err != nil {
 		return classifyAPIError(fmt.Errorf("cannot read target collection %s membership; refusing refresh: %w", toCollection, err), flags)
 	}
@@ -213,8 +215,8 @@ func runSearchesMaterializeMutation(cmd *cobra.Command, flags *rootFlags, search
 
 // searchesMaterializeItems reads every page and refuses a cross-page repeat.
 // A duplicate within one page is harmless and produces only one item.
-func searchesMaterializeItems(c *client.Client, path, label string) ([]searchMaterializeItem, error) {
-	items, _, err := searchesFetchAllItems(c, path, label)
+func searchesMaterializeItems(ctx context.Context, c *client.Client, path, label string) ([]searchMaterializeItem, error) {
+	items, _, err := searchesFetchAllItems(ctx, c, path, label)
 	return items, err
 }
 
@@ -222,21 +224,54 @@ func searchesMaterializeItems(c *client.Client, path, label string) ([]searchMat
 // parsed rows together with each row's raw payload, in server order. The
 // default page is 25 rows, so a single unpaginated read silently truncates a
 // large result.
-func searchesFetchAllItems(c *client.Client, path, label string) ([]searchMaterializeItem, []json.RawMessage, error) {
+//
+// A result that changes between two pages shifts the offsets, so a row that
+// still matches can fall between them; --prune would then remove it from the
+// collection. Such a walk starts over, and a result that keeps changing is a
+// failed precondition (exit 9: run it again), never a partial list.
+func searchesFetchAllItems(ctx context.Context, c *client.Client, path, label string) ([]searchMaterializeItem, []json.RawMessage, error) {
+	for attempt := 1; ; attempt++ {
+		items, raws, err := searchesWalkItems(ctx, c, path, label)
+		if !errors.Is(err, errSearchResultChanged) {
+			return items, raws, err
+		}
+		if attempt == searchesWalkAttempts {
+			return nil, nil, preconditionErr(err)
+		}
+	}
+}
+
+const searchesWalkAttempts = 3
+
+var errSearchResultChanged = errors.New("the result changed while its pages were read; run the command again")
+
+func searchesWalkItems(ctx context.Context, c *client.Client, path, label string) ([]searchMaterializeItem, []json.RawMessage, error) {
+	var totals pageTotals
+	firstVersion := 0
 	var allItems []searchMaterializeItem
 	raws := []json.RawMessage{}
 	seen := make(map[string]bool, zoteroPageMax)
 	for start := 0; ; start += zoteroPageMax {
-		data, err := c.Get(path, map[string]string{
+		data, version, total, err := c.GetWithVersionAndHeaderContext(ctx, path, map[string]string{
 			"limit": strconv.Itoa(zoteroPageMax),
 			"start": strconv.Itoa(start),
-		})
+		}, "Total-Results")
 		if err != nil {
 			return nil, nil, fmt.Errorf("fetching %s items at start %d: %w", label, start, err)
 		}
 		items, err := searchMaterializeItems(data)
 		if err != nil {
 			return nil, nil, fmt.Errorf("parsing %s items at start %d: %w", label, start, err)
+		}
+		if start == 0 {
+			firstVersion = version
+		} else if version != firstVersion {
+			return nil, nil, fmt.Errorf("fetching %s items at start %d: %w", label, start, errSearchResultChanged)
+		}
+		if err := totals.observe(total, start, len(items)); errors.Is(err, errTotalResultsChanged) {
+			return nil, nil, fmt.Errorf("fetching %s items at start %d: %w", label, start, errSearchResultChanged)
+		} else if err != nil {
+			return nil, nil, apiErr(fmt.Errorf("fetching %s items: %w", label, err))
 		}
 		var pageRaw []json.RawMessage
 		if err := json.Unmarshal(data, &pageRaw); err != nil || len(pageRaw) != len(items) {
@@ -257,6 +292,9 @@ func searchesFetchAllItems(c *client.Client, path, label string) ([]searchMateri
 			seen[key] = true
 		}
 		if len(items) < zoteroPageMax {
+			if err := totals.finish(start + len(items)); err != nil {
+				return nil, nil, apiErr(fmt.Errorf("fetching %s items: %w", label, err))
+			}
 			break
 		}
 	}

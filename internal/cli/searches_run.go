@@ -88,7 +88,7 @@ Zotero's search does.`,
 			}
 			// Every page: the endpoint serves 25 rows by default, and the
 			// first page alone would print as the authoritative result.
-			_, resultItems, resultErr := searchesFetchAllItems(c, searchPath+"/items", "saved search "+rawSearchKey)
+			_, resultItems, resultErr := searchesFetchAllItems(cmd.Context(), c, searchPath+"/items", "saved search "+rawSearchKey)
 			if resultErr != nil {
 				// An empty page from a working endpoint is a legitimate answer
 				// (the search currently matches nothing) and prints as []. Only

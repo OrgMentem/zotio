@@ -461,7 +461,7 @@ func resolveScopeLive(ctx context.Context, flags *rootFlags, db localQueryStore,
 	// no seam can drop it.
 	c.NoCache = true
 	path := "/searches/" + url.PathEscape(spec.Value) + "/items"
-	items, err := searchesMaterializeItems(c, path, "saved search "+spec.Value)
+	items, err := searchesMaterializeItems(ctx, c, path, "saved search "+spec.Value)
 	if err != nil {
 		if isAPIStatus(err, http.StatusNotFound) {
 			return scopeResult{}, fmt.Errorf("saved search %s not found on the Zotero desktop local API: %w", spec.Value, err)
