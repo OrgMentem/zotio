@@ -293,6 +293,10 @@ func printVaultAuditReport(cmd *cobra.Command, report vaultAuditReport, flags *r
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "Vault audit %s: status %s, scanned %d, managed %d, foreign %d, unmanaged %d, %s\n",
 		report.Vault, report.Status, report.Scanned, report.Managed, report.Foreign, report.Unmanaged, summarizeCounts(report.Counts))
+	if report.Truncated {
+		fmt.Fprintf(out, "  [truncated] the vault exceeds the audit limits (%d Markdown files, %d entries); some notes were not audited\n",
+			vaultMaxMarkdownFiles, vaultMaxWalkEntries)
+	}
 	for _, finding := range report.Findings {
 		issue := sqlStringValue(finding.Evidence["issue"])
 		path := sqlStringValue(finding.Evidence["path"])
