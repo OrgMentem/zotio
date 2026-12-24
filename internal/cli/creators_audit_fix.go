@@ -468,16 +468,16 @@ func rewriteCreatorDisplayName(creator map[string]any, displayName string) {
 	oldFirst, oldLast = collapseCreatorWhitespace(oldFirst), collapseCreatorWhitespace(oldLast)
 	firstName, lastName := splitCreatorDisplayName(displayName, oldFirst, oldLast)
 	delete(creator, "name")
-	if firstName != "" {
-		creator["firstName"] = firstName
-	} else {
-		delete(creator, "firstName")
+	delete(creator, "firstName")
+	delete(creator, "lastName")
+	if firstName == "" || lastName == "" {
+		// Zotero refuses firstName or lastName without the other; a name of one
+		// part goes in the single field.
+		creator["name"] = firstName + lastName
+		return
 	}
-	if lastName != "" {
-		creator["lastName"] = lastName
-	} else {
-		delete(creator, "lastName")
-	}
+	creator["firstName"] = firstName
+	creator["lastName"] = lastName
 }
 
 // creatorNameSuffixes follow a surname, with or without a comma.
