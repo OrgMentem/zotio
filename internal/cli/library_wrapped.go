@@ -352,10 +352,10 @@ SELECT
 	COUNT(DISTINCT CASE WHEN a.id IS NOT NULL THEN i.id END) AS items_with_pdf
 FROM resources i
 LEFT JOIN resources a ON
-	a.resource_type='items'
+	+a.resource_type='items'
 	AND COALESCE(NULLIF(a.item_type,''), json_extract(a.data,'$.data.itemType'), '') = 'attachment'
 	AND json_extract(a.data,'$.data.contentType') = 'application/pdf'
-	AND (a.parent_key = i.id OR json_extract(a.data,'$.data.parentItem') = i.id)
+	AND a.parent_key = i.id
 	AND `+store.ItemNotTrashedSQL("a")+`
 WHERE i.resource_type='items'
 	AND `+store.ItemNotTrashedSQL("i")+`

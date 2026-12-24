@@ -358,3 +358,31 @@ func TestLibraryWrappedSkipsTrashedItems(t *testing.T) {
 		t.Errorf("PDF coverage = %+v, want 0 of 1", report.PDFCoverage)
 	}
 }
+
+// Coverage joins on parent_key alone. The store fills it on every write, and
+// opening an older store backfills the rows written before the column existed.
+func TestLibraryWrappedPDFCoverageCountsBackfilledRows(t *testing.T) {
+	wrappedIsolatedHome(t)
+	seedWrappedStore(t)
+	path := helpersTestDefaultDBPath(t, "zotio")
+	db, err := store.OpenWithContext(context.Background(), path)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	_, err = db.DB().Exec(`UPDATE resources SET item_type = NULL, parent_key = NULL, annotation_color = NULL, item_date = NULL; PRAGMA user_version = 1`)
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatalf("make rows legacy: %v / %v", err, closeErr)
+	}
+	db, err = store.OpenWithContext(context.Background(), path)
+	if err != nil {
+		t.Fatalf("migrate store: %v", err)
+	}
+	defer db.Close()
+	coverage, err := queryLibraryWrappedPDFCoverage(localQueryStore{db}, 2026)
+	if err != nil {
+		t.Fatalf("coverage: %v", err)
+	}
+	if coverage.WithAttachment != 2 || coverage.Total != 8 {
+		t.Fatalf("coverage = %+v, want 2 of 8", coverage)
+	}
+}
