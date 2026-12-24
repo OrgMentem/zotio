@@ -370,6 +370,7 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 		// make no progress, so confirm against the library before believing it.
 		createdAfter := time.Now().UTC().Add(-recentItemClockSkew)
 		defer invalidateAfterConnectorWrite(flags)
+		var recovered, connectorError string
 		saveErr := conn.SaveItems(ctx, sessionID, sourceURI, []map[string]any{item})
 		if saveErr != nil {
 			if !errors.Is(saveErr, connector.ErrCommitted) && !errors.Is(saveErr, connector.ErrOutcomeUnknown) {
@@ -381,7 +382,7 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 					CreatedAfter: createdAfter, ConnectorError: saveErr.Error(),
 				}, fmt.Errorf("connector save outcome is unresolved; refusing an automatic retry: %w", saveErr)
 			}
-			recovered, matched, lookupErr := confirmConnectorCreate(ctx, flags, item, createdAfter)
+			key, matched, lookupErr := confirmConnectorCreate(ctx, flags, item, createdAfter)
 			if lookupErr != nil {
 				// The lookup never finished, so nothing proves the save did not
 				// land. Reporting saveErr alone would read as a clean failure and
@@ -392,20 +393,14 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 					CreatedAfter: createdAfter, ConnectorError: saveErr.Error(),
 				}, fmt.Errorf("connector save outcome is unresolved; refusing an automatic retry: %w (confirming the create failed: %s)", saveErr, lookupErr.Error())
 			}
-			if recovered == "" {
+			if key == "" {
 				return itemCreateResult{
 					Via: "connector", Session: sessionID, ConnKey: connectorKey,
 					CreatedAfter: createdAfter, ConnectorError: saveErr.Error(),
 				}, fmt.Errorf("connector save outcome is unresolved (%d matching items); check the library before retrying: %w", matched, saveErr)
 			}
-			return itemCreateResult{
-				Via:            "connector",
-				Session:        sessionID,
-				ConnKey:        connectorKey,
-				WebKey:         recovered,
-				CreatedAfter:   createdAfter,
-				ConnectorError: saveErr.Error(),
-			}, nil
+			// The item exists, so it still needs filing below.
+			recovered, connectorError = key, saveErr.Error()
 		}
 		if target != "" {
 			if err := conn.UpdateSession(ctx, sessionID, target, nil, ""); err != nil {
@@ -416,11 +411,14 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 				// retry. Recover the best-effort WebKey and return the
 				// populated result alongside the filing error so the create is
 				// journaled and the target failure is reported separately.
-				resolved, _, _ := confirmConnectorCreate(ctx, flags, item, createdAfter)
+				resolved := recovered
+				if resolved == "" {
+					resolved, _, _ = confirmConnectorCreate(ctx, flags, item, createdAfter)
+				}
 				if opt.preserveUnresolvedConnectorWrite {
 					resolved = ""
 				}
-				return itemCreateResult{Via: "connector", Session: sessionID, ConnKey: connectorKey, WebKey: resolved, CreatedAfter: createdAfter, FilingFailed: true}, err
+				return itemCreateResult{Via: "connector", Session: sessionID, ConnKey: connectorKey, WebKey: resolved, CreatedAfter: createdAfter, ConnectorError: connectorError, FilingFailed: true}, err
 			}
 		}
 		// Resolve the real Zotero key on success as well, not only when the
@@ -430,8 +428,10 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 		// had no item to trash. The item is created asynchronously by the desktop,
 		// so an unresolved lookup is reported as such rather than failing a write
 		// that already succeeded.
-		resolved, _, _ := confirmConnectorCreate(ctx, flags, item, createdAfter)
-		return itemCreateResult{Via: "connector", Session: sessionID, ConnKey: connectorKey, WebKey: resolved, CreatedAfter: createdAfter}, nil
+		if recovered == "" {
+			recovered, _, _ = confirmConnectorCreate(ctx, flags, item, createdAfter)
+		}
+		return itemCreateResult{Via: "connector", Session: sessionID, ConnKey: connectorKey, WebKey: recovered, CreatedAfter: createdAfter, ConnectorError: connectorError}, nil
 	default:
 		return itemCreateResult{}, fmt.Errorf("unsupported create route %q", via)
 	}

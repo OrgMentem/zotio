@@ -639,3 +639,16 @@ func TestItemsNewSeveralCollectionsAvoidsConnector(t *testing.T) {
 		})
 	}
 }
+
+// A save that errors after committing is recovered, and still has to be filed:
+// otherwise --to is dropped with exit 0.
+func TestItemsNewFilesRecoveredConnectorCreate(t *testing.T) {
+	fake := startLocalZoteroFake(t)
+	fake.saveStatus = http.StatusInternalServerError
+	if err := runItemsNew(fake.flags(t, "connector"), `{"title":"Recovered"}`, "--to", "ABCD2345"); err != nil {
+		t.Fatalf("items new: %v", err)
+	}
+	if !reflect.DeepEqual(fake.targets, []string{"C1"}) {
+		t.Fatalf("updateSession targets = %v, want [C1]", fake.targets)
+	}
+}
