@@ -77,6 +77,9 @@ and network failures.`,
 			// registered before root flags are threaded through it; hydrate the narrow
 			// read/output fields from Cobra when invoked from the root command.
 			hydrateCapabilitiesDriftFlags(cmd, flags)
+			if err := requireTabularOutput(flags, cmd.CommandPath()); err != nil {
+				return err
+			}
 
 			c, err := flags.newClient()
 			if err != nil {
@@ -124,6 +127,9 @@ and network failures.`,
 				return printOutputWithFlags(cmd.OutOrStdout(), json.RawMessage(data), flags)
 			}
 
+			if flags.quiet {
+				return nil
+			}
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "%d endpoints checked, %d ok, %d drifted\n", report.Checked, report.OK, len(report.Findings))
 			for _, finding := range report.Findings {
@@ -179,6 +185,9 @@ func hydrateCapabilitiesDriftFlags(cmd *cobra.Command, flags *rootFlags) {
 	}
 	if v, ok := getBool("csv"); ok {
 		flags.csv = v
+	}
+	if v, ok := getBool("plain"); ok {
+		flags.plain = v
 	}
 	if v, ok := getBool("quiet"); ok {
 		flags.quiet = v

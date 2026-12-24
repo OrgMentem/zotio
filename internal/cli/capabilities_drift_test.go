@@ -24,10 +24,8 @@ func TestCapabilitiesDriftReportsSchemaEndpointDrift(t *testing.T) {
 			strings.HasSuffix(r.URL.Path, "/collections"),
 			strings.HasSuffix(r.URL.Path, "/tags"),
 			strings.HasSuffix(r.URL.Path, "/searches"),
-			strings.HasSuffix(r.URL.Path, "/itemTypes"):
+			r.URL.Path == "/itemTypes": // global: the library path has none
 			_, _ = w.Write([]byte(`[]`))
-		case strings.HasSuffix(r.URL.Path, "/itemFields"):
-			http.NotFound(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -101,6 +99,12 @@ func TestCapabilitiesDriftReportsSchemaEndpointDrift(t *testing.T) {
 	humanCmd.SetErr(&bytes.Buffer{})
 	if err := humanCmd.Execute(); err != nil {
 		t.Fatalf("capabilities drift (human): %v", err)
+	}
+	csvCmd := newCapabilitiesCmd(&cobra.Command{Use: "zotio"}, &rootFlags{csv: true})
+	csvCmd.SilenceErrors, csvCmd.SilenceUsage = true, true
+	csvCmd.SetArgs([]string{"drift"})
+	if err := csvCmd.Execute(); ExitCode(err) != 2 {
+		t.Errorf("--csv = %v, want usage exit 2", err)
 	}
 	human := humanOut.String()
 	if !strings.Contains(human, "6 endpoints checked, 5 ok, 1 drifted") {
