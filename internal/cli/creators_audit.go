@@ -1129,9 +1129,25 @@ func applyCreatorORCIDCorroboration(group *creatorVariantGroup) {
 		group.Tier = creatorVariantTierAmbiguous
 		return
 	}
-	if len(matches) > 0 && group.Tier == creatorVariantTierAmbiguous {
+	if group.Tier == creatorVariantTierAmbiguous && creatorAliasesShareCanonicalORCID(group.members) {
 		group.Tier = creatorVariantTierInitials
 	}
+}
+
+// creatorAliasesShareCanonicalORCID reports that every alias has an ORCID in
+// common with the canonical name, members[0]. One matching pair says nothing
+// about the rest of the group.
+func creatorAliasesShareCanonicalORCID(members []*creatorNameVariant) bool {
+	if len(members) < 2 {
+		return false
+	}
+	canonical := creatorVariantORCIDSet(members[0])
+	for _, alias := range members[1:] {
+		if len(creatorORCIDIntersection(canonical, creatorVariantORCIDSet(alias))) == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func creatorVariantORCIDSet(member *creatorNameVariant) map[string]bool {
