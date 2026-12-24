@@ -62,6 +62,10 @@ collection create plus an item membership change -- because two writes happen.`,
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}
+			// Before the collection list: a refused run must not create one.
+			if err := refuseChildFiling(args[0], itemData); err != nil {
+				return err
+			}
 			current, err := itemCollections(itemData)
 			if err != nil {
 				return err

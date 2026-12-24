@@ -81,6 +81,12 @@ func runItemsMoveMutation(cmd *cobra.Command, flags *rootFlags, fromCol, toCol, 
 		if err != nil {
 			return err
 		}
+		// Removing needs no guard: a child has no collections, so it plans a no-op.
+		if toCol != "" {
+			if err := refuseChildFiling(key, data); err != nil {
+				return err
+			}
+		}
 
 		keyCopy := key
 		pathCopy := path
@@ -159,8 +165,24 @@ func applyItemCollectionMoveLanded(c *client.Client, path, fromCol, toCol string
 	if sameStringSlice(currentCollections, nextCollections) {
 		return "no_op", itemCollectionNoOpReason(fromCol, toCol), nil, nil
 	}
+	if toCol != "" {
+		if err := refuseChildFiling(jsonStringField(currentData, "key"), currentData); err != nil {
+			return "failed", err.Error(), nil, err
+		}
+	}
 	status, reason, err := patchItemCollections(c, path, currentVersion, nextCollections)
 	return status, reason, collectionMutationChanges(currentCollections, fromCol, toCol), err
+}
+
+// refuseChildFiling rejects a collections write on a child item. The server
+// applies "parentItem: false" to any PATCH that carries collections, so filing a
+// note or attachment would silently detach it from its parent.
+func refuseChildFiling(key string, data json.RawMessage) error {
+	parent := jsonStringField(data, "parentItem")
+	if parent == "" {
+		return nil
+	}
+	return usageErr(fmt.Errorf("item %s is a child of %s and filing it would detach it from that parent; file the parent %s instead", key, parent, parent))
 }
 
 func patchItemCollections(c *client.Client, path string, version int, collections []string) (string, any, error) {
