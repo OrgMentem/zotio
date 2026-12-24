@@ -4243,3 +4243,27 @@ func TestApplyEnrichProposalRefusesAChangedIdentity(t *testing.T) {
 		t.Errorf("same DOI in another form = %v, want no conflict", conflict)
 	}
 }
+
+// A PDF that was there before the run may belong to an earlier attachment.
+func TestApplyEnrichProposalKeepsAPDFItDidNotDownload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
+		http.Error(w, "read-only key", http.StatusForbidden)
+	}))
+	t.Cleanup(srv.Close)
+	dest := filepath.Join(t.TempDir(), "K1.pdf")
+	if err := os.WriteFile(dest, []byte("%PDF-1.7\nbody"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := enrichProposal{Key: "K1", Action: enrichActionAttach, AttachMode: "linked-file", PDFPath: dest, DownloadURL: "http://example.invalid/p.pdf"}
+	status, _, err := applyEnrichProposalWithContext(context.Background(), enrichPDFDownloaderFactory(http.DefaultClient), newEnrichWriteClient(t, srv.URL), &p, &rootFlags{})
+	if status != "failed" || err == nil || !strings.Contains(err.Error(), "there before this run") {
+		t.Fatalf("apply = %q, %v", status, err)
+	}
+	if _, err := os.Stat(dest); err != nil {
+		t.Fatalf("the earlier PDF is gone: %v", err)
+	}
+}
