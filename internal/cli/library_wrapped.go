@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"zotio/internal/store"
 )
 
 type libraryWrappedReport struct {
@@ -208,11 +210,15 @@ WHERE resource_type='items'
 	return firstCount(rows), nil
 }
 
+// wrappedNotTrashed keeps trashed rows out of every report query.
+var wrappedNotTrashed = store.ItemNotTrashedSQL("resources")
+
 func queryLibraryWrappedItems(db localQueryStore, year int) (libraryWrappedItemSummary, error) {
 	monthRows, err := db.QueryRaw(`
 SELECT CAST(SUBSTR(json_extract(data,'$.data.dateAdded'), 6, 2) AS INTEGER) AS month, COUNT(*) AS count
 FROM resources
 WHERE resource_type='items'
+	AND `+wrappedNotTrashed+`
 	AND COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), '') NOT IN ('attachment','note','annotation')
 	AND SUBSTR(COALESCE(json_extract(data,'$.data.dateAdded'),''), 1, 4) = ?
 GROUP BY month
@@ -240,6 +246,7 @@ ORDER BY month`, fmt.Sprintf("%04d", year))
 SELECT COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), 'unknown') AS name, COUNT(*) AS count
 FROM resources
 WHERE resource_type='items'
+	AND `+wrappedNotTrashed+`
 	AND COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), '') NOT IN ('attachment','note','annotation')
 	AND SUBSTR(COALESCE(json_extract(data,'$.data.dateAdded'),''), 1, 4) = ?
 GROUP BY name
@@ -260,6 +267,7 @@ func queryLibraryWrappedTopVenues(db localQueryStore, year, limit int) ([]librar
 SELECT TRIM(json_extract(data,'$.data.publicationTitle')) AS name, COUNT(*) AS count
 FROM resources
 WHERE resource_type='items'
+	AND `+wrappedNotTrashed+`
 	AND COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), '') NOT IN ('attachment','note','annotation')
 	AND SUBSTR(COALESCE(json_extract(data,'$.data.dateAdded'),''), 1, 4) = ?
 	AND NULLIF(TRIM(json_extract(data,'$.data.publicationTitle')), '') IS NOT NULL
@@ -282,6 +290,7 @@ SELECT COALESCE(
 ) AS name, COUNT(*) AS count
 FROM resources
 WHERE resource_type='items'
+	AND `+wrappedNotTrashed+`
 	AND COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), '') NOT IN ('attachment','note','annotation')
 	AND SUBSTR(COALESCE(json_extract(data,'$.data.dateAdded'),''), 1, 4) = ?
 	AND name IS NOT NULL
@@ -299,6 +308,7 @@ func queryLibraryWrappedAnnotations(db localQueryStore, year int) (*libraryWrapp
 SELECT COUNT(*) AS count
 FROM resources
 WHERE resource_type='items'
+	AND ` + wrappedNotTrashed + `
 	AND COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), '') = 'annotation'`)
 	if err != nil {
 		return nil, err
@@ -311,6 +321,7 @@ WHERE resource_type='items'
 SELECT CAST(SUBSTR(json_extract(data,'$.data.dateAdded'), 6, 2) AS INTEGER) AS month, COUNT(*) AS count
 FROM resources
 WHERE resource_type='items'
+	AND `+wrappedNotTrashed+`
 	AND COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), '') = 'annotation'
 	AND SUBSTR(COALESCE(json_extract(data,'$.data.dateAdded'),''), 1, 4) = ?
 GROUP BY month
@@ -345,7 +356,9 @@ LEFT JOIN resources a ON
 	AND COALESCE(NULLIF(a.item_type,''), json_extract(a.data,'$.data.itemType'), '') = 'attachment'
 	AND json_extract(a.data,'$.data.contentType') = 'application/pdf'
 	AND (a.parent_key = i.id OR json_extract(a.data,'$.data.parentItem') = i.id)
+	AND `+store.ItemNotTrashedSQL("a")+`
 WHERE i.resource_type='items'
+	AND `+store.ItemNotTrashedSQL("i")+`
 	AND COALESCE(NULLIF(i.item_type,''), json_extract(i.data,'$.data.itemType'), '') NOT IN ('attachment','note','annotation')
 	AND SUBSTR(COALESCE(json_extract(i.data,'$.data.dateAdded'),''), 1, 4) = ?`, fmt.Sprintf("%04d", year))
 	if err != nil {

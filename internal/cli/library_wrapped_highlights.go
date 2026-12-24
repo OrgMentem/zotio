@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"zotio/internal/store"
 )
 
 // libraryWrappedHighlights carries the year-in-review superlatives. Every
@@ -61,6 +63,7 @@ SELECT id,
 	COALESCE(json_extract(data,'$.data.tags'),'[]') AS tags
 FROM resources
 WHERE resource_type='items'
+	AND `+wrappedNotTrashed+`
 	AND COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), '') NOT IN ('attachment','note','annotation')
 	AND SUBSTR(COALESCE(json_extract(data,'$.data.dateAdded'),''), 1, 4) = ?`, fmt.Sprintf("%04d", year))
 	if err != nil {
@@ -247,6 +250,7 @@ SELECT COALESCE(NULLIF(att.parent_key,''), a.parent_key) AS item, COUNT(*) AS co
 FROM resources a
 LEFT JOIN resources att ON att.resource_type='items' AND att.id=a.parent_key
 WHERE a.resource_type='items'
+	AND `+store.ItemNotTrashedSQL("a")+`
 	AND a.item_type='annotation'
 	AND SUBSTR(COALESCE(json_extract(a.data,'$.data.dateAdded'),''), 1, 4) = ?
 	AND COALESCE(a.parent_key,'') <> ''
