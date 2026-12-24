@@ -166,15 +166,41 @@ func collectionWriteLine(wouldVerb, doneVerb string) func(mutation.Envelope) str
 // missing collection is exit 3 and the plan carries the version the apply's
 // If-Unmodified-Since-Version guard will use.
 func readCollectionVersion(c *client.Client, flags *rootFlags, key string) (int, error) {
+	_, version, err := readCollection(c, flags, key)
+	return version, err
+}
+
+func readCollection(c *client.Client, flags *rootFlags, key string) (json.RawMessage, int, error) {
 	path := replacePathParam("/collections/{collectionKey}", "collectionKey", key)
-	_, version, err := c.GetWithVersion(path, nil)
+	data, version, err := c.GetWithVersion(path, nil)
 	if err != nil {
-		return 0, classifyAPIError(err, flags)
+		return nil, 0, classifyAPIError(err, flags)
 	}
 	if version <= 0 {
-		return 0, apiErr(fmt.Errorf("reading collection version for %s: response did not include a version", key))
+		return nil, 0, apiErr(fmt.Errorf("reading collection version for %s: response did not include a version", key))
 	}
-	return version, nil
+	return data, version, nil
+}
+
+// checkCollectionParent reads parent and its ancestors on the write plane and
+// refuses a move of moved under itself or a descendant: the server answers the
+// latter by silently moving the descendant to the top level.
+func checkCollectionParent(c *client.Client, flags *rootFlags, moved, parent string) error {
+	// A cached chain could predate the move that would close the cycle.
+	c.NoCache = true
+	seen := map[string]bool{}
+	for key := parent; key != "" && !seen[key]; {
+		if key == moved {
+			return usageErr(fmt.Errorf("cannot move collection %s under %s: the new parent is the collection itself or one of its descendants", moved, parent))
+		}
+		seen[key] = true
+		data, _, err := readCollection(c, flags, key)
+		if err != nil {
+			return err
+		}
+		key = jsonStringField(data, "parentCollection")
+	}
+	return nil
 }
 
 // preferApplyErr keeps the classified error of the write that failed (its HTTP

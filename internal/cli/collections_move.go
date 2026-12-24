@@ -55,7 +55,7 @@ func newCollectionsMoveCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			if s, ok := parentCollection.(string); ok {
-				if _, err := readCollectionVersion(c, flags, s); err != nil {
+				if err := checkCollectionParent(c, flags, args[0], s); err != nil {
 					return err
 				}
 			}

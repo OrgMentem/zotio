@@ -148,3 +148,26 @@ func TestCollectionsCreateStdinCannotRename(t *testing.T) {
 		t.Fatalf("writes = %+v, want one POST with version 0", got)
 	}
 }
+
+func TestCollectionReparentRefusesCycles(t *testing.T) {
+	reads := map[string]string{
+		"/collections/AAAAAA23": `{"key":"AAAAAA23","version":7,"data":{"parentCollection":false}}`,
+		"/collections/BBBBBB23": `{"key":"BBBBBB23","version":7,"data":{"parentCollection":"AAAAAA23"}}`,
+		"/collections/CCCCCC23": `{"key":"CCCCCC23","version":7,"data":{"parentCollection":"BBBBBB23"}}`,
+	}
+	for name, tc := range map[string]struct {
+		cmd  func(*rootFlags) *cobra.Command
+		args []string
+	}{
+		"move under descendant":   {newCollectionsMoveCmd, []string{"AAAAAA23", "--to", "CCCCCC23"}},
+		"move under itself":       {newCollectionsMoveCmd, []string{"AAAAAA23", "--to", "AAAAAA23"}},
+		"update under descendant": {newCollectionsUpdateCmd, []string{"AAAAAA23", "--parent-collection", "CCCCCC23"}},
+		"update under itself":     {newCollectionsUpdateCmd, []string{"AAAAAA23", "--parent-collection", "AAAAAA23"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			writes := semanticsServer(t, reads)
+			_, err := runSemanticsCmd(tc.cmd(semanticsFlags()), "", tc.args...)
+			wantRefusal(t, err, writes(), "descendants")
+		})
+	}
+}
