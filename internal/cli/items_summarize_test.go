@@ -362,3 +362,49 @@ func TestBuildItemBundleCapsAfterDroppingEmptyAnnotations(t *testing.T) {
 		t.Fatalf("annotations = %+v, truncated = %+v; want the one highlight, untruncated", b.Annotations, b.Truncated)
 	}
 }
+
+func seedSummarizeStore(t *testing.T, items []string, fulltext map[string]string) {
+	t.Helper()
+	isolateDemoEnv(t, "0")
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	raws := []json.RawMessage{}
+	for _, item := range items {
+		raws = append(raws, json.RawMessage(item))
+	}
+	if _, _, err := db.UpsertBatch("items", raws); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveSyncState("items", "", len(raws)); err != nil {
+		t.Fatal(err)
+	}
+	for key, payload := range fulltext {
+		if _, err := db.UpsertKeyed("fulltext", []string{key}, []json.RawMessage{json.RawMessage(payload)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSummarizeCohortPicksTheSameFulltextAsSingleItem(t *testing.T) {
+	seedSummarizeStore(t, []string{
+		`{"key":"PAPER234","version":1,"data":{"key":"PAPER234","itemType":"journalArticle","title":"Paper","collections":["FC"]}}`,
+		`{"key":"APDF2345","version":1,"data":{"key":"APDF2345","itemType":"attachment","parentItem":"PAPER234","contentType":"application/pdf"}}`,
+		`{"key":"ZSNAP234","version":1,"data":{"key":"ZSNAP234","itemType":"attachment","parentItem":"PAPER234","contentType":"text/html"}}`,
+		`{"key":"ALONE234","version":1,"data":{"key":"ALONE234","itemType":"attachment","title":"Standalone","contentType":"application/pdf","collections":["FC"]}}`,
+	}, map[string]string{
+		"APDF2345": `{"content":"pdf text"}`,
+		"ZSNAP234": `{"content":"snapshot boilerplate"}`,
+		"ALONE234": `{"content":"standalone text"}`,
+	})
+	out, err := runRootCommandOffline(t, "items", "summarize", "--collection", "FC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := fsDecodeCohortBundle(t, out)
+	if got["PAPER234"].Fulltext != "pdf text" || got["ALONE234"].Fulltext != "standalone text" {
+		t.Fatalf("excerpts = %q, %q; want the PDF text and the standalone text", got["PAPER234"].Fulltext, got["ALONE234"].Fulltext)
+	}
+}
