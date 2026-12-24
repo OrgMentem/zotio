@@ -411,7 +411,7 @@ func executeVaultSync(cmd *cobra.Command, flags *rootFlags, outDir, format, coll
 			}
 			res, werr := syncVaultNote(meta, anns[i], format, outDir, filenames[i], false)
 			if werr != nil {
-				return werr
+				res = vaultSyncResult{Key: meta.Key, CiteKey: meta.CiteKey, File: filenames[i], Status: "failed", Note: werr.Error()}
 			}
 			results = append(results, vaultAdoptionNote(res, meta, adopted[i]))
 		}
@@ -424,7 +424,8 @@ func executeVaultSync(cmd *cobra.Command, flags *rootFlags, outDir, format, coll
 // library to this run's library. That is safe only because no note in the
 // vault names another library; the next sync records the binding.
 func vaultAdoptionNote(res vaultSyncResult, meta vaultMeta, adopted bool) vaultSyncResult {
-	if !adopted || meta.Library == "" || res.Status == "unchanged" {
+	// Only a note that sync writes gets bound.
+	if !adopted || meta.Library == "" || res.Status != "updated" {
 		return res
 	}
 	note := "note recorded no library; bound to " + meta.Library
@@ -456,7 +457,16 @@ func syncVaultNote(meta vaultMeta, anns []annotationSummary, format, outDir, fil
 		result.Note = "needs_notes_boundary: add a single '## Notes' heading or notes markers to enable note sync"
 	}
 
-	if preview || result.Status == "unchanged" {
+	if result.Status == "unchanged" {
+		return result, nil
+	}
+	// atomicReplace refuses a symlink and other non-regular targets; check
+	// here so the preview reports what the apply would.
+	if _, err := checkAtomicOutputTarget(path); err != nil {
+		result.Status, result.Note = "failed", err.Error()
+		return result, nil
+	}
+	if preview {
 		return result, nil
 	}
 

@@ -988,6 +988,59 @@ func TestVaultSyncCaseAndNormalisationCollidingCitekeys(t *testing.T) {
 	}
 }
 
+func TestVaultSyncSymlinkedNoteDoesNotAbortRun(t *testing.T) {
+	items := func(suffix string) []json.RawMessage {
+		return []json.RawMessage{
+			vaultLibraryItem(personalLibraryJSON, "AAAA1111", "a", "A"+suffix, ""),
+			vaultLibraryItem(personalLibraryJSON, "BBBB2222", "b", "B"+suffix, ""),
+		}
+	}
+	seedVaultLibraries(t, "42", items(""), nil)
+	vault := t.TempDir()
+	runVaultSync(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1, allowDestructive: true}, []string{"--vault", vault})
+
+	target := filepath.Join(t.TempDir(), "a.md")
+	link := filepath.Join(vault, "a.md")
+	if err := os.Rename(link, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	kept := readNote(t, target)
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.UpsertBatch("items", items(" renamed")); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	out, _ := vltRun(t, newVaultSyncCmd, rootFlags{asJSON: true, maxChanges: -1, allowDestructive: true}, "--vault", vault)
+	var preview vaultSyncJSON
+	if err := json.Unmarshal([]byte(out), &preview); err != nil {
+		t.Fatalf("decode preview %q: %v", out, err)
+	}
+	applied, applyErr := syncVaultRun(t, "--vault", vault)
+	if applyErr == nil {
+		t.Error("apply with a refused note reported success")
+	}
+	for name, want := range map[string]struct {
+		report vaultSyncJSON
+		second string
+	}{"preview": {preview, "would_update"}, "apply": {applied, "updated"}} {
+		r := want.report.Results
+		if len(r) != 2 || r[0].Status != "failed" || r[1].Status != want.second {
+			t.Errorf("%s = %+v, want failed then %s", name, r, want.second)
+		}
+	}
+	if got := readNote(t, filepath.Join(vault, "b.md")); !strings.Contains(got, "B renamed") {
+		t.Errorf("note after the symlink was not synced:\n%s", got)
+	}
+	vltAssertUnchanged(t, target, []byte(kept))
+}
+
 func TestVaultSyncLogseqTrimmedEmptyPropertyKeepsIdentity(t *testing.T) {
 	seedVaultLibraries(t, "42", []json.RawMessage{vaultLibraryItem(personalLibraryJSON, "AAAA1111", "a", "A", "")}, nil)
 	vault := t.TempDir()
