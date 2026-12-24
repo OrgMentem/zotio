@@ -15,6 +15,7 @@ package cli
 import (
 	"cmp"
 	"fmt"
+	"html"
 	"regexp"
 	"slices"
 	"strconv"
@@ -195,12 +196,22 @@ func enrichTitleKey(title, mode string) string {
 	return strings.Join(enrichTitleWords(title), " ")
 }
 
+// enrichTitleMarkupRE matches one markup tag (<i>, </sub>, <mml:mi a="b"/>),
+// not a bare "<" in running text.
+var enrichTitleMarkupRE = regexp.MustCompile(`</?[A-Za-z][A-Za-z0-9:._-]*(\s[^<>]*)?/?>`)
+
+// enrichPlainTitle is the text a title stands for: providers send markup tags
+// and HTML entities, and either side can hold decomposed (NFD) letters.
+func enrichPlainTitle(title string) string {
+	return norm.NFC.String(html.UnescapeString(enrichTitleMarkupRE.ReplaceAllString(title, "")))
+}
+
 // enrichTitleWords splits a lowercased title on everything that is not a
 // letter or digit; apostrophes join ("don't" is one word).
 func enrichTitleWords(title string) []string {
 	var words []string
 	var b strings.Builder
-	for _, r := range strings.ToLower(title) {
+	for _, r := range strings.ToLower(enrichPlainTitle(title)) {
 		switch {
 		case unicode.IsLetter(r) || unicode.IsNumber(r):
 			b.WriteRune(r)

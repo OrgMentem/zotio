@@ -406,3 +406,20 @@ func TestEnrichSingleFieldNamesCompareInFull(t *testing.T) {
 		}
 	}
 }
+
+// Markup, entities and decomposed letters in either title are not part of the
+// title.
+func TestEnrichTitleKeyIgnoresMarkupEntitiesAndNormalisation(t *testing.T) {
+	for _, tc := range []struct{ item, provider string }{
+		{"Wing genes in Drosophila", "Wing genes in <i>Drosophila</i>"},
+		{"Food & health", "Food &amp; health"},
+		{"E\u0301tude of rivers", "\u00c9tude of rivers"},
+	} {
+		for _, mode := range []string{enrichMatchGuarded, enrichMatchTitle} {
+			got := matchEnrichCandidates(map[string]any{"itemType": "journalArticle", "title": tc.item}, "CrossRef", []enrichCandidate{{DOI: "10.1/x", Title: tc.provider}}, mode)
+			if got.DOI != "10.1/x" {
+				t.Errorf("%s: %q vs %q = %+v, want a match", mode, tc.item, tc.provider, got)
+			}
+		}
+	}
+}
