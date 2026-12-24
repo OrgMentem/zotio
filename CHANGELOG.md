@@ -188,6 +188,37 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **Unconfirmed local writes expire after 7 days in every time zone.** The age
   check was off by the UTC offset.
 
+- **`vault sync` keeps your own properties and notes.** It could delete
+  frontmatter properties whose names have a space, a dot or a non-ASCII letter,
+  and comments. A note with damaged annotation markers could lose its Notes
+  section on the second sync; such a note is now skipped with a message.
+
+- **`vault sync` handles more note files.** It recognises a note that starts
+  with a byte order mark, or whose empty Logseq property lost its trailing
+  space, and keeps CRLF line endings. Citation keys that differ only in case get
+  separate notes, and the run continues when one note cannot be written. Values
+  from Zotero can no longer break note properties or imitate the markers that
+  zotio writes.
+
+- **`vault push` never overwrites a child note that it cannot prove it wrote.**
+  It reports a conflict instead. `vault resolve --recreate` refuses while the
+  bound note still exists. A push keeps indentation and repeated spaces, so
+  nested lists and code survive a pull, and a note with Windows line endings no
+  longer causes a rewrite of the Zotero note.
+
+- **`vault pull` and `vault resolve --keep-remote` read notes edited in
+  Zotero.** Formatting becomes Markdown. A note with content that Markdown cannot
+  hold (tables, images, alignment) is refused. A pull no longer reports a
+  conflict for a tag-only change, turns quotes, callouts and `&` into HTML
+  entities, or drops paragraphs that look like the note header.
+
+- **Note links point to the item's own library.** Links in vault notes and
+  `items note-template` open the group library also without `--group`. The
+  template also uses the citation key field and keeps a multi-line abstract in
+  its Logseq block.
+
+- **`vault audit` text output says when the audit is incomplete.**
+
 - **The MCP HTTP transport refuses every oversized POST with 413.** A body
   over 4 MiB sent chunked, without a `Content-Length`, got a 400 JSON-RPC
   parse error; it now gets the same 413 as a body that declares its length.
