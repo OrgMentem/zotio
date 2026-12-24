@@ -64,4 +64,9 @@ func TestLibraryHealthBaselineOtherScopeResolvesNothing(t *testing.T) {
 	if slices.ContainsFunc(again.Warnings, func(w string) bool { return strings.Contains(w, "scope") }) {
 		t.Errorf("warnings = %q, want none for a matching scope", again.Warnings)
 	}
+	// Nor does a wider preset: the file holds no library-wide identity of a
+	// check the first scoped run left out.
+	if wider := rewriteHealthBaseline(t, path, "--for", "all", "--scope", "tag:z"); wider.Baseline.ResolvedCount != 0 {
+		t.Errorf("resolved = %d after the scope change, want 0", wider.Baseline.ResolvedCount)
+	}
 }

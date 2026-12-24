@@ -211,7 +211,7 @@ func itemInDeletedCollectionFinding(key, title string, trashed []staleCollection
 		// Marshalling a []string cannot fail.
 		list, _ := json.Marshal(keep)
 		action.Command = fmt.Sprintf("zotio items update %s --collections '%s'", key, list)
-		action.Text = text + " Otherwise remove the memberships: run `zotio sync`, preview `" + action.Command + "`, which replaces the whole collection list with the live ones, then add --yes."
+		action.Text = text + " Otherwise remove the memberships: run `zotio sync`, then this check again, and use the command of the new report. It replaces the whole collection list with the ones the mirror knows, so one from before the sync can drop a live membership. Preview it, then add --yes."
 	}
 	return Finding{
 		Kind:              itemInDeletedCollectionKind,
@@ -284,7 +284,7 @@ func deletedCollectionRemediationSteps(findings []Finding) []healthRemediationPl
 				Command: f.RecommendedAction.Command,
 				Count:   1,
 				Preview: true,
-				Notes:   "Item " + f.ItemKey + " names several stale collections: run `zotio sync` first, restore any you want to keep, and add --yes only after reviewing the mutation preview.",
+				Notes:   "Item " + f.ItemKey + " names several stale collections: run `zotio sync` and this report again, and use the new command, because it replaces the whole collection list. Add --yes only after reviewing the mutation preview.",
 			})
 			continue
 		}
