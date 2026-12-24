@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -342,83 +343,38 @@ func (r *annotationReader) itemRows(ctx context.Context, ci annotationCohortItem
 	return rows, nil
 }
 
-type annotationAttachmentInfo struct {
-	parent string
-	item   map[string]any
-}
-
 // attachOwners finds the top-level item behind each annotation's attachment
 // and records it on the row. An attachment with no parent is its own owner.
 // A deleted attachment or parent leaves the row without an owner.
 func (r *annotationReader) attachOwners(ctx context.Context, rows []annotationRow) ([]annotationRow, error) {
-	if len(rows) == 0 {
-		return rows, nil
-	}
 	seen := make(map[string]bool)
 	var attachmentKeys []string
 	for _, row := range rows {
-		key := row.Summary.ParentItem
-		if key == "" || seen[key] {
-			continue
+		if key := row.Summary.ParentItem; key != "" && !seen[key] {
+			seen[key] = true
+			attachmentKeys = append(attachmentKeys, key)
 		}
-		seen[key] = true
-		attachmentKeys = append(attachmentKeys, key)
 	}
-	identity := func(key string) string { return key }
-	attachments, errs := cliutil.FanoutRun(ctx, attachmentKeys, identity,
-		func(fctx context.Context, key string) (annotationAttachmentInfo, error) {
-			data, err := r.get(fctx, "items", "/items/"+url.PathEscape(key), nil)
-			if err != nil {
-				if annotationOwnerMissing(err) {
-					return annotationAttachmentInfo{}, nil
-				}
-				return annotationAttachmentInfo{}, err
-			}
-			item, err := decodeZoteroItem(data)
-			if err != nil {
-				return annotationAttachmentInfo{}, err
-			}
-			return annotationAttachmentInfo{parent: zoteroString(item, "parentItem"), item: item}, nil
-		})
-	if len(errs) > 0 {
-		return nil, classifyAPIError(errs[0].Err, r.flags)
+	attachments, err := r.itemsByKey(ctx, attachmentKeys)
+	if err != nil {
+		return nil, classifyAPIError(err, r.flags)
 	}
-	byAttachment := make(map[string]annotationAttachmentInfo, len(attachments))
 	var parentKeys []string
-	seenParent := make(map[string]bool)
-	for _, res := range attachments {
-		byAttachment[res.Source] = res.Value
-		if p := res.Value.parent; p != "" && !seenParent[p] {
-			seenParent[p] = true
-			parentKeys = append(parentKeys, p)
+	for _, key := range attachmentKeys {
+		if parent := zoteroString(attachments[key], "parentItem"); parent != "" && !seen[parent] {
+			seen[parent] = true
+			parentKeys = append(parentKeys, parent)
 		}
 	}
-	parents, errs := cliutil.FanoutRun(ctx, parentKeys, identity,
-		func(fctx context.Context, key string) (map[string]any, error) {
-			data, err := r.get(fctx, "items", "/items/"+url.PathEscape(key), nil)
-			if err != nil {
-				if annotationOwnerMissing(err) {
-					return nil, nil
-				}
-				return nil, err
-			}
-			return decodeZoteroItem(data)
-		})
-	if len(errs) > 0 {
-		return nil, classifyAPIError(errs[0].Err, r.flags)
-	}
-	byParent := make(map[string]map[string]any, len(parents))
-	for _, res := range parents {
-		byParent[res.Source] = res.Value
+	parents, err := r.itemsByKey(ctx, parentKeys)
+	if err != nil {
+		return nil, classifyAPIError(err, r.flags)
 	}
 	for i := range rows {
-		info, ok := byAttachment[rows[i].Summary.ParentItem]
-		if !ok || info.item == nil {
-			continue
-		}
-		owner, ownerKey := info.item, rows[i].Summary.ParentItem
-		if info.parent != "" {
-			owner, ownerKey = byParent[info.parent], info.parent
+		ownerKey := rows[i].Summary.ParentItem
+		owner := attachments[ownerKey]
+		if parent := zoteroString(owner, "parentItem"); parent != "" {
+			owner, ownerKey = parents[parent], parent
 		}
 		if owner == nil {
 			continue
@@ -430,10 +386,46 @@ func (r *annotationReader) attachOwners(ctx context.Context, rows []annotationRo
 	return rows, nil
 }
 
+// annotationKeyChunk is how many keys go into one itemKey request; the Zotero
+// API caps itemKey at 50 keys.
+const annotationKeyChunk = 50
+
+// itemsByKey reads items by key; a key that names no item is absent from the
+// result. The API takes the keys in itemKey batches. The mirror's item list
+// does not take itemKey, so the mirror is read one key at a time.
+func (r *annotationReader) itemsByKey(ctx context.Context, keys []string) (map[string]map[string]any, error) {
+	items := make(map[string]map[string]any, len(keys))
+	if r.current().dataSource == "local" {
+		for _, key := range keys {
+			data, err := r.get(ctx, "items", "/items/"+url.PathEscape(key), nil)
+			if annotationOwnerMissing(err) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if items[key], err = decodeZoteroItem(data); err != nil {
+				return nil, err
+			}
+		}
+		return items, nil
+	}
+	for chunk := range slices.Chunk(keys, annotationKeyChunk) {
+		rows, err := r.fetchAll(ctx, "/items", map[string]string{"itemKey": strings.Join(chunk, ",")}, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range rows {
+			items[zoteroString(item, "key")] = item
+		}
+	}
+	return items, nil
+}
+
 // annotationOwnerMissing reports that an owner lookup found nothing: an API 404,
 // or the local mirror's not-found error.
 func annotationOwnerMissing(err error) bool {
-	return apiStatus(err) == 404 || ExitCode(err) == 3
+	return err != nil && (apiStatus(err) == 404 || ExitCode(err) == 3)
 }
 
 // resolveCohort maps a scope expression to the top-level items it names.

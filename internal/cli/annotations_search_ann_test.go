@@ -59,8 +59,8 @@ func TestAnnAnnotationsSearchLiveMatchesAnnotationOwnFields(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		q := r.URL.Query()
 		// The owner lookup; a deleted attachment leaves the row without an owner.
-		if strings.HasPrefix(r.URL.Path, "/users/0/items/PDF") {
-			http.NotFound(w, r)
+		if q.Get("itemKey") != "" {
+			_, _ = w.Write([]byte("[]"))
 			return
 		}
 		if r.URL.Path != "/users/0/items" || q.Get("itemType") != "annotation" {
@@ -113,8 +113,8 @@ func TestAnnAnnotationsSearchLiveColorPagesPastFetchCap(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		q := r.URL.Query()
 		// The owner lookup; a deleted attachment leaves the row without an owner.
-		if strings.HasPrefix(r.URL.Path, "/users/0/items/PDF") {
-			http.NotFound(w, r)
+		if q.Get("itemKey") != "" {
+			_, _ = w.Write([]byte("[]"))
 			return
 		}
 		if r.URL.Path != "/users/0/items" || q.Get("itemType") != "annotation" {
