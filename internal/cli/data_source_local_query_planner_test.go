@@ -835,6 +835,15 @@ func TestResolveReadLocalItemsUnreproducibleSortRequiresLive(t *testing.T) {
 	}
 }
 
+func TestResolveReadLocalItemFormatRequiresLive(t *testing.T) {
+	seedLocalQueryPlannerDB(t)
+	flags := &rootFlags{dataSource: "local", noCache: true, timeout: time.Second}
+	data, _, err := resolveRead(context.Background(), nil, flags, "items", false, "/items/MISSING1", map[string]string{"format": "bibtex"}, nil)
+	if err == nil || ExitCode(err) != 9 || !strings.Contains(err.Error(), "--format bibtex") {
+		t.Fatalf("resolveRead = (%q, %v), want the --format precondition", data, err)
+	}
+}
+
 func TestResolveReadLocalCollectionItemsFormatRequiresLive(t *testing.T) {
 	seedLocalQueryPlannerDB(t)
 	flags := &rootFlags{asJSON: true, dataSource: "local", noCache: true, timeout: time.Second}

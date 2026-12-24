@@ -556,6 +556,10 @@ func resolveLocal(ctx context.Context, resourceType string, isList bool, path st
 		return data, prov, nil
 	}
 
+	if format := params["format"]; format != "" && format != "json" {
+		return nil, DataProvenance{}, preconditionErr(fmt.Errorf("--format %s requires the live API; the local mirror holds the item JSON only", format))
+	}
+
 	// Get by ID — extract and unescape the final path segment as the ID.
 	parts := strings.Split(strings.TrimRight(path, "/"), "/")
 	encodedID := parts[len(parts)-1]
