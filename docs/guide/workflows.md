@@ -91,7 +91,9 @@ zotio workflow run workflow.json          # preview: write steps run --dry-run, 
 zotio workflow run workflow.json --yes    # apply the whole workflow on a single approval
 ```
 
-Without `--yes`, the runner injects `--dry-run` into every step that writes to Zotero, writes a local file, or declares its own `--dry-run`, while read-only steps run normally, so the plan reflects real data and a preview never rewrites an export, report, or baseline. A step that cannot preview, such as `sync`, is skipped with the reason `not previewable; runs only on apply`. `--yes` approves the workflow; destructive steps also require invocation-level consent. Each journaled mutation gets its own journal `run_id`, and all of them share one `workflow_run_id`. Vault steps are not journaled, so `journal list --workflow <id>` does not show them. There is no rollback: if a later step fails, earlier successful writes stay applied.
+Without `--yes`, the runner injects `--dry-run` into every step that writes to Zotero, writes a local file, or declares its own `--dry-run`, while read-only steps run normally, so the plan reflects real data and a preview never rewrites an export, report, or baseline. `--deliver` is the exception: a step still delivers its output in a preview. A step that cannot preview, such as `sync`, is skipped with the reason `not previewable; runs only on apply`. `--yes` approves the workflow; destructive steps also require invocation-level consent. Each journaled mutation gets its own journal `run_id`, and all of them share one `workflow_run_id`. Vault steps are not journaled, so `journal list --workflow <id>` does not show them. There is no rollback: if a later step fails, earlier successful writes stay applied.
+
+Steps inherit `--config` and `--group` from the invocation. `--max-changes` on `workflow run`, `watch --workflow`, or `tail --workflow` caps each mutation; a step can only lower that cap. A step that names no runnable command fails.
 
 A step may declare `--allow-destructive`, but that declaration does not approve the workflow. Apply also requires `zotio workflow run workflow.json --yes --allow-destructive`. Without that invocation flag, the runner exits 9 before any step runs and names the steps that require consent. The human preview marks destructive steps and shows their plans, even when a step suppresses its normal output. MCP `workflow_submit` uses the same rule: set its top-level `allow-destructive` to `true`, along with `yes`, to approve destructive steps. A step's flag alone cannot approve them.
 
@@ -190,7 +192,7 @@ An applied run records a checkpoint sidecar (`<spec>.checkpoint.json`, or `<spec
 zotio workflow run workflow.json --yes --resume
 ```
 
-Resume is spec-hash- and variable-verified: it refuses if the spec or the resolved `--var` set changed since the checkpoint, and a step whose completion is uncertain is **not** silently replayed. A run started by a trigger also keeps its change batch in the checkpoint, and resume uses that batch. Re-running `--yes` while a checkpoint exists is refused — resume it, or delete the sidecar to start over. A successful run removes the sidecar.
+Resume is spec-hash- and variable-verified: it refuses if the spec or the resolved `--var` set changed since the checkpoint (exit 1), or if `--config` differs (exit 9). A step whose completion is uncertain is **not** silently replayed: a failed step that created objects, or may have, blocks the resume. A `when` skip is decided again if the step it names runs again. A run started by a trigger also keeps its change batch in the checkpoint, and resume uses that batch. Re-running `--yes` while a checkpoint exists is refused — resume it, or delete the sidecar to start over. A successful run removes the sidecar.
 
 ## Triggers
 

@@ -12,6 +12,8 @@ The rationale and trade-offs are summarized in [Architecture decisions › MCP c
 
 Set `ZOTIO_MCP_SURFACE=mirror` to expose each MCP-eligible CLI command as one lean tool (global flags stripped). Framework commands match by full path, so `annotations search` is a mirrored tool. Every command that writes local files exposes `--dry-run`. Tool hints follow the capability registry: `destructiveHint` is `true` only for registry-destructive commands and local file writers, additive writes report `destructiveHint:false`, and commands that read only the local mirror report `openWorldHint:false`. Commands annotated `mcp:hidden`, including the arbitrary-argument local-file `workflow run` runner, remain CLI-only — agents run multi-step workflows through the validated `workflow_submit` tool instead (see [Workflows & triggers](workflows.md)). The retired spec-derived typed endpoint tools (`collections_*`, `items_*`, `schema_*`, `tags_*`, …) are no longer part of either surface; use `command_run` or the mirror for those workflows.
 
+`command_run` splits a string of `args` with shell quoting and refuses an unclosed quote. `sql` refuses a result with repeated column names; name them with `AS`.
+
 ## Context resources
 
 Beyond tools, the server serves live Zotero context as MCP **resources**:
