@@ -3,16 +3,14 @@
 package cli
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -39,9 +37,6 @@ func importFileFailureIndexes(failures map[string]batchWriteFailure, offset int)
 	}
 	return offsetFailures
 }
-
-var bibTeXEntryStartPattern = regexp.MustCompile(`(?is)@([a-zA-Z]+)\s*\{`)
-var bibTeXAuthorSplitPattern = regexp.MustCompile(`(?i)\s+and\s+`)
 
 func newImportFileCmd(flags *rootFlags) *cobra.Command {
 	var flagFormat string
@@ -99,7 +94,7 @@ check the library and explicitly pass --reimport.`,
 			if flags.via == "connector" {
 				return importFileViaConnector(cmd, flags, filePath, content, format, flagCollection, flagReimport)
 			}
-			items, err := parseImportFileItems(string(content), format, flagCollection)
+			items, err := parseImportFileItems(string(content), format, flagCollection, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -542,14 +537,18 @@ func countImportFileRecords(content, format string) int {
 	switch strings.ToLower(strings.TrimSpace(format)) {
 	case "bibtex":
 		// A malformed entry stops the walk; the translator reports it.
-		entries, _ := scanBibTeXEntries(content)
-		return len(entries)
+		blocks, _ := scanBibTeXBlocks(content)
+		count := 0
+		for _, block := range blocks {
+			if block.isRecord() {
+				count++
+			}
+		}
+		return count
 	case "ris":
 		count := 0
-		scanner := bufio.NewScanner(strings.NewReader(content))
-		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-		for scanner.Scan() {
-			if tag, _, ok := parseRISLine(scanner.Text()); ok && tag == "TY" {
+		for line := range strings.SplitSeq(content, "\n") {
+			if tag, _, ok := parseRISLine(line); ok && tag == "TY" {
 				count++
 			}
 		}
@@ -643,542 +642,21 @@ func detectImportFileFormat(path string) string {
 // utf8BOM is the byte order mark some Windows exporters put first.
 const utf8BOM = "\ufeff"
 
-func parseImportFileItems(content, format, collection string) ([]map[string]any, error) {
-	// Decoding another charset as UTF-8 would post replacement characters.
-	if (format == "bibtex" || format == "ris") && !utf8.ValidString(content) {
-		return nil, usageErr(fmt.Errorf("the file is not valid UTF-8; convert it to UTF-8 and import it again"))
-	}
-	switch format {
-	case "bibtex":
-		return parseBibTeXItems(content, collection)
-	case "ris":
-		return parseRISItems(content, collection)
-	case "csljson":
+// parseImportFileItems parses a BibTeX or RIS file locally. What the parser
+// cannot map is named in warnings on warn.
+func parseImportFileItems(content, format, collection string, warn io.Writer) ([]map[string]any, error) {
+	if format == "csljson" {
 		return nil, fmt.Errorf("CSL JSON import requires Zotero's translator; re-run with --via connector")
-	default:
+	}
+	if format != "bibtex" && format != "ris" {
 		return nil, fmt.Errorf("unknown format: use --format bibtex, ris, or csljson")
 	}
-}
-
-// bibTeXEntry is one real bibliographic record found by scanBibTeXEntries.
-type bibTeXEntry struct {
-	entryType string
-	body      string
-}
-
-// scanBibTeXEntries walks the file at top level only. It steps over each
-// block's matching brace, so an `@word{` written inside a field value is never
-// a record, and it drops the reserved @comment, @string and @preamble blocks
-// that are not bibliographic records. It returns the entries read before any
-// malformed block together with that block's error.
-func scanBibTeXEntries(content string) ([]bibTeXEntry, error) {
-	entries := make([]bibTeXEntry, 0)
-	for offset := 0; offset < len(content); {
-		loc := bibTeXEntryStartPattern.FindStringSubmatchIndex(content[offset:])
-		if loc == nil {
-			break
-		}
-
-		entryType := strings.ToLower(content[offset+loc[2] : offset+loc[3]])
-		openBrace := offset + loc[1] - 1
-		closeBrace, err := findMatchingBrace(content, openBrace)
-		if err != nil {
-			return entries, err
-		}
-		offset = closeBrace + 1
-		switch entryType {
-		case "comment", "string", "preamble":
-			continue
-		}
-		entries = append(entries, bibTeXEntry{entryType: entryType, body: content[openBrace+1 : closeBrace]})
+	// Decoding another charset as UTF-8 would post replacement characters.
+	if !utf8.ValidString(content) {
+		return nil, usageErr(fmt.Errorf("the file is not valid UTF-8; convert it to UTF-8 and import it again"))
 	}
-	return entries, nil
-}
-
-func parseBibTeXItems(content, collection string) ([]map[string]any, error) {
-	entries, err := scanBibTeXEntries(content)
-	if err != nil {
-		return nil, err
+	if format == "bibtex" {
+		return parseBibTeXItems(content, collection, warn)
 	}
-	items := make([]map[string]any, 0, len(entries))
-	for _, entry := range entries {
-		item := bibTeXItemFromFields(entry.entryType, parseBibTeXFields(entry.body))
-		addImportCollection(item, collection)
-		items = append(items, item)
-	}
-	return items, nil
-}
-
-// findMatchingBrace returns the index of the brace that closes the one at
-// open. Braces always nest; a double quote is not a delimiter here because
-// BibTeX gives it meaning only at the top of a field value, and inside braces
-// it is a literal (an inch mark, a quoted word).
-func findMatchingBrace(s string, open int) (int, error) {
-	if open < 0 || open >= len(s) || s[open] != '{' {
-		return -1, fmt.Errorf("invalid BibTeX entry")
-	}
-	depth := 0
-	escaped := false
-	for i := open; i < len(s); i++ {
-		ch := s[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if ch == '\\' {
-			escaped = true
-			continue
-		}
-		switch ch {
-		case '{':
-			depth++
-		case '}':
-			depth--
-			if depth == 0 {
-				return i, nil
-			}
-		}
-	}
-	return -1, fmt.Errorf("unterminated BibTeX entry")
-}
-
-func parseBibTeXFields(body string) map[string]string {
-	parts := splitTopLevel(body, ',')
-	fields := make(map[string]string)
-	for _, part := range parts[1:] {
-		name, value, ok := strings.Cut(part, "=")
-		if !ok {
-			continue
-		}
-		name = strings.ToLower(strings.TrimSpace(name))
-		if name == "" {
-			continue
-		}
-		if name == "author" {
-			// Keep one brace layer: a doubly braced name is a protected
-			// corporate author that parseImportCreators must not split.
-			fields[name] = cleanBibTeXValueDepth(value, 1)
-			continue
-		}
-		fields[name] = cleanBibTeXValue(value)
-	}
-	return fields
-}
-
-// splitTopLevel splits s on sep outside brackets and quoted strings. A double
-// quote opens a quoted string only at depth 0; inside braces it is a literal.
-// Within a quoted string only braces nest, and the quote closes at brace depth
-// 0.
-func splitTopLevel(s string, sep byte) []string {
-	parts := make([]string, 0)
-	start := 0
-	depth := 0
-	quoteDepth := 0
-	inQuote := false
-	escaped := false
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if ch == '\\' {
-			escaped = true
-			continue
-		}
-		if inQuote {
-			switch ch {
-			case '{':
-				quoteDepth++
-			case '}':
-				if quoteDepth > 0 {
-					quoteDepth--
-				}
-			case '"':
-				if quoteDepth == 0 {
-					inQuote = false
-				}
-			}
-			continue
-		}
-		switch ch {
-		case '"':
-			if depth == 0 {
-				inQuote = true
-				quoteDepth = 0
-			}
-		case '{', '(', '[':
-			depth++
-		case '}', ')', ']':
-			if depth > 0 {
-				depth--
-			}
-		}
-		if ch == sep && depth == 0 {
-			parts = append(parts, s[start:i])
-			start = i + 1
-		}
-	}
-	parts = append(parts, s[start:])
-	return parts
-}
-
-func cleanBibTeXValue(value string) string {
-	return cleanBibTeXValueDepth(value, -1)
-}
-
-// cleanBibTeXValueDepth strips at most maxLayers outer delimiter layers
-// (all of them when maxLayers is negative) and unescapes the rest.
-func cleanBibTeXValueDepth(value string, maxLayers int) string {
-	value = strings.TrimSpace(value)
-	for layers := 0; len(value) >= 2 && (maxLayers < 0 || layers < maxLayers); layers++ {
-		if value[0] == '{' && value[len(value)-1] == '}' {
-			if close, err := findMatchingBrace(value, 0); err == nil && close == len(value)-1 {
-				value = strings.TrimSpace(value[1 : len(value)-1])
-				continue
-			}
-		}
-		if value[0] == '"' && value[len(value)-1] == '"' {
-			value = strings.TrimSpace(value[1 : len(value)-1])
-			continue
-		}
-		break
-	}
-	value = strings.ReplaceAll(value, `\"`, `"`)
-	value = strings.ReplaceAll(value, `\{`, `{`)
-	value = strings.ReplaceAll(value, `\}`, `}`)
-	return value
-}
-
-func bibTeXItemFromFields(entryType string, fields map[string]string) map[string]any {
-	item := map[string]any{"itemType": bibTeXItemType(entryType)}
-	setImportString(item, "title", fields["title"])
-	if creators := parseImportCreators(fields["author"]); len(creators) > 0 {
-		item["creators"] = creators
-	}
-	setImportString(item, "date", fields["year"])
-	container := fields["journal"]
-	if strings.TrimSpace(container) == "" {
-		container = fields["booktitle"]
-	}
-	setImportContainerTitle(item, container)
-	setImportString(item, "DOI", fields["doi"])
-	setImportString(item, "ISBN", fields["isbn"])
-	setImportString(item, "abstractNote", fields["abstract"])
-	setImportString(item, "publisher", fields["publisher"])
-	setImportCitationFields(item, fields["volume"], fields["number"], fields["pages"])
-	setImportString(item, "url", fields["url"])
-	return item
-}
-
-// setImportContainerTitle places a source's container title (journal, book,
-// proceedings or site) in the field the item's type defines. A type with no
-// container field keeps it in Extra rather than sending a field Zotero rejects.
-func setImportContainerTitle(item map[string]any, container string) {
-	container = strings.TrimSpace(container)
-	if container == "" {
-		return
-	}
-	switch itemType, _ := item["itemType"].(string); itemType {
-	case "journalArticle", "magazineArticle", "newspaperArticle":
-		item["publicationTitle"] = container
-	case "conferencePaper":
-		item["proceedingsTitle"] = container
-	case "bookSection":
-		item["bookTitle"] = container
-	case "webpage":
-		item["websiteTitle"] = container
-	default:
-		item["extra"] = "Container: " + container
-	}
-}
-
-// setImportCitationFields emits volume, issue and pages only where the item's
-// type defines them.
-func setImportCitationFields(item map[string]any, volume, issue, pages string) {
-	itemType, _ := item["itemType"].(string)
-	wantVolume, wantIssue, wantPages := itemTypeCitationFields(itemType)
-	if wantVolume {
-		setImportString(item, "volume", volume)
-	}
-	if wantIssue {
-		setImportString(item, "issue", issue)
-	}
-	if wantPages {
-		setImportString(item, "pages", pages)
-	}
-}
-
-func bibTeXItemType(entryType string) string {
-	switch entryType {
-	case "article":
-		return "journalArticle"
-	case "book":
-		return "book"
-	case "incollection", "inbook":
-		return "bookSection"
-	case "inproceedings", "conference":
-		return "conferencePaper"
-	case "phdthesis", "mastersthesis":
-		return "thesis"
-	default:
-		return "document"
-	}
-}
-
-// risContainerKey holds a RIS container title (JO/JF/T2) until the record's
-// type is final, since TY decides which field it belongs in.
-const risContainerKey = "\x00container"
-
-func parseRISItems(content, collection string) ([]map[string]any, error) {
-	items := make([]map[string]any, 0)
-	var current map[string]any
-	var creators []map[string]any
-
-	flush := func() {
-		if current == nil {
-			return
-		}
-		if len(creators) > 0 {
-			current["creators"] = creators
-		}
-		if container, ok := current[risContainerKey].(string); ok {
-			delete(current, risContainerKey)
-			setImportContainerTitle(current, container)
-		}
-		addImportCollection(current, collection)
-		items = append(items, current)
-		current = nil
-		creators = nil
-	}
-
-	scanner := bufio.NewScanner(strings.NewReader(content))
-	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
-	// lastField is the text field the preceding tag line set, so an untagged
-	// continuation line extends that value instead of being dropped.
-	lastField := ""
-	for scanner.Scan() {
-		line := scanner.Text()
-		tag, value, ok := parseRISLine(line)
-		if !ok {
-			if text := strings.TrimSpace(line); text != "" && current != nil && lastField != "" {
-				prev, _ := current[lastField].(string)
-				setImportString(current, lastField, prev+" "+text)
-			}
-			continue
-		}
-		lastField = ""
-		if tag == "TY" {
-			flush()
-			current = map[string]any{"itemType": risItemType(value)}
-			continue
-		}
-		if tag == "ER" {
-			flush()
-			continue
-		}
-		// A tagged line outside a TY..ER record is not a record: only TY
-		// starts one, matching countImportFileRecords.
-		if current == nil {
-			continue
-		}
-		switch tag {
-		case "TI", "T1":
-			lastField = "title"
-		case "AU", "A1":
-			creator := parseImportCreator(value)
-			if len(creator) > 1 {
-				creators = append(creators, creator)
-			}
-		case "PY", "Y1":
-			setImportString(current, "date", risDate(value))
-		case "JO", "JF", "T2":
-			lastField = risContainerKey
-		case "DO":
-			setImportString(current, "DOI", value)
-		case "AB", "N2":
-			lastField = "abstractNote"
-		case "UR":
-			setImportString(current, "url", value)
-		}
-		if lastField != "" {
-			setImportString(current, lastField, value)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("reading RIS content: %w", err)
-	}
-	flush()
-	return items, nil
-}
-
-// parseRISLine splits a RIS tag line ("TI  - value") into tag and value. A
-// line whose first two characters are not a tag followed by the "-" (or ":")
-// separator is not a tag line: it is a wrapped continuation of the previous
-// value, and reading its first two letters as a tag would let prose such as
-// "type ..." or "error ..." start or end a record.
-func parseRISLine(line string) (string, string, bool) {
-	line = strings.TrimPrefix(line, "\ufeff")
-	line = strings.TrimSpace(strings.TrimPrefix(line, "@"))
-	if len(line) < 2 {
-		return "", "", false
-	}
-	tag := strings.ToUpper(line[:2])
-	first, second := tag[0], tag[1]
-	if first < 'A' || first > 'Z' || (second < 'A' || second > 'Z') && (second < '0' || second > '9') {
-		return "", "", false
-	}
-	value := strings.TrimSpace(line[2:])
-	if value != "" && value[0] != '-' && value[0] != ':' {
-		return "", "", false
-	}
-	value = strings.TrimSpace(strings.TrimPrefix(value, "-"))
-	value = strings.TrimSpace(strings.TrimPrefix(value, ":"))
-	return tag, value, true
-}
-
-func risItemType(value string) string {
-	switch strings.ToUpper(strings.TrimSpace(value)) {
-	case "JOUR", "JFULL", "EJOUR":
-		return "journalArticle"
-	case "BOOK":
-		return "book"
-	case "CHAP":
-		return "bookSection"
-	case "CONF", "CPAPER":
-		return "conferencePaper"
-	case "THES":
-		return "thesis"
-	case "RPRT":
-		return "report"
-	case "ELEC", "WEB":
-		return "webpage"
-	default:
-		return "document"
-	}
-}
-
-func risDate(value string) string {
-	value = strings.TrimSpace(value)
-	if before, _, ok := strings.Cut(value, "/"); ok {
-		return strings.TrimSpace(before)
-	}
-	return value
-}
-
-// parseImportCreators reads a BibTeX author list. Names split on a top-level
-// "and" only; a name wrapped whole in braces is an institution, kept as one
-// single-field creator.
-func parseImportCreators(raw string) []map[string]any {
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	parts := splitBibTeXNames(raw)
-	creators := make([]map[string]any, 0, len(parts))
-	for _, part := range parts {
-		if name, ok := protectedBibTeXName(part); ok {
-			creators = append(creators, map[string]any{"creatorType": "author", "name": name})
-			continue
-		}
-		creator := parseImportCreator(part)
-		if len(creator) > 1 {
-			creators = append(creators, creator)
-		}
-	}
-	return creators
-}
-
-// splitBibTeXNames splits on the word "and" at brace depth 0.
-func splitBibTeXNames(raw string) []string {
-	var parts []string
-	depth, start := 0, 0
-	for i := 0; i < len(raw); i++ {
-		switch raw[i] {
-		case '\\':
-			i++
-		case '{':
-			depth++
-		case '}':
-			if depth > 0 {
-				depth--
-			}
-		default:
-			if depth != 0 || !unicode.IsSpace(rune(raw[i])) {
-				continue
-			}
-			if loc := bibTeXAuthorSplitPattern.FindStringIndex(raw[i:]); loc != nil && loc[0] == 0 {
-				parts = append(parts, raw[start:i])
-				i += loc[1] - 1
-				start = i + 1
-			}
-		}
-	}
-	return append(parts, raw[start:])
-}
-
-// protectedBibTeXName returns the inner text when raw is one braced group.
-func protectedBibTeXName(raw string) (string, bool) {
-	raw = strings.TrimSpace(raw)
-	if len(raw) < 2 || raw[0] != '{' {
-		return "", false
-	}
-	if closeIdx, err := findMatchingBrace(raw, 0); err != nil || closeIdx != len(raw)-1 {
-		return "", false
-	}
-	name := strings.TrimSpace(cleanBibTeXValue(raw))
-	return name, name != ""
-}
-
-func parseImportCreator(raw string) map[string]any {
-	raw = strings.TrimSpace(cleanBibTeXValue(raw))
-	creator := map[string]any{"creatorType": "author"}
-	if raw == "" {
-		return creator
-	}
-	if strings.Contains(raw, ",") {
-		parts := strings.SplitN(raw, ",", 2)
-		setImportString(creator, "lastName", parts[0])
-		setImportString(creator, "firstName", parts[1])
-		return creator
-	}
-	parts := strings.Fields(raw)
-	if len(parts) == 1 {
-		creator["lastName"] = parts[0]
-		return creator
-	}
-	creator["firstName"] = strings.Join(parts[:len(parts)-1], " ")
-	creator["lastName"] = parts[len(parts)-1]
-	return creator
-}
-
-func setImportString(item map[string]any, field, value string) {
-	value = strings.TrimSpace(value)
-	if value != "" {
-		item[field] = value
-	}
-}
-
-func addImportCollection(item map[string]any, collection string) {
-	collection = strings.TrimSpace(collection)
-	if collection == "" {
-		return
-	}
-	switch rawCollections := item["collections"].(type) {
-	case []any:
-		for _, rawCollection := range rawCollections {
-			if existing, ok := rawCollection.(string); ok && existing == collection {
-				return
-			}
-		}
-		item["collections"] = append(rawCollections, collection)
-	case []string:
-		for _, existing := range rawCollections {
-			if existing == collection {
-				return
-			}
-		}
-		item["collections"] = append(rawCollections, collection)
-	default:
-		item["collections"] = []string{collection}
-	}
+	return parseRISItems(content, collection, warn)
 }

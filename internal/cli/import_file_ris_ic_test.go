@@ -2,7 +2,10 @@
 
 package cli
 
-import "testing"
+import (
+	"io"
+	"testing"
+)
 
 // TestICRISParserLineStructure covers the RIS line shapes exporters emit beyond
 // one-tag-per-line LF text: a UTF-8 byte order mark, wrapped (untagged)
@@ -59,7 +62,7 @@ func TestICRISParserLineStructure(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			items, err := parseRISItems(tc.ris, "")
+			items, err := parseRISItems(tc.ris, "", io.Discard)
 			if err != nil {
 				t.Fatalf("parseRISItems = %v, want nil", err)
 			}

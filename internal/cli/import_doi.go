@@ -324,8 +324,8 @@ func crossRefItemFromWork(work crossRefWork, fallbackDOI string) map[string]any 
 // the global schema.json shipped in Zotero 7 (itemTypes[].fields):
 // journalArticle, magazineArticle, newspaperArticle and conferencePaper take
 // all three; bookSection takes volume and pages; book takes volume (its page
-// count is numPages, not pages); report takes pages; thesis, preprint,
-// document and webpage take none.
+// count is numPages, not pages); report and patent take pages; thesis,
+// preprint, document and webpage take none.
 func itemTypeCitationFields(itemType string) (volume, issue, pages bool) {
 	switch itemType {
 	case "journalArticle", "magazineArticle", "newspaperArticle", "conferencePaper":
@@ -334,7 +334,7 @@ func itemTypeCitationFields(itemType string) (volume, issue, pages bool) {
 		return true, false, true
 	case "book":
 		return true, false, false
-	case "report":
+	case "report", "patent":
 		return false, false, true
 	default:
 		return false, false, false
