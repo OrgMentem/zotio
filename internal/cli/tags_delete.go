@@ -97,6 +97,7 @@ func newTagsDeleteCmd(flags *rootFlags) *cobra.Command {
 		Use:   "delete <name>...",
 		Short: "Delete tags by removing them from every item that carries them",
 		Long: "Delete one or more tags by removing each from every item that carries it. " +
+			"Trashed items are not included: they keep the tag. " +
 			"Each carrier is one version-guarded item write, so the run is previewed by default, " +
 			"journaled, and undone with `journal undo`. Zotero's DELETE /tags endpoint is never called.",
 		Args: cobra.MinimumNArgs(1),
