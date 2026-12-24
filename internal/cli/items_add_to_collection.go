@@ -240,6 +240,10 @@ func createCollectionByName(c *client.Client, name string) (string, error) {
 		return key, nil
 	}
 
+	if reason := importRejection(created); reason != "" && checkBatchEnvelope(created, 1) == nil {
+		return "", fmt.Errorf("creating collection %q: %s", name, reason)
+	}
+
 	// Zotero's Web API normally returns successful[index] -> collection key.
 	// Re-read for compatible local/proxy responses that omit that envelope.
 	collections, err := collectionsByName(c)
