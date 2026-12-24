@@ -71,7 +71,11 @@ needs a configured Web API key.`,
 				if flags.asJSON {
 					return printTextPayload(cmd, flags, "csljson", string(data))
 				}
-				return printOutput(cmd.OutOrStdout(), data, false)
+				if flags.quiet {
+					return nil
+				}
+				// Already a machine-readable artifact: no table on a terminal.
+				return printOutput(cmd.OutOrStdout(), data, true)
 			}
 			return printTextPayload(cmd, flags, params["format"], string(data))
 		},
