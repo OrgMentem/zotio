@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -130,7 +131,7 @@ func TestDoctorUpdateRows(t *testing.T) {
 	if got := updateReport(context.Background(), enabled, newChecker(), "1.2.3", ""); got != "OK current (1.2.3)" {
 		t.Fatalf("current row = %q", got)
 	}
-	if got := updateReport(context.Background(), enabled, newChecker(), "1.2.2", "/opt/homebrew/bin/zotio"); got != "WARN 1.2.3 available — brew upgrade zotio" {
+	if got := updateReport(context.Background(), enabled, newChecker(), "1.2.2", "/opt/homebrew/Caskroom/zotio/1.2.2/zotio"); got != "WARN 1.2.3 available — brew upgrade zotio" {
 		t.Fatalf("behind row = %q", got)
 	}
 	if got := updateReport(context.Background(), enabled, newChecker(), "v1.2.3-rc.1", ""); !strings.HasPrefix(got, "WARN 1.2.3 available") {
@@ -204,9 +205,12 @@ user_pref("extensions.zotero.sync.storage.url", "nas.example.com/zotero");
 
 // runDoctorAgainst runs `doctor --json --fail-on error` against a base URL with
 // an API key configured and returns the decoded report and the command error.
-func runDoctorAgainst(t *testing.T, baseURL string) (map[string]any, error) {
+func runDoctorAgainst(t *testing.T, baseURL string, home ...string) (map[string]any, error) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	if len(home) == 0 {
+		home = []string{t.TempDir()}
+	}
+	t.Setenv("HOME", home[0])
 	t.Setenv("ZOTIO_DEMO", "0")
 	t.Setenv("ZOTERO_API_KEY", "test-key")
 	t.Setenv("ZOTERO_BASE_URL", "")
@@ -216,9 +220,15 @@ func runDoctorAgainst(t *testing.T, baseURL string) (map[string]any, error) {
 	}
 	t.Cleanup(func() { connectorPing = oldConnectorPing })
 
+	// One path per HOME: the response cache is keyed by it, so a second run
+	// with the same HOME can meet the first run's entries.
+	configPath := filepath.Join(home[0], "doctor.toml")
+	if err := os.WriteFile(configPath, []byte("base_url = "+strconv.Quote(baseURL)+"\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
 	flags := &rootFlags{
 		asJSON:     true,
-		configPath: doctorTestConfigFile(t, baseURL),
+		configPath: configPath,
 		timeout:    2 * time.Second,
 	}
 	cmd := newDoctorCmd(flags)
@@ -372,5 +382,42 @@ func TestDoctorReportsLibraryRoute404AsError(t *testing.T) {
 	got, _ := report["api"].(string)
 	if strings.Contains(got, "reachable") || !strings.HasPrefix(got, "error: HTTP 404 on /items") {
 		t.Fatalf("api = %q, want an error naming HTTP 404 on /items", got)
+	}
+}
+
+// A bot wall answers in place of the API, so neither reachability nor the
+// credentials were checked.
+func TestDoctorFailsOnInterstitial(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`<html><head><title>Just a moment...</title></head></html>`))
+		}))
+		report, err := runDoctorAgainst(t, server.URL)
+		server.Close()
+		if err == nil || report["status"] != "error" {
+			t.Errorf("HTTP %d: status = %v, err = %v; want an error", status, report["status"], err)
+		}
+		if credentials, _ := report["credentials"].(string); !strings.HasPrefix(credentials, "skipped") {
+			t.Errorf("HTTP %d: credentials = %q, want skipped", status, credentials)
+		}
+	}
+}
+
+// Reachability must come from a request, not from the response cache.
+func TestDoctorDoesNotReportReachableFromCache(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// An empty list is never cached, so answer with a record.
+		_, _ = w.Write([]byte(`[{"key":"ABCD2345"}]`))
+	}))
+	baseURL := server.URL + "/users/1" // Only a library path is cached.
+	if report, err := runDoctorAgainst(t, baseURL); err != nil || report["api"] != "reachable" {
+		t.Fatalf("live server: api = %v, err = %v", report["api"], err)
+	}
+	home := os.Getenv("HOME")
+	server.Close()
+	report, err := runDoctorAgainst(t, baseURL, home)
+	if err == nil || !strings.Contains(fmt.Sprint(report["api"]), "unreachable") {
+		t.Fatalf("closed server: api = %v, err = %v; want unreachable", report["api"], err)
 	}
 }
