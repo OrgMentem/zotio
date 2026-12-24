@@ -599,6 +599,7 @@ func TestAuditsSkipJustTrashedItems(t *testing.T) {
 	auditIsolateEnv(t, "")
 	gone := []json.RawMessage{
 		json.RawMessage(`{"key":"GONE","data":{"itemType":"journalArticle","collections":["COLL2222"],"tags":[{"tag":"AI"}],"creators":[{"lastName":"Ghost","creatorType":"author"}]}}`),
+		json.RawMessage(`{"key":"BAREGONE","data":{"itemType":"book"}}`),
 		json.RawMessage(`{"key":"PDFGONE","data":{"itemType":"attachment","parentItem":"KEPT","contentType":"application/pdf","linkMode":"imported_file","md5":"aa"}}`),
 	}
 	auditSeedDB(t, append([]json.RawMessage{
@@ -633,7 +634,7 @@ func TestAuditsSkipJustTrashedItems(t *testing.T) {
 	check("missing abstract", keys(queryMissingAbstractItems(ctx, db, 0, "")), "KEPT")
 	check("missing DOI", keys(queryMissingDOIItems(ctx, db, 0, "")), "KEPT")
 	check("missing tags", keys(queryMissingTagsItems(ctx, db, 0)))
-	check("missing tags by key", keys(queryMissingTagsItemsForKeys(ctx, db, 0, "", []string{"GONE"})))
+	check("missing tags by key", keys(queryMissingTagsItemsForKeys(ctx, db, 0, "", []string{"BAREGONE"})))
 	check("missing citation", keys(queryCitationIncompleteItems(ctx, db, 0, "")), "KEPT")
 	check("pdf attachments", keys(queryPDFAttachments(ctx, db, 0)), "PDFCOPY", "PDFKEPT")
 	check("md5 attachments", keys(queryStoredAttachmentsWithMD5(ctx, db)), "PDFCOPY")
@@ -644,7 +645,7 @@ func TestAuditsSkipJustTrashedItems(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if summary.TopLevelItems != 1 || summary.MissingAbstract != 1 || summary.MissingDOI != 1 || summary.MissingCitation != 1 {
+		if summary.TopLevelItems != 1 || summary.MissingPDF != 0 || summary.MissingAbstract != 1 || summary.MissingDOI != 1 || summary.MissingCitation != 1 {
 			t.Errorf("summary(restricted=%v) = %+v, want only KEPT", sel.restricted(), summary)
 		}
 	}
