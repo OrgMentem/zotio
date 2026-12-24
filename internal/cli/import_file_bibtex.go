@@ -671,7 +671,7 @@ func parseBibTeXCreators(raw, creatorType string, warnings *importWarnings) []ma
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
-	parts := splitBibTeXNames(raw)
+	parts := splitBibTeXNames(strings.Join(strings.Fields(raw), " "))
 	creators := make([]map[string]any, 0, len(parts))
 	for _, part := range parts {
 		part = strings.TrimSpace(part)
@@ -679,15 +679,11 @@ func parseBibTeXCreators(raw, creatorType string, warnings *importWarnings) []ma
 			warnings.others = true
 			continue
 		}
-		creator := map[string]any{"creatorType": creatorType}
-		if protectedBibTeXName(part) {
-			setImportString(creator, "name", decodeLaTeX(part))
-		} else {
-			first, last := splitBibTeXName(part)
-			setImportString(creator, "lastName", decodeLaTeX(last))
-			setImportString(creator, "firstName", decodeLaTeX(first))
+		first, last := "", part
+		if !protectedBibTeXName(part) {
+			first, last = splitBibTeXName(part)
 		}
-		if len(creator) > 1 {
+		if creator := importCreator(creatorType, decodeLaTeX(first), decodeLaTeX(last)); creator != nil {
 			creators = append(creators, creator)
 		}
 	}

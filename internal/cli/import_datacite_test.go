@@ -298,7 +298,7 @@ func TestDataCiteCreatorsHandleOrganisationsAndUnsplitNames(t *testing.T) {
 		t.Errorf("comma name = %#v", creators[1])
 	}
 	// A mononym has no given name; it must not lose the name entirely.
-	if creators[2]["lastName"] != "Prince" {
+	if creators[2]["name"] != "Prince" || len(creators[2]) != 2 {
 		t.Errorf("mononym = %#v", creators[2])
 	}
 }

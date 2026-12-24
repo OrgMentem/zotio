@@ -724,3 +724,37 @@ func TestItemFromEmbeddedMeta_ContainerFieldPerType(t *testing.T) {
 		})
 	}
 }
+
+func TestVisibleTextDropsHiddenBlocks(t *testing.T) {
+	for body, want := range map[string]string{
+		`<p>a</p><SCRIPT src=x>no</script><style>no</style><!-- no --><b>b</b>`: "a b",
+		`a<!---->b<script>never closed`:                                         "a b",
+	} {
+		if got := visibleText(body); got != want {
+			t.Errorf("visibleText(%q) = %q, want %q", body, got, want)
+		}
+	}
+	// An unclosed script before many comments once cost a scan per comment.
+	start := time.Now()
+	visibleText(strings.Repeat("<script<!---->", 70_000))
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
+		t.Fatalf("visibleText took %s", elapsed)
+	}
+}
+
+// Every reader builds a creator in a shape the Web API accepts: both name
+// parts, or a single name.
+func TestImportCreatorsWithOneName(t *testing.T) {
+	want := map[string]any{"creatorType": "author", "name": "Plato"}
+	for name, got := range map[string][]map[string]any{
+		"crossref": crossRefCreators([]crossRefAuthor{{Family: "Plato"}}),
+		"datacite": dataCiteCreators([]dataCiteCreator{{FamilyName: "Plato"}}),
+		"json-ld":  jsonldAuthors(map[string]any{"@type": "Person", "familyName": "Plato"}),
+		"arxiv":    arxivCreators([]arxivAuthor{{Name: "Plato"}}),
+		"meta":     {parseCreatorName("Plato,")},
+	} {
+		if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+			t.Errorf("%s creators = %v, want %v", name, got, want)
+		}
+	}
+}

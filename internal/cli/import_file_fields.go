@@ -163,11 +163,19 @@ func importCreatorType(itemType, role string) string {
 	return "contributor"
 }
 
-func setImportString(item map[string]any, field, value string) {
-	value = strings.TrimSpace(value)
-	if value != "" {
-		item[field] = value
+// importCreator builds a creator the way Zotero stores one: a first and a last
+// name, or a single name for an organisation and a person with one name. The
+// Web API refuses an item whose creator has only one of the two parts. It
+// returns nil without a name.
+func importCreator(creatorType, first, last string) map[string]any {
+	first, last = strings.TrimSpace(first), strings.TrimSpace(last)
+	switch {
+	case first != "" && last != "":
+		return map[string]any{"creatorType": creatorType, "firstName": first, "lastName": last}
+	case first+last != "":
+		return map[string]any{"creatorType": creatorType, "name": first + last}
 	}
+	return nil
 }
 
 func addImportTag(item map[string]any, tag string) {
