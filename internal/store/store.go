@@ -181,10 +181,15 @@ func OpenImmutableSnapshotContext(ctx context.Context, dbPath string) (*Store, e
 // path of a URI filename itself: '?' starts the query, '#' starts a fragment
 // that is dropped, and '%HH' is percent-decoded. A data directory containing
 // any of them would open a different file (or lose mode=ro) unless those
-// three bytes are escaped. The writable opener passes a plain filename and
-// needs no escaping, so both sides address the same file.
+// three bytes are escaped. Every opener, writable and read-only, goes through
+// here so all of them address the same file. A path that starts with "//" gets
+// an empty authority, or SQLite would read its first segment as a host.
 func sqliteFileURI(dbPath string) string {
-	return "file:" + sqliteURIPathEscaper.Replace(dbPath)
+	prefix := "file:"
+	if strings.HasPrefix(dbPath, "//") {
+		prefix = "file://"
+	}
+	return prefix + sqliteURIPathEscaper.Replace(dbPath)
 }
 
 var sqliteURIPathEscaper = strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23")
@@ -231,7 +236,7 @@ func OpenWithContext(ctx context.Context, dbPath string) (*Store, error) {
 	// read upgrades to a write, so a read-first transaction would fail at once
 	// with SQLITE_BUSY while another process writes. Every transaction on this
 	// handle writes; the driver keeps ReadOnly transactions DEFERRED.
-	db, err := sql.Open("sqlite", dbPath+
+	db, err := sql.Open("sqlite", sqliteFileURI(dbPath)+
 		"?_txlock=immediate"+
 		"&_pragma=busy_timeout(5000)"+
 		"&_pragma=journal_mode(WAL)"+

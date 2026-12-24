@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -156,15 +157,23 @@ func TestOpenConvertsAnExistingDeleteModeDatabase(t *testing.T) {
 	}
 }
 
-// TestReadOnlyOpensEscapeURIPathBytes proves the read-only openers address the
-// same file the writable opener created when the data directory holds bytes
-// SQLite's URI parser treats specially: '#' (fragment) and '%HH' (escape).
-// Unescaped, '#' truncates the path and drops mode=ro and the pragmas, and
-// '%41' decodes to a different directory.
+// TestReadOnlyOpensEscapeURIPathBytes proves the writable and read-only openers
+// address the same file when the database path holds bytes SQLite's URI parser
+// treats specially: '?' (query), '#' (fragment), '%HH' (escape) and a leading
+// "//" (authority).
 func TestReadOnlyOpensEscapeURIPathBytes(t *testing.T) {
-	for _, dir := range []string{"C#data", "100%41"} {
+	dirs := []string{"C#data", "100%41"}
+	// Windows forbids '?' in a file name, and reads a doubled leading slash as
+	// a UNC share.
+	if runtime.GOOS != "windows" {
+		dirs = append(dirs, "why?data", "//")
+	}
+	for _, dir := range dirs {
 		t.Run(dir, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), dir, "data.db")
+			if dir == "//" {
+				dbPath = "/" + dbPath
+			}
 			w, err := OpenWithContext(context.Background(), dbPath)
 			if err != nil {
 				t.Fatalf("open writable: %v", err)
@@ -173,6 +182,9 @@ func TestReadOnlyOpensEscapeURIPathBytes(t *testing.T) {
 				t.Fatalf("seed: %v", err)
 			}
 			defer w.Close()
+			if got := livePragma(t, w, "busy_timeout"); got != "5000" {
+				t.Errorf("writable busy_timeout = %s, want 5000", got)
+			}
 
 			ro, err := OpenReadOnlyContext(context.Background(), dbPath)
 			if err != nil {
