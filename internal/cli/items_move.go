@@ -70,7 +70,6 @@ func runItemsMoveMutation(cmd *cobra.Command, flags *rootFlags, fromCol, toCol, 
 	if err != nil {
 		return err
 	}
-	var applyErr error
 	ops := make([]mutation.Op, 0, len(keys))
 	for _, key := range keys {
 		path := replacePathParam("/items/{itemKey}", "itemKey", key)
@@ -104,10 +103,6 @@ func runItemsMoveMutation(cmd *cobra.Command, flags *rootFlags, fromCol, toCol, 
 			Effective: func() []mutation.Change { return landed },
 			Apply: func() (status string, reason any, err error) {
 				status, reason, landed, err = applyItemCollectionMoveLanded(c, pathCopy, fromCopy, toCopy)
-				// A conflict keeps the engine's exit 1.
-				if err != nil && status != "conflict" {
-					applyErr = classifyAPIError(err, flags)
-				}
 				return status, reason, err
 			},
 		}
@@ -115,7 +110,7 @@ func runItemsMoveMutation(cmd *cobra.Command, flags *rootFlags, fromCol, toCol, 
 	}
 
 	env, runErr := runMutation(cmd.Context(), flags, "items.move", ops)
-	return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, applyErr), itemMoveSingleLine(fromCol, toCol))
+	return renderMutationResult(cmd, flags, env, runErr, itemMoveSingleLine(fromCol, toCol))
 }
 
 func itemCollectionMutationKind(fromCol, toCol string) string {
