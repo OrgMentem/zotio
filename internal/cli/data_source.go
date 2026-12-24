@@ -894,9 +894,12 @@ func resolveLocalItemList(ctx context.Context, db *store.Store, path string, par
 	case !store.SupportsItemSort(field):
 		return nil, true, usageErr(fmt.Errorf("unknown --sort field %q", field))
 	}
+	filters, err := localItemFilters(ctx, db, params["itemType"], params["tag"])
+	if err != nil {
+		return nil, true, err
+	}
 	q := store.ItemQuery{
-		ItemType:   params["itemType"],
-		Tag:        params["tag"],
+		Filters:    filters,
 		Collection: collectionKey,
 		Parent:     parentKey,
 		TopOnly:    topOnly,
@@ -922,6 +925,66 @@ func resolveLocalItemList(ctx context.Context, db *store.Store, path string, par
 		return nil, true, fmt.Errorf("marshaling local items: %w", err)
 	}
 	return data, true, nil
+}
+
+// localItemFilters parses the itemType and tag parameters into store filters,
+// in the order the desktop applies them. Tags match as Zotero matches them:
+// ignoring case, accents, and quote and dash forms.
+func localItemFilters(ctx context.Context, db *store.Store, itemType, tag string) ([]store.ItemFilter, error) {
+	var filters []store.ItemFilter
+	if itemType != "" {
+		names, err := db.ItemTypeNames(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("reading local item types: %w", err)
+		}
+		values, negate := parseSearchSyntax(itemType)
+		filter := store.ItemFilter{Negate: negate}
+		for _, v := range values {
+			// Never nil: an unknown type must encode as [], because SQL reads
+			// the JSON null as a value and would drop every row of a negation.
+			spellings := []string{}
+			for _, name := range names {
+				if strings.EqualFold(name, v) {
+					spellings = append(spellings, name)
+				}
+			}
+			filter.Terms = append(filter.Terms, spellings)
+		}
+		filters = append(filters, filter)
+	}
+	if tag == "" {
+		return filters, nil
+	}
+	names, err := db.ItemTagNames(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading local tag names: %w", err)
+	}
+	spellings := make(map[string][]string, len(names))
+	for _, name := range names {
+		folded := savedSearchNormalize(name)
+		spellings[folded] = append(spellings[folded], name)
+	}
+	values, negate := parseSearchSyntax(tag)
+	filter := store.ItemFilter{Tag: true, Negate: negate}
+	for _, v := range values {
+		filter.Terms = append(filter.Terms, spellings[savedSearchNormalize(v)])
+	}
+	return append(filters, filter), nil
+}
+
+// parseSearchSyntax splits one Zotero API search parameter: a leading "-"
+// negates, `\-` is a literal leading dash, and "||" separates alternatives
+// (buildSearchFromSearchSyntax in the desktop's server_localAPI.js).
+func parseSearchSyntax(value string) (terms []string, negate bool) {
+	value, negate = strings.CutPrefix(value, "-")
+	if strings.HasPrefix(value, `\-`) {
+		value = value[1:]
+	}
+	terms = strings.Split(value, "||")
+	for i := range terms {
+		terms[i] = strings.TrimSpace(terms[i])
+	}
+	return terms, negate
 }
 
 // parseItemListPath classifies a Zotero API path as an item-list endpoint and
