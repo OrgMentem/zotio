@@ -728,6 +728,7 @@ func TestNoteTemplateAutoFallbackKeepsMetadataAndAnnotationsLocal(t *testing.T) 
 }
 
 func TestNoteTemplateDoesNotFallbackAnnotationsAfterLiveMetadata(t *testing.T) {
+	fastRetryBackoff(t)
 	seedNoteTemplateMirror(t, []json.RawMessage{
 		json.RawMessage(`{"key":"PAPER1","version":1,"data":{"key":"PAPER1","itemType":"journalArticle","title":"STALE LOCAL TITLE","date":"2025"}}`),
 		json.RawMessage(`{"key":"LOCALPDF","version":1,"data":{"key":"LOCALPDF","itemType":"attachment","parentItem":"PAPER1","contentType":"application/pdf"}}`),

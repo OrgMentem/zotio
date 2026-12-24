@@ -133,13 +133,20 @@ func vaultRecoveryClient(t *testing.T, z *vaultRecoveryRemote) *client.Client {
 	return c
 }
 
+// vaultRecoveryParse loads the note at path the way every vault command does.
 func vaultRecoveryParse(t *testing.T, path string) *pushNote {
 	t.Helper()
-	n, err := parsePushNote(path)
-	if err != nil || n == nil {
-		t.Fatalf("parse note: %v, note=%+v", err, n)
+	set, err := loadVaultNoteSet(filepath.Dir(path))
+	if err != nil || len(set.warnings) != 0 {
+		t.Fatalf("load notes: %v, warnings=%q", err, set.warnings)
 	}
-	return n
+	for _, n := range set.notes {
+		if n.path == path {
+			return n
+		}
+	}
+	t.Fatalf("note %s not loaded", path)
+	return nil
 }
 
 func vaultRecoveryFixture(t *testing.T, region string, st pushState) *pushNote {
@@ -172,10 +179,11 @@ func TestVaultPullRejectsEditAfterSnapshot(t *testing.T) {
 	st := vaultRecoveryBaseline("original")
 	n := vaultRecoveryFixture(t, "original", st)
 	outDir := filepath.Dir(n.path)
-	notes, err := loadPushNotes(outDir)
-	if err != nil || len(notes) != 1 {
-		t.Fatalf("load notes: %v, %d notes", err, len(notes))
+	set, err := loadVaultNoteSet(outDir)
+	if err != nil || len(set.notes) != 1 {
+		t.Fatalf("load notes: %v, %d notes", err, len(set.notes))
 	}
+	notes := set.notes
 	z := &vaultRecoveryRemote{version: 8, html: markdownToNoteHTML(vaultRecoveryCite, "remote edit")}
 	c := vaultRecoveryClient(t, z)
 	flags := &rootFlags{maxChanges: -1}

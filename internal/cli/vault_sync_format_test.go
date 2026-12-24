@@ -251,23 +251,23 @@ func TestSanitizeVaultFilenameRuneSafe(t *testing.T) {
 	}
 }
 
-func TestVaultLibraryID(t *testing.T) {
+func TestVaultLibraryIDFor(t *testing.T) {
 	saved := activeGroupIDLocked()
 	defer func() { setActiveGroupID(saved) }()
 
 	setActiveGroupID("999")
-	if got := vaultLibraryID(&rootFlags{maxChanges: -1, allowDestructive: true}); got != "groups/999" {
+	if got := vaultLibraryIDFor(activeGroupIDLocked(), &rootFlags{maxChanges: -1, allowDestructive: true}); got != "groups/999" {
 		t.Errorf("group library = %q, want groups/999", got)
 	}
 
 	setActiveGroupID("")
 	cfgPath := filepath.Join(t.TempDir(), "config.toml")
 	writeFile(t, cfgPath, "user_id = \"99999\"\n")
-	if got := vaultLibraryID(&rootFlags{configPath: cfgPath, maxChanges: -1, allowDestructive: true}); got != "users/99999" {
+	if got := vaultLibraryIDFor(activeGroupIDLocked(), &rootFlags{configPath: cfgPath, maxChanges: -1, allowDestructive: true}); got != "users/99999" {
 		t.Errorf("personal library = %q, want users/99999", got)
 	}
 
-	if got := vaultLibraryID(&rootFlags{configPath: filepath.Join(t.TempDir(), "missing.toml"), maxChanges: -1, allowDestructive: true}); got != "" {
+	if got := vaultLibraryIDFor(activeGroupIDLocked(), &rootFlags{configPath: filepath.Join(t.TempDir(), "missing.toml"), maxChanges: -1, allowDestructive: true}); got != "" {
 		t.Errorf("no user id = %q, want empty", got)
 	}
 }

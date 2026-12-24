@@ -300,10 +300,11 @@ func TestLoadPushNotesParsesStateAndRegion(t *testing.T) {
 			vaultNotesBegin+"\nbody text\n"+vaultNotesEnd+"\n"+stateComment(st)+"\n")
 	writeFile(t, filepath.Join(dir, "no-region.md"), "---\nzotero_key: K2\n---\n\nplain\n")
 
-	notes, err := loadPushNotes(dir)
+	set, err := loadVaultNoteSet(dir)
 	if err != nil {
-		t.Fatalf("loadPushNotes: %v", err)
+		t.Fatalf("loadVaultNoteSet: %v", err)
 	}
+	notes := set.notes
 	if len(notes) != 2 {
 		t.Fatalf("loaded %d notes, want 2", len(notes))
 	}
@@ -338,10 +339,7 @@ func TestParsePushNoteLogseqProperties(t *testing.T) {
 		vaultNotesEnd,
 	}, "\n"))
 
-	note, err := parsePushNote(path)
-	if err != nil {
-		t.Fatalf("parse Logseq note: %v", err)
-	}
+	note := vaultRecoveryParse(t, path)
 	if note.itemKey != "K1" || note.citekey != "smith2024" || note.library != "users/42" || !note.hasRegion {
 		t.Errorf("parsed Logseq note wrong: %+v", note)
 	}
@@ -403,10 +401,11 @@ func TestVaultPushReportsUnreadableNotes(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o644) })
 	writeFile(t, filepath.Join(dir, "plain.md"), "not a managed note")
 
-	notes, warnings, err := loadPushNotesWithWarnings(dir)
+	set, err := loadVaultNoteSet(dir)
 	if err != nil {
-		t.Fatalf("loadPushNotesWithWarnings: %v", err)
+		t.Fatalf("loadVaultNoteSet: %v", err)
 	}
+	notes, warnings := set.notes, set.warnings
 	if len(notes) != 1 || len(warnings) != 1 {
 		t.Fatalf("got %d notes and %d warnings, want 1 note and 1 warning", len(notes), len(warnings))
 	}
@@ -1002,11 +1001,7 @@ func TestPatchWithConflictStateMachine(t *testing.T) {
 		body := "---\nzotero_key: " + itemKey + "\ncitekey: " + citekey + "\n---\n\n## Notes\n" +
 			vaultNotesBegin + "\n" + localRegion + "\n" + vaultNotesEnd + "\n" + stateComment(baselineState) + "\n"
 		writeFile(t, notePath, body)
-		parsed, err := parsePushNote(notePath)
-		if err != nil || parsed == nil {
-			t.Fatalf("parsePushNote: %v (nil=%v)", err, parsed == nil)
-		}
-		return parsed
+		return vaultRecoveryParse(t, notePath)
 	}
 
 	// Helper: httptest client that never hits localhost:23119.

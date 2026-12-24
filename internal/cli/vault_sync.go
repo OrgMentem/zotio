@@ -820,13 +820,10 @@ func filenameTaken(fn, key, outDir string, idx vaultIndex, claimed map[string]bo
 	return false
 }
 
-// vaultLibraryID returns the API library segment for identity frontmatter
-// ("groups/<id>" or "users/<id>"), resolved locally with no network call. Empty
-// when the personal user ID has not been cached yet.
-func vaultLibraryID(flags *rootFlags) string {
-	return vaultLibraryIDFor(activeGroupIDLocked(), flags)
-}
-
+// vaultLibraryIDFor returns the API library segment for identity frontmatter
+// ("groups/<id>" or "users/<id>") of group gid, or of the personal library for
+// "", resolved locally with no network call. Empty when the personal user ID
+// has not been cached yet.
 func vaultLibraryIDFor(gid string, flags *rootFlags) string {
 	if gid != "" {
 		return "groups/" + gid
