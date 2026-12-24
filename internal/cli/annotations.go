@@ -282,7 +282,7 @@ func (r *annotationReader) childAnnotations(ctx context.Context, key string, ite
 	annotations := []map[string]any{}
 	for _, attachment := range attachments {
 		attachmentKey := zoteroString(attachment, "key")
-		if zoteroString(attachment, "itemType") != "attachment" || attachmentKey == "" {
+		if zoteroString(attachment, "itemType") != "attachment" || attachmentKey == "" || !annotatableAttachment(attachment) {
 			continue
 		}
 		// Page through the annotations: Zotero returns one page at a time.
@@ -293,6 +293,20 @@ func (r *annotationReader) childAnnotations(ctx context.Context, key string, ite
 		annotations = append(annotations, items...)
 	}
 	return annotations, nil
+}
+
+// annotatableAttachment reports whether an attachment can hold annotations: a
+// stored PDF, EPUB or web snapshot. The Web API answers 400 to /children of any
+// other, which would fail the whole read.
+func annotatableAttachment(attachment map[string]any) bool {
+	if zoteroString(attachment, "linkMode") == "linked_url" {
+		return false
+	}
+	switch zoteroString(attachment, "contentType") {
+	case "application/pdf", "application/epub+zip", "text/html":
+		return true
+	}
+	return false
 }
 
 // itemRows returns the annotations of one top-level item.

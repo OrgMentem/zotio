@@ -608,3 +608,42 @@ func TestAnnotationsExportLocalKeepsOrphanAnnotation(t *testing.T) {
 		t.Fatalf("output = %s, want the orphan annotation", out)
 	}
 }
+
+// The Web API answers 400 to /children of a Word file or a linked URL; one of
+// them, standalone or under a paper, used to fail the whole export.
+func TestAnnotationsExportSkipsAttachmentsWithoutAnnotations(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/users/0/collections/CDEF2345":
+			_, _ = w.Write([]byte(`{"key":"CDEF2345","data":{"key":"CDEF2345"}}`))
+		case "/users/0/collections/CDEF2345/items/top":
+			_, _ = w.Write([]byte(`[
+				{"key":"PAPR2345","meta":{"numChildren":3},"data":{"key":"PAPR2345","itemType":"journalArticle","title":"A Paper"}},
+				{"key":"SOLW2345","data":{"key":"SOLW2345","itemType":"attachment","linkMode":"imported_file","contentType":"application/msword"}}
+			]`))
+		case "/users/0/items/PAPR2345/children":
+			_, _ = w.Write([]byte(`[
+				{"key":"DOCX2345","data":{"key":"DOCX2345","itemType":"attachment","linkMode":"imported_file","contentType":"application/vnd.openxmlformats-officedocument.wordprocessingml.document","parentItem":"PAPR2345"}},
+				{"key":"LINK2345","data":{"key":"LINK2345","itemType":"attachment","linkMode":"linked_url","contentType":"text/html","parentItem":"PAPR2345"}},
+				{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","linkMode":"imported_file","contentType":"application/pdf","parentItem":"PAPR2345"}}
+			]`))
+		case "/users/0/items/PDFA2345/children":
+			_, _ = w.Write([]byte(`[{"key":"ANNA2345","data":{"key":"ANNA2345","itemType":"annotation","parentItem":"PDFA2345","annotationText":"kept highlight"}}]`))
+		default:
+			http.Error(w, "/children can only be called on PDF, EPUB, and snapshot attachments", http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+
+	out, err := runAnnotationsExportTest(t, &rootFlags{asJSON: true, dataSource: "live", noCache: true}, "--collection", "CDEF2345")
+	if err != nil {
+		t.Fatalf("annotations export: %v", err)
+	}
+	if !strings.Contains(out, "kept highlight") {
+		t.Fatalf("output = %s, want the PDF's annotation", out)
+	}
+}
