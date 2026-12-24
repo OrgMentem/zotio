@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -479,6 +480,9 @@ func rewriteCreatorDisplayName(creator map[string]any, displayName string) {
 	}
 }
 
+// creatorNameSuffixes follow a surname, with or without a comma.
+var creatorNameSuffixes = []string{"jr", "sr", "ii", "iii", "iv"}
+
 func splitCreatorDisplayName(displayName, oldFirst, oldLast string) (first, last string) {
 	comma := strings.Contains(displayName, ",")
 	if oldFirst == "" && oldLast != "" {
@@ -499,9 +503,11 @@ func splitCreatorDisplayName(displayName, oldFirst, oldLast string) (first, last
 		given, surname := strings.Join(words[:cut], " "), strings.Join(words[cut:], " ")
 		switch {
 		case comma:
-			// "John Smith, Jr." keeps the surname "Smith Jr."; a comma before
-			// the surname, or a name that is all surname, is "Last, First".
-			if cut > 0 && !strings.Contains(given, ",") && normalizeCreatorAuditText(surname) == normalizeCreatorAuditText(oldLast) {
+			// "John Smith, Jr." keeps the surname "Smith Jr."; any other comma
+			// that the old surname lacks separates "Last, First".
+			_, suffix, _ := strings.Cut(surname, ",")
+			isSuffix := slices.Contains(creatorNameSuffixes, normalizeCreatorAuditText(suffix)) || strings.Contains(oldLast, ",")
+			if cut > 0 && isSuffix && !strings.Contains(given, ",") && normalizeCreatorAuditText(surname) == normalizeCreatorAuditText(oldLast) {
 				return given, surname
 			}
 		case strings.EqualFold(surname, oldLast), given != "" && strings.EqualFold(given, oldFirst):
