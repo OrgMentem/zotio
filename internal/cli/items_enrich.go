@@ -2957,11 +2957,25 @@ func openAlexWorksURL(filter, email string) string {
 	return enrichOpenAlexBase + "/works?" + v.Encode()
 }
 
-func openAlexFilterLiteral(value string) string {
-	// OpenAlex decodes the query
-	// string before parsing comma-separated filters; preserve commas as literal
-	// value text instead of allowing a second filter predicate to be injected.
-	return strings.ReplaceAll(value, ",", "%2C")
+// openAlexNextFilterRE matches a comma that OpenAlex would read as the start
+// of another filter (",type:") inside a search value.
+var openAlexNextFilterRE = regexp.MustCompile(`,([A-Za-z_][A-Za-z0-9_.]*:)`)
+
+// openAlexTitleFilter and openAlexDOIFilter build one filter value as
+// https://help.openalex.org/api/filtering/ documents it ("Commas inside a
+// value"). The URL encoding is openAlexWorksURL's alone. A search filter keeps
+// a comma as text unless a filter name follows it at once, so that one gets a
+// space; any other value holding a comma goes in double quotes.
+func openAlexTitleFilter(title string) string {
+	return "title.search:" + openAlexNextFilterRE.ReplaceAllString(title, ", $1")
+}
+
+func openAlexDOIFilter(doi string) string {
+	doi = strings.ToLower(doi)
+	if strings.Contains(doi, ",") {
+		doi = `"` + doi + `"`
+	}
+	return "doi:" + doi
 }
 
 // resolveDOIViaOpenAlex searches OpenAlex by title and matches the hits under
@@ -2971,7 +2985,7 @@ func resolveDOIViaOpenAlex(ctx context.Context, s *enrichSession, data map[strin
 	if title == "" {
 		return enrichDOIMatch{Outcome: enrichOutcomeNotFound, Provider: "OpenAlex"}, nil
 	}
-	u := openAlexWorksURL("title.search:"+openAlexFilterLiteral(title), email)
+	u := openAlexWorksURL(openAlexTitleFilter(title), email)
 	key := enrichQueryKey(providerOpenAlex, "doi-search", u)
 	var candidates []enrichCandidate
 	if _, hit := s.cached(providerOpenAlex, key, &candidates); !hit {
@@ -3009,7 +3023,7 @@ func openAlexCandidates(works []openAlexWork) []enrichCandidate {
 // caller reads and has whether a work carries it, which decides the cache
 // lifetime (a work without the field is a negative answer for that field).
 func lookupOpenAlexWork(ctx context.Context, s *enrichSession, doi, email, field string, has func(openAlexWork) bool) (openAlexWork, bool, error) {
-	u := openAlexWorksURL("doi:"+openAlexFilterLiteral(strings.ToLower(doi)), email)
+	u := openAlexWorksURL(openAlexDOIFilter(doi), email)
 	key := enrichQueryKey(providerOpenAlex, "work/"+field, u)
 	var work openAlexWork
 	if found, hit := s.cached(providerOpenAlex, key, &work); hit {
