@@ -1318,7 +1318,7 @@ func TestLocalItemReadsShareTheTrashPredicate(t *testing.T) {
 		}
 		return out
 	}
-	listed, err := s.QueryItemsContext(ctx, ItemQuery{Query: "okapi"})
+	listed, err := s.QueryItemsContext(ctx, ItemQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}

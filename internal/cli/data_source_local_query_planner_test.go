@@ -726,6 +726,38 @@ func TestResolveReadLocalItemsSearchSyntax(t *testing.T) {
 	}
 }
 
+// --query is the desktop's titleCreatorYear quick search: substrings of title,
+// publication, year and creator of top-level items, every word required.
+func TestResolveReadLocalItemsQuickSearch(t *testing.T) {
+	seedLocalParityDB(t, "items",
+		`{"key":"AAAA2222","meta":{"parsedDate":"2021-03"},"data":{"key":"AAAA2222","itemType":"journalArticle","title":"Neuroscience of Écoute","publicationTitle":"Brain","date":"March 2021","dateModified":"2026-01-03T00:00:00Z","creators":[{"name":"Zeta Institute"}]}}`,
+		`{"key":"BBBB2222","data":{"key":"BBBB2222","itemType":"book","title":"Other","abstractNote":"quokka","date":"2019","dateModified":"2026-01-02T00:00:00Z","creators":[{"firstName":"Ann","lastName":"Adams"}]}}`,
+		`{"key":"CCCC2222","data":{"key":"CCCC2222","itemType":"attachment","parentItem":"AAAA2222","title":"PDF","dateModified":"2026-01-01T00:00:00Z"}}`,
+	)
+	for _, tc := range []struct{ query, want string }{
+		{"neuro", "AAAA2222"},
+		{"ecoute brain", "AAAA2222"},
+		{`"of écoute"`, "AAAA2222"},
+		{`"écoute of"`, ""},
+		{"ann adams 2019", "BBBB2222"},
+		{"zeta 2021", "AAAA2222"},
+		{"ot_er", "BBBB2222"},
+		{"quokka", ""},
+		{"PDF", ""},
+		{"CCCC2222", "CCCC2222"},
+		{"CCCC2222 neuro", "CCCC2222"},
+	} {
+		assertLocalItemKeys(t, "/items", map[string]string{"q": tc.query}, tc.want)
+	}
+	assertLocalItemKeys(t, "/items/top", map[string]string{"q": "CCCC2222 neuro"}, "")
+
+	flags := &rootFlags{dataSource: "local", noCache: true, timeout: time.Second}
+	_, _, err := resolveRead(context.Background(), nil, flags, "items", false, "/items", map[string]string{"q": "quokka", "qmode": "everything"}, nil)
+	if ExitCode(err) != 9 {
+		t.Errorf("qmode=everything err = %v (exit %d), want exit 9", err, ExitCode(err))
+	}
+}
+
 // A sort the mirror cannot reproduce is refused like --since-version, never
 // answered in another order.
 func TestResolveReadLocalItemsUnreproducibleSortRequiresLive(t *testing.T) {

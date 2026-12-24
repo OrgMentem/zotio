@@ -67,16 +67,16 @@ func textFunction(transform func(string) string) func(*sqlite.FunctionContext, [
 // ItemQuery describes a scoped local item query mirroring the parameters of the
 // Zotero item list endpoints.
 type ItemQuery struct {
-	ItemType   string // data.itemType filter (indexed column)
-	Tag        string // data.tags[].tag membership
-	Collection string // data.collections[] membership (collection key)
-	TopOnly    bool   // exclude child items (data.parentItem present)
-	Parent     string // data.parentItem == this key (children of an item)
-	Query      string // quick search routed through FTS
-	Sort       string // Zotero sort field name
-	Direction  string // "asc" | "desc"
-	Limit      int    // 0 = no limit
-	Start      int    // pagination offset
+	ItemType   string   // data.itemType filter (indexed column)
+	Tag        string   // data.tags[].tag membership
+	Collection string   // data.collections[] membership (collection key)
+	TopOnly    bool     // exclude child items (data.parentItem present)
+	Parent     string   // data.parentItem == this key (children of an item)
+	Keys       []string // item keys the caller's own search selected; nil = no restriction
+	Sort       string   // Zotero sort field name
+	Direction  string   // "asc" | "desc"
+	Limit      int      // 0 = no limit
+	Start      int      // pagination offset
 
 	// Filters are applied in order after the scope above, as the desktop
 	// local API applies its itemType and tag parameters.
@@ -225,17 +225,16 @@ func (s *Store) QueryItemsContext(ctx context.Context, q ItemQuery) ([]json.RawM
 	var sb strings.Builder
 	var args []any
 
-	sb.WriteString("SELECT r.data FROM resources r")
-	useFTS := strings.TrimSpace(q.Query) != ""
-	if useFTS {
-		sb.WriteString(" JOIN resources_fts f ON r.id = f.id AND r.resource_type = f.resource_type")
-	}
 	inScope := " WHERE r.resource_type = 'items' AND " + ItemNotTrashedSQL("r")
-	sb.WriteString(inScope)
+	sb.WriteString("SELECT r.data FROM resources r" + inScope)
 
-	if useFTS {
-		sb.WriteString(" AND resources_fts MATCH ?")
-		args = append(args, ftsMatchQuery(q.Query))
+	if q.Keys != nil {
+		keys, err := json.Marshal(q.Keys)
+		if err != nil {
+			return nil, err
+		}
+		sb.WriteString(" AND r.id IN (SELECT value FROM json_each(?))")
+		args = append(args, string(keys))
 	}
 	if q.ItemType != "" {
 		sb.WriteString(" AND r.item_type = ?")
