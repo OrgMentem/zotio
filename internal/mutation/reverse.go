@@ -13,7 +13,10 @@
 
 package mutation
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // reversibleFields lists membership changes whose planned Changes invert on
 // their own. Captured Revert changes, creates, trash and restore use other paths.
@@ -178,6 +181,9 @@ func InverseOps(entry JournalEntry) (inverse []Op, refused []ReversalRefusal) {
 			Changes: inv,
 		})
 	}
+	// Undo the last write first: when a run wrote one item twice, each inverse
+	// expects the state its own op left behind.
+	slices.Reverse(inverse)
 	return inverse, refused
 }
 

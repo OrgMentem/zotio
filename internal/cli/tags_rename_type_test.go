@@ -132,3 +132,63 @@ func TestTagsRenameMergeKeepsManualTypeAndUndoRestores(t *testing.T) {
 		})
 	}
 }
+
+// tags audit fix can rename two aliases of different types on one item. Undo
+// takes the last rename back first, so no canonical tag stays behind.
+func TestTagsAuditFixUndoRestoresTwoAliasesOfOneItem(t *testing.T) {
+	for _, before := range []string{
+		`[{"tag":"data science","type":1},{"tag":"Data  Science"}]`,
+		`[{"tag":"Data  Science"},{"tag":"data science","type":1}]`,
+		`[{"tag":"data science"},{"tag":"Data  Science","type":1}]`,
+	} {
+		t.Run(before, func(t *testing.T) {
+			seedTagsAuditFixStore(t, []json.RawMessage{
+				json.RawMessage(`{"key":"C1","version":1,"data":{"key":"C1","tags":[{"tag":"Data Science"}]}}`),
+				json.RawMessage(`{"key":"C2","version":1,"data":{"key":"C2","tags":[{"tag":"Data Science"}]}}`),
+				json.RawMessage(`{"key":"K1","version":3,"data":{"key":"K1","tags":` + before + `}}`),
+			})
+			var mu sync.Mutex
+			tags := json.RawMessage(before)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				w.Header().Set("Last-Modified-Version", "3")
+				if r.Method == http.MethodPatch {
+					var body struct{ Tags json.RawMessage }
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Errorf("patch body: %v", err)
+					}
+					tags = body.Tags
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				_, _ = io.WriteString(w, `{"key":"K1","version":3,"data":{"key":"K1","tags":`+string(tags)+`}}`)
+			}))
+			t.Cleanup(srv.Close)
+			mutationJournalRecorder = recordMutationJournal
+			t.Cleanup(func() { mutationJournalRecorder = nil })
+			live := func() []string {
+				mu.Lock()
+				defer mu.Unlock()
+				var list []map[string]any
+				if err := json.Unmarshal(tags, &list); err != nil {
+					t.Fatalf("decode tags %s: %v", tags, err)
+				}
+				return typedTagNames(list)
+			}
+			want := live()
+
+			env, _, err := runTagsAuditFixCmd(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, srv.URL)
+			if err != nil || env.Result == nil || env.Result.Summary.Applied != 2 {
+				t.Fatalf("tags audit fix = %+v, %v; want two renames", env.Result, err)
+			}
+			if got := live(); !reflect.DeepEqual(got, []string{"Data Science/0"}) {
+				t.Fatalf("tags after fix = %v", got)
+			}
+			undoTagRunToCompletion(t, journalRunID(t, env))
+			if got := live(); !reflect.DeepEqual(got, want) {
+				t.Errorf("tags after undo = %v, want %v", got, want)
+			}
+		})
+	}
+}
