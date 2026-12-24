@@ -8,6 +8,8 @@ import (
 	"sort"
 
 	"github.com/spf13/cobra"
+
+	"zotio/internal/store"
 )
 
 func newItemsVenuesCmd(flags *rootFlags) *cobra.Command {
@@ -81,8 +83,9 @@ SELECT
 	) AS venue,
 	COALESCE(NULLIF(json_extract(data,'$.meta.parsedDate'),''), json_extract(data,'$.data.date'),'') AS raw_date,
 	json_extract(data,'$.data.itemType') AS item_type
-FROM resources
-WHERE resource_type='items'
+FROM resources r
+WHERE r.resource_type='items'
+	AND ` + store.ItemNotTrashedSQL("r") + `
 	AND json_extract(data,'$.data.itemType') NOT IN ('attachment','note','annotation')`
 	args := make([]any, 0, 2)
 	if itemType != "" {

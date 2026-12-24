@@ -13,6 +13,8 @@ import (
 	"zotio/internal/mutation"
 
 	"github.com/spf13/cobra"
+
+	"zotio/internal/store"
 )
 
 // tagsDeleteCarrierKeys walks every page of /items?tag=<name> for each tag and
@@ -229,7 +231,8 @@ func newTagsPruneCmd(flags *rootFlags) *cobra.Command {
 			rows, err := localQueryStore{rawDB}.QueryRaw(`
 SELECT i.id AS item_key, t.value AS tag_json
 FROM resources i, json_each(json_extract(i.data,'$.data.tags')) AS t
-WHERE i.resource_type='items'`)
+WHERE i.resource_type='items'
+	AND ` + store.ItemNotTrashedSQL("i"))
 			if err != nil {
 				return fmt.Errorf("querying library tag usage: %w", err)
 			}
