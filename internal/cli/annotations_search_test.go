@@ -565,3 +565,30 @@ func TestAnnotationsSearchLiveNamesOwners(t *testing.T) {
 		t.Fatalf("results = %+v, want owner PAPER1 \"A Paper\"", env.Results)
 	}
 }
+
+// A scope that names a missing item or collection is "not found", as it is for
+// timeline and export, not an empty result.
+func TestAnnotationsSearchUnknownScopeTargetIsNotFound(t *testing.T) {
+	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1")
+	seedAnnotationSearchStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"PAPR2345","data":{"key":"PAPR2345","itemType":"journalArticle"}}`),
+	})
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	_, _, err = db.UpsertBatch("collections", []json.RawMessage{json.RawMessage(`{"key":"CDEF2345","data":{"key":"CDEF2345"}}`)})
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatalf("seed collections: %v / %v", err, closeErr)
+	}
+	for _, scope := range []string{"collection:ZZZZ2345", "item:ZZZZ2345", "item:PAPR2345 AND collection:ZZZZ2345"} {
+		cmd := newAnnotationsSearchCmd(&rootFlags{asJSON: true, dataSource: "local"})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"needle", "--scope", scope})
+		if err := cmd.Execute(); ExitCode(err) != 3 {
+			t.Fatalf("--scope %s: err = %v, want not found (exit 3)", scope, err)
+		}
+	}
+}

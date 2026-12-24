@@ -3,7 +3,9 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -69,6 +71,9 @@ and annotations timeline.`,
 			resolveCohort := func(db *store.Store) ([]string, error) {
 				if !scoped {
 					return nil, nil
+				}
+				if terr := requireMirrorScopeTargets(cmd.Context(), db, spec); terr != nil {
+					return nil, terr
 				}
 				result, rerr := resolveScopeLive(cmd.Context(), flags, localQueryStore{Store: db}, spec)
 				if rerr != nil {
@@ -263,6 +268,39 @@ and annotations timeline.`,
 	cmd.Flags().StringVar(&flagScope, "scope", scopeFlagDefaultLibrary, scopeFlagUsageDefaultLibrary)
 
 	return cmd
+}
+
+// requireMirrorScopeTargets reports an item or collection arm that the mirror
+// does not hold as not found, as timeline and export do; resolving it alone
+// gives an empty cohort. A resource the mirror never synced cannot answer, so it
+// passes.
+func requireMirrorScopeTargets(ctx context.Context, db *store.Store, spec scopeSpec) error {
+	arms := []scopeSpec{spec}
+	if spec.Type == scopeTypeIntersection {
+		arms = spec.Arms
+	}
+	for _, arm := range arms {
+		var resourceType string
+		switch arm.Type {
+		case "item":
+			resourceType = "items"
+		case "collection":
+			resourceType = "collections"
+		default:
+			continue
+		}
+		_, err := db.GetContext(ctx, resourceType, arm.Value)
+		if errors.Is(err, store.ErrNotFound) {
+			if requireLocalResourceHydrated(ctx, db, resourceType) == nil {
+				return notFoundErr(fmt.Errorf("%s %s not found", arm.Type, arm.Value))
+			}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("reading local %s %s: %w", arm.Type, arm.Value, err)
+		}
+	}
+	return nil
 }
 
 // annotationAttachmentChunk is how many attachment keys go into one itemKey
