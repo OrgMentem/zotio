@@ -352,7 +352,7 @@ func webAPIKeyPrecondition(cmd *cobra.Command, flags *rootFlags, capability stri
 		// precondition fields, plus code and message.
 		if !flags.quiet {
 			_ = json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
-				"kind":                    "precondition_unmet",
+				"kind":                    preconditionUnmetKind,
 				"code":                    9,
 				"message":                 message,
 				"capability":              capability,
@@ -363,7 +363,7 @@ func webAPIKeyPrecondition(cmd *cobra.Command, flags *rootFlags, capability stri
 				"retry_after_remediation": true,
 			})
 		}
-		return markRendered(preconditionErr(errors.New(message)))
+		return markRendered(&cliError{code: 9, err: errors.New(message), kind: preconditionUnmetKind})
 	}
 	return preconditionErr(errors.New(message))
 }

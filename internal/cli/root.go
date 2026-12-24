@@ -355,6 +355,12 @@ func deliverCapturedOutput(commandErr error, ctx context.Context, sink DeliverSi
 	if !shouldDeliverCapturedOutput(commandErr, spool) {
 		return nil
 	}
+	// A failure keeps the previous file, as --output does. A webhook receiver
+	// still hears that the command refused to run.
+	var refusal *cliError
+	if sink.Scheme == "file" && errors.As(commandErr, &refusal) && refusal.kind == preconditionUnmetKind {
+		return nil
+	}
 	err := Deliver(ctx, sink, spool, compact)
 	if err == nil {
 		return nil

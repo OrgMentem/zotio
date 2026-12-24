@@ -160,6 +160,10 @@ func commandRegistryPath(cmd *cobra.Command) string {
 	return strings.TrimPrefix(cmd.CommandPath(), cmd.Root().Name()+" ")
 }
 
+// preconditionUnmetKind marks a command that refused to start: its output is
+// the refusal, not a result.
+const preconditionUnmetKind = "precondition_unmet"
+
 // emitPreconditionUnmetWithRemediation is emitPreconditionUnmet for callers
 // whose remediation depends on WHY the precondition failed rather than on the
 // precondition alone. The storage guard refuses for several distinct reasons
@@ -168,7 +172,7 @@ func emitPreconditionUnmetWithRemediation(w io.Writer, flags *rootFlags, capabil
 	detail = sanitizeForTerminal(detail)
 	message := fmt.Sprintf("%s requires %s: %s", capability, precondition, detail)
 	env := preconditionUnmetEnvelope{
-		Kind:                  "precondition_unmet",
+		Kind:                  preconditionUnmetKind,
 		Code:                  9,
 		Message:               message,
 		Capability:            capability,
@@ -181,12 +185,12 @@ func emitPreconditionUnmetWithRemediation(w io.Writer, flags *rootFlags, capabil
 		// The machine-readable envelope already carries the remediation, so the
 		// error stays a single line for logs. The central printer must not print
 		// it a second time.
-		return markRendered(preconditionErr(errors.New(message)))
+		return markRendered(&cliError{code: 9, err: errors.New(message), kind: preconditionUnmetKind})
 	}
 	return &cliError{
 		code:   9,
 		err:    errors.New(humanPreconditionMessage(capability, precondition, detail, remediation)),
-		kind:   "precondition_unmet",
+		kind:   preconditionUnmetKind,
 		fields: preconditionEnvelopeFields(env),
 	}
 }
