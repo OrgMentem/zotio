@@ -383,3 +383,15 @@ func TestQueryCollectionTopVenuesTrimsNonSpaceWhitespace(t *testing.T) {
 		}
 	}
 }
+
+// --csv used to print the venues alone and drop every statistic.
+func TestCollectionsStatsRefusesTabularOutput(t *testing.T) {
+	for _, flags := range []*rootFlags{{csv: true}, {plain: true}} {
+		cmd := newCollectionsStatsCmd(flags)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs([]string{"COL1"})
+		if err := cmd.Execute(); ExitCode(err) != 2 || !strings.Contains(err.Error(), "no tabular form") {
+			t.Errorf("csv=%v plain=%v: err = %v, want usage exit 2", flags.csv, flags.plain, err)
+		}
+	}
+}
