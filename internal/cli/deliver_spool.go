@@ -90,7 +90,7 @@ func validateDeliverOutputTarget(cmd *cobra.Command, flags *rootFlags) error {
 			return usageErr(err)
 		}
 		for _, target := range targets {
-			if target == canonicalDelivery {
+			if sameOutputFile(target, canonicalDelivery) {
 				return usageErr(fmt.Errorf("--%s and --deliver file: must name different files (both use %q)", name, target))
 			}
 		}
@@ -134,6 +134,49 @@ func deliverOverlapTargets(commandPath, output string) ([]string, error) {
 		return snapshotOutputTargets(target), nil
 	}
 	return []string{target}, nil
+}
+
+// sameOutputFile reports whether two canonical output paths name one file,
+// including spellings that differ only by case where the file system folds it.
+func sameOutputFile(a, b string) bool {
+	if a == b {
+		return true
+	}
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	if errA == nil && errB == nil {
+		return os.SameFile(infoA, infoB)
+	}
+	if !strings.EqualFold(filepath.Base(a), filepath.Base(b)) {
+		return false
+	}
+	dirA, errA := os.Stat(filepath.Dir(a))
+	dirB, errB := os.Stat(filepath.Dir(b))
+	if errA != nil || errB != nil || !os.SameFile(dirA, dirB) {
+		return false
+	}
+	return filepath.Base(a) == filepath.Base(b) || foldsCase(filepath.Dir(a))
+}
+
+// foldsCase asks the file system whether dir, or its nearest ancestor with a
+// cased name, is reachable under the other case. It creates nothing.
+func foldsCase(dir string) bool {
+	for {
+		parent, name := filepath.Dir(dir), filepath.Base(dir)
+		swapped := strings.ToUpper(name)
+		if swapped == name {
+			swapped = strings.ToLower(name)
+		}
+		if swapped != name {
+			info, err := os.Lstat(dir)
+			other, otherErr := os.Lstat(filepath.Join(parent, swapped))
+			return err == nil && otherErr == nil && os.SameFile(info, other)
+		}
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }
 
 func canonicalDeliverTarget(path string) (string, error) {
