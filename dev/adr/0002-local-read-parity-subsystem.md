@@ -67,7 +67,7 @@ Concretely:
 
 ## References
 
-- `dev/api-routing-contracts.md` (local API is GET-only / evolving surface).
+- `dev/api-routing-contracts.md` (zotio uses the local API for reads only / evolving surface).
 
 ## Amendments
 

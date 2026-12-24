@@ -40,13 +40,17 @@ of coverage now.
 
 ## Invariants & constraints (the gotchas)
 
-- **Local API is GET-only** (Local API doc dated 2026-06-07; write support is
-  "coming"). **Verified 2026-06-17 against Zotero 10.0-beta:** `POST /items` → `400`
-  "Endpoint does not support method", `PUT /items/<key>` → `501` "Method not
-  implemented", while `GET` returns `200`. So `items create/update/delete`,
-  `items enrich --yes` apply, and `import` writes do **not** work against
-  `localhost:23119`. They only succeed against the Web API (`api.zotero.org` + API
-  key) or with a community local-write plugin. The CLI detects this rejection
+- **zotio uses the local API for reads only.** Up to Zotero 9 the local API
+  rejects writes: `POST /items` → `400` "Endpoint does not support method",
+  `PUT /items/<key>` → `501` "Method not implemented" (verified 2026-06-17 against a
+  10.0 beta). The released Zotero 10.0 accepts them (read 2026-12-25 in
+  `server_localAPI.js` at tag `10.0`, not exercised): a write needs a local key from
+  `POST /api/local/authorize`, which asks the user in Zotero and is unrelated to a
+  zotero.org key, and a `Zotero-Server-ID` header (`428` without it). Object versions
+  on the local API are local to that Zotero instance and unrelated to Web API
+  versions, so never use one as a precondition for a Web API write. zotio does not
+  implement this route; its writes go to the Web API (`api.zotero.org` + API key) or
+  the connector. The CLI detects the old rejection
   (`classifyAPIError`/`isLocalWriteRejection` in `helpers.go`) and prints read-only
   guidance instead of a misleading auth hint; `doctor` reports it under `writes:`.
   `501` is excluded from the HTTP retry loop so the rejection returns immediately.
