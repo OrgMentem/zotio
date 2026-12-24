@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 
@@ -83,6 +82,7 @@ func newWorkflowStatusCmd(flags *rootFlags) *cobra.Command {
   # Show status as JSON
   zotio workflow status --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			structured := flags.asJSON || flags.csv || flags.plain || flags.quiet || flags.selectFields != ""
 			// The mirror path is a local, resolved on every invocation and
 			// never written back into dbFlag, so a `--group all` re-entry
 			// reports its own library: see resolveDBPath.
@@ -92,10 +92,8 @@ func newWorkflowStatusCmd(flags *rootFlags) *cobra.Command {
 			}
 			if _, err := os.Stat(dbPath); err != nil {
 				if os.IsNotExist(err) {
-					if flags.asJSON {
-						enc := json.NewEncoder(cmd.OutOrStdout())
-						enc.SetIndent("", "  ")
-						return enc.Encode(map[string]int{})
+					if structured {
+						return printEmptyWorkflowStatus(cmd, flags)
 					}
 					fmt.Fprintln(cmd.OutOrStdout(), "No archived data. Run 'workflow archive' to sync.")
 					return nil
@@ -112,10 +110,11 @@ func newWorkflowStatusCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			if flags.asJSON {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(status)
+			if structured {
+				if len(status) == 0 {
+					return printEmptyWorkflowStatus(cmd, flags)
+				}
+				return printJSONFiltered(cmd.OutOrStdout(), status, flags)
 			}
 
 			if len(status) == 0 {
@@ -138,6 +137,14 @@ func newWorkflowStatusCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&dbFlag, "db", "", "Database path")
 
 	return cmd
+}
+
+// printEmptyWorkflowStatus prints an empty report. --select cannot name a
+// field of it, and an unsynced store is not a usage error.
+func printEmptyWorkflowStatus(cmd *cobra.Command, flags *rootFlags) error {
+	unfiltered := *flags
+	unfiltered.selectFields = ""
+	return printJSONFiltered(cmd.OutOrStdout(), map[string]int{}, &unfiltered)
 }
 
 // resolveDBPath and defaultDBPath are defined in helpers.go

@@ -701,6 +701,8 @@ func selectPathMatches(data json.RawMessage, path []string) (matched, sawObject 
 	if err := json.Unmarshal(data, &arr); err == nil {
 		for _, el := range arr {
 			m, s := selectPathMatches(el, path)
+			// An object inside a list is a record, whatever arrays it holds.
+			s = s || bytes.HasPrefix(bytes.TrimSpace(el), []byte("{"))
 			matched = matched || m
 			sawObject = sawObject || s
 		}
@@ -729,7 +731,11 @@ func selectPathMatches(data json.RawMessage, path []string) (matched, sawObject 
 		for _, v := range obj {
 			var a []json.RawMessage
 			if json.Unmarshal(v, &a) == nil && a != nil {
-				foundArray = true
+				// A list of scalars (reasons, gaps) is a field of a record,
+				// not the rows of an envelope.
+				if len(a) == 0 || bytes.HasPrefix(bytes.TrimSpace(a[0]), []byte("{")) {
+					foundArray = true
+				}
 				m, s := selectPathMatches(v, path)
 				matched = matched || m
 				sawObject = sawObject || s
