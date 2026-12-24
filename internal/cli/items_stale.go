@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"zotio/internal/store"
 )
 
 func newItemsStaleCmd(flags *rootFlags) *cobra.Command {
@@ -94,6 +96,7 @@ func printMirrorRows(cmd *cobra.Command, flags *rootFlags, data json.RawMessage,
 func queryStaleItems(db localQueryStore, days int, noPDF, noAnnotations bool, limit int) ([]map[string]any, error) {
 	conditions := []string{
 		"i.resource_type='items'",
+		store.ItemNotTrashedSQL("i"),
 		"json_extract(i.data,'$.data.itemType') NOT IN ('attachment','note','annotation')",
 		"DATE(json_extract(i.data,'$.data.dateAdded')) <= DATE('now', '-' || ? || ' days')",
 	}
@@ -110,6 +113,7 @@ func queryStaleItems(db localQueryStore, days int, noPDF, noAnnotations bool, li
 		AND a.parent_key=i.id
 		AND a.item_type='attachment'
 		AND json_extract(a.data,'$.data.contentType')='application/pdf'
+		AND `+store.ItemNotTrashedSQL("a")+`
 )`)
 	}
 	if applyNoAnnotations {
@@ -117,6 +121,7 @@ func queryStaleItems(db localQueryStore, days int, noPDF, noAnnotations bool, li
 	SELECT 1 FROM resources att
 	JOIN resources a ON a.resource_type='items' AND a.parent_key=att.id AND a.item_type='annotation'
 	WHERE att.resource_type='items' AND att.parent_key=i.id
+		AND `+store.ItemNotTrashedSQL("a")+`
 )`)
 	}
 

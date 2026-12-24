@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"zotio/internal/store"
 )
 
 func newItemsUnfiledCmd(flags *rootFlags) *cobra.Command {
@@ -97,6 +99,7 @@ SELECT
 	json_extract(i.data, '$.data.dateAdded') AS date_added
 FROM resources i
 WHERE i.resource_type = 'items'
+	AND ` + store.ItemNotTrashedSQL("i") + `
 	AND json_extract(i.data, '$.data.itemType') NOT IN ('attachment', 'note', 'annotation')
 	AND (
 		json_extract(i.data, '$.data.collections') IS NULL
