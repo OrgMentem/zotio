@@ -542,3 +542,27 @@ func TestCreatorsAuditFixAndRenameUseCanonicalSplit(t *testing.T) {
 	assertCreatorPatch(t, srv.patches["K4"], "4", want)
 	assertStoredCreators(t, "K4", want)
 }
+
+func TestCreatorsAuditFixMapOverridesAutomaticRename(t *testing.T) {
+	item := func(key, first string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"key":%q,"version":1,"data":{"key":%q,"itemType":"book","creators":[{"creatorType":"author","firstName":%q,"lastName":"Smith"}]}}`, key, key, first))
+	}
+	seedCreatorAuditFixStore(t, []json.RawMessage{item("K1", "J."), item("K2", "J."), item("K3", "J"), item("K4", "John")})
+	flags := func() *rootFlags { return &rootFlags{asJSON: true, allowDestructive: true, maxChanges: -1} }
+
+	env, out, err := runCreatorAuditFixCmd(t, flags(), "http://127.0.0.1:1", "--map", "J Smith=John Smith")
+	if err != nil {
+		t.Fatalf("map the audit suggests was refused: %v; %s", err, out)
+	}
+	assertCreatorChange(t, env.Plan.Operations[0].Changes, "J Smith", "John Smith")
+
+	// Mapping the exact-tier canonical takes its exact siblings along.
+	env, out, err = runCreatorAuditFixCmd(t, flags(), "http://127.0.0.1:1", "--map", "J. Smith=John Smith")
+	if err != nil {
+		t.Fatalf("creators audit fix --map: %v; %s", err, out)
+	}
+	if got := plannedCreatorKeys(env); !reflect.DeepEqual(got, []string{"K1", "K2", "K3"}) {
+		t.Fatalf("planned keys = %v", got)
+	}
+	assertCreatorChange(t, env.Plan.Operations[2].Changes, "J Smith", "John Smith")
+}
