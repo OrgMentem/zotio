@@ -665,3 +665,10 @@ func TestFetchPubMedItemClassifiesErrorsInOKBody(t *testing.T) {
 		})
 	}
 }
+
+func TestPubmedItemDecodesEscapedMarkup(t *testing.T) {
+	item := pubmedItemFromSummary(map[string]any{"title": "Adherent &lt;i&gt;Ex Vivo&lt;/i&gt; Cultures", "fulljournalname": "Cell &amp; Tissue"}, "1")
+	if item["title"] != "Adherent <i>Ex Vivo</i> Cultures" || item["publicationTitle"] != "Cell & Tissue" {
+		t.Fatalf("item = %v", item)
+	}
+}

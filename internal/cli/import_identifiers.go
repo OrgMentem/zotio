@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -249,7 +250,8 @@ func pubmedItemFromSummary(rec map[string]any, pmid string) map[string]any {
 	if pmid = strings.TrimSpace(pmid); pmid != "" {
 		item["PMID"] = pmid
 	}
-	if title := importIdentifierString(rec["title"]); title != "" {
+	// eSummary escapes the markup inside a title ("&lt;i&gt;Ex Vivo&lt;/i&gt;").
+	if title := html.UnescapeString(importIdentifierString(rec["title"])); title != "" {
 		item["title"] = title
 	}
 	if creators := pubmedCreators(rec["authors"]); len(creators) > 0 {
@@ -258,9 +260,9 @@ func pubmedItemFromSummary(rec map[string]any, pmid string) map[string]any {
 	if pubdate := importIdentifierString(rec["pubdate"]); pubdate != "" {
 		item["date"] = pubdate
 	}
-	if journal := importIdentifierString(rec["fulljournalname"]); journal != "" {
+	if journal := html.UnescapeString(importIdentifierString(rec["fulljournalname"])); journal != "" {
 		item["publicationTitle"] = journal
-	} else if source := importIdentifierString(rec["source"]); source != "" {
+	} else if source := html.UnescapeString(importIdentifierString(rec["source"])); source != "" {
 		item["publicationTitle"] = source
 	}
 	if volume := importIdentifierString(rec["volume"]); volume != "" {
