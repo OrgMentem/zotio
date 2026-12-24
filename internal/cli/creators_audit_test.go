@@ -687,3 +687,22 @@ func creatorAuditTextReport(t *testing.T, includeAmbiguous bool) string {
 	}
 	return out.String()
 }
+
+func TestCreatorsAuditCanonicalPrefersMixedCaseThenCount(t *testing.T) {
+	for _, tt := range []struct {
+		common, rare, want string
+	}{
+		{"John Smith", "JOHN SMITH", "John Smith"},
+		{"Ludwig van Beethoven", "Ludwig Van Beethoven", "Ludwig van Beethoven"},
+	} {
+		groups := buildCreatorVariantGroups([]*creatorOccurrence{
+			creatorAuditTestOccurrence(tt.common, "K1"),
+			creatorAuditTestOccurrence(tt.common, "K2"),
+			creatorAuditTestOccurrence(tt.rare, "K3"),
+		})
+		group := creatorAuditRequireOnlyGroup(t, groups, creatorVariantTierExact)
+		if group.Canonical != tt.want {
+			t.Errorf("canonical of %q/%q = %q, want %q", tt.common, tt.rare, group.Canonical, tt.want)
+		}
+	}
+}
