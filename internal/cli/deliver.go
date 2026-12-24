@@ -258,6 +258,10 @@ func externalHTTPClient(base *http.Client, requireHTTPS bool) *http.Client {
 		if err := validateExternalHTTPURLWithContext(ctx, req.URL.String(), requireHTTPS); err != nil {
 			return err
 		}
+		// Setting CheckRedirect replaces net/http's own hop limit.
+		if len(via) >= 10 {
+			return fmt.Errorf("stopped after 10 redirects")
+		}
 		return nil
 	}
 	return client
@@ -290,16 +294,10 @@ func guardedExternalTransport(base *http.Transport) *http.Transport {
 
 func sameOriginExternalFetchHTTPClient(base *http.Client, requireHTTPS bool) *http.Client {
 	client := externalFetchHTTPClient(base, requireHTTPS)
+	gate := client.CheckRedirect
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		ctx := context.Background()
-		if req != nil && req.Context() != nil {
-			ctx = req.Context()
-		}
-		if err := validateExternalHTTPURLWithContext(ctx, req.URL.String(), requireHTTPS); err != nil {
+		if err := gate(req, via); err != nil {
 			return err
-		}
-		if len(via) >= 10 {
-			return fmt.Errorf("stopped after 10 redirects")
 		}
 		if len(via) == 0 {
 			return fmt.Errorf("refusing redirect without an initial request")

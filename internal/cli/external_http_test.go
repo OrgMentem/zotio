@@ -640,3 +640,28 @@ func TestPostDeliverWebhookPreflightHonorsCancellation(t *testing.T) {
 		t.Fatalf("postDeliverWebhook blocked %v, want prompt cancellation", elapsed)
 	}
 }
+
+// Installing CheckRedirect drops net/http's hop limit, so the shared client
+// must bound a redirect loop itself.
+func TestExternalHTTPClientCapsRedirectLoop(t *testing.T) {
+	allowPrivateOutboundForTests.Store(true)
+	t.Cleanup(func() { allowPrivateOutboundForTests.Store(false) })
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Stop on our own eventually, so an unbounded client fails instead of
+		// spinning until its timeout.
+		if requests.Add(1) > 50 {
+			return
+		}
+		http.Redirect(w, r, r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	resp, err := externalHTTPClient(srv.Client(), false).Get(srv.URL + "/loop")
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "stopped after 10 redirects") || requests.Load() != 10 {
+		t.Fatalf("redirect loop: error = %v after %d requests, want the hop limit after 10", err, requests.Load())
+	}
+}
