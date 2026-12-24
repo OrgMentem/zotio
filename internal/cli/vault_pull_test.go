@@ -26,10 +26,10 @@ func TestRenderPullRoundTripPreservesTextSafely(t *testing.T) {
 	}{
 		{
 			md:   "First line one\nline two\n\nSecond **bold** [[wiki]] <x> & y",
-			want: "First line one\nline two\n\nSecond **bold** [[wiki]] &lt;x&gt; &amp; y",
+			want: "First line one\nline two\n\nSecond **bold** [[wiki]] &lt;x> & y",
 		},
 		{md: "single paragraph", want: "single paragraph"},
-		{md: "a & b < c > d \"quoted\" 'apos'", want: "a &amp; b &lt; c &gt; d \"quoted\" 'apos'"},
+		{md: "a & b < c > d \"quoted\" 'apos'", want: "a & b < c > d \"quoted\" 'apos'"},
 		{md: "- not a list, just text\n- still text\n\n| table | row |", want: "- not a list, just text\n- still text\n\n| table | row |"},
 	}
 	for _, tc := range cases {
@@ -44,7 +44,7 @@ func TestVaultPullPushEntityRoundTripIsIdempotent(t *testing.T) {
 	original := "<h1>Obsidian notes — paper</h1><p><em>Managed from the vault by zotio. Edit in Obsidian.</em></p>" +
 		"<p>A &amp; B</p><p>x &lt; y &gt; z</p><p>literal &amp;amp;</p>"
 	pulled := htmlNoteToMarkdown(original)
-	wantPulled := "A &amp; B\n\nx &lt; y &gt; z\n\nliteral &amp;amp;"
+	wantPulled := "A & B\n\nx < y > z\n\nliteral &amp;amp;"
 	if pulled != wantPulled {
 		t.Fatalf("pulled Markdown = %q, want %q", pulled, wantPulled)
 	}
@@ -65,8 +65,8 @@ func TestHTMLNoteToMarkdownEscapesDecodedRemoteMarkup(t *testing.T) {
 		"<p>&amp;lt;iframe src=evil&amp;gt;</p>"
 
 	got := htmlNoteToMarkdown(noteHTML)
-	want := "&lt;script&gt;alert(1)&lt;/script&gt;\n\n" +
-		"&lt;img src=x onerror=alert(1)&gt;\n\n" +
+	want := "&lt;script>alert(1)&lt;/script>\n\n" +
+		"&lt;img src=x onerror=alert(1)>\n\n" +
 		"&amp;lt;iframe src=evil&amp;gt;"
 	if got != want {
 		t.Fatalf("htmlNoteToMarkdown() = %q, want %q", got, want)
@@ -222,5 +222,18 @@ func TestVaultPullPreviewsWithoutWriting(t *testing.T) {
 			runVaultPreviewWithoutWriting(t, "pull", tc.name, tc.flags, newVaultPullCmd,
 				map[string][]byte{"/users/0/items/NTKEYAB2": respBody}, writeFixture, "would_pull")
 		})
+	}
+}
+
+// pulledMarkdown converts note HTML that the converter must accept.
+func pulledMarkdown(t *testing.T, noteHTML string) string {
+	t.Helper()
+	return htmlNoteToMarkdown(noteHTML)
+}
+
+func TestVaultPullKeepsQuotesCalloutsAndAmpersands(t *testing.T) {
+	const md = "> [!note] R & D\n> a > b && c < d\n\nR&D"
+	if got := pulledMarkdown(t, markdownToNoteHTML("k", md)); got != md {
+		t.Fatalf("round trip = %q, want %q", got, md)
 	}
 }
