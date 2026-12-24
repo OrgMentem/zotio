@@ -80,6 +80,18 @@ func (p *checkpointPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !p.bare {
 		w.Header().Set("Last-Modified-Version", strconv.Itoa(p.version))
 	}
+	// The desktop's single-object route returns trashed children too, with no
+	// flag of their own.
+	if key, ok := strings.CutPrefix(r.URL.Path, "/api/users/0/items/"); p.desktop && ok && key != "trash" {
+		for _, o := range p.objects {
+			if o.key == key {
+				_ = json.NewEncoder(w).Encode(map[string]any{"key": o.key, "version": o.version, "data": map[string]any{"key": o.key, "version": o.version, "itemType": "note"}})
+				return
+			}
+		}
+		http.NotFound(w, r)
+		return
+	}
 	if r.URL.Path == "/users/0/deleted" {
 		_, _ = fmt.Fprint(w, `{"collections":[],"searches":[],"items":[],"tags":[]}`)
 		return
@@ -345,9 +357,12 @@ func TestSyncMovedListingAcceptsKeyRemovedBeforeKeyedRead(t *testing.T) {
 
 // The desktop API answers a keyed read with more than the requested rows.
 func TestSyncMovedListingOnDesktopPlane(t *testing.T) {
-	for _, resource := range []string{"items", "collections"} {
+	for _, tc := range []struct{ resource, route string }{
+		{"items", "items"}, {"collections", "collections"}, {"items-trash", "items/trash"},
+	} {
+		resource := tc.resource
 		t.Run(resource, func(t *testing.T) {
-			plane := &checkpointPlane{path: "/api/users/0/" + resource, version: 10, desktop: true}
+			plane := &checkpointPlane{path: "/api/users/0/" + tc.route, version: 10, desktop: true}
 			routeLocalAPIToHandler(t, plane)
 			for i := range 150 {
 				plane.add(i, 10)
