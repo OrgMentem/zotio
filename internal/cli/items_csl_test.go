@@ -572,17 +572,6 @@ func splitNonEmpty(s, sep string) []string {
 	return out
 }
 
-func joinStrings(parts []string, sep string) string {
-	if len(parts) == 0 {
-		return ""
-	}
-	out := parts[0]
-	for _, part := range parts[1:] {
-		out += sep + part
-	}
-	return out
-}
-
 // TestItemsBibliographyReadOnlyDoesNotPersistUserID asserts the read-only
 // invariant for items bibliography: with an absent configured UserID, a
 // personal-library Web read resolves the Web base via keys/current but

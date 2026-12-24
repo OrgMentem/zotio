@@ -365,11 +365,6 @@ func repeatedPage(prev, cur []byte) bool {
 	return prev != nil && bytes.Equal(prev, cur)
 }
 
-func isBlankExportPage(data []byte) bool {
-	content := strings.TrimSpace(string(data))
-	return content == "" || content == "[]" || content == "null"
-}
-
 func subcollectionKey(sub map[string]any) string {
 	if key, _ := sub["key"].(string); key != "" {
 		return key
