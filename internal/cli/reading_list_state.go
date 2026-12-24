@@ -166,21 +166,15 @@ func renderReadingListMutation(cmd *cobra.Command, flags *rootFlags, transition 
 
 func readingListTagChanges(currentTags []map[string]any, removeTags []string, addTags []string) []mutation.Change {
 	addSet := readingListTagSet(addTags)
-	changes := make([]mutation.Change, 0, len(removeTags)+len(addTags))
+	removals := make([]string, 0, len(removeTags))
 	for _, tagName := range removeTags {
-		if _, keep := addSet[tagName]; keep {
-			continue
-		}
-		if itemHasTag(currentTags, tagName) {
-			changes = append(changes, mutation.Change{Field: "tags", Remove: tagName})
+		if _, keep := addSet[tagName]; !keep {
+			removals = append(removals, tagName)
 		}
 	}
-	for _, tagName := range addTags {
-		if !itemHasTag(currentTags, tagName) {
-			changes = append(changes, mutation.Change{Field: "tags", Add: tagName})
-		}
-	}
-	return changes
+	// tagMutationChanges records the live type of every removed copy, so journal
+	// undo restores an automatic tag as automatic.
+	return append(tagMutationChanges(currentTags, removals, false, false), tagMutationChanges(currentTags, addTags, true, false)...)
 }
 
 // readingListNextTags applies the transition to the item's current tags and
