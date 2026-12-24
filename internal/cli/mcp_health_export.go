@@ -69,5 +69,6 @@ func (l MCPLibrary) HealthJSON(ctx context.Context, scopeExpr string) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
+	scopeHealthReportCommands(&report, flags)
 	return json.MarshalIndent(report, "", "  ")
 }
