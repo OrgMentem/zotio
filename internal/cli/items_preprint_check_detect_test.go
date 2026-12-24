@@ -356,6 +356,24 @@ func TestFetchArxivPreprintCandidatesSkipsMentionsAndPublishedItems(t *testing.T
 	}
 }
 
+// Preprints of other servers have nothing to look up and must not use up the
+// limit, or fix plans nothing for the items preprint-check reported.
+func TestFetchPreprintCheckFixCandidatesLimitCountsArxivItems(t *testing.T) {
+	library := preprintSearchStub{
+		{"key": "BIO1", "itemType": "preprint", "title": "a"},
+		{"key": "BIO2", "itemType": "preprint", "title": "b"},
+		{"key": "ARX1", "itemType": "preprint", "title": "c", "url": "https://arxiv.org/abs/2101.00001"},
+		{"key": "ARX2", "itemType": "preprint", "title": "d", "url": "https://arxiv.org/abs/2101.00002"},
+	}
+	candidates, err := fetchPreprintCheckFixCandidates(library, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(candidates); n != 3 || zoteroString(candidates[n-1], "key") != "ARX1" {
+		t.Fatalf("candidates = %v, want both unchecked preprints and ARX1", candidates)
+	}
+}
+
 func TestFetchArxivPreprintCandidatesSelectsBibliographicItemsAcrossPages(t *testing.T) {
 	var library preprintSearchStub
 	for i := range 120 {

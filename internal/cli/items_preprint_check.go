@@ -99,7 +99,9 @@ func newItemsPreprintCheckCmd(flags *rootFlags) *cobra.Command {
 				}
 				results = append(results, result)
 			}
-			if err := printCommandJSON(cmd.OutOrStdout(), FindingsReport{Findings: preprintCheckFindings(results), Errors: lookupErrors}, flags); err != nil {
+			findings := preprintCheckFindings(results)
+			scopeFindingCommands(flags, findings)
+			if err := printCommandJSON(cmd.OutOrStdout(), FindingsReport{Findings: findings, Errors: lookupErrors}, flags); err != nil {
 				return err
 			}
 			if len(lookupErrors) > 0 {
@@ -188,8 +190,9 @@ func fetchPreprintCheckFixCandidates(c zoteroGetter, limit int) ([]map[string]an
 
 // fetchPreprintCheckCandidates shares paging/deduping while allowing fix to
 // report no_arxiv_id skips. Only bibliographic items are candidates, and limit
-// counts candidates, so each source is paged until it is filled or exhausted;
-// zero or negative means no cap.
+// counts those with an arXiv ID, the ones a run looks up, so preprints from
+// other servers cannot use it up. Each source is paged until the limit is met
+// or it is exhausted; zero or negative means no cap.
 func fetchPreprintCheckCandidates(c zoteroGetter, limit int, requireArxivID bool) ([]map[string]any, error) {
 	const pageSize = 100
 	admit := func(item map[string]any) bool { return !requireArxivID || extractArxivID(item) != "" }
@@ -209,6 +212,7 @@ func fetchPreprintCheckCandidates(c zoteroGetter, limit int, requireArxivID bool
 	}
 	seen := map[string]bool{}
 	candidates := make([]map[string]any, 0)
+	checkable := 0
 	for _, source := range sources {
 		params := cloneStringMap(source.params)
 		params["limit"] = strconv.Itoa(pageSize)
@@ -232,7 +236,10 @@ func fetchPreprintCheckCandidates(c zoteroGetter, limit int, requireArxivID bool
 				}
 				seen[key] = true
 				candidates = append(candidates, item)
-				if limit > 0 && len(candidates) >= limit {
+				if extractArxivID(item) == "" {
+					continue
+				}
+				if checkable++; checkable == limit {
 					return candidates, nil
 				}
 			}
