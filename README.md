@@ -58,7 +58,7 @@
 **Fast proof:** check a bundled library before trying zotio on your own data.
 
 ```bash
-brew install orgmentem/tap/zotio        # or grab a signed binary from Releases
+brew install orgmentem/tap/zotio        # or grab a binary from Releases (checksums are cosign-signed)
 zotio demo                              # bundled library: 34 classic papers, one genuinely retracted
 ZOTIO_DEMO=1 zotio --data-source local items retract-check  # check every DOI against Retraction Watch data
 ```
@@ -218,7 +218,7 @@ zotio import apply manifest.json --yes         # schema-valid creation via the W
 ```
 
 - **Scan** classifies a folder of PDFs against your existing library — extracting DOIs from filenames or the PDF bytes — so you never re-import what you already have.
-- **Resolve** turns findings into an editable JSON manifest, enriching create-entries from CrossRef. This is the human touchpoint.
+- **Resolve** turns findings into an editable JSON manifest, enriching create-entries from CrossRef or DataCite. This is the human touchpoint.
 - **Apply** creates schema-valid items, preview-first, with an explicit `--attach-mode none|linked-file|stored` contract. `stored` uploads the file bytes: `--via connector` hands the item and its file to Zotero desktop in one session, while the direct Web API route is guarded by the file-storage precondition (`--allow-zotero-cloud` to override).
   After an interrupted stored connector import, reconcile existing items and attachments before using `import apply --reimport` to permit another create. Older versions added a `#zotio-write-…` marker to the URL of each stored PDF; `zotio attachments strip-write-markers` removes those markers (preview first, `--yes` to apply, `journal undo` to put them back).
 - **`import discover`** follows backward or forward citations from `--scope` into a reviewable manifest at `--output`. Use `--direction backward|forward|both` and `--min-count` to control selection.
@@ -226,7 +226,7 @@ zotio import apply manifest.json --yes         # schema-valid creation via the W
 
 Pass either discovery manifest through `import resolve`, review the result, then use `import apply`.
 
-`resolve` fetches metadata by DOI (CrossRef, with an arXiv-to-DOI lookup for preprint PDFs); it does not resolve PMIDs or ISBNs. The one-shot importers take those identifiers directly: `import doi|pmid|arxiv|isbn|url|file|pdf`. They take the destination collection key with `--to`.
+`resolve` fetches metadata by DOI (CrossRef, then DataCite, with an arXiv-to-DOI lookup for preprint PDFs); it does not resolve PMIDs or ISBNs. The one-shot importers take those identifiers directly: `import doi|pmid|arxiv|isbn|url|file|pdf`. They take the destination collection key with `--to`.
 
 ---
 
@@ -329,15 +329,15 @@ Join arms with ` AND ` (capital letters, a space on each side) to select only th
 |------|---------|
 | 0 | Success |
 | 1 | General error (anything without a typed code, or a write where nothing applied) |
-| 2 | Usage error: bad flag value, wrong argument count, invalid key, invalid enum or limit, mutually exclusive flags; also a `which` miss and `--dry-run` on `sync`/`watch`/`init` |
+| 2 | Usage error: bad flag value, wrong argument count, invalid key, invalid enum or limit, mutually exclusive flags; also a `which` miss and `--dry-run` on `sync`/`watch`/`init`/`workflow archive` |
 | 3 | Resource not found: the key or name does not exist |
 | 4 | Authentication required |
 | 5 | API error (upstream issue) |
 | 7 | Rate limited (wait and retry) |
 | 9 | Precondition unmet: unsynced store, Zotero or the Web API unreachable when required, a writer lock is held, or the journal could not record a write that landed (the run held back its later writes; the writes it lists as applied landed, so read them before retrying) |
 | 10 | Config error |
-| 11 | Quality gate failed (`--fail-on` on `library health`, `items bibcheck`, `doctor`; `items bibcheck --fail-on-unknown`) |
-| 12 | Stale data (`--require-fresh`) |
+| 11 | Quality gate failed (`library health --fail-on`/`--fail-on-new`, `items bibcheck --fail-on`/`--fail-on-unknown`, `doctor --fail-on`, `export snapshot verify --fail-on-drift`), or a manuscript has unresolved citekeys or includes (`items bibliography --manuscript`, `--follow-includes`) |
+| 12 | Stale data (`--require-fresh`, `doctor --fail-on stale`, or a `saved-search:KEY` scope returns items the mirror lacks); run `zotio sync` and retry |
 | 13 | Incomplete — part of a write applied and part failed for a non-conflict reason, or part of a read was unreadable; reconcile before retrying |
 | 14 | Timed out — `desktop wait --timeout` ended before Zotero's connector answered; wait again |
 | 15 | Zotero is open but its connector is hung or off (`desktop wait`); tell the user rather than wait |
@@ -460,8 +460,8 @@ Generate a key at <https://www.zotero.org/settings/keys>. The first Web API writ
 # 1. Verify Zotero is running and reachable
 zotio doctor
 
-# 2. Sync your library to local SQLite for offline search + analytics
-zotio sync
+# 2. Sync your library to local SQLite for offline search + analytics (--fulltext adds PDF text)
+zotio sync --fulltext
 
 # 3. See the shape of your library
 zotio library stats
@@ -496,7 +496,7 @@ zotio collections list --dry-run             # no write of any kind; reads like 
 zotio collections list --agent               # JSON + compact + non-interactive + no color
 ```
 
-Also available: `--csv`, `--plain` (commands with no tabular form reject both with exit 2), `--quiet` (print nothing; the exit code is the answer), `--compact`, and `--deliver stdout|file:<path>|webhook:<url>`. `--deliver` routes the command's output, also under `--dry-run`. `--select` naming a field the output lacks exits 2.
+Also available: `--csv`, `--plain` (reports such as `library health` reject both with exit 2), `--quiet` (print nothing; the exit code is the answer), `--compact`, and `--deliver stdout|file:<path>|webhook:<url>`. `--deliver` routes the command's output, also under `--dry-run`. `--select` naming a field the output lacks exits 2.
 
 ---
 
@@ -533,7 +533,7 @@ An explicit `--config` path must exist, or the command exits 10. Exceptions are 
 | `ZOTERO_QUEUE_TAG` | `to-read` | Tag that `reading-list` uses as its queue. |
 | `ZOTERO_CONFIG_DIR`, `ZOTERO_DATA_DIR`, `ZOTERO_STATE_DIR`, `ZOTERO_CACHE_DIR` | platform default | Absolute directory for that kind of file. Each takes precedence over `ZOTERO_HOME` and the XDG variables. |
 | `ZOTERO_HOME` | unset | Absolute base directory; `config`, `data`, `state`, and `cache` subdirectories live under it. |
-| `ZOTIO_DEMO` | unset | Any value other than empty or `0` runs commands against the bundled demo library. |
+| `ZOTIO_DEMO` | unset | Any value other than empty or `0` selects the bundled demo store and ignores your config, API key and `ZOTERO_BASE_URL`. Add `--data-source local`: the default `auto` source can still read a running Zotero desktop. |
 | `UNPAYWALL_EMAIL` | unset | Contact email that `items enrich` uses for Unpaywall lookups. |
 | `OPENALEX_API_KEY` | unset | OpenAlex key for `items enrich`. Without it, requests share a free daily budget; when that is spent, OpenAlex is skipped and the warning says when the budget resets. |
 | `SEMANTIC_SCHOLAR_API_KEY` | unset | Semantic Scholar key for `items enrich`. Without it, Semantic Scholar is tried once per lookup and skipped after three refusals in a row. |

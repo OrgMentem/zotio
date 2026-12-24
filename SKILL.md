@@ -51,7 +51,7 @@ Non-obvious facts that defy reasonable assumptions — read before running comma
 - **A preview is not a plan you can hold.** `--yes` recomputes the change set and applies whatever it finds now; nothing binds the apply to the preview the user approved. Re-preview if anything could have changed since.
 - **Several writes have no item selector — they mean the whole library.** `items duplicates resolve` builds one merge for every duplicate pair and accepts no key selector at all (only `--doi`/`--title`, choosing which detector's groups it acts on); `tags audit fix` applies the entire library-wide tag plan; `items enrich` takes up to 25 items per category unless scoped with `--scope`/`--collection`/`--keys`; `items preprint-check fix` takes the first 20 candidates and can only be bounded with `--limit`; `vault push` writes every managed note in the vault. Preview the full key list and scope it before proposing an apply.
 - **Not every write is journaled, and most are not reversible.** `vault sync/push/pull/resolve` never enters the mutation envelope, so `journal undo` cannot see it. Even inside it, only tag and collection-membership changes, an `items new` or `import apply` create, an item that `import snapshot` created, and `items enrich` DOI, abstract, citation-field, subject-tag, and MeSH-tag writes reverse (the undo also removes a provenance line enrich added to Extra); other field overwrites, merges, enrichment runs journaled before that undo existed, PDF attachments, and permanent deletes do not. Before any multi-item write, take an `export snapshot` — it is the only recovery record for the rest, and `import snapshot` restores from it. Journaling is a precondition for continuing a run, not a side effect: if the journal cannot record a write that just landed and writes remain, the run stops before the next one and exits **9**, with the writes that did land listed in the envelope. Do not retry before reading them: they landed. When the unrecorded write was the run's last, nothing is stopped and the failure is a warning.
-- **Output shapes.** List-shaped commands wrap rows in the provenance envelope `{"meta": …, "results": […]}` (`.results` is always an array) — `collections list`, `tags list|inventory|audit`, `groups list`, `profile list`, `capabilities`, `annotations search`, `annotations timeline`, `annotations export` (JSON format), `analytics`, `searches run`, `import targets`, `reading-list`, `collections gaps`, `items authors`, and the local-mirror record reads `items missing-pdf`, `items stale`, `items unfiled` and `items venues`; every `analytics` mode answers `results` rows that carry a `count` and `meta.group_by` names the grouping field in `--group-by` mode. Report-shaped commands (`items audit`, `doctor`, `journal show`, `which`, `schema drift`, `workflow status`, `creators audit`, `items duplicates`) return a bare object with purpose-built top-level keys. Under `--json`/`--agent`, text payloads (`items cite`, `items note-template`, `collections export` bibtex/ris, `annotations export --format markdown`) arrive as `{"format": …, "content": …}`; `version` stays plain text. Piped stdout without flags has the same shape as `--json`. Commands with no tabular form reject `--plain`/`--csv` with exit 2. Inspect the top-level shape; never assume `.results`. When the envelope is present, `.meta.source` is `live`, `local`, or `live+local` (a de-duplicated union, seen on `items trash`).
+- **Output shapes.** List-shaped commands wrap rows in the provenance envelope `{"meta": …, "results": […]}` (`.results` is always an array) — `collections list`, `tags list|inventory|audit`, `groups list`, `profile list`, `capabilities`, `annotations search`, `annotations timeline`, `annotations export` (JSON format), `analytics`, `searches run`, `reading-list`, `items authors`, and the local-mirror record reads `items missing-pdf`, `items stale`, `items unfiled` and `items venues`; every `analytics` mode answers `results` rows that carry a `count` and `meta.group_by` names the grouping field in `--group-by` mode. Report-shaped commands (`items audit`, `doctor`, `journal show`, `which`, `schema drift`, `workflow status`, `creators audit`, `items duplicates`) return a bare object with purpose-built top-level keys; `import targets` and `collections gaps` put `results` in such an object, without `meta`. Under `--json`/`--agent`, text payloads (`items cite`, `items note-template`, `collections export` bibtex/ris, `annotations export --format markdown`) arrive as `{"format": …, "content": …}`; `version` stays plain text. Piped stdout without flags is not always JSON (`doctor`, `journal list`, `profile list`, `items bibcheck` and `vault audit` print text): pass `--json` or `--agent` before you parse. Reports such as `library health` reject `--plain`/`--csv` with exit 2. Inspect the top-level shape; never assume `.results`. When the envelope is present, `.meta.source` is `live`, `local`, or `live+local` (a de-duplicated union, seen on `items trash`).
 - **Errors are JSON on stdout under `--json`/`--agent`.** A typed error prints exactly one flat object `{"kind", "code", "message", "hint"?}` on stdout (the human line stays on stderr); `code` is the exit code. Precondition envelopes keep their fields and add `code` and `message`. A failed mutation keeps its mutation envelope (`ok:false` plus `error`) instead. A `which` miss prints `{"matches":[]}` and exits 2.
 - **`--select` rejects fields that do not exist.** A name that matches nothing in the output exits 2. Its paths are the command's own output fields — not Zotero's raw item schema (`date_added` and `dateAdded` are interchangeable). Check one row without `--select` first.
 - **`--quiet` prints nothing.** The exit code is the answer.
@@ -88,7 +88,7 @@ The curated feature set. `zotio which "<goal>"` resolves natural-language querie
 ### Agent & automation surface
 
 - **`items summarize`** — Assemble a bounded, provenance-tagged context bundle (citation, abstract, your annotations, capped fulltext excerpt) for an item or collection — never calls a model. `--focus "TERMS"` swaps the first-pages excerpt and page-ordered annotations for the ranked passages that match, each with `item_key` and `attachment_key`; `focus.fulltext: not_indexed` means the item has no synced PDF text, which is not the same as `no_match`.
-- **`search QUERY --fulltext --scope EXPR`** — Search synced PDF text inside one cohort; the cohort filter runs before ranking and `--limit`. `--scope` without `--fulltext` is a usage error (exit 2). `EXPR` can intersect arms with ` AND `, e.g. `collection:KEY AND tag:NAME`. `saved-search:KEY` arms are evaluated by Zotero desktop, or from the synced mirror when the desktop is unreachable (title/creator/tag/collection/item type/date conditions only; any other condition exits 9, as does `--data-source live` with no desktop).
+- **`search QUERY --fulltext --scope EXPR`** — Search synced PDF text inside one cohort; the cohort filter runs before ranking and `--limit`. `--scope` without `--fulltext` is a usage error (exit 2). `EXPR` can intersect arms with ` AND `, e.g. `collection:KEY AND tag:NAME`. `saved-search:KEY` arms are evaluated by Zotero desktop, or from the synced mirror when the desktop is unreachable (title and other bibliographic text fields, creator, tag, collection, item type and date conditions; an unsupported condition, such as full text or a nested search, exits 9, as does `--data-source live` with no desktop).
 - **`export snapshot`** — Reproducible, resumable full-library export with a lockfile (key, version, content hash) — `--format jsonl` (default), `bibtex`, `ris`, or `csljson`, with an optional `[scope]` argument (`library`, `collection:KEY`, `tag:NAME`, or both joined by ` AND `). The manifest names the source library; JSONL also archives collections and saved searches, and works offline from the mirror. Diff lockfiles to prove what changed between handoffs, and take one before any bulk write the journal cannot reverse.
 - **`import snapshot`** — Restore a library from a JSONL snapshot, or copy it into another library (`--group`), by key over the Web API. Creates what is missing under its archived key; updates what differs only with `--allow-destructive`, which also removes fields, tags and memberships the archive lacks; never touches objects that exist only in the target. No file bytes: `--attachments metadata` (default) or `skip`. Previews first; a large restore needs a raised `--max-changes`.
 - **`watch`** — Periodic incremental syncs (`--interval`, `--once`); `--health` diffs library health between cycles and reports new findings to stdout or a webhook. `--health-check-preprints` also reports arXiv preprints that gain a published record as `preprint_published` findings; `--health-preprint-recheck` (default `7d`, minimum `1h`) sets how long an unpublished answer is cached.
@@ -194,7 +194,7 @@ List the top 20 journals in your library with item counts — identify source di
 
 ## Auth Setup
 
-**Reads** use the local Zotero desktop API at `localhost:23119` — no API key required while Zotero is running. **Writes** (`items create/update/delete`, `vault push`, `vault pull`, `vault resolve`) require a Zotero Web API key. Configure it once:
+**Reads** use the local Zotero desktop API at `localhost:23119` — no API key required while Zotero is running. **Writes** (`items update/delete`, `vault push`, `vault pull`, `vault resolve`) require a Zotero Web API key; `items create` needs one unless it goes through the desktop connector (personal library, Zotero running). Configure it once:
 
 ```bash
 printf %s "$ZOTERO_API_KEY" | zotio auth set-token --stdin
@@ -219,7 +219,7 @@ Add `--agent` to any command. Expands to: `--json --compact --no-input --no-colo
 - **Previewable** — `--dry-run` performs no write of any kind (no Zotero write, no local file, no config); read requests still run
 - **Offline-friendly** — sync/search commands can use the local SQLite store when available
 - **Non-interactive** — never prompts; input still arrives as each command's documented flags, positional arguments (`collections export <key>`, `workflow run <spec>`), or stdin
-- **Explicit retries** — use `--idempotent` only when an already-existing create should count as success, and `--ignore-missing` only when a missing delete target should count as success
+- **Explicit retries** — use `--ignore-missing` only when a missing delete target should count as success
 
 ### Response envelope
 
@@ -262,7 +262,7 @@ Every command accepts `--deliver <sink>`. It routes the command's own output, li
 | `file:<path>` | Atomically write output to `<path>` (tmp + rename) |
 | `webhook:<url>` | POST the output body to the URL (`application/json` or `application/x-ndjson` when `--compact`) |
 
-Unknown schemes are refused with a structured error naming the supported set. A webhook failure does **not** fail the command — it logs a warning with the webhook's origin (scheme and host only; the path and query often hold the credential) and the HTTP status on stderr while the exit status stays whatever the command itself earned, so check stderr when delivery matters.
+Unknown schemes are refused with a structured error naming the supported set. A failed delivery fails a command that otherwise succeeded: a webhook failure exits 5, and the message names only the webhook's origin (scheme and host; the path and query often hold the credential). If the command itself failed, its own exit code and error stay; do not assume that its output was delivered.
 
 ## Named Profiles
 
@@ -284,15 +284,15 @@ Explicit flags always win over profile values; profile values win over defaults.
 |------|---------|
 | 0 | Success |
 | 1 | General error (anything without a typed code, or a write where nothing applied) |
-| 2 | Usage error: bad flag value, wrong argument count, invalid key, invalid enum or limit, mutually exclusive flags; also a `which` miss and `--dry-run` on `sync`/`watch`/`init` |
+| 2 | Usage error: bad flag value, wrong argument count, invalid key, invalid enum or limit, mutually exclusive flags; also a `which` miss and `--dry-run` on `sync`/`watch`/`init`/`workflow archive` |
 | 3 | Resource not found: the key or name does not exist |
 | 4 | Authentication required |
 | 5 | API error (upstream issue) |
 | 7 | Rate limited (wait and retry) |
 | 9 | Precondition unmet: unsynced store, Zotero or the Web API unreachable when required, a writer lock is held, or the journal could not record a write that landed (the run held back its later writes; the writes it lists as applied landed, so read them before retrying) |
 | 10 | Config error |
-| 11 | Quality gate failed (`--fail-on` on `library health`, `items bibcheck`, `doctor`; `items bibcheck --fail-on-unknown`) |
-| 12 | Stale data (`--require-fresh`) |
+| 11 | Quality gate failed (`library health --fail-on`/`--fail-on-new`, `items bibcheck --fail-on`/`--fail-on-unknown`, `doctor --fail-on`, `export snapshot verify --fail-on-drift`), or a manuscript has unresolved citekeys or includes (`items bibliography --manuscript`, `--follow-includes`) |
+| 12 | Stale data (`--require-fresh`, `doctor --fail-on stale`, or a `saved-search:KEY` scope returns items the mirror lacks); run `zotio sync` and retry |
 | 13 | Incomplete — part of a write applied and part failed for a non-conflict reason, or part of a read was unreadable; reconcile before retrying |
 | 14 | Timed out — `desktop wait --timeout` ended before Zotero's connector answered; wait again |
 | 15 | Zotero is open but its connector is hung or off (`desktop wait`); tell the user rather than wait |
@@ -309,7 +309,7 @@ Parse `$ARGUMENTS`:
 
 ## MCP Server Installation
 
-The `zotio-mcp` binary ships alongside the CLI — the Homebrew formula (`brew install orgmentem/tap/zotio`) and every [release](https://github.com/OrgMentem/zotio/releases) archive include both binaries. Once `zotio-mcp` is on your `$PATH`, register it:
+The `zotio-mcp` binary ships alongside the CLI — the Homebrew cask (`brew install orgmentem/tap/zotio`) and every [release](https://github.com/OrgMentem/zotio/releases) archive include both binaries. Once `zotio-mcp` is on your `$PATH`, register it:
 
 ```bash
 claude mcp add zotero zotio-mcp -e ZOTERO_API_KEY=<your-key>
@@ -321,7 +321,7 @@ Verify: `claude mcp list`
 
 1. Check if installed: `which zotio`
    If not found, offer to install (see Prerequisites at the top of this skill).
-2. Match the user query to the best command from the Unique Capabilities and Command Reference above.
+2. Match the user query to the best command from the Hero Capabilities and Command Reference above.
 3. Execute with the `--agent` flag:
    ```bash
    zotio <command> [subcommand] [args] --agent
