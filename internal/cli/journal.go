@@ -1081,10 +1081,12 @@ func newJournalChildOwnership(entry mutation.JournalEntry, c *client.Client) *jo
 }
 
 type undoChildData struct {
-	Key       string `json:"key"`
-	ItemType  string `json:"itemType"`
-	DateAdded string `json:"dateAdded"`
-	Deleted   any    `json:"deleted"`
+	Key         string `json:"key"`
+	ItemType    string `json:"itemType"`
+	LinkMode    string `json:"linkMode"`
+	ContentType string `json:"contentType"`
+	DateAdded   string `json:"dateAdded"`
+	Deleted     any    `json:"deleted"`
 }
 
 type undoItemState struct {
@@ -1097,6 +1099,20 @@ type undoItemState struct {
 
 func (s undoItemState) trashed() bool {
 	return deletedFlagTruthy(s.Deleted) || deletedFlagTruthy(s.Data.Deleted)
+}
+
+// annotatable reports whether an attachment can have children. The Web API
+// answers its /children route with HTTP 400 for anything but a PDF, an EPUB or a
+// web snapshot.
+func (s undoItemState) annotatable() bool {
+	if s.Data.LinkMode == "linked_url" {
+		return false
+	}
+	switch s.Data.ContentType {
+	case "application/pdf", "application/epub+zip", "text/html":
+		return true
+	}
+	return false
 }
 
 func (owned *journalChildOwnership) contains(parent, key string, child undoItemState) bool {
@@ -1156,14 +1172,15 @@ func inspectUndoTrash(c *client.Client, path, key string, owned *journalChildOwn
 // undoForeignChildren pages through the parent's children on the write plane
 // and returns every live child the run did not create. A live attachment the
 // run did create is scanned the same way, because annotations made on it would
-// go to the trash with the parent. A note or annotation, or an item that
-// reports no children, needs no children read.
+// go to the trash with the parent. A note or annotation, an attachment that
+// cannot carry annotations, or an item that reports no children, needs no
+// children read.
 func undoForeignChildren(c *client.Client, path, key string, parent undoItemState, owned *journalChildOwnership) ([]string, error) {
 	itemType := parent.Data.ItemType
 	if itemType == "" {
 		itemType = parent.ItemType
 	}
-	if itemType == "note" || itemType == "annotation" || (parent.Meta.NumChildren != nil && *parent.Meta.NumChildren == 0) {
+	if itemType == "note" || itemType == "annotation" || (itemType == "attachment" && !parent.annotatable()) || (parent.Meta.NumChildren != nil && *parent.Meta.NumChildren == 0) {
 		return nil, nil
 	}
 	var blocking []string

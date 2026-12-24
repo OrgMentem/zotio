@@ -275,7 +275,7 @@ func TestJournalUndoCreateKeepsParentWithForeignGrandchildren(t *testing.T) {
 				t:     t,
 				items: map[string]map[string]any{parent: {"version": float64(40), "itemType": "book", "deleted": float64(0)}},
 				children: map[string][]map[string]any{
-					parent:     {{"key": attachment, "data": map[string]any{"itemType": "attachment"}}},
+					parent:     {{"key": attachment, "data": map[string]any{"itemType": "attachment", "contentType": "application/pdf"}}},
 					attachment: {{"key": annotation, "data": map[string]any{"itemType": "annotation"}}},
 				},
 			}
@@ -299,6 +299,37 @@ func TestJournalUndoCreateKeepsParentWithForeignGrandchildren(t *testing.T) {
 	}
 }
 
+// The Web API answers /children with HTTP 400 for an attachment that cannot
+// carry annotations, so undo must not ask.
+func TestJournalUndoTrashesParentOfLinkedURL(t *testing.T) {
+	const parent, link = "PRNT2345", "LNKK2345"
+	setMutationCLIEndpoint(t, "")
+	installJournalIdentityRecorders(t)
+	plane := &undoBatchPlane{
+		t:     t,
+		items: map[string]map[string]any{parent: {"version": float64(40), "itemType": "book", "deleted": float64(0)}},
+		children: map[string][]map[string]any{
+			parent: {{"key": link, "data": map[string]any{"itemType": "attachment", "linkMode": "linked_url", "contentType": "text/html"}}},
+		},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/"+link+"/children") {
+			http.Error(w, "/children can only be called on PDF, EPUB, and snapshot attachments", http.StatusBadRequest)
+			return
+		}
+		plane.serve(w, r)
+	}))
+	defer server.Close()
+	writeUndoBatchEntry(t, mutation.JournalEntry{
+		RunID: "import1", Library: "user", Timestamp: time.Now(),
+		Ops: []mutation.JournalOp{{ID: "c", Key: parent, Kind: "import_create", Status: "applied", CreatedChild: link, Changes: []mutation.Change{{Field: "item", Add: "created"}}}},
+	})
+	out, _, err := runJournalIdentityCommand(t, "--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", "import1", "--json", "--yes")
+	if err != nil || plane.patches != 1 {
+		t.Fatalf("undo = %v with %d patches, want the parent trashed; out=%s", err, plane.patches, out)
+	}
+}
+
 // An import that created the parent and then failed to attach the file still
 // created the parent under a known key, so undo trashes it. A child stays
 // blocking unless the run's upload of it is confirmed.
@@ -319,7 +350,7 @@ func TestJournalUndoTrashesCommittedCreateOfFailedOp(t *testing.T) {
 			installJournalIdentityRecorders(t)
 			plane := &undoBatchPlane{t: t, items: map[string]map[string]any{parent: {"version": float64(40), "itemType": "book", "deleted": float64(0)}}, children: map[string][]map[string]any{}}
 			if tc.child {
-				plane.children[parent] = []map[string]any{{"key": attachment, "data": map[string]any{"itemType": "attachment"}, "meta": map[string]any{"numChildren": 0}}}
+				plane.children[parent] = []map[string]any{{"key": attachment, "data": map[string]any{"itemType": "attachment", "contentType": "application/pdf"}, "meta": map[string]any{"numChildren": 0}}}
 			}
 			server := httptest.NewServer(http.HandlerFunc(plane.serve))
 			defer server.Close()

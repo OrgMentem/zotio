@@ -73,7 +73,7 @@ func TestJournalUndoCreateChecksLiveChildOwnership(t *testing.T) {
 						_ = json.NewEncoder(w).Encode(rows)
 						return
 					}
-					_, _ = fmt.Fprintf(w, `[{"key":%q,"data":{"itemType":%q,"dateAdded":%q}}]`, child, tc.childType, tc.added.Format(time.RFC3339))
+					_, _ = fmt.Fprintf(w, `[{"key":%q,"data":{"itemType":%q,"contentType":"application/pdf","dateAdded":%q}}]`, child, tc.childType, tc.added.Format(time.RFC3339))
 				case "GET " + prefix + child + "/children":
 					w.Header().Set("Total-Results", "0")
 					_, _ = w.Write([]byte(`[]`))
