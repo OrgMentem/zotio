@@ -172,7 +172,7 @@ func TestExecuteDeliverFailureKeepsCommandOutcome(t *testing.T) {
 		t.Fatalf("mkdir deliver target: %v", err)
 	}
 
-	_, _, err := executeRootForDeliverTest(t,
+	_, stderr, err := executeRootForDeliverTest(t,
 		"--json",
 		"--deliver", "file:"+targetDir,
 		"library", "health",
@@ -184,6 +184,9 @@ func TestExecuteDeliverFailureKeepsCommandOutcome(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "library health gate failed") {
 		t.Fatalf("err = %v, want original health gate error", err)
+	}
+	if !strings.Contains(stderr, "warning: deliver to file:") {
+		t.Fatalf("stderr = %q, want a warning that the report was not delivered", stderr)
 	}
 }
 
