@@ -281,7 +281,10 @@ func renderLogseqNoteTemplate(meta itemNoteMetadata, anns []annotationSummary, n
 	b.WriteString("- tags::\n")
 	fmt.Fprintf(&b, "- date_read:: %s\n", now.Format("2006-01-02"))
 	b.WriteString("- ## Abstract\n")
-	fmt.Fprintf(&b, "  - %s\n", abstract)
+	// Indent continuation lines so they stay inside the Abstract block and a
+	// "- " line does not become a block of its own.
+	abstract = strings.ReplaceAll(strings.ReplaceAll(abstract, "\r\n", "\n"), "\r", "\n")
+	fmt.Fprintf(&b, "  - %s\n", strings.ReplaceAll(abstract, "\n", "\n    "))
 	b.WriteString("- ## Key Points\n")
 	b.WriteString("  - \n")
 	b.WriteString("- ## Annotations\n")
