@@ -18,9 +18,9 @@ flowchart LR
 - **New items** (with attachments/PDFs) prefer the keyless local desktop connector. `items new` always needs a Web API key, including on the connector route, because it fetches its template from the Web-only `/items/new` endpoint.
 - **Other writes** — field edits, deletes, enrichment, tag ops, collection changes, note write-back — use the Zotero **Web API** and need a key. `attachments add --via connector` saves bytes through the desktop, then uses the Web API to move the attachment to an existing item. See [Authentication](../guide/authentication.md).
 
-## The local API is GET-only
+## zotio only reads through the local API
 
-Zotero's local API currently serves reads only; writes are "coming" but not shipped. `zotio` handles this transparently:
+Zotero 10 and later also accept writes on the local API, after you allow them in Zotero. zotio does not use that: it sends edits to the Web API.
 
 - With a Web API key configured, mutating commands **auto-route** their writes to `api.zotero.org` (ordinary library reads stay local; `vault push` reads its managed note from the Web write target). A one-time notice on stderr names the target. Web API writes sync back down to your desktop.
 - With **no** key, a Web API apply that needs to write fails with an exit-9 precondition naming `ZOTERO_API_KEY` and `zotio auth set-token --stdin`. Keyless previews still read the local plane, and no-op applies can succeed. A new-item create that qualifies for the keyless desktop connector route above still applies locally.
@@ -29,7 +29,7 @@ Zotero's local API currently serves reads only; writes are "coming" but not ship
     `zotio doctor` reports a `writes:` line — whether write-back is available (key present) or read-only.
 
 !!! warning "Version conflicts"
-    Update resolves the current version from the Web write plane at apply time, so the PATCH never carries a stale plan-time version. A `412` means an intervening write won the race or the request supplied an outdated explicit version, so review the current remote state and retry. `sync` refreshes the local mirror but does not clear the precondition by itself.
+    `items update --yes` reads the item from the Web API, builds its plan, and sends the version it read, so an edit made after that read is a conflict, not an overwrite. A preview reserves nothing: the later `--yes` run reads the item again. To protect the version you previewed, pass its `expected_version` as `version` in the `--stdin` body. A `412` means an intervening write won the race or the request supplied an outdated explicit version, so review the current remote state and retry. `sync` refreshes the local mirror but does not clear the precondition by itself.
 
 ## Enable the local API
 
