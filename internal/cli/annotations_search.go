@@ -72,7 +72,16 @@ and annotations timeline.`,
 				if !scoped {
 					return nil, nil
 				}
-				result, rerr := resolveScopeLive(cmd.Context(), flags, localQueryStore{Store: db}, spec)
+				resolveArm := func(arm scopeSpec) (scopeResult, error) {
+					return resolveAnnotationScopeArm(cmd.Context(), flags, db, arm)
+				}
+				var result scopeResult
+				var rerr error
+				if spec.Type == scopeTypeIntersection {
+					result, rerr = resolveScopeIntersection(spec, resolveArm)
+				} else {
+					result, rerr = resolveArm(spec)
+				}
 				if rerr != nil {
 					return nil, rerr
 				}

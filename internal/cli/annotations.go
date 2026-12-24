@@ -550,30 +550,33 @@ func (r *annotationReader) mirrorCohort(ctx context.Context, arm scopeSpec) ([]a
 		return nil, errUnsyncedStoreFor(r.cmd, r.flags)
 	}
 	defer db.Close()
-	result, err := resolveScopeLive(ctx, r.flags, localQueryStore{Store: db}, arm)
+	result, err := resolveAnnotationScopeArm(ctx, r.flags, db, arm)
 	if err != nil {
 		return nil, err
 	}
 	if result.Precondition != "" {
 		return nil, scopePreconditionErr(ctx, r.cmd.OutOrStdout(), r.flags, commandRegistryPath(r.cmd), result)
 	}
-	keys := result.Keys
-	if arm.Type == "query" {
-		if keys, err = topLevelItemKeys(ctx, db, keys); err != nil {
-			return nil, err
-		}
-	}
-	out := make([]annotationCohortItem, 0, len(keys))
-	for _, key := range keys {
+	out := make([]annotationCohortItem, 0, len(result.Keys))
+	for _, key := range result.Keys {
 		out = append(out, annotationCohortItem{Key: key})
 	}
 	return out, nil
 }
 
+// resolveAnnotationScopeArm resolves one scope arm on the mirror to the
+// top-level items whose annotations it selects.
+func resolveAnnotationScopeArm(ctx context.Context, flags *rootFlags, db *store.Store, arm scopeSpec) (scopeResult, error) {
+	result, err := resolveScopeLive(ctx, flags, localQueryStore{Store: db}, arm)
+	if err == nil && arm.Type == "query" {
+		result.Keys, err = topLevelItemKeys(ctx, db, result.Keys)
+	}
+	return result, err
+}
+
 // topLevelItemKeys turns the keys of a full-text match into top-level item
-// keys. The index covers every resource type, so a key that is no mirrored item
-// (a collection, say) is dropped, and a child hit counts for the item that owns
-// it.
+// keys: a child hit counts for the item that owns it, and a key that the mirror
+// no longer holds is dropped.
 func topLevelItemKeys(ctx context.Context, db *store.Store, keys []string) ([]string, error) {
 	seen := make(map[string]bool, len(keys))
 	out := make([]string, 0, len(keys))

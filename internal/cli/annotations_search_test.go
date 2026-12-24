@@ -644,3 +644,25 @@ func TestAnnotationsSearchLiveScopeItemNewerThanMirror(t *testing.T) {
 		}
 	}
 }
+
+// --scope names top-level items: a query that hits a paper's PDF selects the
+// paper, as for export and timeline.
+func TestAnnotationsSearchQueryScopeSelectsTopLevelItems(t *testing.T) {
+	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1")
+	seedAnnotationSearchStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"PAPR2345","data":{"key":"PAPR2345","itemType":"journalArticle","title":"A Paper"}}`),
+		json.RawMessage(`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","contentType":"application/pdf","parentItem":"PAPR2345","title":"psychology.pdf"}}`),
+		json.RawMessage(`{"key":"ANNA2345","data":{"key":"ANNA2345","itemType":"annotation","parentItem":"PDFA2345","annotationText":"needle"}}`),
+	})
+	cmd := newAnnotationsSearchCmd(&rootFlags{asJSON: true, dataSource: "local"})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"needle", "--scope", "query:psychology"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("annotations search: %v", err)
+	}
+	if env := decodeResultsArrayEnvelope(t, out.Bytes()); len(env.Results) != 1 {
+		t.Fatalf("results = %#v, want the paper's annotation", env.Results)
+	}
+}
