@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -730,7 +731,7 @@ func vaultNoteKeyValue(content, key string) string {
 			break
 		}
 		if propertyKey == logseqKey {
-			return strings.Trim(strings.TrimSpace(line[len(propertyKey)+len(":: "):]), `"'`)
+			return strings.Trim(strings.TrimSpace(line[len(propertyKey)+len("::"):]), `"'`)
 		}
 	}
 	return ""
@@ -1663,6 +1664,7 @@ func mergeFrontmatterEntries(existing, managed []fmEntry) []fmEntry {
 	var result []fmEntry
 	for _, e := range existing {
 		if m, ok := managedByKey[e.key]; ok && e.key != "" {
+			m.lines = append(slices.Clip(m.lines), userLines(e.lines)...)
 			result = append(result, m)
 			emitted[e.key] = true
 		} else {
@@ -1677,38 +1679,92 @@ func mergeFrontmatterEntries(existing, managed []fmEntry) []fmEntry {
 	return result
 }
 
+// userLines returns the lines of a replaced managed entry that are the user's:
+// the comment and blank lines that trail its value, and unindented comments
+// inside it.
+func userLines(lines []string) []string {
+	tail := len(lines)
+	for tail > 1 {
+		if t := strings.TrimSpace(lines[tail-1]); t != "" && t[0] != '#' {
+			break
+		}
+		tail--
+	}
+	var kept []string
+	for i := 1; i < len(lines); i++ {
+		if i >= tail || strings.HasPrefix(lines[i], "#") {
+			kept = append(kept, lines[i])
+		}
+	}
+	return kept
+}
+
+// yamlTopKey returns the unquoted key of a top-level mapping line. It must see
+// every key a user can add (spaces, non-ASCII letters, dots, quotes): a line it
+// does not recognize belongs to the entry above, and is replaced with it when
+// that entry is managed.
 func yamlTopKey(line string) (string, bool) {
 	if line == "" {
 		return "", false
 	}
 	switch line[0] {
-	case ' ', '\t', '#', '-':
+	case ' ', '\t', '\r', '#':
 		return "", false
-	}
-	i := strings.IndexByte(line, ':')
-	if i <= 0 {
-		return "", false
-	}
-	return line[:i], simpleKey(line[:i])
-}
-
-func logseqProp(line string) (string, bool) {
-	i := strings.Index(line, ":: ")
-	if i <= 0 {
-		return "", false
-	}
-	key := line[:i]
-	return key, simpleKey(key)
-}
-
-func simpleKey(key string) bool {
-	for _, r := range key {
-		if r == '_' || r == '-' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			continue
+	case '-':
+		// "- x" is a list item; "-x: y" is a key.
+		if len(line) == 1 || strings.IndexByte(" \t\r", line[1]) >= 0 {
+			return "", false
 		}
-		return false
+	case '"', '\'':
+		return yamlQuotedKey(line)
 	}
-	return key != ""
+	sep := -1
+	for i := 0; i < len(line); i++ {
+		if line[i] == ':' && (i+1 == len(line) || strings.IndexByte(" \t\r", line[i+1]) >= 0) {
+			sep = i
+			break
+		}
+	}
+	// "key:value" is not YAML, but it still names the property the user meant.
+	if sep < 0 {
+		sep = strings.IndexByte(line, ':')
+	}
+	if sep <= 0 {
+		return "", false
+	}
+	return strings.TrimRight(line[:sep], " \t"), true
+}
+
+// yamlQuotedKey reads a key that starts with a quote. Escapes are left as
+// written: no managed key needs one.
+func yamlQuotedKey(line string) (string, bool) {
+	quote := line[0]
+	for i := 1; i < len(line); i++ {
+		switch {
+		case quote == '"' && line[i] == '\\':
+			i++
+		case line[i] != quote:
+		case quote == '\'' && i+1 < len(line) && line[i+1] == '\'':
+			i++
+		default:
+			return line[1:i], strings.HasPrefix(strings.TrimLeft(line[i+1:], " \t"), ":")
+		}
+	}
+	return "", false
+}
+
+// logseqProp returns the key of a "key:: value" property line. An editor that
+// trims trailing spaces leaves an empty property as "key::". A key holds no
+// whitespace, which keeps block text such as "- a:: b" out of the properties.
+func logseqProp(line string) (string, bool) {
+	key, value, ok := strings.Cut(line, "::")
+	if !ok || key == "" || strings.ContainsFunc(key, unicode.IsSpace) {
+		return "", false
+	}
+	if value != "" && strings.IndexByte(" \t\r", value[0]) < 0 {
+		return "", false
+	}
+	return key, true
 }
 
 func vaultFilename(meta vaultMeta) string {

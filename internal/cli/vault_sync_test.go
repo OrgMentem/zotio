@@ -848,3 +848,104 @@ func TestScanVaultIndexUnreadableNoteSurfacesError(t *testing.T) {
 		t.Fatalf("err = %v, want it to name the unreadable note", err)
 	}
 }
+
+// syncVaultRun runs one applying sync and returns its report and error.
+func syncVaultRun(t *testing.T, args ...string) (vaultSyncJSON, error) {
+	t.Helper()
+	out, err := vltRun(t, newVaultSyncCmd, rootFlags{asJSON: true, yes: true, maxChanges: -1, allowDestructive: true}, args...)
+	var report vaultSyncJSON
+	if jerr := json.Unmarshal([]byte(out), &report); jerr != nil {
+		t.Fatalf("decode sync report %q: %v (run err %v)", out, jerr, err)
+	}
+	return report, err
+}
+
+func TestVaultSyncKeepsUserProperties(t *testing.T) {
+	seedVaultStore(t)
+	vault := t.TempDir()
+	runVaultSync(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1, allowDestructive: true}, []string{"--vault", vault})
+	path := filepath.Join(vault, "vaswani2017.md")
+
+	// Each block follows a managed key, where it used to be taken for part of
+	// that key's value and dropped with it.
+	blocks := []string{
+		"reading status: done\n",
+		"año: 2020\n",
+		"\"my: key\": quoted\n",
+		"'it''s': quoted\n",
+		"dotted.key: v\n",
+		"-dashed: v\n",
+		"# a user comment\n\n",
+		"summary: |\n  line one\n\n  zotero: not a key\n",
+		"ärger list:\n- eins\n- zwei\n",
+	}
+	note := readNote(t, path)
+	for i, block := range blocks {
+		managed := []string{"title:", "authors:", "year:", "itemType:", "DOI:", "url:", "citekey:", "zotero_key:", "collections:"}[i]
+		at := strings.Index(note, "\n"+managed) + 1
+		end := at + strings.Index(note[at:], "\n") + 1
+		for strings.HasPrefix(note[end:], "  ") {
+			end += strings.Index(note[end:], "\n") + 1
+		}
+		note = note[:end] + block + note[end:]
+	}
+	note = strings.Replace(note, "title: Attention Is All You Need", `"title": stale`, 1)
+	writeFile(t, path, note)
+
+	if _, err := syncVaultRun(t, "--vault", vault); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	got := readNote(t, path)
+	for _, block := range blocks {
+		if !strings.Contains(got, block) {
+			t.Errorf("sync lost user frontmatter %q\n%s", block, got)
+		}
+	}
+	if strings.Contains(got, "stale") || strings.Count(got, "title: ") != 1 {
+		t.Errorf("quoted managed key not replaced once:\n%s", got)
+	}
+	report, err := syncVaultRun(t, "--vault", vault)
+	if err != nil || report.Counts["unchanged"] != 1 {
+		t.Errorf("repeat sync = %+v, %v; want unchanged", report, err)
+	}
+}
+
+func TestVaultSyncLogseqKeepsUserProperties(t *testing.T) {
+	seedVaultStore(t)
+	vault := t.TempDir()
+	args := []string{"--vault", vault, "--format", "logseq"}
+	runVaultSync(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1, allowDestructive: true}, args)
+	path := filepath.Join(vault, "vaswani2017.md")
+	user := "año:: 2020\nreading.list:: yes\n"
+	writeFile(t, path, user+readNote(t, path))
+
+	report, err := syncVaultRun(t, args...)
+	if err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	got := readNote(t, path)
+	if len(report.Results) != 1 || report.Results[0].File != "vaswani2017.md" {
+		t.Fatalf("sync = %+v, want the same note", report.Results)
+	}
+	if !strings.HasPrefix(got, user) || strings.Count(got, "zotero-key:: ") != 1 {
+		t.Errorf("user properties moved or managed ones duplicated:\n%s", got)
+	}
+}
+
+func TestVaultSyncLogseqTrimmedEmptyPropertyKeepsIdentity(t *testing.T) {
+	seedVaultLibraries(t, "42", []json.RawMessage{vaultLibraryItem(personalLibraryJSON, "AAAA1111", "a", "A", "")}, nil)
+	vault := t.TempDir()
+	args := []string{"--vault", vault, "--format", "logseq"}
+	runVaultSync(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1, allowDestructive: true}, args)
+	path := filepath.Join(vault, "a.md")
+	lines := strings.Split(readNote(t, path), "\n")
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " ")
+	}
+	writeFile(t, path, strings.Join(lines, "\n"))
+
+	report, err := syncVaultRun(t, args...)
+	if err != nil || len(report.Results) != 1 || report.Results[0].File != "a.md" || report.Results[0].Status == "created" {
+		t.Fatalf("sync of a trimmed note = %+v, %v; want a.md reused", report.Results, err)
+	}
+}
