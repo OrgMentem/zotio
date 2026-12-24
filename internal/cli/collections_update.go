@@ -69,7 +69,7 @@ func newCollectionsUpdateCmd(flags *rootFlags) *cobra.Command {
 			ops[0].Apply = func() (string, any, error) {
 				status, detail, patchErr := patchWithVersionGuard(c, path, body, version)
 				if patchErr != nil {
-					applyErr = patchErr
+					applyErr = classifyAPIError(patchErr, flags)
 				}
 				return status, detail, patchErr
 			}

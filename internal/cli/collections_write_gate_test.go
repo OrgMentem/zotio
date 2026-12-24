@@ -318,3 +318,36 @@ func TestCollectionsDeleteCapabilityIsDestructive(t *testing.T) {
 	}
 	t.Fatal("collections delete is absent from the capability registry")
 }
+
+// A rejected PATCH exits with its HTTP class, as collections delete does.
+func TestCollectionsMoveAndUpdateClassifyRejection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch {
+			http.Error(w, "Write access denied", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Last-Modified-Version", "7")
+		_, _ = w.Write([]byte(`{"key":"CLCTAB23","version":7,"data":{"key":"CLCTAB23","name":"Child","parentCollection":false}}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_API_KEY", "testkey")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	flags := &rootFlags{asJSON: true, yes: true, maxChanges: -1}
+	for name, cmd := range map[string]*cobra.Command{
+		"move":   newCollectionsMoveCmd(flags),
+		"update": newCollectionsUpdateCmd(flags),
+	} {
+		args := []string{"CLCTAB23", "--to", "root"}
+		if name == "update" {
+			args = []string{"CLCTAB23", "--name", "New"}
+		}
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); ExitCode(err) != 4 {
+			t.Errorf("collections %s on HTTP 403: exit %d (%v), want 4", name, ExitCode(err), err)
+		}
+	}
+}
