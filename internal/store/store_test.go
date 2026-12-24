@@ -955,8 +955,8 @@ func TestPlaneChanged(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PlaneChanged no checkpoint: %v", err)
 		}
-		if got != false {
-			t.Fatalf("PlaneChanged no checkpoint = %v, want false", got)
+		if !got {
+			t.Fatal("PlaneChanged no checkpoint = false, want true: cached rows can carry any plane's versions")
 		}
 	})
 

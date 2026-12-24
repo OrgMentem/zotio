@@ -3434,8 +3434,9 @@ func (s *Store) StoredLibraryVersionContext(ctx context.Context, resourceType st
 	return int(v.Int64), source.String, nil
 }
 
-// PlaneChanged reports whether a checkpoint exists for this resource that was
-// issued by a different plane than source.
+// PlaneChanged reports whether rows of this resource can carry versions of a
+// plane other than source. Only a checkpoint of source rules that out: without
+// one, a live read may have cached rows of any plane.
 func (s *Store) PlaneChanged(resourceType, source string) (bool, error) {
 	var stored sql.NullString
 	err := s.db.QueryRow(
@@ -3443,7 +3444,7 @@ func (s *Store) PlaneChanged(resourceType, source string) (bool, error) {
 		resourceType,
 	).Scan(&stored)
 	if err == sql.ErrNoRows {
-		return false, nil
+		return true, nil
 	}
 	if err != nil {
 		return false, err
