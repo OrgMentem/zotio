@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -29,8 +30,8 @@ func fsSeedRankedFulltext(t *testing.T) *Store {
 		t.Fatalf("seed items: %v", err)
 	}
 	if _, err := s.UpsertKeyed("fulltext", []string{"ASTRONG", "AMID", "AWEAK", "ABLANK"}, []json.RawMessage{
-		json.RawMessage(`{"content":"needle needle needle"}`),
-		json.RawMessage(`{"content":"needle needle in a slightly longer body of text"}`),
+		json.RawMessage(`{"content":"needle needle needle","indexedPages":100,"totalPages":400}`),
+		json.RawMessage(`{"content":"needle needle in a slightly longer body of text","totalPages":9}`),
 		json.RawMessage(`{"content":"one needle hidden among a much longer passage of unrelated words about methods, sampling, results and discussion"}`),
 		json.RawMessage(`{"content":"   "}`),
 	}); err != nil {
@@ -77,12 +78,12 @@ func TestFsSearchFulltextParentKeysFilterBeforeLimit(t *testing.T) {
 func TestFsFulltextIndexedParents(t *testing.T) {
 	s := fsSeedRankedFulltext(t)
 
-	got, err := s.FulltextIndexedParentsContext(context.Background(), []string{"STRONG", "WEAK", "BLANK", "NONE", "MISSING"})
+	got, err := s.FulltextIndexedParentsContext(context.Background(), []string{"STRONG", "MID", "WEAK", "BLANK", "NONE", "MISSING"})
 	if err != nil {
 		t.Fatalf("FulltextIndexedParentsContext: %v", err)
 	}
-	if len(got) != 2 || !got["STRONG"] || !got["WEAK"] {
-		t.Fatalf("indexed = %v, want STRONG and WEAK only (blank text and no text are not searchable)", got)
+	if want := map[string]bool{"STRONG": true, "MID": false, "WEAK": false}; !maps.Equal(got, want) {
+		t.Fatalf("indexed = %v, want %v (blank text and no text are not searchable; only STRONG was cut)", got, want)
 	}
 	empty, err := s.FulltextIndexedParentsContext(context.Background(), nil)
 	if err != nil || len(empty) != 0 {

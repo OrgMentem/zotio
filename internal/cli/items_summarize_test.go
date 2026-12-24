@@ -416,13 +416,15 @@ func TestSummarizeMarksPartialIndexTruncated(t *testing.T) {
 		"pages": `{"content":"x","indexedPages":100,"totalPages":400}`,
 		"chars": `{"content":"x","indexedChars":500000,"totalChars":900000}`,
 		"whole": `{"content":"x","indexedPages":2,"totalPages":2}`,
+		// A missing indexed count proves no cut.
+		"unknown": `{"content":"x","totalPages":2}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			seedSummarizeStore(t, []string{
 				`{"key":"PAPER234","version":1,"data":{"key":"PAPER234","itemType":"journalArticle","title":"Paper","collections":["FC"]}}`,
 				`{"key":"APDF2345","version":1,"data":{"key":"APDF2345","itemType":"attachment","parentItem":"PAPER234","contentType":"application/pdf"}}`,
 			}, map[string]string{"APDF2345": payload})
-			want := name != "whole"
+			want := name == "pages" || name == "chars"
 			out, err := runRootCommandOffline(t, "items", "summarize", "PAPER234")
 			if err != nil {
 				t.Fatal(err)
@@ -436,6 +438,13 @@ func TestSummarizeMarksPartialIndexTruncated(t *testing.T) {
 				t.Fatal(err)
 			}
 			cohort := fsDecodeCohortBundle(t, out)["PAPER234"]
+			out, err = runRootCommandOffline(t, "items", "summarize", "--scope", "collection:FC", "--focus", "absent")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if focus := fsDecodeCohortBundle(t, out)["PAPER234"]; focus.Truncated.Fulltext != want {
+				t.Fatalf("truncated = %v (--focus), want %v", focus.Truncated.Fulltext, want)
+			}
 			if one.Truncated.Fulltext != want || cohort.Truncated.Fulltext != want {
 				t.Fatalf("truncated = %v (single), %v (cohort); want %v", one.Truncated.Fulltext, cohort.Truncated.Fulltext, want)
 			}
