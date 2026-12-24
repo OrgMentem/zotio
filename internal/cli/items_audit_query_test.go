@@ -572,3 +572,18 @@ func TestCitationCheckReadsTypeSpecificFields(t *testing.T) {
 		t.Errorf("summary.MissingCitation = %d, want %d", summary.MissingCitation, len(want))
 	}
 }
+
+// The book's title is a chapter's venue.
+func TestCitationCheckRequiresBookTitleForChapters(t *testing.T) {
+	db := seedStoreWithItems(t, []json.RawMessage{
+		json.RawMessage(`{"key":"BARE","data":{"itemType":"bookSection","title":"Ch","date":"2020","creators":[{"lastName":"A"}]}}`),
+		json.RawMessage(`{"key":"FULL","data":{"itemType":"bookSection","title":"Ch","date":"2020","bookTitle":"Book","creators":[{"lastName":"A"}]}}`),
+	})
+	rows, err := queryCitationIncompleteItems(context.Background(), db, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || sqlStringValue(rows[0]["key"]) != "BARE" || sqlStringValue(rows[0]["missing"]) != "bookTitle" {
+		t.Errorf("citation rows = %v, want BARE missing bookTitle", rows)
+	}
+}
