@@ -2068,7 +2068,7 @@ func (s *Store) Search(query string, limit int) ([]json.RawMessage, error) {
 //
 // Items in the trash are not results, as on the live item search: rows under
 // items-trash, and item or full-text rows whose item fails the shared trash
-// predicate (itemNotTrashedSQL). A full-text row whose attachment is not
+// predicate (ItemNotTrashedSQL). A full-text row whose attachment is not
 // mirrored is kept unless its own key sits in the trash.
 func (s *Store) SearchContext(ctx context.Context, query string, limit int) ([]json.RawMessage, error) {
 	if limit == 0 {
@@ -2083,7 +2083,7 @@ func (s *Store) SearchContext(ctx context.Context, query string, limit int) ([]j
 		 WHERE resources_fts MATCH ?
 			AND r.resource_type != 'items-trash'
 			AND (r.resource_type NOT IN ('items', 'fulltext')
-				OR (subject.id IS NOT NULL AND `+itemNotTrashedSQL("subject")+`)
+				OR (subject.id IS NOT NULL AND `+ItemNotTrashedSQL("subject")+`)
 				OR (subject.id IS NULL AND NOT EXISTS (
 					SELECT 1 FROM resources orphan WHERE orphan.resource_type = 'items-trash' AND orphan.id = r.id)))
 		 ORDER BY rank
@@ -2144,9 +2144,10 @@ func (s *Store) SearchByTypeContext(ctx context.Context, query, resourceType str
 
 // AnnotationsForItemContext returns every annotation whose attachment parent's
 // own parent is topItemKey. Zotero nests annotations under attachments under
-// the top-level item, so this joins annotation -> attachment -> top item. It is
-// bound to a request context, so a cancelled item-bundle read stops the
-// annotation join instead of running it to completion.
+// the top-level item, so this joins annotation -> attachment -> top item. The
+// trash is excluded (ItemNotTrashedSQL), as in annotation search. It is bound
+// to a request context, so a cancelled item-bundle read stops the annotation
+// join instead of running it to completion.
 func (s *Store) AnnotationsForItemContext(ctx context.Context, topItemKey string) ([]json.RawMessage, error) {
 	// Both aliases are pinned to resource_type 'items'. Ids are unique only
 	// WITHIN a resource_type (see the composite primary key), and
@@ -2156,7 +2157,8 @@ func (s *Store) AnnotationsForItemContext(ctx context.Context, topItemKey string
 	rows, err := s.queryWithBusyRetryContext(ctx,
 		`SELECT a.data FROM resources a
 		 JOIN resources att ON a.parent_key = att.id AND att.resource_type = 'items'
-		 WHERE a.resource_type = 'items' AND a.item_type = 'annotation' AND att.parent_key = ?`,
+		 WHERE a.resource_type = 'items' AND a.item_type = 'annotation' AND att.parent_key = ?
+		 AND `+ItemNotTrashedSQL("a"),
 		topItemKey,
 	)
 	if err != nil {
@@ -2176,9 +2178,9 @@ func (s *Store) AnnotationsForItemContext(ctx context.Context, topItemKey string
 }
 
 // AnnotationsForItems returns annotations grouped by their top-level item key
-// for every key in topItemKeys. It batches the lookup to stay below SQLite's
-// variable limit while still avoiding a per-item AnnotationsForItemContext
-// query. Keys with no annotations are simply absent from the returned map.
+// for every key in topItemKeys, trash excluded (ItemNotTrashedSQL). It batches
+// the lookup to stay below SQLite's variable limit while still avoiding a
+// per-item AnnotationsForItemContext query. Keys with no annotations are simply absent from the returned map.
 func (s *Store) AnnotationsForItems(topItemKeys []string) (map[string][]json.RawMessage, error) {
 	out := make(map[string][]json.RawMessage, len(topItemKeys))
 	if len(topItemKeys) == 0 {
@@ -2205,7 +2207,8 @@ func (s *Store) AnnotationsForItems(topItemKeys []string) (map[string][]json.Raw
 			`SELECT att.parent_key, a.data FROM resources a
 			 JOIN resources att ON a.parent_key = att.id AND att.resource_type = 'items'
 			 WHERE a.resource_type = 'items' AND a.item_type = 'annotation'
-			   AND att.parent_key IN (`+strings.Join(placeholders, ",")+`)`,
+			   AND att.parent_key IN (`+strings.Join(placeholders, ",")+`)
+			   AND `+ItemNotTrashedSQL("a"),
 			args...,
 		)
 		if err != nil {

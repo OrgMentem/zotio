@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -210,66 +211,66 @@ func TestAnnotationsForItems(t *testing.T) {
 	}
 }
 
-// TestAnnotationsIgnoreTrashMirrorDuplicates pins the resource_type predicate on
-// the annotation joins. Ids are unique only WITHIN a resource_type, and
-// mirrorTrashedItem (internal/cli/write_through.go) deliberately leaves a
-// trashed attachment in BOTH 'items' and 'items-trash' until the read plane
-// catches up. Without the predicate the attachment alias matched twice and every
-// annotation under it was emitted twice, into `items summarize`, vault sync,
-// `collections bundle`, and the MCP annotation resource.
-func TestAnnotationsIgnoreTrashMirrorDuplicates(t *testing.T) {
+// TestAnnotationsForItemsExcludeTrash covers the write-through window: zotio's
+// own trash leaves the row in BOTH 'items' and 'items-trash' until the next
+// sync, and trashing an attachment or a top item takes its annotations along.
+// `items summarize`, note templates, vault sync, `collections bundle` and the
+// MCP item bundle must not print those highlights, nor print one twice.
+func TestAnnotationsForItemsExcludeTrash(t *testing.T) {
 	s, err := OpenWithContext(context.Background(), filepath.Join(t.TempDir(), "data.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	defer s.Close()
 
-	attachment := json.RawMessage(`{"key":"ATT1","version":1,"data":{"key":"ATT1","itemType":"attachment","parentItem":"TOP1","contentType":"application/pdf"}}`)
-	items := []json.RawMessage{
-		json.RawMessage(`{"key":"TOP1","version":1,"data":{"key":"TOP1","itemType":"journalArticle","title":"A"}}`),
-		attachment,
-		json.RawMessage(`{"key":"AN1","version":1,"data":{"key":"AN1","itemType":"annotation","parentItem":"ATT1"}}`),
+	row := func(key, itemType, parent string) json.RawMessage {
+		return json.RawMessage(`{"key":"` + key + `","version":1,"data":{"key":"` + key + `","itemType":"` + itemType + `","parentItem":"` + parent + `"}}`)
 	}
-	if _, _, err := s.UpsertBatch("items", items); err != nil {
+	trashedAnnotation := row("ANDEL", "annotation", "ATLIVE")
+	trashedAttachment := row("ATDEL", "attachment", "TOPLIVE")
+	trashedTop := row("TOPDEL", "journalArticle", "")
+	if _, _, err := s.UpsertBatch("items", []json.RawMessage{
+		row("TOPLIVE", "journalArticle", ""),
+		row("ATLIVE", "attachment", "TOPLIVE"),
+		row("ANLIVE", "annotation", "ATLIVE"),
+		trashedAnnotation,
+		trashedAttachment,
+		row("ANUNDERATT", "annotation", "ATDEL"),
+		trashedTop,
+		row("ATUNDERTOP", "attachment", "TOPDEL"),
+		row("ANUNDERTOP", "annotation", "ATUNDERTOP"),
+	}); err != nil {
 		t.Fatalf("UpsertBatch items: %v", err)
 	}
-	// Exactly what `items delete ATT1` leaves behind: the same id in both
-	// partitions for the whole write-through window. This duplicate exercises
-	// the `att.resource_type` predicate.
-	if _, err := s.UpsertKeyed("items-trash", []string{"ATT1"}, []json.RawMessage{attachment}); err != nil {
+	if _, err := s.UpsertKeyed("items-trash", []string{"ANDEL", "ATDEL", "TOPDEL"},
+		[]json.RawMessage{trashedAnnotation, trashedAttachment, trashedTop}); err != nil {
 		t.Fatalf("UpsertKeyed items-trash: %v", err)
 	}
-	// A trashed annotation under the SAME live attachment exercises the OTHER
-	// predicate, `a.resource_type`. Without it this row joins the live
-	// attachment and is emitted as if it were current.
-	if _, err := s.UpsertKeyed("items-trash", []string{"AN2"}, []json.RawMessage{
-		json.RawMessage(`{"key":"AN2","version":1,"data":{"key":"AN2","itemType":"annotation","parentItem":"ATT1"}}`),
-	}); err != nil {
-		t.Fatalf("UpsertKeyed trashed annotation: %v", err)
-	}
 
-	single, err := s.AnnotationsForItemContext(context.Background(), "TOP1")
-	if err != nil {
-		t.Fatalf("AnnotationsForItem: %v", err)
-	}
-	if len(single) != 1 {
-		t.Errorf("AnnotationsForItem returned %d rows, want 1 (only the live AN1)", len(single))
-	}
-	if len(single) > 0 && !bytes.Contains(single[0], []byte(`"AN1"`)) {
-		t.Errorf("AnnotationsForItem returned %s, want the live annotation AN1", single[0])
-	}
-
-	// Ask across two batches as well, so the chunked query path is covered with
-	// the duplicate present.
-	grouped, err := s.AnnotationsForItems([]string{"TOP1", "TOP_ABSENT"})
+	grouped, err := s.AnnotationsForItems([]string{"TOPLIVE", "TOPDEL"})
 	if err != nil {
 		t.Fatalf("AnnotationsForItems: %v", err)
 	}
-	if len(grouped["TOP1"]) != 1 {
-		t.Errorf("AnnotationsForItems returned %d rows for TOP1, want 1", len(grouped["TOP1"]))
-	}
-	if len(grouped["TOP1"]) > 0 && !bytes.Contains(grouped["TOP1"][0], []byte(`"AN1"`)) {
-		t.Errorf("AnnotationsForItems returned %s for TOP1, want the live annotation AN1", grouped["TOP1"][0])
+	for top, want := range map[string]string{"TOPLIVE": "ANLIVE", "TOPDEL": ""} {
+		single, err := s.AnnotationsForItemContext(context.Background(), top)
+		if err != nil {
+			t.Fatalf("AnnotationsForItemContext(%s): %v", top, err)
+		}
+		for name, rows := range map[string][]json.RawMessage{"AnnotationsForItemContext": single, "AnnotationsForItems": grouped[top]} {
+			var keys []string
+			for _, data := range rows {
+				var a struct {
+					Key string `json:"key"`
+				}
+				if err := json.Unmarshal(data, &a); err != nil {
+					t.Fatal(err)
+				}
+				keys = append(keys, a.Key)
+			}
+			if got := strings.Join(keys, ","); got != want {
+				t.Errorf("%s(%s) = %q, want %q", name, top, got, want)
+			}
+		}
 	}
 }
 
