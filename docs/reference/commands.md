@@ -3607,8 +3607,10 @@ collections and trash rows on any sync).
 
 --since-version needs a completed sync of each selected resource from the same
 API; without one, sync exits 9 before any request and asks for a plain
-'zotio sync' first. --max-pages and --latest-only cap a pass: a capped first
-pass keeps its resume point and does not count as a completed sync.
+'zotio sync' first. A --since-version above the stored version stores the rows
+but keeps the stored version, so the next plain sync reads the changes between.
+--max-pages and --latest-only cap a pass: a capped first pass keeps its resume
+point and does not count as a completed sync.
 
 Per-item-type schema resources are excluded from the default sync because each
 selected resource makes one request per cached item type. Select
