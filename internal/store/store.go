@@ -3163,8 +3163,22 @@ func (s *Store) PendingDeletion(resourceType, id string) (bool, error) {
 	return deleted != 0, nil
 }
 
-// ExpirePendingWrites retires every FIELD-CHANGE marker of a resource type
-// written before cutoff, returning the ids it removed.
+// ExpiredPendingWrites lists the field-change markers of a resource type
+// written before cutoff: the ones ExpirePendingWrites may retire.
+func (s *Store) ExpiredPendingWrites(ctx context.Context, resourceType string, cutoff time.Time) ([]string, error) {
+	return pendingWriteIDsLockedContext(ctx, s.db,
+		`SELECT id FROM pending_writes
+		 WHERE resource_type = ? AND deleted = 0 AND written_at IS NOT NULL AND written_at < ?
+		 ORDER BY id`,
+		resourceType, sqliteTimestamp(cutoff))
+}
+
+// ExpirePendingWrites retires those of ids that still carry a FIELD-CHANGE
+// marker written before cutoff, returning the ids it removed. A retired id
+// named in copies, the read plane's current objects, has its mirror row
+// replaced by that copy in the same transaction, at any version: the row
+// holds the replayed write, which no later pass would take back out, since the
+// object need never change again.
 //
 // Deletion markers are deliberately out of scope, and the predicate says so
 // with `deleted = 0`. A field marker can legitimately expire: replaying a
@@ -3185,7 +3199,7 @@ func (s *Store) PendingDeletion(resourceType, id string) (bool, error) {
 //
 // A NULL written_at never expires. It cannot be aged, so treating it as
 // infinitely old would retire a marker whose clock was simply never recorded.
-func (s *Store) ExpirePendingWrites(ctx context.Context, resourceType string, cutoff time.Time) ([]string, error) {
+func (s *Store) ExpirePendingWrites(ctx context.Context, resourceType string, cutoff time.Time, ids []string, copies []MirrorRow) ([]string, error) {
 	release, err := s.acquireWrite(ctx)
 	if err != nil {
 		return nil, err
@@ -3196,29 +3210,65 @@ func (s *Store) ExpirePendingWrites(ctx context.Context, resourceType string, cu
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	expired, err := pendingWriteIDsLockedContext(ctx, tx,
-		`SELECT id FROM pending_writes
-		 WHERE resource_type = ? AND deleted = 0 AND written_at IS NOT NULL AND written_at < ?`,
-		resourceType, sqliteTimestamp(cutoff))
-	if err != nil {
-		return nil, err
+	byID := make(map[string]MirrorRow, len(copies))
+	for _, row := range copies {
+		byID[row.ID] = row
 	}
-	if len(expired) == 0 {
-		return nil, nil
-	}
-	// Same predicate as the SELECT, in the same transaction: what the caller is
-	// told was retired is exactly what was deleted.
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM pending_writes
-		 WHERE resource_type = ? AND deleted = 0 AND written_at IS NOT NULL AND written_at < ?`,
-		resourceType, sqliteTimestamp(cutoff),
-	); err != nil {
-		return nil, fmt.Errorf("retiring expired pending writes for %s: %w", resourceType, err)
+	var expired []string
+	for _, id := range ids {
+		res, err := tx.ExecContext(ctx,
+			`DELETE FROM pending_writes
+			 WHERE resource_type = ? AND id = ? AND deleted = 0 AND written_at IS NOT NULL AND written_at < ?`,
+			resourceType, id, sqliteTimestamp(cutoff))
+		if err != nil {
+			return nil, fmt.Errorf("retiring expired pending write for %s/%s: %w", resourceType, id, err)
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return nil, err
+		} else if n == 0 {
+			continue
+		}
+		expired = append(expired, id)
+		if row, ok := byID[id]; ok {
+			if err := s.overwriteRowTx(ctx, tx, row); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return expired, nil
+}
+
+// overwriteRowTx makes row the only mirrored state of its object, bypassing the
+// version guard. An item with a deletion marker stays gone.
+func (s *Store) overwriteRowTx(ctx context.Context, tx *sql.Tx, row MirrorRow) error {
+	resourceTypes := []string{row.ResourceType}
+	if row.ResourceType == "items" || row.ResourceType == "items-trash" {
+		var deleted bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM pending_writes WHERE id = ? AND resource_type IN ('items', 'items-trash') AND deleted = 1
+		)`, row.ID).Scan(&deleted); err != nil {
+			return fmt.Errorf("reading deletion marker for %s: %w", row.ID, err)
+		}
+		if deleted {
+			return nil
+		}
+		resourceTypes = []string{"items", "items-trash"}
+	}
+	for _, resourceType := range resourceTypes {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM resources_fts WHERE rowid = ?`, ftsRowID(resourceType, row.ID)); err != nil {
+			return fmt.Errorf("fts cleanup for %s/%s: %w", resourceType, row.ID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM resources WHERE resource_type = ? AND id = ?`, resourceType, row.ID); err != nil {
+			return fmt.Errorf("replacing %s/%s: %w", resourceType, row.ID, err)
+		}
+	}
+	if _, err := s.upsertGenericResourceTx(ctx, tx, row.ResourceType, row.ID, row.Data, nil); err != nil {
+		return fmt.Errorf("upserting %s/%s: %w", row.ResourceType, row.ID, err)
+	}
+	return nil
 }
 
 // UnconfirmedDeletions lists the keys of a resource type whose deletion marker

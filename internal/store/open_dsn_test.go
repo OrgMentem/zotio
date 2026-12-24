@@ -84,14 +84,14 @@ func TestPendingWriteAgeIgnoresTheLocalZone(t *testing.T) {
 		if got, err := s.UnconfirmedDeletions(ctx, "items", past); err != nil || len(got) != 0 {
 			t.Errorf("UTC%+d: new deletion marker reported as old: %v, %v", offset, got, err)
 		}
-		if got, err := s.ExpirePendingWrites(ctx, "items", past); err != nil || len(got) != 0 {
+		if got, err := s.ExpirePendingWrites(ctx, "items", past, []string{"EDITED"}, nil); err != nil || len(got) != 0 {
 			t.Errorf("UTC%+d: new field marker expired early: %v, %v", offset, got, err)
 		}
 		future := time.Now().Add(time.Hour)
 		if got, err := s.UnconfirmedDeletions(ctx, "items", future); err != nil || !slices.Equal(got, []string{"PURGED"}) {
 			t.Errorf("UTC%+d: aged deletion markers = %v, %v; want [PURGED]", offset, got, err)
 		}
-		if got, err := s.ExpirePendingWrites(ctx, "items", future); err != nil || !slices.Equal(got, []string{"EDITED"}) {
+		if got, err := s.ExpirePendingWrites(ctx, "items", future, []string{"EDITED"}, nil); err != nil || !slices.Equal(got, []string{"EDITED"}) {
 			t.Errorf("UTC%+d: expired field markers = %v, %v; want [EDITED]", offset, got, err)
 		}
 	}

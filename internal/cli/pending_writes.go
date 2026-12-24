@@ -53,8 +53,8 @@ const pendingWriteTTL = 7 * 24 * time.Hour
 
 // checkPendingWriteAges does the two age-driven things a sync owes, for one
 // resource, before it fetches anything: it retires field-change markers that
-// have outlived pendingWriteTTL, and it reports deletion markers that have
-// outlived it without retiring them.
+// have outlived pendingWriteTTL, storing the read plane's copy of each, and it
+// reports deletion markers that have outlived it without retiring them.
 //
 // The asymmetry is the point. A field marker holds a local guess: replaying a
 // recorded change is not guaranteed to converge, so past the TTL the read
@@ -77,19 +77,14 @@ const pendingWriteTTL = 7 * 24 * time.Hour
 // This retires; it never confirms. Absence from a pass is not evidence that the
 // write landed, so store.SweepMissing keeps sole ownership of confirmation
 // behind its complete-pass precondition.
-func checkPendingWriteAges(ctx context.Context, db *store.Store, resource string) {
+func checkPendingWriteAges(ctx context.Context, c syncHTTPClient, db *store.Store, resource string) {
 	cutoff := time.Now().Add(-pendingWriteTTL)
-	expired, err := db.ExpirePendingWrites(ctx, resource, cutoff)
+	itemResource := itemLifecycleSibling(resource) != ""
+	if done, _ := ctx.Value(itemExpiryDoneKey{}).(bool); !done || !itemResource {
+		retireExpiredWrites(ctx, c, db, resource)
+	}
 	if ctx.Err() != nil {
 		return
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not retire expired pending writes for %s: %v\n", resource, err)
-	}
-	for _, id := range expired {
-		fmt.Fprintf(os.Stderr,
-			"warning: %s/%s still unconfirmed after %s; accepting the read plane's copy. Check that Zotero sync is enabled.\n",
-			resource, id, pendingWriteTTL)
 	}
 	stale, err := db.UnconfirmedDeletions(ctx, resource, cutoff)
 	if err != nil {
@@ -101,6 +96,78 @@ func checkPendingWriteAges(ctx context.Context, db *store.Store, resource string
 			"warning: %s/%s was permanently deleted more than %s ago and zotero.org confirmed it, but the read plane still lists it; the mirror keeps suppressing the row. Check that the Zotero desktop is running and syncing.\n",
 			resource, id, pendingWriteTTL)
 	}
+}
+
+// itemExpiryDoneKey marks a run that retired the item markers before it started
+// its workers. Expiry replaces both item states from one read, so it must not
+// run beside a pass of the other state, which may hold a newer one.
+type itemExpiryDoneKey struct{}
+
+// retireExpiredWrites expires one resource's field markers and reports them.
+func retireExpiredWrites(ctx context.Context, c syncHTTPClient, db *store.Store, resource string) {
+	expired, err := expirePendingWrites(ctx, c, db, resource, time.Now().Add(-pendingWriteTTL))
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not retire expired pending writes for %s: %v; kept them for the next sync\n", resource, err)
+	}
+	for _, id := range expired {
+		fmt.Fprintf(os.Stderr,
+			"warning: %s/%s still unconfirmed after %s; accepting the read plane's copy. Check that Zotero sync is enabled.\n",
+			resource, id, pendingWriteTTL)
+	}
+}
+
+// expirePendingWrites retires one resource's expired field markers together
+// with a keyed read of their objects, since an unchanged object is in no
+// incremental page. A failed read keeps every marker. An object the plane does
+// not have only loses its marker: this is not evidence enough to reap it.
+func expirePendingWrites(ctx context.Context, c syncHTTPClient, db *store.Store, resource string, cutoff time.Time) ([]string, error) {
+	ids, err := db.ExpiredPendingWrites(ctx, resource, cutoff)
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	var path, keyParam string
+	var extra map[string]string
+	switch resource {
+	case "items", "items-trash":
+		path, keyParam, extra = "/items", "itemKey", map[string]string{"includeTrashed": "1"}
+	case "collections":
+		path, keyParam = "/collections", "collectionKey"
+	case "searches":
+		path, keyParam = "/searches", "searchKey"
+	}
+	var copies []store.MirrorRow
+	if path != "" {
+		found, err := readByKey(ctx, c, path, keyParam, extra, ids, 0)
+		if err != nil {
+			return nil, err
+		}
+		for id, raw := range found {
+			row := store.MirrorRow{ResourceType: resource, ID: id, Data: raw}
+			if extra != nil {
+				row.ResourceType = "items"
+				if planeItemTrashed(raw) {
+					row.ResourceType = "items-trash"
+				}
+			}
+			copies = append(copies, row)
+		}
+	}
+	var expired []string
+	err = trackSyncRowChanges(ctx, db, func() []syncRowRef {
+		refs := make([]syncRowRef, 0, len(copies))
+		for _, row := range copies {
+			refs = append(refs, syncRowRef{resource: row.ResourceType, id: row.ID})
+		}
+		return refs
+	}, func(ctx context.Context) error {
+		var err error
+		expired, err = db.ExpirePendingWrites(ctx, resource, cutoff, ids, copies)
+		return err
+	})
+	return expired, err
 }
 
 // reconcilePendingWrites merges unconfirmed local writes into a page of rows

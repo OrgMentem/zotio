@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"zotio/internal/store"
 )
@@ -247,4 +248,49 @@ func TestSyncRestoresChildMovedBeforePermanentDelete(t *testing.T) {
 	erasedTestSync(t, base, dbPath)
 	stored(true, "retry", moved, below)
 	stored(false, "deleted by name", deletedFeedItemKey, deleted)
+}
+
+// An expired field marker is retired only together with the plane's copy of the
+// object, which a quiet incremental pass never lists again. The mirrored write
+// carries a newer version than the plane, and the plane still wins.
+func TestSyncExpiredWriteTakesThePlaneCopy(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	fastRetryBackoff(t)
+	fake := newDeletedFeedFake("/users/0")
+	seedDeletedFeedFake(fake)
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	base := srv.URL + "/users/0"
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	erasedTestSync(t, base, dbPath)
+
+	db := erasedTestOpen(t, dbPath)
+	written := json.RawMessage(`{"key":"` + deletedFeedKeepKey + `","version":12,"data":{"key":"` + deletedFeedKeepKey + `","version":12,"itemType":"book","tags":[{"tag":"foo"}]}}`)
+	if err := db.UpsertMirroredWrite("items", deletedFeedKeepKey, written, []byte(`[{"field":"tags","add":"foo"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB().Exec(`UPDATE pending_writes SET written_at = ?`, time.Now().Add(-2*pendingWriteTTL)); err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantFoo bool, wantMarkers int) {
+		t.Helper()
+		raw, err := db.Get("items", deletedFeedKeepKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(raw), "foo"); got != wantFoo {
+			t.Errorf("replayed tag mirrored = %v, want %v: %s", got, wantFoo, raw)
+		}
+		if n, err := db.PendingWriteCount(); err != nil || n != wantMarkers {
+			t.Errorf("pending writes = %d, err %v; want %d", n, err, wantMarkers)
+		}
+	}
+
+	fake.keyedStatus = 500
+	erasedTestSync(t, base, dbPath)
+	check(true, 1)
+
+	fake.keyedStatus = 0
+	erasedTestSync(t, base, dbPath)
+	check(false, 0)
 }

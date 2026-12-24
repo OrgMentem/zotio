@@ -121,7 +121,7 @@ func TestPendingMarkerWritesCancelWithoutRetiringMarker(t *testing.T) {
 		run  func(context.Context) error
 	}{
 		{"expire", func(ctx context.Context) error {
-			_, err := s.ExpirePendingWrites(ctx, resource, time.Now().Add(time.Hour))
+			_, err := s.ExpirePendingWrites(ctx, resource, time.Now().Add(time.Hour), []string{key}, nil)
 			return err
 		}},
 		{"clear", func(ctx context.Context) error {
