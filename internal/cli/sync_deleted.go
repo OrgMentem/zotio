@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"regexp"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"zotio/internal/client"
 	"zotio/internal/store"
 )
 
@@ -307,17 +309,76 @@ func confirmAbsent(ctx context.Context, c syncHTTPClient, path, keyParam string,
 }
 
 // readByKey returns the requested objects the library holds, by key. A key
-// missing from the result was not returned; any error means nothing is known.
-// Every response must report a library version at or above minVersion.
+// missing from the result is not in the library; any error means nothing is
+// known. Every list response must report a library version at or above
+// minVersion.
+//
+// The desktop's keyed listing cannot show absence. itemKey leaves out trashed
+// items and what hangs below them, includeTrashed or not, and adds the children
+// of the requested items; collectionKey and searchKey are ignored, so the whole
+// list comes back, cut to any limit. There the listing is only a batched way to
+// find objects, and a key it does not return is read on its own, where absence
+// is a 404.
 func readByKey(ctx context.Context, c syncHTTPClient, path, keyParam string, extra map[string]string, keys []string, minVersion int) (map[string]json.RawMessage, error) {
+	return (&keyReader{c: c}).read(ctx, path, keyParam, extra, keys, minVersion)
+}
+
+// keyReader is readByKey for a step that reads in batches: on the desktop the
+// batches share one pair of item key listings.
+type keyReader struct {
+	c           syncHTTPClient
+	listed      map[string]bool // every item the desktop holds; nil if unproven
+	listingRead bool
+}
+
+// itemKeys returns every item key of the desktop library, or nil. The live and
+// trash listings together name every item, the children of trashed items
+// included (in the trash listing), so a key in neither is absent. That holds
+// only for two verified listings of one library version.
+func (r *keyReader) itemKeys(ctx context.Context) map[string]bool {
+	if r.listingRead {
+		return r.listed
+	}
+	r.listingRead = true
+	c, ok := r.c.(syncVersionHeaderHTTPClient)
+	if !ok {
+		return nil
+	}
+	listed := map[string]bool{}
+	version := 0
+	for _, path := range []string{"/items", "/items/trash"} {
+		data, at, total, err := c.GetWithVersionAndHeaderContext(ctx, path, map[string]string{"format": "keys"}, "Total-Results")
+		if err != nil || at <= 0 || version != 0 && at != version {
+			return nil
+		}
+		version = at
+		keys, err := verifiedKeySet(data, total)
+		if err != nil {
+			return nil
+		}
+		for key := range keys {
+			listed[key] = true
+		}
+	}
+	r.listed = listed
+	return listed
+}
+
+func (r *keyReader) read(ctx context.Context, path, keyParam string, extra map[string]string, keys []string, minVersion int) (map[string]json.RawMessage, error) {
+	c := r.c
+	desktop := isLocalZoteroAPI(c.Plane())
 	present := map[string]json.RawMessage{}
+	var missing []string
 	for start := 0; start < len(keys); start += keyedReadBatchSize {
 		chunk := keys[start:min(start+keyedReadBatchSize, len(keys))]
 		requested := make(map[string]bool, len(chunk))
 		for _, k := range chunk {
 			requested[k] = true
 		}
-		params := map[string]string{keyParam: strings.Join(chunk, ","), "limit": strconv.Itoa(keyedReadBatchSize)}
+		params := map[string]string{keyParam: strings.Join(chunk, ",")}
+		if !desktop {
+			params["limit"] = strconv.Itoa(keyedReadBatchSize)
+		}
 		for k, v := range extra {
 			params[k] = v
 		}
@@ -340,12 +401,63 @@ func readByKey(ctx context.Context, c syncHTTPClient, path, keyParam string, ext
 				return nil, fmt.Errorf("GET %s?%s=… returned an object without a key", path, keyParam)
 			}
 			if !requested[obj.Key] {
+				if desktop {
+					continue
+				}
 				return nil, fmt.Errorf("GET %s?%s=… returned object %q that was not requested", path, keyParam, obj.Key)
 			}
 			present[obj.Key] = raw
 		}
+		if !desktop {
+			continue
+		}
+		for _, k := range chunk {
+			if _, ok := present[k]; !ok {
+				missing = append(missing, k)
+			}
+		}
+	}
+	if len(missing) == 0 {
+		return present, nil
+	}
+	var listed map[string]bool
+	if keyParam == "itemKey" {
+		listed = r.itemKeys(ctx)
+	}
+	for _, k := range missing {
+		if listed != nil && !listed[k] {
+			continue
+		}
+		raw, err := readOneByKey(ctx, c, path, k)
+		if err != nil {
+			return nil, err
+		}
+		if raw != nil {
+			present[k] = raw
+		}
 	}
 	return present, nil
+}
+
+// readOneByKey returns one object, or nil when the plane answers that it has
+// none under this key.
+func readOneByKey(ctx context.Context, c syncHTTPClient, path, key string) (json.RawMessage, error) {
+	objectPath := path + "/" + url.PathEscape(key)
+	data, _, err := c.GetWithVersionContext(ctx, objectPath, nil)
+	if err != nil {
+		var apiErr *client.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("GET %s: %w", objectPath, err)
+	}
+	var obj struct {
+		Key string `json:"key"`
+	}
+	if json.Unmarshal(data, &obj) != nil || obj.Key != key {
+		return nil, fmt.Errorf("GET %s returned something other than that object", objectPath)
+	}
+	return data, nil
 }
 
 // heldFeedKeys keeps the feed keys the mirror holds under resourceTypes, in

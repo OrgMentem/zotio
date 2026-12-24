@@ -591,6 +591,11 @@ or drops a row):
   markers, replaces each row with the plane's copy at any version. A failed
   read keeps the markers. A key the plane does not return only loses its
   marker.
+- **A desktop keyed listing never proves absence.** Its `itemKey` omits trashed
+  items and what hangs below them, `includeTrashed` or not, and adds children
+  nobody asked for; `collectionKey` and `searchKey` are ignored. On that plane
+  the three rules above send no `limit`, ignore extra rows, and read every key
+  the listing lacks on its own, where only a 404 means absent.
 
 ## References
 

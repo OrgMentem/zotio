@@ -323,7 +323,8 @@ func TestFullSyncRequiresOneSnapshotBeforeReapingItems(t *testing.T) {
 
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				path, err := syncResourcePath(scenario.resource)
-				if err != nil || r.URL.Path != path {
+				// An item is read by key under /items, in the trash or not.
+				if keyed := r.URL.Path == "/items" && r.URL.Query().Has("itemKey"); err != nil || r.URL.Path != path && !keyed {
 					t.Errorf("unexpected resource listing: %s", r.URL.RequestURI())
 					http.NotFound(w, r)
 					return

@@ -7,8 +7,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -293,4 +295,48 @@ func TestSyncExpiredWriteTakesThePlaneCopy(t *testing.T) {
 	fake.keyedStatus = 0
 	erasedTestSync(t, base, dbPath)
 	check(false, 0)
+}
+
+// On the desktop the keyed listing hides trashed items and what hangs below
+// them, adds children nobody asked for, and ignores collectionKey altogether.
+// Only a 404 for the object itself may count as absence.
+func TestReadByKeyOnTheDesktopPlaneNeverTakesAHiddenKeyForErased(t *testing.T) {
+	object := func(key string) string { return `{"key":"` + key + `","version":1,"data":{"key":"` + key + `"}}` }
+	// What the single-object routes hold, trashed objects included.
+	held := map[string]bool{
+		"items/LIVE2345": true, "items/TRSH2345": true, "items/UNDR2345": true,
+		"collections/COLL2345": true, "collections/TRCL2345": true,
+	}
+	routeLocalAPIToHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		route := strings.TrimPrefix(r.URL.Path, "/api/users/0/")
+		if r.URL.Query().Has("limit") {
+			t.Errorf("keyed read %s sent a limit, which cuts the desktop's listing", r.URL)
+		}
+		switch {
+		case route == "items":
+			// TRSH2345 and UNDR2345 are hidden; NOTE2345 is LIVE2345's child.
+			_, _ = w.Write([]byte("[" + object("LIVE2345") + "," + object("NOTE2345") + "]"))
+		case route == "collections":
+			_, _ = w.Write([]byte("[" + object("OTHR2345") + "," + object("COLL2345") + "]"))
+		case held[route]:
+			_, _ = w.Write([]byte(object(route[strings.Index(route, "/")+1:])))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	c := syncTestClient("http://localhost:23119/api/users/0")
+
+	for _, tc := range []struct {
+		path, keyParam string
+		keys, absent   []string
+	}{
+		{"/items", "itemKey", []string{"LIVE2345", "TRSH2345", "UNDR2345", "GONE2345"}, []string{"GONE2345"}},
+		{"/collections", "collectionKey", []string{"COLL2345", "TRCL2345", "GONE2345"}, []string{"GONE2345"}},
+	} {
+		absent, err := confirmAbsent(context.Background(), c, tc.path, tc.keyParam, map[string]string{"includeTrashed": "1"}, tc.keys, 0)
+		if err != nil || !slices.Equal(absent, tc.absent) {
+			t.Errorf("%s absent = %v, err %v; want %v", tc.path, absent, err, tc.absent)
+		}
+	}
 }

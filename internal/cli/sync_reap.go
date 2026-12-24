@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -185,14 +187,36 @@ func settleCascadedBatch(ctx context.Context, reader *keyReader, db *store.Store
 // an older binary's sweep, is repaired by the next --full.
 func reapErasedFulltext(ctx context.Context, c syncHTTPClient, db *store.Store) (int, error) {
 	orphans, err := db.OrphanFulltextKeys(ctx)
-	if err != nil || len(orphans) == 0 {
+	if err != nil {
 		return 0, err
 	}
-	erased, err := confirmAbsent(ctx, c, "/items", "itemKey", map[string]string{"includeTrashed": "1"}, orphans, 0)
-	if err != nil || len(erased) == 0 {
-		return 0, err
+	// Each batch is removed as soon as it is confirmed, so a read that keeps
+	// failing costs its own batch only.
+	reader := &keyReader{c: c}
+	total := 0
+	var firstErr error
+	for batch := range slices.Chunk(orphans, keyedReadBatchSize) {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		found, err := reader.read(ctx, "/items", "itemKey", map[string]string{"includeTrashed": "1"}, batch, 0)
+		if err != nil {
+			firstErr = cmp.Or(firstErr, err)
+			continue
+		}
+		var erased []string
+		for _, key := range batch {
+			if _, ok := found[key]; !ok {
+				erased = append(erased, key)
+			}
+		}
+		n, err := db.ReapOrphanFulltextContext(ctx, erased)
+		if err != nil {
+			return total, err
+		}
+		total += n
 	}
-	return db.ReapOrphanFulltextContext(ctx, erased)
+	return total, firstErr
 }
 
 // sweepIncrementalTrash reaps mirrored trash rows absent from the complete key
@@ -698,6 +722,11 @@ func readPlaneKeySet(ctx context.Context, c syncHeaderHTTPClient, path string) (
 	if err != nil {
 		return nil, err
 	}
+	return verifiedKeySet(data, totalHeader)
+}
+
+// verifiedKeySet parses a key listing and holds it to its Total-Results.
+func verifiedKeySet(data json.RawMessage, totalHeader string) (map[string]bool, error) {
 	total, present, err := parseTotalResults(totalHeader)
 	if err != nil {
 		return nil, err
