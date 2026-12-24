@@ -602,6 +602,29 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 			refusalBadge := func() error {
 				return printHealthBadge(cmd, healthBadge{SchemaVersion: 1, Label: flagBadgeLabel, Message: "setup required", Color: "orange"})
 			}
+			// A scope that names nothing the mirror holds has no verdict, so a
+			// badge run publishes that instead of leaving an empty file.
+			emptyScopeBadge := func() error {
+				if !flagBadge {
+					return nil
+				}
+				return printHealthBadge(cmd, healthBadge{SchemaVersion: 1, Label: flagBadgeLabel, Message: "empty scope", Color: "lightgrey"})
+			}
+			// refuse prints the badge that goes with err, if this is a badge
+			// run, and returns err.
+			refuse := func(err error) error {
+				var badgeErr error
+				switch {
+				case ExitCode(err) == 3:
+					badgeErr = emptyScopeBadge()
+				case flagBadge:
+					badgeErr = refusalBadge()
+				}
+				if badgeErr != nil {
+					return badgeErr
+				}
+				return err
+			}
 			if rawDB == nil {
 				if flagBadge {
 					return notSyncedBadge("local store is not synced")
@@ -635,7 +658,7 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 			if syncedAt != nil {
 				ready, _, readyErr := importItemsMirrorReady(cmd.Context(), rawDB)
 				if readyErr != nil {
-					return readyErr
+					return refuse(readyErr)
 				}
 				if !ready {
 					const detail = "the first items sync has not finished, so the checks would inspect only part of the library"
@@ -661,29 +684,6 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				requireFresh:     flagRequireFresh,
 			}
 
-			// A scope that names nothing the mirror holds has no verdict, so a
-			// badge run publishes that instead of leaving an empty file.
-			emptyScopeBadge := func() error {
-				if !flagBadge {
-					return nil
-				}
-				return printHealthBadge(cmd, healthBadge{SchemaVersion: 1, Label: flagBadgeLabel, Message: "empty scope", Color: "lightgrey"})
-			}
-			// refuse prints the badge that goes with err, if this is a badge
-			// run, and returns err.
-			refuse := func(err error) error {
-				var badgeErr error
-				switch {
-				case ExitCode(err) == 3:
-					badgeErr = emptyScopeBadge()
-				case flagBadge:
-					badgeErr = refusalBadge()
-				}
-				if badgeErr != nil {
-					return badgeErr
-				}
-				return err
-			}
 			scope := scopeResult{All: true, Expr: "library"}
 			if strings.TrimSpace(flagScope) != "" {
 				spec, perr := parseScopeSpec(flagScope)
@@ -773,7 +773,7 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				var lockErr error
 				lockPaths, _, lockErr = outputLockSetForTargets([]string{writeBaselinePath, reportPath})
 				if lockErr != nil {
-					return fmt.Errorf("resolving output path: %w", lockErr)
+					return refuse(fmt.Errorf("resolving output path: %w", lockErr))
 				}
 			}
 			// exitErr is decided after the report is rendered; the baseline is
