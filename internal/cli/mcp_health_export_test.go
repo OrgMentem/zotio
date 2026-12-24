@@ -29,6 +29,23 @@ func TestHealthJSONNoStore(t *testing.T) {
 	}
 }
 
+// A mirror without a completed items pass must not read as a clean library.
+func TestHealthJSONRefusesUnfinishedItemsMirror(t *testing.T) {
+	seedMCPGraphStore(t) // items, but no items checkpoint
+
+	data, err := mustResolveMCPLibrary(t).HealthJSON(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, report := got["findings"]; report || got["synced"] != false {
+		t.Fatalf("health = %s, want synced:false and no report", data)
+	}
+}
+
 // HealthJSON checks ctx before the audit starts, so only cancellation during
 // the audit reaches these queries. Every check the health resource runs must
 // return the request's cancellation instead of finishing its SQL; the two live

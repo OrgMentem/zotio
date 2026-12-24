@@ -642,15 +642,21 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 			// The synced_store preflight accepts a store with ANY synced
 			// resource, but every check reads items. With items never synced
 			// the checks run over zero items and a gate passes an uninspected
-			// library, so a gated or badge run refuses (exit 9) instead.
+			// library, so a gated or badge run refuses (exit 9) instead, and
+			// so does one that would record the empty result as a baseline.
 			// --require-fresh keeps its own never-synced verdict (exit 12).
-			if syncedAt == nil && flagRequireFresh == 0 && (flagBadge || failOn != "" || failOnNew != "") {
+			certifies := flagBadge || failOn != "" || failOnNew != "" || writeBaselinePath != ""
+			if syncedAt == nil && flagRequireFresh == 0 {
 				const detail = "the local store has never synced items, so there is nothing to inspect"
-				if flagBadge {
+				switch {
+				case flagBadge:
 					return notSyncedBadge(detail)
+				case certifies:
+					return emitPreconditionUnmetWithRemediation(cmd.OutOrStdout(), flags, commandRegistryPath(cmd), preconditionSyncedStore, detail,
+						librarySyncRemediation(flags, remediationFor(cmd.Context(), flags, preconditionSyncedStore), "zotio sync"))
+				case !flags.quiet:
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s; run '%s' first\n", detail, libraryScopedCommand(flags, "zotio sync"))
 				}
-				return emitPreconditionUnmetWithRemediation(cmd.OutOrStdout(), flags, commandRegistryPath(cmd), preconditionSyncedStore, detail,
-					librarySyncRemediation(flags, remediationFor(cmd.Context(), flags, preconditionSyncedStore), "zotio sync"))
 			}
 			// Older mirrors can carry a freshness stamp from an unfinished
 			// first pass. Gates and the badge must also check the completed-pass
@@ -662,7 +668,7 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				}
 				if !ready {
 					const detail = "the first items sync has not finished, so the checks would inspect only part of the library"
-					if flagBadge || failOn != "" || failOnNew != "" || flagRequireFresh > 0 {
+					if certifies || flagRequireFresh > 0 {
 						if flagBadge {
 							return notSyncedBadge(detail)
 						}
@@ -874,7 +880,7 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				if exitErr == nil {
 					exitErr = newGateErr
 				}
-				if writeBaselinePath != "" && !flags.dryRun && newGateErr == nil {
+				if writeBaselinePath != "" && !flags.dryRun && newGateErr == nil && syncedAt != nil {
 					return writeHealthBaseline(writeBaselinePath, preset, report.Scope.Expr, writeLibrary, healthCurrentFindings(report), healthObservedKinds(report))
 				}
 				return nil
