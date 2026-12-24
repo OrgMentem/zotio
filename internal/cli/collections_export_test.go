@@ -44,9 +44,9 @@ func (c exportClientStub) Get(path string, params map[string]string) (json.RawMe
 	return response.data, response.err
 }
 
-func (c exportClientStub) GetWithHeader(path string, params map[string]string, _ string) (json.RawMessage, string, error) {
+func (c exportClientStub) GetWithResponseHeadersContext(_ context.Context, path string, params map[string]string) (json.RawMessage, http.Header, error) {
 	data, err := c.Get(path, params)
-	return data, "", err
+	return data, nil, err
 }
 
 func TestExportCollectionRejectsMalformedSubcollections(t *testing.T) {
@@ -55,7 +55,7 @@ func TestExportCollectionRejectsMalformedSubcollections(t *testing.T) {
 		"/collections/ROOT/collections": {data: json.RawMessage(`{`)},
 	}
 	var out bytes.Buffer
-	err := exportCollection(client, &out, "ROOT", "bibtex", false, 200, map[string]bool{})
+	err := exportCollection(context.Background(), client, &out, "ROOT", "bibtex", false, 200)
 	if err == nil || !strings.Contains(err.Error(), "decoding subcollections for ROOT") {
 		t.Fatalf("exportCollection error = %v, want contextual decode failure", err)
 	}
@@ -68,7 +68,7 @@ func TestExportCollectionPropagatesRecursiveFailure(t *testing.T) {
 		"/collections/SUB/items":        {err: errors.New("network unavailable")},
 	}
 	var out bytes.Buffer
-	err := exportCollection(client, &out, "ROOT", "bibtex", false, 200, map[string]bool{})
+	err := exportCollection(context.Background(), client, &out, "ROOT", "bibtex", false, 200)
 	if err == nil || !strings.Contains(err.Error(), "exporting subcollection SUB") || !strings.Contains(err.Error(), "fetching items for collection SUB") {
 		t.Fatalf("exportCollection error = %v, want recursive fetch context", err)
 	}
@@ -80,7 +80,7 @@ func TestExportCollectionHealthyOutputUnchanged(t *testing.T) {
 		"/collections/ROOT/collections": {data: json.RawMessage(`[]`)},
 	}
 	var out bytes.Buffer
-	if err := exportCollection(client, &out, "ROOT", "bibtex", false, 200, map[string]bool{}); err != nil {
+	if err := exportCollection(context.Background(), client, &out, "ROOT", "bibtex", false, 200); err != nil {
 		t.Fatalf("exportCollection: %v", err)
 	}
 	if got := out.String(); got != "@article{one}\n" {
@@ -96,7 +96,7 @@ func TestExportCollectionCSLJSONCombinesRecursiveItems(t *testing.T) {
 		"/collections/SUB/collections":  {data: json.RawMessage(`[]`)},
 	}
 	var out bytes.Buffer
-	if err := exportCollection(client, &out, "ROOT", "csljson", false, 200, map[string]bool{}); err != nil {
+	if err := exportCollection(context.Background(), client, &out, "ROOT", "csljson", false, 200); err != nil {
 		t.Fatalf("exportCollection: %v", err)
 	}
 	var items []map[string]string
@@ -204,8 +204,9 @@ func (s *exportPageStub) Get(path string, params map[string]string) (json.RawMes
 	return data, err
 }
 
-func (s *exportPageStub) GetWithHeader(path string, params map[string]string, _ string) (json.RawMessage, string, error) {
-	return s.resolve(path, params)
+func (s *exportPageStub) GetWithResponseHeadersContext(_ context.Context, path string, params map[string]string) (json.RawMessage, http.Header, error) {
+	data, total, err := s.resolve(path, params)
+	return data, http.Header{"Total-Results": {total}}, err
 }
 
 func manyIDs(prefix string, n int) []string {
@@ -226,7 +227,7 @@ func TestExportCollectionWalksEveryItemPage(t *testing.T) {
 		subcols: map[string][]string{"ROOT": nil},
 	}
 	var out bytes.Buffer
-	if err := exportCollection(client, &out, "ROOT", "bibtex", true, 0, map[string]bool{}); err != nil {
+	if err := exportCollection(context.Background(), client, &out, "ROOT", "bibtex", true, 0); err != nil {
 		t.Fatalf("exportCollection: %v", err)
 	}
 	for _, id := range ids {
@@ -248,7 +249,7 @@ func TestExportCollectionClampsPageSizeAndStillExportsEverything(t *testing.T) {
 		subcols: map[string][]string{"ROOT": nil},
 	}
 	var out bytes.Buffer
-	if err := exportCollection(client, &out, "ROOT", "bibtex", true, 200, map[string]bool{}); err != nil {
+	if err := exportCollection(context.Background(), client, &out, "ROOT", "bibtex", true, 200); err != nil {
 		t.Fatalf("exportCollection: %v", err)
 	}
 	if !strings.Contains(out.String(), "@article{item249}") {
@@ -274,7 +275,7 @@ func TestExportCollectionWalksEveryPageWithoutTotalResults(t *testing.T) {
 		noTotal: true,
 	}
 	var out bytes.Buffer
-	if err := exportCollection(client, &out, "ROOT", "bibtex", true, 0, map[string]bool{}); err != nil {
+	if err := exportCollection(context.Background(), client, &out, "ROOT", "bibtex", true, 0); err != nil {
 		t.Fatalf("exportCollection: %v", err)
 	}
 	if !strings.Contains(out.String(), "@article{item249}") {
@@ -291,7 +292,7 @@ func TestExportCollectionErrorsWhenTheServerIgnoresStart(t *testing.T) {
 		ignoreStart: true,
 	}
 	var out bytes.Buffer
-	err := exportCollection(client, &out, "ROOT", "bibtex", true, 0, map[string]bool{})
+	err := exportCollection(context.Background(), client, &out, "ROOT", "bibtex", true, 0)
 	if err == nil || !strings.Contains(err.Error(), "ignored start") {
 		t.Fatalf("exportCollection error = %v, want ignored-start failure", err)
 	}
@@ -310,7 +311,7 @@ func TestExportCollectionErrorsWhenServerClampsAtLaterOffset(t *testing.T) {
 				clampLateStarts: true,
 			}
 			var out bytes.Buffer
-			err := exportCollection(client, &out, "ROOT", "bibtex", true, 0, map[string]bool{})
+			err := exportCollection(context.Background(), client, &out, "ROOT", "bibtex", true, 0)
 			if err == nil || !strings.Contains(err.Error(), "ignored start") {
 				t.Fatalf("exportCollection error = %v, want ignored-start failure", err)
 			}
@@ -324,7 +325,7 @@ func TestCollectCollectionCSLJSONWalksEveryItemPage(t *testing.T) {
 		subcols: map[string][]string{"ROOT": nil},
 	}
 	var out bytes.Buffer
-	if err := exportCollection(client, &out, "ROOT", "csljson", true, 0, map[string]bool{}); err != nil {
+	if err := exportCollection(context.Background(), client, &out, "ROOT", "csljson", true, 0); err != nil {
 		t.Fatalf("exportCollection: %v", err)
 	}
 	var items []map[string]string
@@ -349,7 +350,7 @@ func TestExportCollectionWalksEverySubcollectionPage(t *testing.T) {
 	client := &exportPageStub{items: items, subcols: subcols}
 
 	var out bytes.Buffer
-	if err := exportCollection(client, &out, "ROOT", "bibtex", false, 0, map[string]bool{}); err != nil {
+	if err := exportCollection(context.Background(), client, &out, "ROOT", "bibtex", false, 0); err != nil {
 		t.Fatalf("exportCollection: %v", err)
 	}
 	for _, child := range children {
@@ -370,7 +371,7 @@ func TestCollectCollectionCSLJSONErrorsWhenTheServerIgnoresStart(t *testing.T) {
 		ignoreStart: true,
 	}
 	var out bytes.Buffer
-	err := exportCollection(client, &out, "ROOT", "csljson", true, 0, map[string]bool{})
+	err := exportCollection(context.Background(), client, &out, "ROOT", "csljson", true, 0)
 	if err == nil || !strings.Contains(err.Error(), "ignored start") {
 		t.Fatalf("exportCollection error = %v, want ignored-start failure", err)
 	}
@@ -396,7 +397,7 @@ func TestExportCollectionErrorsWhenSubcollectionPagingIgnoresStart(t *testing.T)
 
 	var out bytes.Buffer
 	// flat=false, or exportCollection returns before it ever reads subcollections.
-	err := exportCollection(client, &out, "ROOT", "bibtex", false, 0, map[string]bool{})
+	err := exportCollection(context.Background(), client, &out, "ROOT", "bibtex", false, 0)
 	if err == nil || !strings.Contains(err.Error(), "ignored start") {
 		t.Fatalf("exportCollection error = %v, want ignored-start failure", err)
 	}
@@ -415,7 +416,7 @@ func TestExportCollectionKeepsGoingPastABlankMiddlePageWithoutTotalResults(t *te
 		noTotal: true,
 	}
 	var out bytes.Buffer
-	if err := exportCollection(client, &out, "ROOT", "bibtex", true, 0, map[string]bool{}); err != nil {
+	if err := exportCollection(context.Background(), client, &out, "ROOT", "bibtex", true, 0); err != nil {
 		t.Fatalf("exportCollection: %v", err)
 	}
 	for _, id := range manyIDs("item", 50) {
@@ -434,7 +435,7 @@ func TestExportCollectionWalksPastConsecutiveBlankPages(t *testing.T) {
 		subcols: map[string][]string{"ROOT": nil},
 	}
 	var out bytes.Buffer
-	if err := exportCollection(client, &out, "ROOT", "bibtex", true, 0, map[string]bool{}); err != nil {
+	if err := exportCollection(context.Background(), client, &out, "ROOT", "bibtex", true, 0); err != nil {
 		t.Fatalf("exportCollection: %v", err)
 	}
 	if !strings.Contains(out.String(), "@article{item049}") {
@@ -451,7 +452,7 @@ func TestExportCollectionDeduplicatesBibTeXKeysAcrossPages(t *testing.T) {
 		bibtex:  map[string]string{"first": "same", "second": "same"},
 	}
 	var out bytes.Buffer
-	if err := exportCollection(client, &out, "ROOT", "bibtex", true, 1, map[string]bool{}); err != nil {
+	if err := exportCollection(context.Background(), client, &out, "ROOT", "bibtex", true, 1); err != nil {
 		t.Fatalf("exportCollection: %v", err)
 	}
 	if got := out.String(); strings.Count(got, "@article{same,") != 1 || strings.Count(got, "@article{same-1,") != 1 || strings.Count(got, "title = {same}") != 2 {
@@ -558,7 +559,7 @@ func TestExportCollectionDeduplicatesBibTeXKeysAcrossSubcollections(t *testing.T
 		bibtex: map[string]string{"root": "same", "sub": "same"},
 	}
 	var out bytes.Buffer
-	if err := exportCollection(client, &out, "ROOT", "bibtex", false, 1, map[string]bool{}); err != nil {
+	if err := exportCollection(context.Background(), client, &out, "ROOT", "bibtex", false, 1); err != nil {
 		t.Fatalf("exportCollection: %v", err)
 	}
 	if got := out.String(); strings.Count(got, "@article{same,") != 1 || strings.Count(got, "@article{same-1,") != 1 {
@@ -1096,5 +1097,55 @@ func TestCollectionsExportJSONDoesNotMixLiveAndMirrorPages(t *testing.T) {
 	}
 	if _, statErr := os.Stat(output); !os.IsNotExist(statErr) {
 		t.Fatalf("partial export was published: %v", statErr)
+	}
+}
+
+// An edit or removal between pages shifts every later offset, so a changed
+// version or count must refuse the export instead of publishing around the gap.
+func TestCollectionsExportRefusesAChangingCollection(t *testing.T) {
+	removeFirst := func(l *exportLibrary, collKey string, start int) bool {
+		if start > 0 && len(l.collections[collKey]) == 150 {
+			l.collections[collKey] = l.collections[collKey][1:]
+			l.version++
+		}
+		return true
+	}
+	editBetweenCollections := func(l *exportLibrary, collKey string, _ int) bool {
+		if collKey == "SUB" {
+			l.version = 1
+		}
+		return true
+	}
+	for _, format := range []string{"bibtex", "ris", "csljson", "json"} {
+		for name, change := range map[string]struct {
+			noVersion bool
+			hook      func(*exportLibrary, string, int) bool
+		}{
+			"removal":                   {hook: removeFirst},
+			"removal without a version": {noVersion: true, hook: removeFirst},
+			"edit between collections":  {hook: editBetweenCollections},
+		} {
+			t.Run(format+"/"+name, func(t *testing.T) {
+				library := &exportLibrary{
+					collections: map[string][]string{"ROOT": manyIDs("item", 150), "SUB": {"subitem"}},
+					children:    map[string][]string{"ROOT": {"SUB"}},
+					noVersion:   change.noVersion,
+					onItemPage:  change.hook,
+				}
+				library.start(t)
+				output := filepath.Join(t.TempDir(), "refs")
+				if err := os.WriteFile(output, []byte("previous"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				_, err := runCollectionsExportCmd(t, &rootFlags{dataSource: "live", noCache: true, quiet: true, timeout: 5 * time.Second}, "ROOT", "--format", format, "-o", output)
+				if err == nil {
+					t.Fatal("export of a changing collection succeeded")
+				}
+				assertPreconditionExitCode(t, err, 9)
+				if data, readErr := os.ReadFile(output); readErr != nil || string(data) != "previous" {
+					t.Fatalf("previous artifact = %q, %v", data, readErr)
+				}
+			})
+		}
 	}
 }

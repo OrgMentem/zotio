@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -255,26 +256,12 @@ func walkExportPages(ctx context.Context, c *client.Client, flags *rootFlags, pa
 		if err := json.Unmarshal(data, &page); err != nil {
 			return apiErr(fmt.Errorf("decoding %s page at start %d: %w", path, start, err))
 		}
-		// Offsets are only stable while the library is. Every page, and a
-		// resumed run, must report the version the traversal started at, or an
-		// edit that reorders the listing duplicates one record and drops another.
-		pageVersion := strings.TrimSpace(headers.Get("Last-Modified-Version"))
-		if !versionPinned {
-			versionPinned = true
-			cp.LibraryVersion = pageVersion
-		} else if pageVersion != cp.LibraryVersion {
-			return preconditionErr(fmt.Errorf("the library changed during the export (%s Last-Modified-Version %s, then %s at start %d); rerun without --resume to start over", path, describeLibraryVersion(cp.LibraryVersion), describeLibraryVersion(pageVersion), start))
+		const remedy = "rerun without --resume to start over"
+		if err := pinExportVersion(cp, &versionPinned, path, start, headers, remedy); err != nil {
+			return err
 		}
-		n, present, err := parseTotalResults(headers.Get("Total-Results"))
-		if err != nil {
-			return apiErr(fmt.Errorf("%s page at start %d: %w", path, start, err))
-		}
-		if present {
-			if cp.TotalResults == nil {
-				cp.TotalResults = &n
-			} else if *cp.TotalResults != n {
-				return preconditionErr(fmt.Errorf("the library changed during the export (Total-Results %d, then %d at start %d); rerun without --resume to start over", *cp.TotalResults, n, start))
-			}
+		if err := pinExportTotal(cp, path, start, headers, remedy); err != nil {
+			return err
 		}
 		next := start + len(page)
 		capped := limit > 0 && cp.Fetched+len(page) >= limit
@@ -294,6 +281,43 @@ func walkExportPages(ctx context.Context, c *client.Client, flags *rootFlags, pa
 		}
 	}
 
+	return nil
+}
+
+// pinExportVersion holds one page of an offset walk to the library version the
+// walk started at. Offsets are only stable while the library is: every page,
+// and a resumed run, must report that version, or an edit that reorders the
+// listing duplicates one record and drops another. The desktop local API
+// reports no version, so there the pin only notices one appearing.
+func pinExportVersion(cp *exportCheckpoint, pinned *bool, path string, start int, headers http.Header, remedy string) error {
+	version := strings.TrimSpace(headers.Get("Last-Modified-Version"))
+	if !*pinned {
+		*pinned = true
+		cp.LibraryVersion = version
+		return nil
+	}
+	if version != cp.LibraryVersion {
+		return preconditionErr(fmt.Errorf("the library changed during the export (%s Last-Modified-Version %s, then %s at start %d); %s", path, describeLibraryVersion(cp.LibraryVersion), describeLibraryVersion(version), start, remedy))
+	}
+	return nil
+}
+
+// pinExportTotal holds one page of a listing to the Total-Results its walk
+// first reported, which is the only change evidence a server without library
+// versions gives.
+func pinExportTotal(cp *exportCheckpoint, path string, start int, headers http.Header, remedy string) error {
+	n, present, err := parseTotalResults(headers.Get("Total-Results"))
+	if err != nil {
+		return apiErr(fmt.Errorf("%s page at start %d: %w", path, start, err))
+	}
+	if !present {
+		return nil
+	}
+	if cp.TotalResults == nil {
+		cp.TotalResults = &n
+	} else if *cp.TotalResults != n {
+		return preconditionErr(fmt.Errorf("the library changed during the export (Total-Results %d, then %d at start %d); %s", *cp.TotalResults, n, start, remedy))
+	}
 	return nil
 }
 

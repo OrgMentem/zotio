@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -25,16 +26,16 @@ func (g *pathencCaptureGetter) Get(path string, params map[string]string) (json.
 	return json.RawMessage(`[]`), nil
 }
 
-func (g *pathencCaptureGetter) GetWithHeader(path string, params map[string]string, _ string) (json.RawMessage, string, error) {
+func (g *pathencCaptureGetter) GetWithResponseHeadersContext(_ context.Context, path string, params map[string]string) (json.RawMessage, http.Header, error) {
 	data, err := g.Get(path, params)
-	return data, "", err
+	return data, nil, err
 }
 
 func TestCollectionsExportEscapesCollectionPathSegments(t *testing.T) {
 	getter := &pathencCaptureGetter{}
 	var out bytes.Buffer
 
-	if err := exportCollection(getter, &out, "../ROOT/A", "bibtex", false, 50, map[string]bool{}); err != nil {
+	if err := exportCollection(context.Background(), getter, &out, "../ROOT/A", "bibtex", false, 50); err != nil {
 		t.Fatalf("exportCollection returned error: %v", err)
 	}
 
