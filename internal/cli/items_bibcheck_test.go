@@ -1056,3 +1056,39 @@ func TestBibcheckPandocCiteKeyGrammar(t *testing.T) {
 		t.Fatalf("occurrences = %+v, want lines 5 and 9", got)
 	}
 }
+
+// Quarto and pandoc-crossref labels are not citations, unless the library
+// holds exactly that key. bibcheck and bibliography --manuscript must agree.
+func TestBibcheckMarkdownCrossReferences(t *testing.T) {
+	home := bibcheckIsolatedHome(t)
+	seedBibcheckItems(t, []json.RawMessage{
+		json.RawMessage(`{"key":"OK1","version":1,"data":{"key":"OK1","itemType":"journalArticle","title":"Known","creators":[{"lastName":"Doe"}],"date":"2024","publicationTitle":"J","extra":"Citation Key: sec-smith"}}`),
+	})
+	qmd := filepath.Join(home, "chapter.qmd")
+	writeTestFile(t, qmd, "@fig-plot @Tbl-a @sec-intro @eq-x @lst-a @thm-a @def-b @nte-c @fig:plot @Sec:b @sec-smith @figueroa2020\n")
+
+	report, _, err := runBibcheckJSON(t, qmd, "--fail-on-unknown")
+	if code := ExitCode(err); code != 11 {
+		t.Fatalf("exit = %d (%v), want 11 for figueroa2020", code, err)
+	}
+	if got := bibcheckCiteKeyOrder(report.Keys); !reflect.DeepEqual(got, []string{"sec-smith", "figueroa2020"}) {
+		t.Fatalf("keys = %q, want sec-smith and figueroa2020", got)
+	}
+
+	occurrences, _, err := parseManuscriptFiles([]string{qmd}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolution := resolveManuscriptCitations(occurrences, []citekeyItem{{Key: "OK1", CiteKey: "sec-smith"}})
+	if !reflect.DeepEqual(resolution.ItemKeys, []string{"OK1"}) || len(resolution.Unresolved) != 1 || resolution.Unresolved[0].Key.CiteKey != "figueroa2020" {
+		t.Fatalf("resolution = %+v, want OK1 resolved and only figueroa2020 unresolved", resolution)
+	}
+
+	// In TeX, \cite{fig:x} is a citation whatever its name.
+	tex := filepath.Join(home, "a.tex")
+	writeTestFile(t, tex, `\cite{fig:x}`)
+	report, _, _ = runBibcheckJSON(t, tex)
+	if report.Summary.Unknown != 1 {
+		t.Fatalf("tex summary = %+v, want fig:x unknown", report.Summary)
+	}
+}
