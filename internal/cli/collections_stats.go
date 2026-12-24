@@ -123,6 +123,10 @@ func newCollectionsStatsCmd(flags *rootFlags) *cobra.Command {
 			if err := requireMirrorOnlySource(flags, cmd.CommandPath()); err != nil {
 				return err
 			}
+			// A table would show top_venues only and drop the statistics.
+			if err := requireTabularOutput(flags, cmd.CommandPath()); err != nil {
+				return err
+			}
 
 			rawDB, err := openStoreForRead(cmd.Context(), "zotio")
 			if err != nil {
