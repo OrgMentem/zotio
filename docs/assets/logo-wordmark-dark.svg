@@ -4,7 +4,7 @@
   <style>
     :root {
       --mark: #FBFCFE;
-      --brand: #6366F1;
+      --brand: #818CF8;
       --gold: #E6C877;
       --cycle: 10s;
       --ease-out: cubic-bezier(.22, 1, .36, 1);

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>zotio badge — paper tile</title>
+  <desc>The zotio badge on a paper-colored rounded tile, legible on light and dark surfaces alike: dark ink ring, indigo z, gold i-dot in the ring's break. Source for favicon.png.</desc>
+  <g id="background">
+    <rect width="512" height="512" rx="100" fill="#FBFCFE"/>
+  </g>
+  <g transform="translate(35.84 35.84) scale(0.86)">
+    <g id="icon">
+      <path d="M342.2 71.1 A204 204 0 1 0 440.9 169.8" fill="none" stroke="#1E2A44" stroke-width="46" stroke-linecap="round"/>
+      <path fill="#4F46E5" d="M148 156 H364 V210 L240 302 H364 V356 H148 V302 L272 210 H148 Z"/>
+    </g>
+    <g id="accent">
+      <circle cx="400.2" cy="111.8" r="27" fill="#E6C877"/>
+    </g>
+  </g>
+</svg>

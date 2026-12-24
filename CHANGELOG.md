@@ -72,6 +72,12 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   preview listed a symlink or a directory as a file it would replace and
   exited 0.
 
+- **The zotio logo is legible in dark mode.** The favicon's dark ring almost
+  disappeared on a dark browser tab; the mark now sits on a paper-colored
+  tile. The z in the dark README and docs wordmark is a lighter indigo. New
+  brand files: `logo-tile.svg` for any background, `logo-dark.svg` for dark
+  ones.
+
 ### Security
 
 - **Release checksums cover the MCPB bundles.** `checksums.txt`, the file that
