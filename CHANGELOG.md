@@ -36,6 +36,87 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   short the work-queue read or the lookups was reported as
   `enrich_lookup_failed`.
 
+- **Writes follow a group library base URL.** With a local
+  `ZOTERO_BASE_URL` that names `/groups/<id>`, reads came from the group and
+  writes went to the personal library. Both now use the group.
+
+- **Demo mode never writes to your real library.** With `ZOTIO_DEMO=1`, a create
+  with `--yes` was saved through the desktop connector when Zotero was open. It
+  is now refused with exit 9.
+
+- **Filing a child note or attachment no longer detaches it.** Zotero makes a
+  child standalone when a write files it into a collection. `items move`, `items
+  add-to-collection` and `items update --collections` refuse, and `journal undo`
+  reports a conflict.
+
+- **`items trash empty` refuses an empty `--older-than` or `--keys-from`.** An
+  unset shell variable selected the whole trash.
+
+- **Permanent deletes are safer.** `items delete --permanent` and `items trash
+  empty` remove selected children before their parents, so a run no longer stops
+  on a 404. The `items delete --permanent` preview counts every descendant that
+  it destroys, and the `collections delete` preview counts all nested
+  subcollections. `items delete`, `items restore` and `items trash empty` keep
+  exit 13 for a partial run.
+
+- **`items restore` leaves an item alone that is not in the trash.** It reports
+  `not_trashed`. Before, `journal undo` of such a run trashed the item.
+
+- **`items update` detects an edit made after its plan.** It sends the version
+  that the plan read, so an edit in between is a conflict instead of an
+  overwrite. It refuses field flags together with `--stdin`, and an empty
+  `--tags` or `--collections`; pass `[]` to clear a list.
+
+- **Refused writes exit with their HTTP class.** `items update`, `collections
+  move` and `collections update` exited 1 with the raw server response. They now
+  exit 3, 4, 5 or 7 with a hint, as `collections delete` does. A conflict still
+  exits 1.
+
+- **`items create` reports only what it created.** After Zotero refused a save,
+  an unrelated recent item could be reported as the new one.
+  `--connector-target` is refused when the create goes through the Web API.
+
+- **`attachments add` does not upload into another client's attachment.** A
+  same-named attachment without a file yet counted as an unfinished upload of
+  zotio. It is now a conflict, unless its title and content type match this
+  upload. `--via connector` refuses a group base URL and `--connector-target`.
+
+- **Collections by name are resolved safely.** `items add-to-collection` matches
+  only top-level collections, refuses an ambiguous name, reads the list
+  uncached, and reports an unconfirmed create as unknown.
+
+- **Collection writes refuse what Zotero would misread.** `collections move` and
+  `collections update --parent-collection` refuse a move under the collection's
+  own subtree. `collections create --stdin` refuses a body that would change an
+  existing collection. `collections update --stdin` with `parentCollection: null`
+  moves to the top level; it reported success and changed nothing.
+
+- **Tag names are trimmed as Zotero does.** `tags rename --to`, `items tags add`,
+  `items update` and `items create` refuse a blank name; renaming a tag to a
+  blank name deleted it. `tags rename` keeps a merged tag manual if either tag
+  was, and undo restores both types.
+
+- **`journal undo` is more careful.** It keeps a created item when you annotated
+  its PDF, trashes a created item whose later attachment step failed, reverses
+  two writes to one item last to first, reverses only what `items move` changed,
+  and reports an item that is already in the trash as a no-op.
+
+- **The local mirror keeps later writes** that zotio has not synced yet, behind
+  creator renames and repeated undos.
+
+- **`items duplicates` gives complete advice.** `resolve` names the relations
+  that stay with the duplicate and refuses a run with every matcher off, and
+  title groups recommend `resolve --title`.
+
+- **Listings are complete.** `items children` and `collections subcollections`
+  return every page, and `items trash` no longer lists items that were restored
+  or purged in Zotero since the last sync.
+
+- **Smaller fixes.** `items file` returns usable paths on Windows. `items open
+  --launch --dry-run` launches nothing. `items similar`, `items tags list` and
+  `journal list` honour `--quiet`, and `items similar` honours `--csv` and
+  `--plain`.
+
 - **Highlights of trashed items no longer appear in item bundles.** `items
   summarize`, note templates, vault sync, `collections bundle` and the MCP item
   bundle still printed highlights whose annotation, PDF or item was in the
