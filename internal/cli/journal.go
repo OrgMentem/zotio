@@ -1095,6 +1095,10 @@ type undoItemState struct {
 	} `json:"meta"`
 }
 
+func (s undoItemState) trashed() bool {
+	return deletedFlagTruthy(s.Deleted) || deletedFlagTruthy(s.Data.Deleted)
+}
+
 func (owned *journalChildOwnership) contains(parent, key string, child undoItemState) bool {
 	if owned.created[key] {
 		return true
@@ -1118,6 +1122,8 @@ var errUndoChildUnavailable = errors.New("children read failed")
 
 // Inspect the parent and each child page on the plane that would receive the
 // inverse. A nil ownership check is only used when reversing an item restore.
+// A zero version means there is nothing to trash: the item is gone or already
+// in the trash.
 func inspectUndoTrash(c *client.Client, path, key string, owned *journalChildOwnership) (int, []string, error) {
 	body, version, err := c.GetFromWriteBaseWithVersion(path, nil)
 	if err != nil {
@@ -1130,12 +1136,15 @@ func inspectUndoTrash(c *client.Client, path, key string, owned *journalChildOwn
 	if version <= 0 {
 		return 0, nil, fmt.Errorf("reading item version for %s: response did not include a version", key)
 	}
-	if owned == nil {
-		return version, nil, nil
-	}
 	var parent undoItemState
 	if err := json.Unmarshal(body, &parent); err != nil {
 		return 0, nil, fmt.Errorf("reading item %s: %w", key, err)
+	}
+	if parent.trashed() {
+		return 0, nil, nil
+	}
+	if owned == nil {
+		return version, nil, nil
 	}
 	blocking, err := undoForeignChildren(c, path, key, parent, owned)
 	if err != nil {
@@ -1285,9 +1294,7 @@ func applyUndoTrash(c *client.Client, path, key string, owned *journalChildOwner
 		return undoInspectFailure(err)
 	}
 	if version == 0 {
-		return "no_op", map[string]any{
-			"code": "already_trashed", "message": "item is already gone from the write plane",
-		}, nil
+		return "no_op", undoAlreadyTrashed(), nil
 	}
 	if len(blocking) > 0 {
 		return "conflict", undoChildConflict(key, blocking), nil
@@ -1300,6 +1307,12 @@ func applyUndoTrash(c *client.Client, path, key string, owned *journalChildOwner
 		detail = map[string]any{"deleted": true}
 	}
 	return status, detail, nil
+}
+
+func undoAlreadyTrashed() map[string]any {
+	return map[string]any{
+		"code": "already_trashed", "message": "item is already in the trash or gone from the write plane",
+	}
 }
 
 // undoBatchOp is one trash or restore inverse that rides in a batched write.
@@ -1416,10 +1429,8 @@ func (w *undoBatchWriter) inspect(chunk *undoBatchChunk) {
 		result := undoBatchResult{slot: -1}
 		row, found := rows[op.key]
 		switch {
-		case !found && op.trash:
-			result.status, result.detail = "no_op", map[string]any{
-				"code": "already_trashed", "message": "item is already gone from the write plane",
-			}
+		case op.trash && (!found || row.state.trashed()):
+			result.status, result.detail = "no_op", undoAlreadyTrashed()
 		case !found:
 			result.status, result.detail = "no_op", map[string]any{
 				"code":    "item_gone",
@@ -1428,7 +1439,7 @@ func (w *undoBatchWriter) inspect(chunk *undoBatchChunk) {
 		case row.version <= 0:
 			result.err = fmt.Errorf("reading item version for %s: response did not include a version", op.key)
 			result.status, result.detail = "failed", result.err.Error()
-		case !op.trash && !deletedFlagTruthy(row.state.Deleted) && !deletedFlagTruthy(row.state.Data.Deleted):
+		case !op.trash && !row.state.trashed():
 			result.status, result.detail = "no_op", map[string]any{
 				"code":    "already_restored",
 				"message": "item is already restored (not in the trash)",

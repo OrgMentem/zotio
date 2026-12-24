@@ -347,3 +347,37 @@ func TestJournalUndoTrashesCommittedCreateOfFailedOp(t *testing.T) {
 		})
 	}
 }
+
+// Trashing an item that is already in the trash is nothing to do.
+func TestJournalUndoLeavesAlreadyTrashedItemAlone(t *testing.T) {
+	const key = "PRNT2345"
+	for _, kind := range []string{"item_create", "item_restore"} {
+		for _, extra := range [][]string{nil, {"--batch"}} {
+			t.Run(kind+strings.Join(extra, ""), func(t *testing.T) {
+				setMutationCLIEndpoint(t, "")
+				installJournalIdentityRecorders(t)
+				plane := &undoBatchPlane{
+					t:     t,
+					items: map[string]map[string]any{key: {"version": float64(40), "itemType": "book", "deleted": float64(1)}},
+					// The children of a trashed item are not the run's to judge.
+					children: map[string][]map[string]any{key: {{"key": "NOTE2345", "data": map[string]any{"itemType": "note"}}}},
+				}
+				server := httptest.NewServer(http.HandlerFunc(plane.serve))
+				defer server.Close()
+				writeUndoBatchEntry(t, mutation.JournalEntry{
+					RunID: "run1", Library: "user", Timestamp: time.Now(),
+					Ops: []mutation.JournalOp{{ID: "c", Key: key, Kind: kind, Status: "applied", Changes: []mutation.Change{{Field: "item", Add: "x"}}}},
+				})
+				out, _, err := runJournalIdentityCommand(t, append([]string{"--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", "run1", "--json", "--yes"}, extra...)...)
+				var env mutation.Envelope
+				if err != nil || json.Unmarshal([]byte(out), &env) != nil || env.Result == nil || len(env.Result.Items) != 1 {
+					t.Fatalf("undo: %v; out=%s", err, out)
+				}
+				reason, _ := env.Result.Items[0].Reason.(map[string]any)
+				if env.Result.Items[0].Status != "no_op" || reason["code"] != "already_trashed" || plane.patches != 0 || len(plane.posts) != 0 {
+					t.Fatalf("item = %+v, %d PATCH, %d POST; want already_trashed no-op without a write", env.Result.Items[0], plane.patches, len(plane.posts))
+				}
+			})
+		}
+	}
+}
