@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"testing"
 	"zotio/internal/store"
 )
@@ -90,5 +91,21 @@ func TestTagsInventoryAggregationAndCollectionScope(t *testing.T) {
 				t.Errorf("inventory = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTagInventoryOrdersCaseVariantsDeterministically(t *testing.T) {
+	var rows []map[string]any
+	for _, tag := range []string{"aI", "ai", "AI", "Ai"} {
+		rows = append(rows, map[string]any{"item_key": "K", "tag_json": `{"tag":"` + tag + `"}`, "coll_key_json": `"C"`})
+	}
+	for range 50 {
+		var got []string
+		for _, row := range buildTagInventory(rows, rows, "") {
+			got = append(got, row.Tag)
+		}
+		if !slices.Equal(got, []string{"AI", "Ai", "aI", "ai"}) {
+			t.Fatalf("order = %v, want byte order among case variants", got)
+		}
 	}
 }
