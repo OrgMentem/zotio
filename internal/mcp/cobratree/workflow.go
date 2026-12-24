@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	mcplib "github.com/mark3labs/mcp-go/mcp"
@@ -104,8 +105,19 @@ func workflowSubmitHandler(rootFactory func() *cobra.Command) server.ToolHandler
 		}
 		specPath := file.Name()
 		defer func() {
+			// The spec and the runner's files beside it: a group run names its
+			// checkpoint after the group. They hold step output, and nothing can
+			// resume them once the spec is gone.
+			// Named files first: a directory that cannot be listed still loses them.
 			_ = os.Remove(specPath)
 			_ = os.Remove(specPath + ".checkpoint.json")
+			dir, prefix := filepath.Split(specPath)
+			entries, _ := os.ReadDir(dir)
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), prefix) {
+					_ = os.Remove(filepath.Join(dir, entry.Name()))
+				}
+			}
 		}()
 		if err := json.NewEncoder(file).Encode(spec); err != nil {
 			_ = file.Close()

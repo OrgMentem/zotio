@@ -85,6 +85,9 @@ func workflowSubmitTestRoot() *cobra.Command {
 				"mode":  "preview",
 			}
 			if yes {
+				if err := os.WriteFile(args[0]+".group-42.checkpoint.json", []byte(`{"interrupted":true}`), 0o600); err != nil {
+					return err
+				}
 				if err := os.WriteFile(args[0]+".checkpoint.json", []byte(`{"interrupted":true}`), 0o600); err != nil {
 					return err
 				}
