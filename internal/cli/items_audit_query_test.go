@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -533,5 +534,41 @@ func TestRepairPDFQueueAcceptsEveryParentTypeTheCheckReports(t *testing.T) {
 	}
 	if got["ATT9"] {
 		t.Errorf("repair queue = %v, must not accept an attachment key", got)
+	}
+}
+
+// Zotero names a case's, statute's, email's and patent's title and date after
+// the type, and a legal source has no author.
+func TestCitationCheckReadsTypeSpecificFields(t *testing.T) {
+	db := seedStoreWithItems(t, []json.RawMessage{
+		json.RawMessage(`{"key":"STAT","data":{"itemType":"statute","nameOfAct":"Clean Air Act","dateEnacted":"1970"}}`),
+		json.RawMessage(`{"key":"CASE","data":{"itemType":"case","caseName":"Roe v. Wade","dateDecided":"1973"}}`),
+		json.RawMessage(`{"key":"BILL","data":{"itemType":"bill","title":"A Bill","date":"2001"}}`),
+		json.RawMessage(`{"key":"HEAR","data":{"itemType":"hearing","title":"A Hearing","date":"2002"}}`),
+		json.RawMessage(`{"key":"MAIL","data":{"itemType":"email","subject":"Re: draft","date":"2020","creators":[{"lastName":"A"}]}}`),
+		json.RawMessage(`{"key":"PAT","data":{"itemType":"patent","title":"Widget","issueDate":"1999","creators":[{"lastName":"B"}]}}`),
+		json.RawMessage(`{"key":"NONAME","data":{"itemType":"statute","nameOfAct":"  ","dateEnacted":"1970"}}`),
+		json.RawMessage(`{"key":"NODATE","data":{"itemType":"case","caseName":"Doe v. Roe"}}`),
+		json.RawMessage(`{"key":"WEB","data":{"itemType":"webpage","title":"Page","date":"2020"}}`),
+		json.RawMessage(`{"key":"POD","data":{"itemType":"podcast","title":"Episode","creators":[{"lastName":"C"}]}}`),
+	})
+	rows, err := queryCitationIncompleteItems(context.Background(), db, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range rows {
+		got[sqlStringValue(r["key"])] = sqlStringValue(r["title"]) + "|" + sqlStringValue(r["missing"])
+	}
+	want := map[string]string{"NONAME": "|title", "NODATE": "Doe v. Roe|date", "WEB": "Page|creators"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("citation rows = %v, want %v", got, want)
+	}
+	summary, err := queryItemsAuditSummary(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.MissingCitation != len(want) {
+		t.Errorf("summary.MissingCitation = %d, want %d", summary.MissingCitation, len(want))
 	}
 }
