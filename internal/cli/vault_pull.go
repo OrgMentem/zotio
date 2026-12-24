@@ -219,6 +219,15 @@ func pullOne(c *client.Client, outDir, targetLib string, n *pushNote, flags *roo
 		res.Status = "unchanged"
 		return res
 	}
+	// The body is the recorded one: only metadata moved, such as a tag.
+	if sha256hex(liveHTML) == n.state.RemoteHash {
+		if preview {
+			res.Status = "would_pull"
+			res.Note = "record the new note version; keep local notes"
+			return res
+		}
+		return convergeNote(n, res, liveVer, liveHTML, n.state.SourceHash)
+	}
 
 	// Remote moved. A clean fast-forward is only safe when the local region has
 	// not changed since the last sync; otherwise both sides diverged.

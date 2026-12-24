@@ -270,3 +270,14 @@ func TestVaultPullRefusesContentMarkdownCannotCarry(t *testing.T) {
 		})
 	}
 }
+
+func TestVaultPullIgnoresMetadataOnlyVersionChange(t *testing.T) {
+	n := vaultRecoveryFixture(t, "local edit", vaultRecoveryBaseline("original"))
+	z := &vaultRecoveryRemote{version: 8, html: markdownToNoteHTML(vaultRecoveryCite, "original")}
+	c := vaultRecoveryClient(t, z)
+	res := pullOne(c, filepath.Dir(n.path), "", n, &rootFlags{maxChanges: -1}, false)
+	after := vaultRecoveryParse(t, n.path)
+	if res.Status != "converged" || after.region != "local edit" || after.state.NoteVersion != 8 || after.state.SourceHash != sha256hex("original") {
+		t.Fatalf("pull = %+v, note = %+v; want only the version advanced", res, after)
+	}
+}
