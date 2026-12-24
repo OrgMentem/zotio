@@ -6,6 +6,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -316,8 +318,38 @@ func TestUpdateDevVersionNeverAppearsBehind(t *testing.T) {
 	if !IsNewer("v1.2.3", "1.2.2") || IsNewer("1.2.3", "1.2.3") {
 		t.Fatal("unexpected released-version comparison")
 	}
-	if got := UpgradeHint("/opt/homebrew/bin/zotio", "https://example.test/releases"); got != "brew upgrade zotio" {
+	for version, development := range map[string]bool{
+		"0.35.0-31-gd9bde7a": true, "0.35.0-31-gd9bde7a-dirty": true, "0.35.0-dirty": true, "d9bde7a": true,
+		"0.35.0-rc.1": false, "v0.35.0": false,
+	} {
+		if got := IsDevelopmentVersion(version); got != development {
+			t.Errorf("IsDevelopmentVersion(%q) = %v, want %v", version, got, development)
+		}
+	}
+	// Homebrew links bin/zotio to its Cellar or Caskroom; a release unpacked
+	// into the same bin directory is not a Homebrew install.
+	prefix := t.TempDir()
+	cask := filepath.Join(prefix, "Caskroom", "zotio", "1.2.3", "zotio")
+	linked := filepath.Join(prefix, "bin", "zotio")
+	unpacked := filepath.Join(prefix, "bin", "zotio-tarball")
+	for _, dir := range []string{filepath.Dir(cask), filepath.Dir(linked)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{cask, unpacked} {
+		if err := os.WriteFile(file, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(cask, linked); err != nil {
+		t.Skipf("creating a symlink: %v", err)
+	}
+	if got := UpgradeHint(linked, "https://example.test/releases"); got != "brew upgrade zotio" {
 		t.Fatalf("homebrew hint = %q", got)
+	}
+	if got := UpgradeHint(unpacked, "https://example.test/releases"); got != "https://example.test/releases" {
+		t.Fatalf("unpacked release hint = %q", got)
 	}
 	if got := UpgradeHint("/Applications/zotio", "https://example.test/releases"); got != "https://example.test/releases" {
 		t.Fatalf("release hint = %q", got)
