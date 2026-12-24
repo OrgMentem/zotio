@@ -225,8 +225,15 @@ func OpenWithContext(ctx context.Context, dbPath string) (*Store, error) {
 
 	// busy_timeout first: it governs how the pragmas after it behave under
 	// contention, and the driver applies _pragma entries in order.
+	//
+	// _txlock=immediate makes BeginTx take the write lock up front. SQLite does
+	// not call the busy handler when a DEFERRED transaction that has already
+	// read upgrades to a write, so a read-first transaction would fail at once
+	// with SQLITE_BUSY while another process writes. Every transaction on this
+	// handle writes; the driver keeps ReadOnly transactions DEFERRED.
 	db, err := sql.Open("sqlite", dbPath+
-		"?_pragma=busy_timeout(5000)"+
+		"?_txlock=immediate"+
+		"&_pragma=busy_timeout(5000)"+
 		"&_pragma=journal_mode(WAL)"+
 		"&_pragma=synchronous(NORMAL)"+
 		"&_pragma=foreign_keys(ON)"+
