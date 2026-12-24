@@ -390,3 +390,27 @@ func TestBibcheckCheckRetractionsGatesEveryWithdrawingNoticeOncePerItem(t *testi
 		})
 	}
 }
+
+// A cited key held by two items cannot be pinned to one, so its retraction
+// status is unknown: under --fail-on that is exit 9, never a clean pass.
+func TestBibcheckCheckRetractionsAmbiguousKeyIsNotAPass(t *testing.T) {
+	home := bibcheckIsolatedHome(t)
+	seedBibcheckItems(t, []json.RawMessage{
+		bibcheckRetractionItem("DUP1", "dup", "10.777/retracted"),
+		bibcheckRetractionItem("DUP2", "dup", "10.777/retracted"),
+	})
+	newBibcheckCrossrefStub(t)
+	manuscript := filepath.Join(home, "paper.tex")
+	writeTestFile(t, manuscript, "\\cite{dup}\n")
+
+	report, _, err := runBibcheckJSON(t, manuscript, "--check-retractions", "--fail-on", "any")
+	if err == nil || ExitCode(err) != 9 {
+		t.Fatalf("err = %v, want exit 9", err)
+	}
+	if len(report.Skipped) != 1 || !strings.Contains(report.Skipped[0].Detail, "dup") {
+		t.Fatalf("skipped = %+v, want one skip naming the ambiguous key", report.Skipped)
+	}
+	if *report.Retractions != (bibcheckRetractionSummary{CitedItems: 1, Unchecked: 1}) {
+		t.Fatalf("retractions = %+v, want the ambiguous citation counted as not checked", report.Retractions)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -23,30 +24,26 @@ const (
 )
 
 // bibcheckItemResolver maps one manuscript citation occurrence to the library
-// item it cites. ok is false for an occurrence that resolves to no item or to
-// several, which the retraction check leaves alone: only a citation bibcheck
-// can pin to exactly one item is looked up.
-type bibcheckItemResolver func(bibcheckOccurrence) (itemKey string, ok bool)
+// items it names. Only a citation pinned to exactly one item is looked up; one
+// that names several is reported as not checked.
+type bibcheckItemResolver func(bibcheckOccurrence) []citekeyItem
 
-// bibcheckCiteKeyResolver resolves an occurrence by its citekey with the rule
-// bibcheck reports: a key held by exactly one item resolves.
+// bibcheckCiteKeyResolver resolves an occurrence by its citekey, as bibcheck's
+// key table does: a key held by several items is ambiguous.
 func bibcheckCiteKeyResolver(items []citekeyItem) bibcheckItemResolver {
 	byCiteKey := bibcheckItemsByCiteKey(items)
-	return func(o bibcheckOccurrence) (string, bool) {
-		matches := byCiteKey[o.CiteKey]
-		if len(matches) != 1 {
-			return "", false
-		}
-		return matches[0].Key, true
-	}
+	return func(o bibcheckOccurrence) []citekeyItem { return byCiteKey[o.CiteKey] }
 }
 
 // bibcheckCitedItem is one library item the manuscript cites, with every
 // manuscript location that cites it.
+// An ambiguous citation has no ItemKey; AmbiguousKeys then holds the items its
+// citekey names.
 type bibcheckCitedItem struct {
-	ItemKey   string
-	CiteKeys  []string
-	Locations []bibcheckLocation
+	ItemKey       string
+	AmbiguousKeys []string
+	CiteKeys      []string
+	Locations     []bibcheckLocation
 }
 
 // collectBibcheckCitedItems groups resolved occurrences by item, in
@@ -59,13 +56,25 @@ func collectBibcheckCitedItems(occurrences []bibcheckOccurrence, resolve bibchec
 	seenCiteKey := make(map[string]map[string]bool)
 	seenLocation := make(map[string]map[bibcheckLocation]bool)
 	for _, occurrence := range occurrences {
-		itemKey, ok := resolve(occurrence)
-		if !ok || itemKey == "" {
+		matches := resolve(occurrence)
+		if len(matches) == 0 {
 			continue
+		}
+		itemKey := matches[0].Key
+		var ambiguous []string
+		if len(matches) > 1 {
+			// Item keys are alphanumeric, so this cannot collide with one.
+			itemKey = "@" + occurrence.CiteKey
+			for _, match := range matches {
+				ambiguous = append(ambiguous, match.Key)
+			}
 		}
 		cited := byKey[itemKey]
 		if cited == nil {
-			cited = &bibcheckCitedItem{ItemKey: itemKey}
+			cited = &bibcheckCitedItem{AmbiguousKeys: ambiguous}
+			if ambiguous == nil {
+				cited.ItemKey = itemKey
+			}
 			byKey[itemKey] = cited
 			order = append(order, cited)
 			seenCiteKey[itemKey] = make(map[string]bool)
@@ -123,6 +132,9 @@ func runBibcheckRetractionCheck(ctx context.Context, flags *rootFlags, db localQ
 	citedByKey := make(map[string]*bibcheckCitedItem, len(cited))
 	keys := make(map[string]bool, len(cited))
 	for _, item := range cited {
+		if item.ItemKey == "" {
+			continue
+		}
 		citedByKey[item.ItemKey] = item
 		keys[item.ItemKey] = true
 	}
@@ -134,10 +146,34 @@ func runBibcheckRetractionCheck(ctx context.Context, flags *rootFlags, db localQ
 		return result, fmt.Errorf("querying DOI-bearing items: %w", err)
 	}
 	withDOI := 0
+	hasDOI := make(map[string]bool, len(rows))
 	for _, row := range rows {
-		if keys[sqlStringValue(row["key"])] && normalizeDOI(sqlStringValue(row["doi"])) != "" {
+		if normalizeDOI(sqlStringValue(row["doi"])) == "" {
+			continue
+		}
+		key := sqlStringValue(row["key"])
+		hasDOI[key] = true
+		if keys[key] {
 			withDOI++
 		}
+	}
+	// An ambiguous key with a DOI behind it may cite a retracted work, so it is
+	// a skip and not merely an unchecked item.
+	var ambiguous []string
+	for _, item := range cited {
+		if slices.ContainsFunc(item.AmbiguousKeys, func(key string) bool { return hasDOI[key] }) {
+			ambiguous = append(ambiguous, item.CiteKeys...)
+		}
+	}
+	if len(ambiguous) > 0 {
+		result.Skipped = append(result.Skipped, healthSkip{
+			Kind:         bibcheckRetractedKind,
+			Precondition: "ambiguous_citekey",
+			Detail:       fmt.Sprintf("Cited key(s) held by more than one library item were not checked, so this report cannot certify that no cited work is retracted: %s", strings.Join(ambiguous, ", ")),
+			Remediation: []healthRemediation{
+				{Action: "resolve_ambiguous_citekeys", Text: "Give each item a unique citation key in Zotero, run 'zotio sync', and re-run items bibcheck."},
+			},
+		})
 	}
 	if withDOI == 0 {
 		result.Summary.Unchecked = len(cited)
