@@ -25,6 +25,9 @@ changelog:
     - title: Other
       order: 999
 release:
+  # A -rc/-beta tag becomes a GitHub prerelease, which releases/latest (and so
+  # `zotio version` update checks) skips.
+  prerelease: auto
   footer: |
     ---
     **Curated history:** [CHANGELOG.md](https://github.com/OrgMentem/zotio/blob/main/CHANGELOG.md) · **Install:** `brew install orgmentem/tap/zotio`
@@ -82,6 +85,10 @@ archives:
         formats: [zip]
 checksum:
   name_template: checksums.txt
+  # release.extra_files are not checksummed by default; without this the MCPB
+  # bundles ship outside the signed checksums.
+  extra_files:
+    - glob: dist/mcpb/*.mcpb
 # Generate Syft SBOMs for released archives.
 sboms:
   - artifacts: archive
@@ -145,6 +152,8 @@ winget:
     license: MIT
     homepage: "https://github.com/OrgMentem/zotio"
     short_description: *store_description
+    # Skips prerelease tags only; every stable tag publishes.
+    skip_upload: auto
     # Author winget commits as the CLA-signed account (not goreleaserbot), so
     # Microsoft's per-PR CLA check matches and doesn't re-flag Needs-CLA.
     commit_author:

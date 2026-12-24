@@ -7,8 +7,9 @@ description: "Never recreate a tag or delete/recreate a GitHub release to recove
 # omp ttsr test --rule <file> --source tool --tool bash '{"command":"..."}'
 condition:
   - 'git(?:\s+-C\s+\S+)?\s+tag\s+(?:[^\n]*\s)?(?:-d|-f|--delete|--force)(?=\s|$)'
-  - 'git(?:\s+-C\s+\S+)?\s+push(?:\s[^\n]*)?(?:\s--delete(?=\s|$)|\s-d(?=\s|$)|\s:refs/tags/|\s\+refs/tags/)'
+  - 'git(?:\s+-C\s+\S+)?\s+push(?:\s[^\n]*)?(?:\s--delete(?=\s|$)|\s-d(?=\s|$)|\s[:+](?:refs/tags/|v[0-9]))'
   - 'git(?:\s+-C\s+\S+)?\s+push(?:\s[^\n]*)?\s(?:--force(?:-with-lease)?|-f)(?=\s|$)[^\n]*\bv[0-9]'
+  - 'git(?:\s+-C\s+\S+)?\s+push\s[^\n;&|]*\bv[0-9][^\s;&|]*\s(?:[^\n;&|]*\s)?(?:--force(?:-with-lease)?|-f)(?=\s|$)'
   - 'gh\s+release\s+delete\b'
 scope: ["tool:bash"]
 interruptMode: always
@@ -18,7 +19,7 @@ interruptMode: always
 
 When GitHub publication succeeded but registry publication failed:
 
-1. Run validation step 8 in `dev/releasing.md` through the `sha256sum -c` line — it downloads the existing release's MCPB assets, regenerates `server.json` for that exact version, and proves the recorded hashes match those assets.
+1. Run validation step 8 in `dev/releasing.md` through the `sha256sum -c` line — it downloads the existing release's MCPB assets, regenerates `server.json` for that exact version, and checks the files against the digests GitHub recorded.
 2. In the failed tag-triggered Actions run, choose **Re-run failed jobs** — *not* "Re-run all jobs". The job boundary is intentional: only `publish_registry` reruns, downloads those same existing assets, regenerates `server.json`, obtains a fresh approved `github-oidc` identity, and republishes.
 3. Then run all of validation step 8 against the exact-version Registry endpoint (never `latest`).
 

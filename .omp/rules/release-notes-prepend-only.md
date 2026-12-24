@@ -2,7 +2,7 @@
 name: release-notes-prepend-only
 description: "Never replace GoReleaser's release notes — gh release edit --notes/--notes-file overwrites the whole body and destroys the generated changelog"
 condition:
-  - 'gh release edit[^\n]*--notes'
+  - 'gh release edit[^\n;&|]*(?:--notes|\s-[nF])'
 scope: ["tool:bash"]
 interruptMode: always
 ---
