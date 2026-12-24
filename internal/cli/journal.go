@@ -1145,8 +1145,10 @@ func inspectUndoTrash(c *client.Client, path, key string, owned *journalChildOwn
 }
 
 // undoForeignChildren pages through the parent's children on the write plane
-// and returns every live child the run did not create. A note or annotation,
-// or a parent that reports no children, needs no children read.
+// and returns every live child the run did not create. A live attachment the
+// run did create is scanned the same way, because annotations made on it would
+// go to the trash with the parent. A note or annotation, or an item that
+// reports no children, needs no children read.
 func undoForeignChildren(c *client.Client, path, key string, parent undoItemState, owned *journalChildOwnership) ([]string, error) {
 	itemType := parent.Data.ItemType
 	if itemType == "" {
@@ -1199,7 +1201,20 @@ func undoForeignChildren(c *client.Client, path, key string, parent undoItemStat
 			}
 			if !owned.contains(key, childKey, child) {
 				blocking = append(blocking, childKey)
+				continue
 			}
+			childType := child.Data.ItemType
+			if childType == "" {
+				childType = child.ItemType
+			}
+			if childType != "attachment" {
+				continue
+			}
+			below, err := undoForeignChildren(c, replacePathParam("/items/{itemKey}", "itemKey", childKey), childKey, child, owned)
+			if err != nil {
+				return nil, err
+			}
+			blocking = append(blocking, below...)
 		}
 		if end == expected {
 			return blocking, nil
