@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"zotio/internal/client"
 )
@@ -278,6 +279,10 @@ func readImportManifest(path string, stdin io.Reader) (importManifest, error) {
 	data, err := readCappedExternalBody(r, 64<<20)
 	if err != nil {
 		return importManifest{}, fmt.Errorf("reading manifest: %w", err)
+	}
+	// The decoder would turn every other byte into a replacement character.
+	if !utf8.Valid(data) {
+		return importManifest{}, usageErr(fmt.Errorf("the manifest is not valid UTF-8; save it as UTF-8 and try again"))
 	}
 	var m importManifest
 	if err := json.Unmarshal(data, &m); err != nil {

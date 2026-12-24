@@ -190,13 +190,13 @@ func newImportMonitorCmd(flags *rootFlags) *cobra.Command {
 				}
 				switch {
 				case flags.dryRun && exists:
-					fmt.Fprintf(cmd.OutOrStdout(), "Dry run: would write %d manifest entries to %s, replacing the existing manifest and any review edits in it; nothing was written\n", report.Emitted, out)
+					fmt.Fprintf(cmd.OutOrStdout(), "Dry run: would write %d manifest entries to %s, replacing the existing manifest and any review edits in it; nothing was written\n", len(manifest.Entries), out)
 				case flags.dryRun:
-					fmt.Fprintf(cmd.OutOrStdout(), "Dry run: would write %d manifest entries to %s; nothing was written\n", report.Emitted, out)
+					fmt.Fprintf(cmd.OutOrStdout(), "Dry run: would write %d manifest entries to %s; nothing was written\n", len(manifest.Entries), out)
 				case exists:
-					fmt.Fprintf(cmd.OutOrStdout(), "Wrote %d manifest entries to %s (replaced the existing manifest)\n", report.Emitted, out)
+					fmt.Fprintf(cmd.OutOrStdout(), "Wrote %d manifest entries to %s (replaced the existing manifest)\n", len(manifest.Entries), out)
 				default:
-					fmt.Fprintf(cmd.OutOrStdout(), "Wrote %d manifest entries to %s\n", report.Emitted, out)
+					fmt.Fprintf(cmd.OutOrStdout(), "Wrote %d manifest entries to %s\n", len(manifest.Entries), out)
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "Works seen=%d; already in library (DOI)=%d; already in library (title)=%d; without DOI=%d; truncated=%t\n", report.WorksSeen, report.SkippedAlreadyInLibraryDOI, report.SkippedAlreadyInLibraryTitle, report.SkippedWithoutIdentifier, report.Truncated)
 				if report.Truncated {
@@ -372,25 +372,34 @@ func buildImportMonitorManifest(ctx context.Context, flags *rootFlags, authors [
 			report.SkippedWithoutIdentifier++
 			continue
 		}
-		if seen.duplicate(doi, title) {
+		if seen.duplicate(doi, "") {
 			continue
 		}
-		seen.mark(doi, title)
-		if limit > 0 && len(manifest.Entries) >= limit {
+		sameTitle := seen.duplicate("", title)
+		if !sameTitle && limit > 0 && report.Emitted >= limit {
 			report.Truncated = true
 			report.TruncationReason = "--limit reached; more new works are available"
 			continue
 		}
-		manifest.Entries = append(manifest.Entries, importManifestEntry{
+		entry := importManifestEntry{
 			Path: "", Classification: "new", Action: "create", IdentifierType: "doi", Identifier: doi,
 			Title: work.Title, Status: "unresolved",
 			Discovery: &importDiscovery{
 				Provider: providerOpenAlex, Mode: "monitor", Authors: candidate.authors,
 				Query: query, Since: since, Until: until, OpenAlexWorkID: work.ID, PublicationDate: work.PublicationDate,
 			},
-		})
+		}
+		if sameTitle {
+			// Another DOI: perhaps the preprint, perhaps the next "Editorial".
+			entry.Action = "skip"
+			entry.Note = "same title as another work in this manifest"
+			seen.mark(doi, "")
+		} else {
+			seen.mark(doi, title)
+			report.Emitted++
+		}
+		manifest.Entries = append(manifest.Entries, entry)
 	}
-	report.Emitted = len(manifest.Entries)
 	if pageCapReached {
 		if report.Truncated {
 			report.TruncationReason += "; OpenAlex page cap or stalled cursor reached; more works may be available"

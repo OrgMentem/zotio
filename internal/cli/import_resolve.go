@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -54,7 +55,7 @@ func newImportResolveCmd(flags *rootFlags) *cobra.Command {
 				return resolveErr
 			}
 			if m.Truncated {
-				fmt.Fprintf(cmd.ErrOrStderr(), "note: --limit %d reached; more PDFs exist in the directory and are not in this manifest\n", flagLimit)
+				fmt.Fprintln(cmd.ErrOrStderr(), "note: the --limit of the directory scan was reached; more PDFs exist in the directory and are not in this manifest")
 			}
 			writeErr := writeImportManifest(cmd.OutOrStdout(), m)
 			return errors.Join(resolveErr, writeErr)
@@ -359,7 +360,7 @@ func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m import
 
 	httpClient := &http.Client{Timeout: flags.timeout}
 	results, fanoutErrs := cliutil.FanoutRun(cmd.Context(), sources,
-		func(source importManifestRefreshSource) string { return source.Path },
+		func(source importManifestRefreshSource) string { return cmp.Or(source.Path, source.Identifier) },
 		func(ctx context.Context, source importManifestRefreshSource) (importManifestRefreshResolution, error) {
 			item, err := fetchDOIItemWithCache(ctx, httpClient, source.Identifier, nil)
 			return importManifestRefreshResolution{Index: source.Index, Item: item, Err: err}, nil

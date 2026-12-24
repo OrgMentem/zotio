@@ -316,6 +316,9 @@ names each create's destination.`,
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "import.apply", ops, runOptions...)
 			env.Warnings = append(env.Warnings, libraryWarnings...)
+			if warning := importApplyUnresolvedWarning(m); warning != "" {
+				env.Warnings = append(env.Warnings, warning)
+			}
 			if (attachMode == "stored" || fetchPDF) && env.Result != nil && env.Result.Summary.Applied > 0 {
 				refreshItemsFromLocalAPI(cmd.Context(), flags)
 			}
@@ -802,6 +805,35 @@ func shellQuotePath(path string) string {
 	}
 	return shellSingleQuote(path)
 }
+
+// importApplyUnresolved reports a create entry without the metadata to create
+// its item from.
+func importApplyUnresolved(entry importManifestEntry) bool {
+	return entry.Action == "create" && (entry.Status != "resolved" || entry.Item == nil)
+}
+
+// importApplyUnresolvedWarning names the create entries that apply leaves out
+// because nobody fetched their metadata yet.
+func importApplyUnresolvedWarning(m importManifest) string {
+	const shown = 10
+	count := 0
+	var numbers []string
+	for i, entry := range m.Entries {
+		if importApplyUnresolved(entry) {
+			if count++; count <= shown {
+				numbers = append(numbers, strconv.Itoa(i+1))
+			}
+		}
+	}
+	if count == 0 {
+		return ""
+	}
+	if count > shown {
+		numbers = append(numbers, "...")
+	}
+	return fmt.Sprintf("%d manifest create(s) are not imported because their metadata is not resolved (entry %s); run zotio import resolve on the manifest and apply its output, or set \"status\": \"resolved\" on an entry whose item you completed yourself", count, strings.Join(numbers, ", "))
+}
+
 // Build mutation ops without network or disk I/O.
 func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Client, storedClient *client.Client, m importManifest, attachMode string, fetchPDF bool, defaultCollection string) []mutation.Op {
 	ops := make([]mutation.Op, 0, len(m.Entries))
@@ -814,7 +846,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 		entry := m.Entries[i]
 		switch entry.Action {
 		case "create":
-			if entry.Status != "resolved" || entry.Item == nil {
+			if importApplyUnresolved(entry) {
 				continue
 			}
 			item := copyImportApplyItem(entry.Item)
