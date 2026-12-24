@@ -388,3 +388,41 @@ func TestReconcilePendingWritesDoesNotReplayAFieldTheReadPlaneMovedOn(t *testing
 		t.Fatalf("stillPending = %d, want the marker cleared: the plane carries the DOI write and moved past the title write", stillPending)
 	}
 }
+
+// A journal undo can invert two ops on one item. The first replaces whatever
+// marker the item held; the second must add to it, or the next sync from the
+// lagging read plane rolls the first reversal back.
+func TestApplyMirrorWriteThroughKeepsEveryReconcilingOpOnOneItem(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stale := `{"key":"P1","version":1,"data":{"key":"P1","itemType":"book","title":"T","tags":[{"tag":"a"},{"tag":"b"}]}}`
+	seedWriteThroughItem(t, "P1", stale)
+	db, err := openExistingStoreForWrite(t.Context(), "zotio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// An earlier unconfirmed write the undo was computed without.
+	if err := recordMirroredWrite(db, "P1", json.RawMessage(stale), []mutation.Change{{Field: "title", Add: "Overruled"}}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	rename := func(id, from, to string) mutation.Op {
+		return mutation.Op{ID: id, Key: "P1", Kind: "undo.tag_rename", Reconciles: true, Changes: []mutation.Change{{Field: "tags", Remove: from}, {Field: "tags", Add: to}}}
+	}
+	applyMirrorWriteThrough(&mutation.Envelope{
+		Plan: mutation.Plan{Operations: []mutation.Op{rename("one", "a", "A"), rename("two", "b", "B")}},
+		Result: &mutation.Result{Items: []mutation.ResultItem{
+			{OpID: "one", Key: "P1", Status: "applied"},
+			{OpID: "two", Key: "P1", Status: "applied"},
+		}},
+	})
+
+	merged, stillPending, err := reconcilePendingWrites(t.Context(), db, "items", []json.RawMessage{json.RawMessage(stale)})
+	if err != nil || len(merged) != 1 || stillPending != 1 {
+		t.Fatalf("reconcile = %d rows, %d pending, %v", len(merged), stillPending, err)
+	}
+	row := string(merged[0])
+	if !strings.Contains(row, `"tag":"A"`) || !strings.Contains(row, `"tag":"B"`) || !strings.Contains(row, `"title":"T"`) {
+		t.Fatalf("replayed row = %s, want both renames and not the replaced title write", row)
+	}
+}

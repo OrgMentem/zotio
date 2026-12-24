@@ -83,6 +83,8 @@ func applyMirrorWriteThrough(env *mutation.Envelope) {
 	qs := localQueryStore{db}
 
 	singleWrite := env.Result.Summary.Applied == 1
+	// Keys whose marker a reconciling op of this envelope already replaced.
+	reconciled := make(map[string]bool)
 	for i := range env.Result.Items {
 		it := &env.Result.Items[i]
 		if it.Status != "applied" || it.Key == "" {
@@ -230,9 +232,15 @@ func applyMirrorWriteThrough(env *mutation.Envelope) {
 		// re-applies the pre-write copy and rolls the mirror back. Row and marker
 		// commit in one transaction, so a crash between them cannot strand the
 		// confirmed write without its suppression (finding zotio-f570e9ac7c877d14).
-		if err := recordMirroredWrite(db, it.Key, raw, changesByOp[it.OpID], reconcilesByOp[it.OpID]); err != nil {
+		// Only the first reconciling op on an item replaces its marker: the
+		// later ones add to it, or the earlier reversals would lose protection.
+		reconciles := reconcilesByOp[it.OpID] && !reconciled[it.Key]
+		if err := recordMirroredWrite(db, it.Key, raw, changesByOp[it.OpID], reconciles); err != nil {
 			warnMirrorUpdateFailed(it.Key, err)
 			continue
+		}
+		if reconciles && len(changesByOp[it.OpID]) > 0 {
+			reconciled[it.Key] = true
 		}
 		// Read-your-writes: return the post-write state so a targeted write needs
 		// no follow-up read. Suppressed for a batch — a 53-group tag merge emitted
