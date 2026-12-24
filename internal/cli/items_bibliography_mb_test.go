@@ -28,6 +28,10 @@ func mbStartBibServer(t *testing.T) *mbBibServer {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		chunk := splitNonEmpty(q.Get("itemKey"), ",")
+		if q.Get("format") == "json" {
+			_, _ = w.Write([]byte(bibliographyScopeJSON(chunk)))
+			return
+		}
 		s.mu.Lock()
 		s.requests = append(s.requests, chunk)
 		n := len(s.requests)

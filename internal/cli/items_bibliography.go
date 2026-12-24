@@ -30,11 +30,12 @@ type bibliographyReport struct {
 	Format       string `json:"format,omitempty"`
 }
 
+// bibliographySelection is the selected items in scope order. CiteKeys and
+// ItemTypes are nil until the item records have been read from the Web API.
 type bibliographySelection struct {
-	Keys             []string
-	CiteKeys         map[string]string
-	ItemTypes        map[string]string
-	CiteKeysComplete bool
+	Keys      []string
+	CiteKeys  map[string]string
+	ItemTypes map[string]string
 }
 
 type bibliographyCiteKeyError struct {
@@ -80,7 +81,10 @@ translators. CSL-JSON ids are rewritten to unique Better BibTeX citation keys
 so Pandoc and Quarto citations resolve against the output.
 
 The Web API limits itemKey batches, so large scopes are fetched in stable
-50-key chunks and merged in scope order.
+50-key chunks and merged in scope order. Notes and attachments are not
+entries and are not counted. When the Web API does not return a selected item
+(missing, trashed, or not yet synced to zotero.org), the command fails and
+renders nothing.
 
 --manuscript selects the items a manuscript cites instead of a scope. It reads
 .tex, .md, .markdown, and .qmd files with the items bibcheck parser and
@@ -182,11 +186,18 @@ and line and exits 11.`,
 				}
 			}
 
-			renderKeys := selection.Keys
-			var citeKeys map[string]string
-			if format == "csljson" {
-				renderKeys, citeKeys, err = bibliographyCSLSelection(wc, selection, flags)
+			// Key-only selections read their records first: Zotero silently
+			// drops keys it does not have, and notes and attachments are not
+			// bibliography entries.
+			if selection.ItemTypes == nil {
+				selection, err = fetchBibliographySelection(wc, selection.Keys, flags)
 				if err != nil {
+					return err
+				}
+			}
+			renderKeys := citeableBibliographyKeys(selection)
+			if format == "csljson" {
+				if err := checkBibliographyCiteKeys(renderKeys, selection.CiteKeys); err != nil {
 					var keyErr *bibliographyCiteKeyError
 					if errors.As(err, &keyErr) {
 						preconditionOut := cmd.OutOrStdout()
@@ -210,7 +221,7 @@ and line and exits 11.`,
 				}
 			}
 
-			bibliography, err := renderedBibliography(wc, renderKeys, format, flagStyle, citeKeys, len(flagManuscripts) > 0, flags)
+			bibliography, err := renderedBibliography(wc, renderKeys, format, flagStyle, selection.CiteKeys, len(flagManuscripts) > 0, flags)
 			if err != nil {
 				return err
 			}
@@ -225,7 +236,7 @@ and line and exits 11.`,
 
 			text := string(bibliography)
 			if flags.asJSON || flags.csv || flags.selectFields != "" {
-				report := bibliographyReport{Count: len(selection.Keys), Bibliography: text}
+				report := bibliographyReport{Count: len(renderKeys), Bibliography: text}
 				if format == "bib" {
 					report.Style = bibliographyStyleLabel(flagStyle)
 				} else {
@@ -373,10 +384,9 @@ func bibliographyScopeSelection(c bibliographyGetter, spec scopeSpec, flags *roo
 		return bibliographySelection{}, err
 	}
 	selection := bibliographySelection{
-		Keys:             make([]string, 0),
-		CiteKeys:         make(map[string]string),
-		ItemTypes:        make(map[string]string),
-		CiteKeysComplete: true,
+		Keys:      make([]string, 0),
+		CiteKeys:  make(map[string]string),
+		ItemTypes: make(map[string]string),
 	}
 	for start := 0; ; {
 		pageParams := cloneStringMap(params)
@@ -439,10 +449,9 @@ func decodeBibliographySelection(data json.RawMessage) (bibliographySelection, e
 		return bibliographySelection{}, fmt.Errorf("decoding scoped items: %w", err)
 	}
 	selection := bibliographySelection{
-		Keys:             make([]string, 0, len(rows)),
-		CiteKeys:         make(map[string]string, len(rows)),
-		ItemTypes:        make(map[string]string, len(rows)),
-		CiteKeysComplete: true,
+		Keys:      make([]string, 0, len(rows)),
+		CiteKeys:  make(map[string]string, len(rows)),
+		ItemTypes: make(map[string]string, len(rows)),
 	}
 	for _, row := range rows {
 		key := strings.TrimSpace(jsonStringFieldFromMap(row, "key"))
@@ -459,30 +468,24 @@ func decodeBibliographySelection(data json.RawMessage) (bibliographySelection, e
 	return selection, nil
 }
 
-func bibliographyCSLSelection(c bibliographyGetter, selection bibliographySelection, flags *rootFlags) ([]string, map[string]string, error) {
-	metadata := selection
-	if !selection.CiteKeysComplete {
-		var err error
-		metadata, err = fetchBibliographySelection(c, selection.Keys, flags)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	if metadata.CiteKeys == nil {
-		metadata.CiteKeys = make(map[string]string)
-	}
-
+// citeableBibliographyKeys drops the notes, attachments and annotations,
+// which no bibliography format renders as an entry.
+func citeableBibliographyKeys(selection bibliographySelection) []string {
 	keys := make([]string, 0, len(selection.Keys))
 	for _, key := range selection.Keys {
-		if bibliographyItemTypeIsCiteable(metadata.ItemTypes[key]) {
+		if bibliographyItemTypeIsCiteable(selection.ItemTypes[key]) {
 			keys = append(keys, key)
 		}
 	}
+	return keys
+}
+
+func checkBibliographyCiteKeys(keys []string, citeKeys map[string]string) error {
 	missing := make([]string, 0)
 	duplicateSet := make(map[string]bool)
-	owners := make(map[string]string, len(metadata.CiteKeys))
+	owners := make(map[string]string, len(keys))
 	for _, key := range keys {
-		citeKey := strings.TrimSpace(metadata.CiteKeys[key])
+		citeKey := strings.TrimSpace(citeKeys[key])
 		if citeKey == "" {
 			missing = append(missing, key)
 			continue
@@ -500,9 +503,9 @@ func bibliographyCSLSelection(c bibliographyGetter, selection bibliographySelect
 	sort.Strings(missing)
 	sort.Strings(duplicates)
 	if len(missing) > 0 || len(duplicates) > 0 {
-		return nil, nil, &bibliographyCiteKeyError{Missing: missing, Duplicates: duplicates}
+		return &bibliographyCiteKeyError{Missing: missing, Duplicates: duplicates}
 	}
-	return keys, metadata.CiteKeys, nil
+	return nil
 }
 
 func bibliographyItemTypeIsCiteable(itemType string) bool {
@@ -516,10 +519,9 @@ func bibliographyItemTypeIsCiteable(itemType string) bool {
 
 func fetchBibliographySelection(c bibliographyGetter, keys []string, flags *rootFlags) (bibliographySelection, error) {
 	selection := bibliographySelection{
-		Keys:             make([]string, 0, len(keys)),
-		CiteKeys:         make(map[string]string, len(keys)),
-		ItemTypes:        make(map[string]string, len(keys)),
-		CiteKeysComplete: true,
+		Keys:      keys,
+		CiteKeys:  make(map[string]string, len(keys)),
+		ItemTypes: make(map[string]string, len(keys)),
 	}
 	seen := make(map[string]bool, len(keys))
 	for start := 0; start < len(keys); start += bibliographyChunkSize {
@@ -542,14 +544,13 @@ func fetchBibliographySelection(c bibliographyGetter, keys []string, flags *root
 		}
 		for _, key := range page.Keys {
 			seen[key] = true
-			selection.Keys = append(selection.Keys, key)
 			selection.CiteKeys[key] = page.CiteKeys[key]
 			selection.ItemTypes[key] = page.ItemTypes[key]
 		}
 	}
 	for _, key := range keys {
 		if !seen[key] {
-			return bibliographySelection{}, fmt.Errorf("citation-key metadata response omitted item %q", key)
+			return bibliographySelection{}, fmt.Errorf("nothing rendered: the Zotero Web API omitted scoped item %q; check that it exists, is not in the trash, and is synced to zotero.org", key)
 		}
 	}
 	return selection, nil
