@@ -442,3 +442,18 @@ func TestZoteroFieldOccurrencesCanonicalGroupAndStrictKeys(t *testing.T) {
 		t.Fatalf("group 077 = %v, want %v", got, want)
 	}
 }
+
+func TestZoteroFieldsOdtIgnoresTrackedDeletions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "paper.odt")
+	deleted := `<text:tracked-changes><text:changed-region text:id="c1"><text:deletion><text:p>` + zfOdtMark(zfCode(zfUser("BBBB2222"))) + `</text:p></text:deletion></text:changed-region></text:tracked-changes>`
+	zfWriteZip(t, path, map[string]string{
+		"content.xml": `<?xml version="1.0" encoding="UTF-8"?><office:document-content ` + zfNSOffice + ` ` + zfNSText + `><office:body><office:text>` + deleted + `<text:p>live ` + zfOdtMark(zfCode(zfUser("AAAA1111"))) + `</text:p></office:text></office:body></office:document-content>`,
+	})
+	got, _, err := parseManuscriptCitationOccurrences(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys := citeKeysFromOccurrences(got); !reflect.DeepEqual(keys, []string{"zotero:AAAA1111"}) || got[0].Line != 1 {
+		t.Fatalf("occurrences = %+v, want only the live citation at paragraph 1", got)
+	}
+}

@@ -387,6 +387,12 @@ func zoteroOdtFields(zr *zip.Reader) ([]zoteroRawField, error) {
 			continue
 		}
 		switch t.Name.Local {
+		case "tracked-changes":
+			// Record Changes keeps unaccepted deletions here; the document
+			// no longer shows those citations or paragraphs.
+			if err := dec.Skip(); err != nil {
+				return nil, fmt.Errorf("parsing content.xml: %w", err)
+			}
 		case "p", "h":
 			para++
 		case "reference-mark-start", "reference-mark":
