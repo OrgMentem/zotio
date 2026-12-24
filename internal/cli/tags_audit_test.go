@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,11 +17,14 @@ import (
 )
 
 // tagAuditFixtureRows builds the tagRows/countRows shape QueryRaw returns for
-// tagAuditDistinctQuery/tagAuditCountQuery from a set of (name, count) pairs.
+// tagAuditDistinctQuery/tagAuditCountQuery from a set of (name, count) pairs,
+// with every tag on items of its own.
 func tagAuditFixtureRows(counted map[string]int) (tagRows, countRows []map[string]any) {
 	for name, count := range counted {
 		tagRows = append(tagRows, map[string]any{"tag_name": name})
-		countRows = append(countRows, map[string]any{"tag_name": name, "item_count": count})
+		for i := range count {
+			countRows = append(countRows, map[string]any{"tag_name": name, "item_key": name + strconv.Itoa(i)})
+		}
 	}
 	return tagRows, countRows
 }
@@ -675,4 +679,33 @@ func runTagsAuditFixCmdStdin(t *testing.T, flags *rootFlags, baseURL string, std
 		}
 	}
 	return env, out.String(), err
+}
+
+func TestTagAuditTiePrefersCleanSpelling(t *testing.T) {
+	for clean, damaged := range map[string]string{"machine learning": "machine  learning", "ai": " ai"} {
+		tagRows, countRows := tagAuditFixtureRows(map[string]int{clean: 1, damaged: 1})
+		plans := buildTagAuditPlans(tagRows, countRows, tagAuditPreferFrequency, nil)
+		if len(plans) != 1 || plans[0].Canonical != clean {
+			t.Errorf("plans for %q/%q = %+v, want canonical %q", clean, damaged, plans, clean)
+		}
+	}
+}
+
+func TestTagAuditTotalItemsCountsDistinctItems(t *testing.T) {
+	db := seedStoreWithItems(t, []json.RawMessage{
+		json.RawMessage(`{"key":"BOTH","data":{"itemType":"book","tags":[{"tag":"AI"},{"tag":"ai"},{"tag":"ai"}]}}`),
+		json.RawMessage(`{"key":"ONE","data":{"itemType":"book","tags":[{"tag":"ai"}]}}`),
+	})
+	tagRows, err := db.QueryRaw(tagAuditDistinctQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	countRows, err := db.QueryRaw(tagAuditCountQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plans := buildTagAuditPlans(tagRows, countRows, tagAuditPreferFrequency, nil)
+	if len(plans) != 1 || plans[0].TotalItems != 2 || plans[0].Canonical != "ai" {
+		t.Errorf("plans = %+v, want canonical ai over 2 distinct items", plans)
+	}
 }
