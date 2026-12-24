@@ -63,20 +63,17 @@ func compactPayloadCommand() (*cobra.Command, *bytes.Buffer) {
 func compactPayloadBibtexServer(t *testing.T) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
 		switch strings.TrimPrefix(r.URL.Path, "/users/0") {
 		case "/collections/CDEF2345":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"key":"CDEF2345","version":1,"data":{"key":"CDEF2345","name":"Reading"}}`))
 		case "/collections/CDEF2345/items":
 			w.Header().Set("Total-Results", "1")
-			switch {
-			case q.Get("format") == "keys" && q.Get("start") == "0":
-				_, _ = w.Write([]byte(compactPayloadItemKey + "\n"))
-			case q.Get("format") == "keys":
-			default:
-				_, _ = w.Write([]byte("@article{rootitem}\n"))
+			if q := r.URL.Query(); q.Get("start") != "0" && q.Get("start") != "" {
+				_, _ = w.Write([]byte(`[]`))
+				return
 			}
+			_, _ = w.Write([]byte(`[{"key":"` + compactPayloadItemKey + `","version":1,"data":{"key":"` + compactPayloadItemKey + `","itemType":"journalArticle"},"bibtex":"\n@article{rootitem}\n"}]`))
 		default:
 			t.Errorf("unexpected request %s", r.URL.String())
 			http.Error(w, "unexpected request", http.StatusNotFound)
