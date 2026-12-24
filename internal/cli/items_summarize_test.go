@@ -11,6 +11,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/spf13/cobra"
+
 	"zotio/internal/store"
 )
 
@@ -438,5 +440,23 @@ func TestSummarizeMarksPartialIndexTruncated(t *testing.T) {
 				t.Fatalf("truncated = %v (single), %v (cohort); want %v", one.Truncated.Fulltext, cohort.Truncated.Fulltext, want)
 			}
 		})
+	}
+}
+
+func TestSummarizeQuietPrintsNothing(t *testing.T) {
+	for name, finish := range map[string]func(*cobra.Command, *rootFlags) error{
+		"item": func(cmd *cobra.Command, flags *rootFlags) error {
+			return finishItemSummary(cmd, summarizeBundle{Citation: "C"}, flags)
+		},
+		"cohort": func(cmd *cobra.Command, flags *rootFlags) error {
+			return finishCollectionSummary(cmd, summarizeCollectionBundle{Scope: "tag:x"}, flags)
+		},
+	} {
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := finish(cmd, &rootFlags{quiet: true}); err != nil || out.Len() != 0 {
+			t.Fatalf("%s --quiet: err = %v, output = %q; want none", name, err, out.String())
+		}
 	}
 }
