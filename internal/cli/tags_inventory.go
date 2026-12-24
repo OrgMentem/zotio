@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"zotio/internal/store"
 )
 
 // tagInventoryItem counts collection_count as tag occurrences across selected
@@ -65,7 +67,8 @@ FROM resources i,
 	json_each(json_extract(i.data,'$.data.tags')) AS json_each_tags,
 	json_each(json_extract(i.data,'$.data.collections')) AS json_each_colls
 WHERE i.resource_type='items'
-	AND json_extract(i.data,'$.data.itemType') NOT IN ('attachment','note','annotation')`)
+	AND json_extract(i.data,'$.data.itemType') NOT IN ('attachment','note','annotation')
+	AND ` + store.ItemNotTrashedSQL("i"))
 			if err != nil {
 				return fmt.Errorf("querying collection tag usage: %w", err)
 			}
@@ -73,7 +76,8 @@ WHERE i.resource_type='items'
 SELECT i.id AS item_key, t.value AS tag_json
 FROM resources i, json_each(json_extract(i.data,'$.data.tags')) AS t
 WHERE i.resource_type='items'
-	AND json_extract(i.data,'$.data.itemType') NOT IN ('attachment','note','annotation')`)
+	AND json_extract(i.data,'$.data.itemType') NOT IN ('attachment','note','annotation')
+	AND ` + store.ItemNotTrashedSQL("i"))
 			if err != nil {
 				return fmt.Errorf("querying library tag usage: %w", err)
 			}
