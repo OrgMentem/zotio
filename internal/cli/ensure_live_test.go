@@ -314,7 +314,8 @@ func TestEnsureLiveLaunchHonorsReadinessDeadline(t *testing.T) {
 func TestEnsureLiveReadinessProbeHonorsDeadline(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	oldReadiness := ensureLiveReadiness
-	ensureLiveReadiness = time.Second
+	// Long enough for a loaded machine to run the launcher and send one probe.
+	ensureLiveReadiness = 3 * time.Second
 	t.Cleanup(func() { ensureLiveReadiness = oldReadiness })
 	t.Cleanup(client.SetRetryBackoffBaseForTest(time.Millisecond))
 
@@ -329,7 +330,7 @@ func TestEnsureLiveReadinessProbeHonorsDeadline(t *testing.T) {
 	// Before the launch the desktop is down (connection dropped); after it, the
 	// desktop accepts the connection and stalls well past the readiness
 	// deadline, then answers.
-	const stall = 5 * time.Second
+	const stall = 10 * time.Second
 	var stalledCanceled atomic.Bool
 	var stalledSince atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -352,7 +353,7 @@ func TestEnsureLiveReadinessProbeHonorsDeadline(t *testing.T) {
 
 	// --timeout is longer than the readiness deadline, so only the deadline can
 	// cut the stalled probe short.
-	flags := &rootFlags{configPath: testConfigFile(t, srv.URL+"/users/0"), timeout: 10 * time.Second}
+	flags := &rootFlags{configPath: testConfigFile(t, srv.URL+"/users/0"), timeout: 20 * time.Second}
 	out, err := runEnsureLiveTest(t, srv.URL+"/users/0", flags, true)
 	if stalledSince.Load() == 0 {
 		t.Fatalf("the readiness probe never reached the stalled desktop; err = %v", err)
@@ -364,7 +365,7 @@ func TestEnsureLiveReadinessProbeHonorsDeadline(t *testing.T) {
 	if !strings.Contains(err.Error(), "did not become reachable") {
 		t.Fatalf("err = %v, want the readiness precondition timeout", err)
 	}
-	if elapsed >= 3*time.Second {
+	if elapsed >= 6*time.Second {
 		t.Fatalf("ensureLive returned %v after the probe stalled; it outlived the %v readiness deadline", elapsed, ensureLiveReadiness)
 	}
 	if !stalledCanceled.Load() {
