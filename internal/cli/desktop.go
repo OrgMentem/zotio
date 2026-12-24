@@ -114,6 +114,9 @@ Profiles are discovered from profiles.ini in the platform's Zotero directory
 				return err
 			}
 			st := prober.Probe(cmd.Context())
+			if flags.quiet {
+				return nil
+			}
 			if flags.asJSON || flags.agent {
 				return printJSONFiltered(cmd.OutOrStdout(), st, flags)
 			}
@@ -201,7 +204,7 @@ ping is bounded to 3s, or 10s for the stall re-checks past the startup window.`,
 
 			jsonOut := flags.asJSON || flags.agent
 			watchDirs := prober.Install.WatchDirs()
-			if !jsonOut && isTerminal(cmd.ErrOrStderr()) {
+			if !jsonOut && !flags.quiet && isTerminal(cmd.ErrOrStderr()) {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Waiting for Zotero desktop to start (watching %d Zotero directories)...\n", len(watchDirs))
 			}
 
@@ -231,6 +234,9 @@ ping is bounded to 3s, or 10s for the stall re-checks past the startup window.`,
 				exitErr = preconditionErr(fmt.Errorf("cannot watch the Zotero directories for a start: %w", waitErr))
 			}
 
+			if flags.quiet {
+				return exitErr
+			}
 			if jsonOut {
 				if err := printJSONFiltered(cmd.OutOrStdout(), result, flags); err != nil {
 					return err
