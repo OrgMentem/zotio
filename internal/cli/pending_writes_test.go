@@ -426,3 +426,39 @@ func TestApplyMirrorWriteThroughKeepsEveryReconcilingOpOnOneItem(t *testing.T) {
 		t.Fatalf("replayed row = %s, want both renames and not the replaced title write", row)
 	}
 }
+
+// The read plane can learn of a creator rename before it learns of a later
+// write. The rename is then already in place and must not discard the marker.
+func TestReconcilePendingWritesKeepsLaterWriteAfterCreatorRenameLanded(t *testing.T) {
+	db := syncTestOpenStore(t)
+	defer db.Close()
+	row := func(name, title string) json.RawMessage {
+		return json.RawMessage(`{"key":"P1","version":1,"data":{"key":"P1","itemType":"book","title":"` + title + `","creators":[{"creatorType":"author","name":"` + name + `"}]}}`)
+	}
+	if _, err := db.UpsertKeyed("items", []string{"P1"}, []json.RawMessage{row("Old", "T")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, write := range []struct {
+		title  string
+		change mutation.Change
+	}{
+		{"T", mutation.Change{Field: "creators", Remove: "Old", Add: "New"}},
+		{"Later", mutation.Change{Field: "title", Add: "Later"}},
+	} {
+		if err := recordMirroredWrite(db, "P1", row("New", write.title), []mutation.Change{write.change}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	merged, stillPending, err := reconcilePendingWrites(t.Context(), db, "items", []json.RawMessage{row("New", "T")})
+	if err != nil || len(merged) != 1 || stillPending != 1 {
+		t.Fatalf("reconcile = %d rows, %d pending, %v; want the marker kept", len(merged), stillPending, err)
+	}
+	if !strings.Contains(string(merged[0]), `"title":"Later"`) {
+		t.Fatalf("replayed row = %s, want the later title", merged[0])
+	}
+	pending, err := db.PendingWrites("items")
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %v, %v; want the marker kept", pending, err)
+	}
+}
