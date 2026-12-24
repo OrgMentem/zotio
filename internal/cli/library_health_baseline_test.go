@@ -686,6 +686,13 @@ func TestLibraryHealthScopeResolvingNoItemsRefusesGatedRuns(t *testing.T) {
 	if code := ExitCode(err); code != 3 {
 		t.Errorf("--scope item:<phantom> exit = %d (%v), want not-found exit 3", code, err)
 	}
+	out, err = runLibraryHealthBaselineCmd(t, nil, "--for", "citation", "--scope", "item:ZZZZ9999", "--badge")
+	if code := ExitCode(err); code != 3 {
+		t.Errorf("--badge on an unknown item exit = %d (%v), want 3", code, err)
+	}
+	if badge := decodeHealthBaselineBadge(t, out); badge.Message != "empty scope" {
+		t.Errorf("badge = %+v, want an empty-scope badge", badge)
+	}
 
 	// An ungated informational run may still report the empty cohort.
 	if _, err := runLibraryHealthBaselineCmd(t, nil, "--for", "citation", "--fail-on", "none", "--scope", "tag:no-such-tag"); err != nil {

@@ -597,6 +597,11 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				}
 				return preconditionErr(fmt.Errorf("library health: %s; run '%s' first", detail, libraryScopedCommand(flags, "zotio sync")))
 			}
+			// badge CI publishes stdout: a refused run must replace an earlier
+			// verdict with a badge, not with an error object.
+			refusalBadge := func() error {
+				return printHealthBadge(cmd, healthBadge{SchemaVersion: 1, Label: flagBadgeLabel, Message: "setup required", Color: "orange"})
+			}
 			if rawDB == nil {
 				if flagBadge {
 					return notSyncedBadge("local store is not synced")
@@ -656,6 +661,14 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				requireFresh:     flagRequireFresh,
 			}
 
+			// A scope that names nothing the mirror holds has no verdict, so a
+			// badge run publishes that instead of leaving an empty file.
+			emptyScopeBadge := func() error {
+				if !flagBadge {
+					return nil
+				}
+				return printHealthBadge(cmd, healthBadge{SchemaVersion: 1, Label: flagBadgeLabel, Message: "empty scope", Color: "lightgrey"})
+			}
 			scope := scopeResult{All: true, Expr: "library"}
 			if strings.TrimSpace(flagScope) != "" {
 				spec, perr := parseScopeSpec(flagScope)
@@ -664,26 +677,41 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				}
 				scope, err = resolveScopeLive(cmd.Context(), flags, db, spec)
 				if err != nil {
+					if ExitCode(err) == 3 {
+						if badgeErr := emptyScopeBadge(); badgeErr != nil {
+							return badgeErr
+						}
+					}
 					return err
 				}
 				if scope.Precondition != "" {
-					return scopePreconditionErr(cmd.Context(), cmd.OutOrStdout(), flags, commandRegistryPath(cmd), scope)
+					out := cmd.OutOrStdout()
+					if flagBadge {
+						if err := refusalBadge(); err != nil {
+							return err
+						}
+						out = nil
+					}
+					return scopePreconditionErr(cmd.Context(), out, flags, commandRegistryPath(cmd), scope)
 				}
 			}
 			if err := validateHealthItemScope(cmd.Context(), db, scope); err != nil {
+				if ExitCode(err) == 3 {
+					if badgeErr := emptyScopeBadge(); badgeErr != nil {
+						return badgeErr
+					}
+				}
 				return err
 			}
 			if !scope.All {
-				// A cohort that resolves to nothing inspects nothing: a mistyped
-				// key, a collection deleted upstream, or one created since the
-				// last sync would otherwise pass a gate and light a green badge.
-				// Same stance as the never-synced refusal above.
+				// A cohort that resolves to nothing inspects nothing: an empty
+				// collection or a tag no item carries would otherwise pass a
+				// gate and light a green badge. Same stance as the never-synced
+				// refusal above.
 				if len(scope.Keys) == 0 && (flagBadge || failOn != "" || failOnNew != "") {
 					detail := fmt.Sprintf("scope %q resolves no items in the local mirror (wrong key or name, or created since the last sync), so there is nothing to inspect", scope.Expr)
-					if flagBadge {
-						if err := printHealthBadge(cmd, healthBadge{SchemaVersion: 1, Label: flagBadgeLabel, Message: "empty scope", Color: "lightgrey"}); err != nil {
-							return err
-						}
+					if err := emptyScopeBadge(); err != nil {
+						return err
 					}
 					return preconditionErr(fmt.Errorf("library health: %s; check the scope or run '%s'", detail, libraryScopedCommand(flags, "zotio sync")))
 				}
@@ -717,6 +745,12 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 					if flags.quiet {
 						out = nil
 					}
+					if flagBadge {
+						if err := refusalBadge(); err != nil {
+							return err
+						}
+						out = nil
+					}
 					return emitPreconditionUnmetWithRemediation(out, flags, commandRegistryPath(cmd), preconditionLiveLocalAPI, skip.Detail,
 						remediationFor(cmd.Context(), flags, preconditionLiveLocalAPI))
 				}
@@ -743,6 +777,7 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 			// the same job must fail again) and a run killed before this point
 			// leaves the previous baseline intact.
 			var exitErr error
+			badgePrinted := false
 			publish := func() error {
 				// Both baseline files are bound to the library this run checks.
 				var library string
@@ -814,6 +849,7 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 					if err := printHealthBadge(cmd, healthBadgeForReport(report, flagBadgeLabel)); err != nil {
 						return err
 					}
+					badgePrinted = true
 				} else if !wantsHumanTable(cmd.OutOrStdout(), flags) {
 					data, err := json.Marshal(report)
 					if err != nil {
@@ -839,10 +875,16 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				return nil
 			}
 			if len(lockPaths) == 0 {
-				if err := publish(); err != nil {
-					return err
+				err = publish()
+			} else {
+				err = withPathWriterLocks(cmd, lockPaths, "library health baseline/report", publish)
+			}
+			if err != nil {
+				if flagBadge && !badgePrinted {
+					if badgeErr := refusalBadge(); badgeErr != nil {
+						return errors.Join(err, badgeErr)
+					}
 				}
-			} else if err := withPathWriterLocks(cmd, lockPaths, "library health baseline/report", publish); err != nil {
 				return err
 			}
 			return exitErr
@@ -1225,13 +1267,14 @@ func runDuplicateCandidates(ctx context.Context, db localQueryStore, hc *healthC
 			}
 		}
 		findings = append(findings, Finding{
-			identityType:      itemType,
-			Kind:              "duplicate_candidates",
-			Severity:          sevHigh,
-			Evidence:          ev,
-			Source:            hc.src,
-			Autofixable:       true,
-			RecommendedAction: &RecommendedAction{Command: "zotio items duplicates resolve"},
+			identityType: itemType,
+			Kind:         "duplicate_candidates",
+			Severity:     sevHigh,
+			Evidence:     ev,
+			Source:       hc.src,
+			Autofixable:  true,
+			// The resolver handles only DOI groups unless told otherwise.
+			RecommendedAction: &RecommendedAction{Command: "zotio items duplicates resolve --" + group},
 		})
 	}
 	return findings, nil, nil
@@ -1787,6 +1830,7 @@ func buildHealthRemediationPlan(findings []Finding) []healthRemediationPlanStep 
 		seen    map[string]bool
 	}
 	exact := map[string]*bucket{
+		"missing_citation": {command: "zotio items enrich --missing-citation --keys-from -", seen: map[string]bool{}},
 		"missing_doi":      {command: "zotio items enrich --missing-doi --keys-from -", seen: map[string]bool{}},
 		"missing_abstract": {command: "zotio items enrich --missing-abstract --keys-from -", seen: map[string]bool{}},
 		"missing_pdf":      {command: "zotio items enrich --missing-pdf --keys-from -", seen: map[string]bool{}},
@@ -1829,7 +1873,7 @@ func buildHealthRemediationPlan(findings []Finding) []healthRemediationPlanStep 
 	}
 
 	steps := make([]healthRemediationPlanStep, 0, 6)
-	for _, kind := range []string{"missing_doi", "missing_abstract", "missing_pdf", "missing_tags", "broken_attachment_file"} {
+	for _, kind := range []string{"missing_citation", "missing_doi", "missing_abstract", "missing_pdf", "missing_tags", "broken_attachment_file"} {
 		b := exact[kind]
 		if len(b.keys) == 0 {
 			continue
