@@ -349,9 +349,13 @@ func annotationEnvelopeJSON(v any, flags *rootFlags, prov DataProvenance) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	data, err = applyFieldFlags(data, flags)
-	if err != nil {
-		return nil, err
+	// A grouped export row is its annotations, which the --compact list
+	// allow-list would strip. Every field is already compact, so only --select
+	// narrows these rows.
+	if _, grouped := v.([]annotationExportItem); !grouped || flags.selectFields != "" {
+		if data, err = applyFieldFlags(data, flags); err != nil {
+			return nil, err
+		}
 	}
 	wrapped, err := wrapWithProvenance(data, attachFreshness(prov, flags))
 	if err != nil {
