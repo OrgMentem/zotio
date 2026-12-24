@@ -1410,8 +1410,9 @@ func (e *childNoteCreateConflict) Unwrap() error {
 }
 
 // createChildNote creates the managed child note under a deterministic write
-// token, so a retry whose response was lost replays the token and reconciles
-// instead of duplicating. Zotero answers any reuse of a token with 412 whether
+// token. A lost response is reconciled against the parent's children, and a
+// later run replays the token, which Zotero refuses once it has finished the
+// earlier request. Zotero answers any reuse of a token with 412 whether
 // or not the object it created still exists, so a deliberate re-create after
 // the note was deleted must not reuse the original token: replaces names the
 // deleted note's key, and binds the token to that intent. Retrying the same

@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -815,6 +816,7 @@ func TestApplyEnrichProposalLinkedFileCreateFailureBoundary(t *testing.T) {
 		postStatus int
 		postBody   string
 		wantFile   bool
+		wantStatus string
 	}{
 		{
 			// Ambiguous: a 500 may have created the attachment before the
@@ -823,6 +825,7 @@ func TestApplyEnrichProposalLinkedFileCreateFailureBoundary(t *testing.T) {
 			postStatus: http.StatusInternalServerError,
 			postBody:   `{"error":"temporary failure"}`,
 			wantFile:   true,
+			wantStatus: "conflict",
 		},
 		{
 			// Confirmed: a 400 proves Zotero rejected the create before
@@ -831,6 +834,7 @@ func TestApplyEnrichProposalLinkedFileCreateFailureBoundary(t *testing.T) {
 			postStatus: http.StatusBadRequest,
 			postBody:   `{"error":"invalid attachment"}`,
 			wantFile:   false,
+			wantStatus: "failed",
 		},
 	}
 	for _, tc := range cases {
@@ -867,8 +871,8 @@ func TestApplyEnrichProposalLinkedFileCreateFailureBoundary(t *testing.T) {
 				PDFPath:     dest,
 			}
 			status, _, err := applyEnrichProposalWithContext(context.Background(), downloader, newEnrichWriteClient(t, zoteroSrv.URL), &p, &rootFlags{})
-			if err == nil || status != "failed" {
-				t.Fatalf("apply = status %q err %v, want failed", status, err)
+			if err == nil || status != tc.wantStatus {
+				t.Fatalf("apply = status %q err %v, want %s", status, err, tc.wantStatus)
 			}
 			_, statErr := os.Stat(dest)
 			if tc.wantFile && statErr != nil {
@@ -4067,5 +4071,27 @@ func TestRejectNonPublicPDFIPRefusesCGNAT(t *testing.T) {
 	}
 	if err := rejectLocalPDFURL(context.Background(), &url.URL{Scheme: "http", Host: "100.64.0.1"}); err == nil {
 		t.Error("rejectLocalPDFURL accepted a CGNAT literal")
+	}
+}
+
+// A create with no response and no visible child may still be running or have
+// committed, so it is an unknown outcome, never a plain failure.
+func TestApplyEnrichProposalLinkedURLUnansweredCreateIsUnknown(t *testing.T) {
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+			http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	t.Cleanup(srv.Close)
+
+	p := missingPDFProposal()
+	status, reason, err := applyEnrichProposalWithContext(context.Background(), enrichPDFDownloaderFactory(http.DefaultClient), newEnrichWriteClient(t, srv.URL), &p, &rootFlags{})
+	detail, _ := reason.(map[string]any)
+	if status != "conflict" || detail["outcome"] != "unknown" || !client.IsAmbiguousWriteError(err) || posts.Load() != 1 {
+		t.Fatalf("apply = (%q, %v, %v) after %d POSTs, want one unknown-outcome conflict", status, reason, err, posts.Load())
 	}
 }

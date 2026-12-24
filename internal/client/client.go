@@ -1263,8 +1263,8 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 		headerOverrides = filtered
 	}
 	// A mutating request that fails after dispatch may still have committed
-	// server-side (a retried 5xx whose success response was lost, a write-token
-	// replay 412, or a dropped response), so drop cached reads on any error:
+	// server-side (a 5xx or dropped response that lost the success, or a
+	// write-token 412), so drop cached reads on any error:
 	// reconciliation re-reads must observe fresh state. Harmless on the rare
 	// pre-dispatch failure — it only forces a cache miss on the next read.
 	mutationSucceeded := false
@@ -1435,7 +1435,7 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 			req.Header.Set(k, v)
 		}
 		// Versioned objects have their own preconditions. A configured write
-		// token would hide per-object conflicts on replay and enable 5xx retries.
+		// token would hide per-object conflicts on replay.
 		if conditionalBody {
 			req.Header.Del("Zotero-Write-Token")
 		} else if token := req.Header.Get("Zotero-Write-Token"); token != "" {
@@ -1467,14 +1467,15 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 		if err := ctx.Err(); err != nil {
 			return nil, 0, nil, wrapAmbiguous(attempt, err)
 		}
-		// A conditional precondition makes a write at-most-once, but does not
-		// make an ambiguous response safe to replay. Transport and 5xx retries
-		// therefore require GET/HEAD or Zotero's write token, whose endpoint
-		// owner can reconcile the token-replay response. An explicit 429 is not
-		// ambiguous, so conditional requests can still retry that response.
-		ambiguousRetrySafe := method == http.MethodGet || method == http.MethodHead ||
-			req.Header.Get("Zotero-Write-Token") != ""
-		rateLimitRetrySafe := ambiguousRetrySafe || conditionalBody ||
+		// A mutating request is never replayed after a transport error or a
+		// 5xx, with or without a write token. Zotero commits each object of a
+		// batch in its own transaction and stores the token only after the
+		// whole request finished, so a replay that follows a partial commit, or
+		// overtakes a first request that still runs, creates duplicates. Only
+		// an explicit 429 is unambiguous enough to retry.
+		isRead := method == http.MethodGet || method == http.MethodHead
+		rateLimitRetrySafe := isRead || conditionalBody ||
+			req.Header.Get("Zotero-Write-Token") != "" ||
 			req.Header.Get("If-Unmodified-Since-Version") != "" ||
 			req.Header.Get("If-Match") != "" ||
 			req.Header.Get("If-None-Match") != ""
@@ -1535,28 +1536,21 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 				return nil, 0, nil, fmt.Errorf("%s %s: %w", method, path, ctxErr)
 			}
 			lastErr = fmt.Errorf("%s %s: %w", method, path, redactTransportError(err))
-			// A refused dial proves the write never left the process only if no
-			// hop of this request ever acquired a connection: after a followed
-			// redirect, or a transport-internal retry on a reused connection,
-			// an earlier send may have committed and lost its response. It
-			// stays a plain error unless an earlier attempt of this same
-			// request was already ambiguous.
-			if isMutatingMethod(method) && errors.Is(err, syscall.ECONNREFUSED) && !connUsed.Load() {
+			// A failed dial (refused, DNS, unreachable, proxy) proves the write
+			// never left the process only if no hop of this request ever
+			// acquired a connection: after a followed redirect, or a
+			// transport-internal retry on a reused connection, an earlier send
+			// may have committed and lost its response. It stays a plain error
+			// unless an earlier attempt of this same request was already
+			// ambiguous.
+			if isMutatingMethod(method) && isDialError(err) && !connUsed.Load() {
 				return nil, 0, nil, wrapAmbiguous(attempt+1, lastErr)
 			}
 			if isMutatingMethod(method) {
 				ambiguousFailures = append(ambiguousFailures, lastErr)
-			}
-			if !ambiguousRetrySafe {
-				if isMutatingMethod(method) {
-					return nil, 0, nil, &AmbiguousWriteError{Method: method, Path: path, Attempts: attempt + 1, Err: lastErr}
-				}
-				return nil, 0, nil, lastErr
+				return nil, 0, nil, wrapAmbiguous(attempt+1, nil)
 			}
 			if attempt == maxRetries || !transportErrorRetryable(err) {
-				if isMutatingMethod(method) {
-					return nil, 0, nil, wrapAmbiguous(attempt+1, nil)
-				}
 				return nil, 0, nil, lastErr
 			}
 			wait := time.Duration(math.Pow(2, float64(attempt))) * retryBackoffBase()
@@ -1673,11 +1667,8 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 		// Server error - retry with backoff. 501 Not Implemented is never transient
 		// (e.g. writes against the read-only Zotero local API), so don't retry it.
 		// avoid a pointless 3x backoff storm on local-API write rejections.
-		if ambiguousRetrySafe && resp.StatusCode >= 500 && resp.StatusCode != 501 && attempt < maxRetries {
+		if isRead && resp.StatusCode >= 500 && resp.StatusCode != 501 && attempt < maxRetries {
 			lastErr = apiErr
-			if isMutatingMethod(method) {
-				ambiguousFailures = append(ambiguousFailures, apiErr)
-			}
 			wait := time.Duration(math.Pow(2, float64(attempt))) * retryBackoffBase()
 			// A server-supplied Retry-After (maintenance 503, for example) is
 			// the server's own schedule; ours is only the fallback.
@@ -1693,10 +1684,10 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 
 		// Client error or retries exhausted - return the error.
 		// A 5xx on a write may follow a commit (a gateway timing out after
-		// Zotero applied it), and a request that is not safe to replay never
-		// reaches the retry branch above that records one. Classify it here so
-		// the version-guard helpers reconcile against the write plane instead of
-		// reporting a possibly committed write as definitely failed. 501 is
+		// Zotero applied it), and it does not pass through the retry branch
+		// above that records one. Classify it here so callers reconcile against
+		// the write plane or report an unknown outcome instead of reporting a
+		// possibly committed write as definitely failed. 501 is
 		// Zotero's definite "not implemented" rejection of a local-API write.
 		if isMutatingMethod(method) && len(ambiguousFailures) == 0 &&
 			resp.StatusCode >= 500 && resp.StatusCode != 501 {
@@ -1711,6 +1702,17 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 	}
 
 	return nil, 0, nil, wrapAmbiguous(maxRetries+1, lastErr)
+}
+
+// isDialError reports whether err arose while connecting, before any request
+// bytes could be sent.
+func isDialError(err error) bool {
+	var proxyErr *ProxyConnectError
+	if errors.As(err, &proxyErr) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect")
 }
 
 // acquireRequestSlot waits until a request may be sent: no Backoff or 429

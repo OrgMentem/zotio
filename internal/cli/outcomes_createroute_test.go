@@ -46,18 +46,13 @@ func TestSingleCreateWriteTokenStableOnRetry(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				tokens = append(tokens, r.Header.Get("Zotero-Write-Token"))
-				first := len(tokens) == 1
 				mu.Unlock()
-				if first {
-					conn, _, err := w.(http.Hijacker).Hijack()
-					if err != nil {
-						t.Error(err)
-						return
-					}
-					_ = conn.Close()
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
 					return
 				}
-				http.Error(w, "token already used", http.StatusPreconditionFailed)
+				_ = conn.Close()
 			}))
 			defer srv.Close()
 			t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
@@ -90,13 +85,8 @@ func TestSingleCreateWriteTokenStableOnRetry(t *testing.T) {
 			assertCreateRouteUnknown(t, env)
 			mu.Lock()
 			defer mu.Unlock()
-			if len(tokens) < 2 || tokens[0] == "" {
-				t.Fatalf("missing write token retry: %v", tokens)
-			}
-			for _, token := range tokens {
-				if token != tokens[0] {
-					t.Fatalf("write token changed on retry: %v", tokens)
-				}
+			if len(tokens) != 1 || tokens[0] == "" {
+				t.Fatalf("write tokens = %v, want exactly one tokened create", tokens)
 			}
 		})
 	}

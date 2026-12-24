@@ -28,17 +28,17 @@ func TestIsCommittedCreateConflictRefusesLostWriteResponse(t *testing.T) {
 	}
 }
 
-// A server can commit a create before answering 500. The write token protects
-// a replay, but the caller must still report the unknown outcome as a conflict.
+// A server can commit a create before answering 500. The caller must report
+// the unknown outcome as a conflict.
 func TestIsCommittedCreateConflictRefusesServerError(t *testing.T) {
 	final := &client.APIError{Method: "POST", Path: "/items", StatusCode: 500, Body: "internal error"}
-	ambiguous := &client.AmbiguousWriteError{Method: "POST", Path: "/items", Attempts: 4, Err: final}
+	ambiguous := &client.AmbiguousWriteError{Method: "POST", Path: "/items", Attempts: 1, Err: final}
 	if !isCommittedCreateConflict(ambiguous) {
-		t.Fatal("isCommittedCreateConflict(retried HTTP 500) = false, want true")
+		t.Fatal("isCommittedCreateConflict(HTTP 500) = false, want true")
 	}
 }
 
-func TestItemsCreateRetryForbiddenRetainsUnknownOutcome(t *testing.T) {
+func TestItemsCreateUnavailableServerReportsUnknownOutcome(t *testing.T) {
 	helpersTestIsolateConfigEnv(t)
 	withJournal(t)
 	fastRetryBackoff(t)
@@ -52,18 +52,16 @@ func TestItemsCreateRetryForbiddenRetainsUnknownOutcome(t *testing.T) {
 		if r.Header.Get("Zotero-Write-Token") == "" {
 			t.Error("create request has no write token")
 		}
-		if posts.Add(1) == 1 {
-			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		http.Error(w, "write forbidden", http.StatusForbidden)
+		posts.Add(1)
+		w.Header().Set("Retry-After", "0")
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
 	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
 	flags := &rootFlags{yes: true, asJSON: true, via: "web", maxChanges: -1}
 	env, err := runKeyed(t, newItemsCreateCmd(flags), "", "--items", `{"itemType":"book","title":"Example"}`)
-	if !client.IsAmbiguousWriteError(err) || apiStatus(err) != http.StatusForbidden || posts.Load() != 2 {
-		t.Fatalf("create error = %v, attempts = %d; want ambiguous write ending in 403 after two attempts", err, posts.Load())
+	if !client.IsAmbiguousWriteError(err) || apiStatus(err) != http.StatusServiceUnavailable || posts.Load() != 1 {
+		t.Fatalf("create error = %v, attempts = %d; want an ambiguous write after one attempt", err, posts.Load())
 	}
 	assertCreateRouteUnknown(t, env)
 	requireJournaledUnknownOutcome(t, env)

@@ -288,20 +288,25 @@ func TestMutatingRefusedDialAfterRedirectStaysAmbiguous(t *testing.T) {
 // request's httptrace hooks, as the real transport does.
 func TestMutatingRefusedDialAfterConnectionAcquiredStaysAmbiguous(t *testing.T) {
 	refused := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	noSuchHost := &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "example.test", IsNotFound: true}}
 	for _, tc := range []struct {
 		name          string
+		dialErr       error
 		acquireConn   func(*httptrace.ClientTrace)
 		wantAmbiguous bool
 	}{
-		{"no connection ever acquired", func(*httptrace.ClientTrace) {}, false},
-		{"GotConn fired before the refused retry", func(tr *httptrace.ClientTrace) { tr.GotConn(httptrace.GotConnInfo{Reused: true}) }, true},
-		{"WroteHeaders fired before the refused retry", func(tr *httptrace.ClientTrace) { tr.WroteHeaders() }, true},
+		{"no connection ever acquired", refused, func(*httptrace.ClientTrace) {}, false},
+		{"unknown host", noSuchHost, func(*httptrace.ClientTrace) {}, false},
+		{"proxy refused CONNECT", &ProxyConnectError{StatusCode: 407}, func(*httptrace.ClientTrace) {}, false},
+		{"unknown host after a connection", noSuchHost, func(tr *httptrace.ClientTrace) { tr.GotConn(httptrace.GotConnInfo{Reused: true}) }, true},
+		{"GotConn fired before the refused retry", refused, func(tr *httptrace.ClientTrace) { tr.GotConn(httptrace.GotConnInfo{Reused: true}) }, true},
+		{"WroteHeaders fired before the refused retry", refused, func(tr *httptrace.ClientTrace) { tr.WroteHeaders() }, true},
 	} {
 		transport := clientRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if trace := httptrace.ContextClientTrace(req.Context()); trace != nil {
 				tc.acquireConn(trace)
 			}
-			return nil, refused
+			return nil, tc.dialErr
 		})
 		c := clientTestNewClient(t, "https://example.test")
 		c.NoCache = true

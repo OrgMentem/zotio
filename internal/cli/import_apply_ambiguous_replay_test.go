@@ -17,9 +17,9 @@ import (
 	"zotio/internal/mutation"
 )
 
-// Retrying a manifest create after a lost response must report a committed
-// conflict, not a plain failed create: the first POST may already have
-// committed the item, and a second identical POST would duplicate it.
+// A manifest create whose response is lost must report a committed conflict,
+// not a plain failed create: the POST may already have committed the item, and
+// a second identical POST would duplicate it.
 func TestImportApplyLostCreateResponseReportsCommittedConflict(t *testing.T) {
 	fastRetryBackoff(t)
 	t.Setenv("HOME", t.TempDir())
@@ -87,7 +87,7 @@ func TestImportApplyLostCreateResponseReportsCommittedConflict(t *testing.T) {
 	}
 }
 
-func TestImportApplyRetryForbiddenRetainsUnknownOutcome(t *testing.T) {
+func TestImportApplyUnavailableServerReportsUnknownOutcome(t *testing.T) {
 	helpersTestIsolateConfigEnv(t)
 	withJournal(t)
 	fastRetryBackoff(t)
@@ -101,11 +101,9 @@ func TestImportApplyRetryForbiddenRetainsUnknownOutcome(t *testing.T) {
 			if r.Header.Get("Zotero-Write-Token") == "" {
 				t.Error("create request has no write token")
 			}
-			if posts.Add(1) == 1 {
-				http.Error(w, "service unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			http.Error(w, "write forbidden", http.StatusForbidden)
+			posts.Add(1)
+			w.Header().Set("Retry-After", "0")
+			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -126,28 +124,22 @@ func TestImportApplyRetryForbiddenRetainsUnknownOutcome(t *testing.T) {
 	})
 	flags := &rootFlags{asJSON: true, via: "web", yes: true, maxChanges: -1}
 	env, _, err := runImportApplyTestCmdWithFlags(t, flags, []string{manifestPath})
-	if err == nil || posts.Load() != 2 {
-		t.Fatalf("import apply error = %v, attempts = %d; want a refusal after two attempts", err, posts.Load())
+	if err == nil || posts.Load() != 1 {
+		t.Fatalf("import apply error = %v, attempts = %d; want a refusal after one attempt", err, posts.Load())
 	}
 	assertCreateRouteUnknown(t, env)
 	requireJournaledUnknownOutcome(t, env)
 }
 
-// A manifest create answered 412 on its replayed write token proves the first
-// attempt already committed, so the retry must refuse instead of posting again.
+// A manifest create answered 412 on its write token proves an earlier run
+// already submitted it, so this run must refuse instead of posting again.
 func TestImportApplyReplayedWriteTokenRefusesDuplicate(t *testing.T) {
-	posts := 0
+	var posts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/users/0/items" && r.Method == http.MethodPost {
-			posts++
-			if posts == 1 {
-				hj, _ := w.(http.Hijacker)
-				conn, _, _ := hj.Hijack()
-				_ = conn.Close()
-				return
-			}
+			posts.Add(1)
 			if r.Header.Get("Zotero-Write-Token") == "" {
-				t.Error("retry POST arrived without Zotero-Write-Token")
+				t.Error("create POST arrived without Zotero-Write-Token")
 			}
 			http.Error(w, `{"error":"write token already submitted"}`, http.StatusPreconditionFailed)
 			return
@@ -187,6 +179,9 @@ func TestImportApplyReplayedWriteTokenRefusesDuplicate(t *testing.T) {
 	msg, _ := detail["message"].(string)
 	if !strings.Contains(msg, "refusing automatic retry") {
 		t.Fatalf("conflict reason = %v, want the refusal message", env.Result.Items[0].Reason)
+	}
+	if posts.Load() != 1 {
+		t.Fatalf("create requests = %d, want 1", posts.Load())
 	}
 }
 
@@ -248,14 +243,13 @@ func TestImportApplyStoredWebLostParentResponseReplaysSameToken(t *testing.T) {
 			t.Fatalf("run %d: ambiguous stored parent has no journal entry: %v", run, env.Journal)
 		}
 	}
-	// The client may itself replay the dropped POST; every send, and every
-	// rerun, must carry the same token.
-	if len(tokens) < 3 {
-		t.Fatalf("tokens = %q, want the first run and the rerun both to POST", tokens)
+	// The client does not replay the dropped POST; the rerun sends the same token.
+	if len(tokens) != 2 {
+		t.Fatalf("tokens = %q, want one POST from the first run and one from the rerun", tokens)
 	}
 	for _, token := range tokens[1:] {
 		if token != tokens[0] {
-			t.Fatalf("tokens = %q, want the same token replayed on every send and rerun", tokens)
+			t.Fatalf("tokens = %q, want the same token replayed on the rerun", tokens)
 		}
 	}
 	if attachmentPosts.Load() != 0 {

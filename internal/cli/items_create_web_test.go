@@ -178,9 +178,6 @@ func TestItemsCreateWebChunkFailures(t *testing.T) {
 			replies := []itemsCreateWebTestReply{{start: 0, size: 50}}
 			bad := itemsCreateWebTestReply{start: 50, size: 50, status: tc.status, body: `{"error":"simulated error"}`}
 			replies = append(replies, bad)
-			if tc.status == http.StatusInternalServerError {
-				replies = append(replies, bad, bad, bad) // the client retries this token three times
-			}
 			if tc.lastSent {
 				replies = append(replies, itemsCreateWebTestReply{start: 100, size: 20})
 			}

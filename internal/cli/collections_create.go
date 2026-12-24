@@ -78,10 +78,10 @@ func newCollectionsCreateCmd(flags *rootFlags) *cobra.Command {
 				if !batchExecuted {
 					batchExecuted = true
 					// The token is a pure function of the request body, so a rerun
-					// of the same batch replays the same token: Zotero answers 412
-					// instead of committing a second copy of each collection, and
-					// the batch reports a committed conflict instead of inviting
-					// another replay.
+					// of the same batch replays the same token: once Zotero finished
+					// the first request it answers 412 instead of committing a
+					// second copy of each collection, and the batch reports a
+					// committed conflict instead of inviting another replay.
 					token := createBatchWriteToken("zotio.collections.create", "", body)
 					data, _, postErr := c.PostWithHeaders(path, body, map[string]string{"Zotero-Write-Token": token})
 					if postErr != nil {
