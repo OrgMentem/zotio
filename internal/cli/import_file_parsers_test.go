@@ -4,10 +4,12 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // assertItemsJSON compares parsed items with a JSON literal of the wanted items.
@@ -184,4 +186,65 @@ func TestParseRISItemsDefects(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Small files built to expand: each must end in moments, refused or parsed.
+func TestImportFileBoundsHostileText(t *testing.T) {
+	var macros, xdata strings.Builder
+	macros.WriteString(`@string{a0="xxxxxxxxxxxxxxxx"}`)
+	for i := range 40 {
+		fmt.Fprintf(&macros, "@string{a%d=a%d#a%d}\n", i+1, i, i)
+	}
+	xdata.WriteString(`@misc{r, title={T}, xdata={x0}}`)
+	for i := range 40 {
+		fmt.Fprintf(&xdata, "@xdata{x%d, xdata={x%d,x%d}}\n", i, i+1, i+1)
+	}
+	xdata.WriteString(`@xdata{x40, year={1999}}`)
+	long := strings.Repeat
+	for _, tc := range []struct{ name, format, content, wantErr string }{
+		{"macros that double", "bibtex", macros.String(), "expand to more than 64 MB"},
+		{"parents named twice per level", "bibtex", xdata.String(), ""},
+		{"accents in accents", "bibtex", "@misc{a, title={" + long(`\'`, 200_000) + "e}}", ""},
+		{"accent groups in groups", "bibtex", "@misc{a, title={" + long(`\'{`, 100_000) + "e" + long("}", 100_000) + "}}", ""},
+		{"unclosed arguments", "bibtex", "@misc{a, title={" + long(`\a[`, 100_000) + long(`\(`, 100_000) + "}}", ""},
+		{"spaces in a name", "bibtex", "@misc{a, author={A" + long(" ", 200_000) + "B}}", ""},
+		{"braces around a doi", "bibtex", "@misc{a, doi={" + long("{", 100_000) + "10.1/a" + long("}", 100_000) + "}}", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			items, err := parseImportFileItems(tc.content, tc.format, "", io.Discard)
+			if tc.wantErr == "" && (err != nil || len(items) != 1) || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("items = %d, err = %v; want error %q", len(items), err, tc.wantErr)
+			}
+			if elapsed := time.Since(start); elapsed > 20*time.Second {
+				t.Fatalf("parsing took %s", elapsed)
+			}
+		})
+	}
+}
+
+// The work for shared parents grows with the records, not with the paths to them.
+func TestBibTeXInheritanceResolvesEachRecordOnce(t *testing.T) {
+	a := &bibTeXRecord{entryType: "xdata", fields: map[string]string{"year": "1999"}}
+	b := &bibTeXRecord{entryType: "xdata", fields: map[string]string{"xdata": "a,a"}}
+	c := &bibTeXRecord{entryType: "misc", fields: map[string]string{"xdata": "b,b,a", "crossref": "b"}}
+	in := bibTeXInheritance{byKey: map[string]*bibTeXRecord{"a": a, "b": b, "c": c}, done: map[*bibTeXRecord]map[string]string{}, expansion: &bibTeXExpansion{}, warnings: &importWarnings{}}
+	for range 2 {
+		if fields, err := in.fields(c, 0); err != nil || fields["year"] != "1999" {
+			t.Fatalf("fields = %v, err = %v", fields, err)
+		}
+	}
+	// Four bytes each for b and c: a second walk would add more.
+	if len(in.done) != 3 || in.expansion.used != 8 {
+		t.Errorf("resolved %d records, %d bytes lent; want 3 and 8", len(in.done), in.expansion.used)
+	}
+}
+
+func TestParseRISItemsReadsBareCarriageReturns(t *testing.T) {
+	ris := "TY  - JOUR\rTI  - One\rDO  - https://doi.org/10.1000/a\rER  - \rTY  - BOOK\rTI  - Two\rER  - \r"
+	items, err := parseImportFileItems(ris, "ris", "", io.Discard)
+	if err != nil || countImportFileRecords(ris, "ris") != 2 {
+		t.Fatalf("records = %d, err = %v; want 2", countImportFileRecords(ris, "ris"), err)
+	}
+	assertItemsJSON(t, items, `[{"itemType":"journalArticle","title":"One","DOI":"10.1000/a"},{"itemType":"book","title":"Two"}]`)
 }

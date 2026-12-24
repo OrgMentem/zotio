@@ -122,6 +122,23 @@ func findClosingParen(s string, open int) (int, error) {
 // bibTeXMonths are the month macros every BibTeX style predefines.
 var bibTeXMonths = [...]string{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
 
+const (
+	// What macros, xdata and crossref may add to a file. "@string{b = a # a}"
+	// doubles with every line, so a small file could fill the memory.
+	bibTeXMaxExpansion = 64 << 20
+	bibTeXMaxParents   = 16
+)
+
+// bibTeXExpansion counts the bytes that macros and parents have added.
+type bibTeXExpansion struct{ used int }
+
+func (e *bibTeXExpansion) add(n int) error {
+	if e.used += n; e.used > bibTeXMaxExpansion {
+		return fmt.Errorf("the BibTeX macros and cross-references expand to more than %d MB", bibTeXMaxExpansion>>20)
+	}
+	return nil
+}
+
 type bibTeXRecord struct {
 	entryType string
 	// fields hold raw values: the outer delimiters are gone and macros are
@@ -139,10 +156,11 @@ func parseBibTeXItems(content, collection string, warn io.Writer) ([]map[string]
 		macros[strings.ToLower(month[:3])] = month
 	}
 	warnings := &importWarnings{}
+	expansion := &bibTeXExpansion{}
 	records := make([]*bibTeXRecord, 0, len(blocks))
 	byKey := make(map[string]*bibTeXRecord, len(blocks))
 	for _, block := range blocks {
-		p := bibTeXFieldScanner{content: content, block: block, pos: 0, macros: macros, warnings: warnings}
+		p := bibTeXFieldScanner{content: content, block: block, pos: 0, macros: macros, expansion: expansion, warnings: warnings}
 		if block.entryType == "string" {
 			definitions, err := p.fields()
 			if err != nil {
@@ -170,12 +188,14 @@ func parseBibTeXItems(content, collection string, warn io.Writer) ([]map[string]
 	items := make([]map[string]any, 0, len(records))
 	// Inheritance reads parents as written, so every record is resolved before
 	// any of them is converted (conversion consumes the fields it maps).
-	resolved := make([]map[string]string, len(records))
-	for i, record := range records {
-		resolved[i] = inheritBibTeXFields(record, byKey, map[*bibTeXRecord]bool{}, warnings)
+	inheritance := bibTeXInheritance{byKey: byKey, done: map[*bibTeXRecord]map[string]string{}, expansion: expansion, warnings: warnings}
+	for _, record := range records {
+		if _, err := inheritance.fields(record, 0); err != nil {
+			return nil, err
+		}
 	}
-	for i, record := range records {
-		item := bibTeXItemFromFields(record.entryType, resolved[i], warnings)
+	for _, record := range records {
+		item := bibTeXItemFromFields(record.entryType, inheritance.done[record], warnings)
 		addImportCollection(item, collection)
 		items = append(items, item)
 	}
@@ -186,42 +206,63 @@ func parseBibTeXItems(content, collection string, warn io.Writer) ([]map[string]
 // bibTeXCrossrefFields are what a crossref child takes from its parent.
 var bibTeXCrossrefFields = []string{"booktitle", "year", "date", "month", "editor", "publisher", "address", "location", "series", "volume", "isbn", "issn", "organization", "edition"}
 
-// inheritBibTeXFields returns the record's fields with those its xdata and
-// crossref parents lend it. The record's own values always win.
-func inheritBibTeXFields(record *bibTeXRecord, byKey map[string]*bibTeXRecord, seen map[*bibTeXRecord]bool, warnings *importWarnings) map[string]string {
+type bibTeXInheritance struct {
+	byKey map[string]*bibTeXRecord
+	// done holds each record's result, nil while it is being resolved.
+	done      map[*bibTeXRecord]map[string]string
+	expansion *bibTeXExpansion
+	warnings  *importWarnings
+}
+
+// fields returns the record's fields with those its xdata and crossref parents
+// lend it. The record's own values always win.
+func (b *bibTeXInheritance) fields(record *bibTeXRecord, depth int) (map[string]string, error) {
+	if fields := b.done[record]; fields != nil {
+		return fields, nil
+	}
+	b.done[record] = nil
 	fields := make(map[string]string, len(record.fields))
 	for name, value := range record.fields {
 		if name != "crossref" && name != "xdata" {
 			fields[name] = value
 		}
 	}
-	seen[record] = true
-	defer delete(seen, record)
+	lentBytes := 0
 	inherit := func(name, value string) {
 		if _, ok := fields[name]; !ok && value != "" {
 			fields[name] = value
+			lentBytes += len(value)
 		}
 	}
-	parentOf := func(field, key string) *bibTeXRecord {
-		parent := byKey[strings.ToLower(strings.TrimSpace(key))]
-		if parent == nil || seen[parent] {
-			warnings.skip(field)
-			return nil
+	// parentOf returns nil without an error for a parent that is missing, too
+	// far away or a child of this record.
+	parentOf := func(field, key string) (*bibTeXRecord, map[string]string, error) {
+		parent := b.byKey[strings.ToLower(strings.TrimSpace(key))]
+		fields, started := b.done[parent]
+		if parent == nil || started && fields == nil || depth == bibTeXMaxParents {
+			b.warnings.skip(field)
+			return nil, nil, nil
 		}
-		return parent
+		fields, err := b.fields(parent, depth+1)
+		return parent, fields, err
 	}
 	if keys, ok := record.fields["xdata"]; ok {
 		for key := range strings.SplitSeq(keys, ",") {
-			if parent := parentOf("xdata", key); parent != nil {
-				for name, value := range inheritBibTeXFields(parent, byKey, seen, warnings) {
-					inherit(name, value)
-				}
+			_, lent, err := parentOf("xdata", key)
+			if err != nil {
+				return nil, err
+			}
+			for name, value := range lent {
+				inherit(name, value)
 			}
 		}
 	}
 	if key, ok := record.fields["crossref"]; ok {
-		if parent := parentOf("crossref", key); parent != nil {
-			lent := inheritBibTeXFields(parent, byKey, seen, warnings)
+		parent, lent, err := parentOf("crossref", key)
+		if err != nil {
+			return nil, err
+		}
+		if parent != nil {
 			switch parent.entryType {
 			case "book", "mvbook", "collection", "mvcollection", "proceedings", "mvproceedings", "reference":
 				inherit("booktitle", lent["title"])
@@ -235,17 +276,19 @@ func inheritBibTeXFields(record *bibTeXRecord, byKey map[string]*bibTeXRecord, s
 			}
 		}
 	}
-	return fields
+	b.done[record] = fields
+	return fields, b.expansion.add(lentBytes)
 }
 
 // bibTeXFieldScanner reads the "name = value" list of one block.
 type bibTeXFieldScanner struct {
-	content  string
-	block    bibTeXBlock
-	pos      int
-	macros   map[string]string
-	warnings *importWarnings
-	entryKey string
+	content   string
+	block     bibTeXBlock
+	pos       int
+	macros    map[string]string
+	expansion *bibTeXExpansion
+	warnings  *importWarnings
+	entryKey  string
 }
 
 func (p *bibTeXFieldScanner) malformed(format string, args ...any) error {
@@ -298,7 +341,7 @@ func (p *bibTeXFieldScanner) fields() (map[string]string, error) {
 			continue
 		case '%':
 			// A commented-out field line.
-			if end := strings.IndexByte(body[p.pos:], '\n'); end >= 0 {
+			if end := strings.IndexAny(body[p.pos:], "\r\n"); end >= 0 {
 				p.pos += end
 			} else {
 				p.pos = len(body)
@@ -360,6 +403,9 @@ func (p *bibTeXFieldScanner) value(name string) (value string, defined bool, err
 			if token[0] >= '0' && token[0] <= '9' {
 				parts.WriteString(token)
 			} else if expanded, ok := p.macros[strings.ToLower(token)]; ok {
+				if err := p.expansion.add(len(expanded)); err != nil {
+					return "", false, err
+				}
 				parts.WriteString(expanded)
 			} else {
 				p.warnings.undefinedMacro(token)
