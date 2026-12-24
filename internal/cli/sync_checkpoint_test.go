@@ -86,7 +86,8 @@ func (p *checkpointPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	since, _ := strconv.Atoi(q.Get("since"))
 	var match []checkpointObject
-	if r.URL.Path == p.path {
+	keyedTrash := p.trash() && q.Get("itemKey") != "" && r.URL.Path == strings.TrimSuffix(p.path, "/trash")
+	if r.URL.Path == p.path || keyedTrash {
 		keys := q.Get("itemKey") + q.Get("collectionKey")
 		if p.desktop {
 			keys = q.Get("itemKey")
@@ -121,7 +122,7 @@ func (p *checkpointPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				match = match[:min(limit, len(match))]
 			}
 			w.Header().Set("Total-Results", strconv.Itoa(len(match)))
-			writeCheckpointRows(w, match)
+			p.writeRows(w, match)
 			return
 		}
 		if p.beforeKeyed != nil {
@@ -138,7 +139,7 @@ func (p *checkpointPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !p.bare {
 		w.Header().Set("Total-Results", strconv.Itoa(len(match)))
 	}
-	writeCheckpointRows(w, match[min(start, len(match)):min(start+100, len(match))])
+	p.writeRows(w, match[min(start, len(match)):min(start+100, len(match))])
 	if r.URL.Path == p.path && start == p.moveAt && p.afterFirstPage != nil {
 		p.afterFirstPage()
 		p.afterFirstPage = nil
@@ -154,13 +155,21 @@ func (p *checkpointPlane) ServeKeyed(w http.ResponseWriter, keys string) {
 		}
 	}
 	w.Header().Set("Total-Results", strconv.Itoa(len(match)))
-	writeCheckpointRows(w, match)
+	p.writeRows(w, match)
 }
 
-func writeCheckpointRows(w http.ResponseWriter, objects []checkpointObject) {
+// trash reports a plane whose listing is the item trash. A trashed item is
+// still read by key under /items, and the Web API flags it.
+func (p *checkpointPlane) trash() bool { return strings.HasSuffix(p.path, "/trash") }
+
+func (p *checkpointPlane) writeRows(w http.ResponseWriter, objects []checkpointObject) {
 	rows := []any{}
 	for _, o := range objects {
-		rows = append(rows, map[string]any{"key": o.key, "version": o.version, "data": map[string]any{"key": o.key, "version": o.version, "itemType": "book", "name": o.key, "title": o.key}})
+		data := map[string]any{"key": o.key, "version": o.version, "itemType": "book", "name": o.key, "title": o.key}
+		if p.trash() && !p.desktop {
+			data["deleted"] = 1
+		}
+		rows = append(rows, map[string]any{"key": o.key, "version": o.version, "data": data})
 	}
 	_ = json.NewEncoder(w).Encode(rows)
 }

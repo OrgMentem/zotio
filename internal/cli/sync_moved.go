@@ -6,10 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 
 	"zotio/internal/store"
 )
@@ -69,52 +67,31 @@ func unseenKeys(listed, seen map[string]bool) []string {
 	return unseen
 }
 
-// readByKey reads one batch of at most keyedReadBatchSize keys and returns the
-// rows of those keys. A key without a row is gone.
-//
-// The Web API returns exactly the requested objects, so any other row proves
-// the response is not an answer to the request. The desktop API also returns
-// the children of a requested item, and ignores collectionKey and searchKey:
-// it then lists the whole resource, which is complete only without a limit
-// (the desktop has no default one).
-func readByKey(ctx context.Context, c syncHTTPClient, path, keyParam, storeResource string, keys []string) ([]json.RawMessage, error) {
-	params := map[string]string{keyParam: strings.Join(keys, ",")}
-	desktop := isLocalZoteroAPI(c.Plane())
-	if !desktop {
-		params["limit"] = strconv.Itoa(keyedReadBatchSize)
-	}
-	data, _, err := c.GetWithVersionContext(ctx, path, params)
-	if err != nil {
-		return nil, fmt.Errorf("GET %s?%s=…: %w", path, keyParam, err)
-	}
-	rows, err := decodeListPage[json.RawMessage](data, "keyed read of unseen keys")
-	if err != nil {
-		return nil, err
-	}
-	requested := rows[:0]
-	for _, raw := range rows {
-		key := pendingWriteID(storeResource, raw)
-		switch {
-		case key != "" && slices.Contains(keys, key):
-			requested = append(requested, raw)
-		case key == "" || !desktop:
-			return nil, fmt.Errorf("GET %s?%s=… returned object %q that was not requested", path, keyParam, key)
-		}
-	}
-	return requested, nil
-}
-
 // storeUnseenKeys fetches by key the listed objects the walk did not see and
-// stores them as pages. A key the keyed read no longer returns was removed
-// after the listing, which is not a failure.
+// stores them as pages. A key the plane no longer holds, or an item that left
+// this listing for the trash or came back from it, moved after the listing: its
+// version is above the checkpoint, so the next pass reads it.
 func storeUnseenKeys(ctx context.Context, c syncHTTPClient, db *store.Store, resource, path string, unseen []string) (int, error) {
-	keyParam := listingKeyParam(resource)
 	storeResource := canonicalStoreResource(resource)
+	items := storeResource == "items" || storeResource == "items-trash"
+	var extra map[string]string
+	if items {
+		// One object lives at /items/KEY whichever listing named it.
+		path, extra = "/items", map[string]string{"includeTrashed": "1"}
+	}
 	total := 0
 	for chunk := range slices.Chunk(unseen, keyedReadBatchSize) {
-		rows, err := readByKey(ctx, c, path, keyParam, storeResource, chunk)
+		found, err := readByKey(ctx, c, path, listingKeyParam(resource), extra, chunk, 0)
 		if err != nil {
 			return total, err
+		}
+		rows := make([]json.RawMessage, 0, len(found))
+		for _, key := range chunk {
+			raw, ok := found[key]
+			if !ok || items && planeItemTrashed(raw) != (storeResource == "items-trash") {
+				continue
+			}
+			rows = append(rows, raw)
 		}
 		if len(rows) == 0 {
 			continue
