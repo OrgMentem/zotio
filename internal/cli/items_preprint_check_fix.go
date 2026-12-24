@@ -101,10 +101,8 @@ func buildPreprintCheckFixOps(cmd *cobra.Command, flags *rootFlags, readClient z
 	httpClient := &http.Client{Timeout: flags.timeout}
 	proposals := make([]preprintCheckFixProposal, 0, len(candidates))
 	skipped := make([]preprintCheckFixSkip, 0)
-	for i, item := range candidates {
-		if i > 0 {
-			time.Sleep(200 * time.Millisecond)
-		}
+	lookups := 0
+	for _, item := range candidates {
 		key := zoteroString(item, "key")
 		title := zoteroString(item, "title")
 		arxivID := extractArxivID(item)
@@ -112,6 +110,12 @@ func buildPreprintCheckFixOps(cmd *cobra.Command, flags *rootFlags, readClient z
 			skipped = append(skipped, preprintCheckFixSkip{Key: key, Title: title, Category: "preprint_check_fix", Reason: "no_arxiv_id"})
 			continue
 		}
+		if lookups > 0 {
+			if err := sleepWithContext(cmd.Context(), 200*time.Millisecond); err != nil {
+				return nil, nil, err
+			}
+		}
+		lookups++
 
 		match, found, err := lookupCrossrefArxiv(cmd.Context(), httpClient, arxivID)
 		if err != nil {

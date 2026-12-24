@@ -506,7 +506,7 @@ func splitCreatorDisplayName(displayName, oldFirst, oldLast string) (first, last
 			// "John Smith, Jr." keeps the surname "Smith Jr."; any other comma
 			// that the old surname lacks separates "Last, First".
 			_, suffix, _ := strings.Cut(surname, ",")
-			isSuffix := slices.Contains(creatorNameSuffixes, normalizeCreatorAuditText(suffix)) || strings.Contains(oldLast, ",")
+			isSuffix := slices.Contains(creatorNameSuffixes, strings.ReplaceAll(normalizeCreatorAuditText(suffix), " ", "")) || strings.Contains(oldLast, ",")
 			if cut > 0 && isSuffix && !strings.Contains(given, ",") && normalizeCreatorAuditText(surname) == normalizeCreatorAuditText(oldLast) {
 				return given, surname
 			}

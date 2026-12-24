@@ -513,6 +513,7 @@ func TestRewriteCreatorDisplayNameKeepsKnownSplit(t *testing.T) {
 		{two("John", "Smith Jr."), "John Smith, Jr.", two("John", "Smith, Jr.")},
 		{two("John", "Smith, Jr."), "John Smith Jr.", two("John", "Smith Jr.")},
 		{two("García", "Márquez Gabriel"), "García Márquez, Gabriel", two("Gabriel", "García Márquez")},
+		{two("John", "Smith Ph.D."), "John Smith, Ph.D.", two("John", "Smith, Ph.D.")},
 		{two("John", "Smith MD"), "John Smith, MD", two("John", "Smith, MD")},
 		{two("John", "Paul"), "Smith, John Paul", two("John Paul", "Smith")},
 	} {
