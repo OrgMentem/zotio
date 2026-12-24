@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -381,21 +382,17 @@ func summarizeWarnings(cmd *cobra.Command, command string, warnings []string, fl
 func buildItemBundle(raw json.RawMessage, annRows []json.RawMessage, fulltext string, opts summarizeOpts) summarizeBundle {
 	b, meta := newSummarizeBundle(raw)
 
-	anns := annotationSummariesSorted(annRows)
-	total := len(anns)
-	if opts.maxAnnotations > 0 && total > opts.maxAnnotations {
+	// Cap after dropping empty entries (image or ink marks with no comment),
+	// so they cannot push the highlights out of the bundle.
+	anns := slices.DeleteFunc(annotationSummariesSorted(annRows), emptyAnnotation)
+	if total := len(anns); opts.maxAnnotations > 0 && total > opts.maxAnnotations {
 		anns = anns[:opts.maxAnnotations]
 		b.Truncated.Annotations = true
-	}
-	for _, a := range anns {
-		if strings.TrimSpace(a.Text) == "" && strings.TrimSpace(a.Comment) == "" {
-			continue
-		}
-		b.Annotations = append(b.Annotations, a)
-	}
-	if b.Truncated.Annotations {
-		b.Truncated.AnnotationsKept = len(b.Annotations)
+		b.Truncated.AnnotationsKept = len(anns)
 		b.Truncated.AnnotationsTotal = total
+	}
+	if len(anns) > 0 {
+		b.Annotations = anns
 	}
 
 	fulltext = strings.TrimSpace(fulltext)
@@ -408,6 +405,10 @@ func buildItemBundle(raw json.RawMessage, annRows []json.RawMessage, fulltext st
 
 	b.Gaps = itemGaps(meta, hasFulltext, opts.noFulltext)
 	return b
+}
+
+func emptyAnnotation(a annotationSummary) bool {
+	return strings.TrimSpace(a.Text) == "" && strings.TrimSpace(a.Comment) == ""
 }
 
 // newSummarizeBundle fills the item identity both bundle shapes share.
@@ -528,12 +529,7 @@ func buildFocusBundle(raw json.RawMessage, hits *summarizeFocusHits, opts summar
 		Passages: make([]summarizeFocusPassage, 0),
 	}
 
-	anns := make([]annotationSummary, 0, len(hits.annotations))
-	for _, a := range hits.annotations {
-		if strings.TrimSpace(a.Text) != "" || strings.TrimSpace(a.Comment) != "" {
-			anns = append(anns, a)
-		}
-	}
+	anns := slices.DeleteFunc(slices.Clone(hits.annotations), emptyAnnotation)
 	if total := len(anns); opts.maxAnnotations > 0 && total > opts.maxAnnotations {
 		anns = anns[:opts.maxAnnotations]
 		b.Truncated.Annotations = true
