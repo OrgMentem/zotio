@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -122,7 +123,7 @@ func runTranslatorCollectionExport(cmd *cobra.Command, flags *rootFlags, collKey
 		return classifyAPIError(err, flags)
 	}
 	err = writeCollectionExport(cmd, flags, format, output, func(w io.Writer) error {
-		return exportCollection(c, w, collKey, format, flat, pageSize, map[string]bool{})
+		return exportCollection(cmd.Context(), c, w, collKey, format, flat, pageSize)
 	})
 	if isNetworkError(err) {
 		return refuseTranslatorExport(cmd, flags, format, "Zotero desktop's local API is unreachable")
@@ -148,7 +149,7 @@ func runMirrorCollectionExport(cmd *cobra.Command, flags *rootFlags, collKey, ou
 	items := make([]json.RawMessage, 0)
 	if err := writeCollectionExport(cmd, flags, exportFormatJSON, output, func(w io.Writer) error {
 		items = items[:0]
-		if err := collectCollectionItems(reader, collKey, "", flat, pageSize, map[string]bool{}, &items); err != nil {
+		if err := newCollectionWalk(cmd.Context(), reader, flat, pageSize).collectItems(collKey, "", &items); err != nil {
 			return err
 		}
 		return json.NewEncoder(w).Encode(items)
@@ -288,21 +289,17 @@ func refuseTranslatorExport(cmd *cobra.Command, flags *rootFlags, format, detail
 // single-shot export truncated a large collection without reporting it.
 const zoteroPageMax = 100
 
-// collectionItemReader is the read surface the countable-array walks need. It
-// is deliberately narrower than collectionExportClient: a mirror-backed read
-// has no response headers to hand back, so keeping the header method out of
-// this interface makes that a compile error rather than a runtime surprise.
+// collectionItemReader is the read surface the subcollection walk needs.
 type collectionItemReader interface {
 	Get(path string, params map[string]string) (json.RawMessage, error)
 }
 
-// collectionExportClient is the read surface a rendered collection export
-// needs. GetWithHeader is what makes paging a text export possible at all:
-// BibTeX and RIS come back as one opaque document, so the item count has to
-// come from the Total-Results header rather than from the body.
+// collectionExportClient is the read surface of an item walk. The response
+// headers bound the walk (BibTeX and RIS come back as one opaque document) and
+// show a library that changes under it. A mirror-served page has none.
 type collectionExportClient interface {
 	collectionItemReader
-	GetWithHeader(path string, params map[string]string, header string) (json.RawMessage, string, error)
+	GetWithResponseHeadersContext(ctx context.Context, path string, params map[string]string) (json.RawMessage, http.Header, error)
 }
 
 // dataSourceItemReader routes enumeration reads through resolveRead, so the
@@ -318,10 +315,11 @@ type dataSourceItemReader struct {
 }
 
 func (r *dataSourceItemReader) Get(path string, params map[string]string) (json.RawMessage, error) {
-	ctx := r.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	data, _, err := r.GetWithResponseHeadersContext(r.ctx, path, params)
+	return data, err
+}
+
+func (r *dataSourceItemReader) GetWithResponseHeadersContext(ctx context.Context, path string, params map[string]string) (json.RawMessage, http.Header, error) {
 	resource := "collections"
 	if _, _, _, itemList := parseItemListPath(path); itemList {
 		resource = "items"
@@ -334,16 +332,21 @@ func (r *dataSourceItemReader) Get(path string, params map[string]string) (json.
 		// A later fallback is refused below, so its note would mislead.
 		flags.quiet = true
 	}
-	data, prov, err := resolveRead(ctx, r.c, &flags, resource, true, path, params, nil)
+	var headers http.Header
+	data, prov, err := resolveReadViaClient(ctx, r.c, &flags, resource, true, path, params, func() (json.RawMessage, error) {
+		body, live, err := r.c.GetWithResponseHeadersContext(ctx, path, params)
+		headers = live
+		return body, err
+	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if r.prov.Source == "" {
 		r.prov = prov
 	} else if prov.Source != r.prov.Source {
-		return nil, preconditionErr(errors.New("Zotero's API became unreachable during the export, and mirror pages do not continue live ones; rerun, or use --data-source local"))
+		return nil, nil, preconditionErr(errors.New("Zotero's API became unreachable during the export, and mirror pages do not continue live ones; rerun, or use --data-source local"))
 	}
-	return data, nil
+	return data, headers, nil
 }
 
 // exportPageSize clamps the requested page size to what the API will actually
@@ -378,24 +381,59 @@ func subcollectionKey(sub map[string]any) string {
 	return ""
 }
 
-func exportCollection(c collectionExportClient, out io.Writer, collKey, format string, flat bool, pageSize int, visited map[string]bool) error {
+// collectionWalk is one export of a collection subtree.
+type collectionWalk struct {
+	ctx      context.Context
+	c        collectionExportClient
+	flat     bool
+	pageSize int
+	visited  map[string]bool
+	// pin holds the library version across the subtree and the Total-Results of
+	// the collection being walked.
+	pin           exportCheckpoint
+	versionPinned bool
+}
+
+func newCollectionWalk(ctx context.Context, c collectionExportClient, flat bool, pageSize int) *collectionWalk {
+	return &collectionWalk{ctx: ctx, c: c, flat: flat, pageSize: exportPageSize(pageSize), visited: make(map[string]bool)}
+}
+
+// readPage reads one page of a collection's item listing and refuses it when
+// the library changed since the walk started.
+func (w *collectionWalk) readPage(path string, start int, params map[string]string) (json.RawMessage, error) {
+	data, headers, err := w.c.GetWithResponseHeadersContext(w.ctx, path, params)
+	if err != nil {
+		return nil, err
+	}
+	const remedy = "nothing was exported; rerun the export"
+	if err := pinExportVersion(&w.pin, &w.versionPinned, path, start, headers, remedy); err != nil {
+		return nil, err
+	}
+	if err := pinExportTotal(&w.pin, path, start, headers, remedy); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func exportCollection(ctx context.Context, c collectionExportClient, out io.Writer, collKey, format string, flat bool, pageSize int) error {
+	w := newCollectionWalk(ctx, c, flat, pageSize)
 	if format == "csljson" {
 		items := make([]json.RawMessage, 0)
-		if err := collectCollectionItems(c, collKey, format, flat, pageSize, visited, &items); err != nil {
+		if err := w.collectItems(collKey, format, &items); err != nil {
 			return err
 		}
 		return json.NewEncoder(out).Encode(items)
 	}
-	return exportTextCollection(c, out, collKey, format, flat, pageSize, visited, make(map[string]bool))
+	return w.exportText(out, collKey, format, make(map[string]bool))
 }
 
-func exportTextCollection(c collectionExportClient, out io.Writer, collKey, format string, flat bool, pageSize int, visited, citationKeys map[string]bool) error {
-	if visited[collKey] {
+func (w *collectionWalk) exportText(out io.Writer, collKey, format string, citationKeys map[string]bool) error {
+	if w.visited[collKey] {
 		return nil
 	}
-	visited[collKey] = true
+	w.visited[collKey] = true
 
-	if err := forEachCollectionItemPage(c, collKey, format, pageSize, func(data json.RawMessage) error {
+	if err := w.forEachItemPage(collKey, format, func(data json.RawMessage) error {
 		if format == "bibtex" {
 			data = json.RawMessage(deduplicateBibTeXCitationKeys(string(data), citationKeys))
 		}
@@ -405,16 +443,16 @@ func exportTextCollection(c collectionExportClient, out io.Writer, collKey, form
 		return err
 	}
 
-	if flat {
+	if w.flat {
 		return nil
 	}
 
-	subcols, err := fetchSubcollectionKeys(c, collKey)
+	subcols, err := fetchSubcollectionKeys(w.c, collKey)
 	if err != nil {
 		return err
 	}
 	for _, key := range subcols {
-		if err := exportTextCollection(c, out, key, format, flat, pageSize, visited, citationKeys); err != nil {
+		if err := w.exportText(out, key, format, citationKeys); err != nil {
 			return fmt.Errorf("exporting subcollection %s: %w", key, err)
 		}
 	}
@@ -518,7 +556,7 @@ func bibTeXCitationKeyEnd(page string, start int) int {
 	return -1
 }
 
-// forEachCollectionItemPage walks every page of a collection's items, handing
+// forEachItemPage walks every page of a collection's items, handing
 // each non-blank page to emit.
 //
 // An export format returns an opaque document rather than a countable array,
@@ -526,30 +564,32 @@ func bibTeXCitationKeyEnd(page string, start int) int {
 // keys at the next offset establish whether another page exists. Keys also
 // verify that a server honored start, because opaque export bytes can repeat
 // for distinct, unrenderable items.
-func forEachCollectionItemPage(c collectionExportClient, collKey, format string, pageSize int, emit func(json.RawMessage) error) error {
-	pageSize = exportPageSize(pageSize)
+func (w *collectionWalk) forEachItemPage(collKey, format string, emit func(json.RawMessage) error) error {
+	pageSize := w.pageSize
+	w.pin.TotalResults = nil
 	// url-encode path param to prevent segment injection.
 	path := "/collections/" + url.PathEscape(collKey) + "/items"
 	seenPageKeys := make(map[string]bool)
 	for start := 0; ; start += pageSize {
-		data, total, err := c.GetWithHeader(path, map[string]string{
+		data, err := w.readPage(path, start, map[string]string{
 			"format": format,
 			"limit":  strconv.Itoa(pageSize),
 			"start":  strconv.Itoa(start),
-		}, "Total-Results")
+		})
 		if err != nil {
 			return fmt.Errorf("fetching items for collection %s: %w", collKey, err)
 		}
 
 		next := start + pageSize
-		if count, cerr := strconv.Atoi(strings.TrimSpace(total)); cerr == nil && count >= 0 {
+		if total := w.pin.TotalResults; total != nil {
+			count := *total
 			if count == 0 {
 				return nil
 			}
 			if start >= count {
 				return fmt.Errorf("pagination for collection %s exceeded Total-Results %d", collKey, count)
 			}
-			key, found, err := collectionKeyAt(c, collKey, start)
+			key, found, err := collectionKeyAt(w.c, collKey, start)
 			if err != nil {
 				return err
 			}
@@ -576,7 +616,7 @@ func forEachCollectionItemPage(c collectionExportClient, collKey, format string,
 				return err
 			}
 		}
-		key, found, err := collectionKeyAt(c, collKey, next)
+		key, found, err := collectionKeyAt(w.c, collKey, next)
 		if err != nil {
 			return err
 		}
@@ -584,7 +624,7 @@ func forEachCollectionItemPage(c collectionExportClient, collKey, format string,
 			return nil
 		}
 		if start == 0 {
-			firstKey, firstFound, err := collectionKeyAt(c, collKey, start)
+			firstKey, firstFound, err := collectionKeyAt(w.c, collKey, start)
 			if err != nil {
 				return err
 			}
@@ -622,18 +662,19 @@ func collectionKeyAt(c collectionExportClient, collKey string, start int) (strin
 	return key, key != "", nil
 }
 
-// collectCollectionItems walks a collection subtree's countable-array formats:
+// collectItems walks a collection subtree's countable-array formats:
 // csljson (a translator array) and, with an empty format, the structured item
 // JSON both the live API and the synced mirror serve. An empty format is what
 // lets this walk run through resolveRead — the local item planner deliberately
 // refuses to serve a `format` it cannot render (see resolveLocalItemList).
-func collectCollectionItems(c collectionItemReader, collKey, format string, flat bool, pageSize int, visited map[string]bool, items *[]json.RawMessage) error {
-	if visited[collKey] {
+func (w *collectionWalk) collectItems(collKey, format string, items *[]json.RawMessage) error {
+	if w.visited[collKey] {
 		return nil
 	}
-	visited[collKey] = true
+	w.visited[collKey] = true
 
-	pageSize = exportPageSize(pageSize)
+	pageSize := w.pageSize
+	w.pin.TotalResults = nil
 	// url-encode path param to prevent segment injection.
 	path := "/collections/" + url.PathEscape(collKey) + "/items"
 	var prev []byte
@@ -645,7 +686,7 @@ func collectCollectionItems(c collectionItemReader, collKey, format string, flat
 		if format != "" {
 			params["format"] = format
 		}
-		data, err := c.Get(path, params)
+		data, err := w.readPage(path, start, params)
 		if err != nil {
 			return fmt.Errorf("fetching items for collection %s: %w", collKey, err)
 		}
@@ -666,15 +707,15 @@ func collectCollectionItems(c collectionItemReader, collKey, format string, flat
 		}
 	}
 
-	if flat {
+	if w.flat {
 		return nil
 	}
-	subcols, err := fetchSubcollectionKeys(c, collKey)
+	subcols, err := fetchSubcollectionKeys(w.c, collKey)
 	if err != nil {
 		return err
 	}
 	for _, key := range subcols {
-		if err := collectCollectionItems(c, key, format, flat, pageSize, visited, items); err != nil {
+		if err := w.collectItems(key, format, items); err != nil {
 			return fmt.Errorf("exporting subcollection %s: %w", key, err)
 		}
 	}

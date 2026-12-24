@@ -130,6 +130,11 @@ func TestChildRowsRefusesNullPage(t *testing.T) {
 
 type nullCollectionReader struct{ handler http.HandlerFunc }
 
+func (r nullCollectionReader) GetWithResponseHeadersContext(_ context.Context, path string, params map[string]string) (json.RawMessage, http.Header, error) {
+	data, err := r.Get(path, params)
+	return data, nil, err
+}
+
 func (r nullCollectionReader) Get(path string, params map[string]string) (json.RawMessage, error) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, path+"?start="+params["start"], nil)
@@ -143,7 +148,7 @@ func TestCollectionExportRefusesNullPages(t *testing.T) {
 			return fmt.Sprintf(`{"key":"IT%06d"}`, i)
 		})}
 		var items []json.RawMessage
-		err := collectCollectionItems(reader, "COLL0001", "", true, zoteroPageMax, map[string]bool{}, &items)
+		err := newCollectionWalk(context.Background(), reader, true, zoteroPageMax).collectItems("COLL0001", "", &items)
 		requireNullRefusal(t, err)
 	})
 	t.Run("subcollections", func(t *testing.T) {
