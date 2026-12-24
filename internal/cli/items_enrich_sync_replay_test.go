@@ -32,7 +32,7 @@ func TestItemsEnrichAppliedExtraSurvivesNextSync(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"key": "K1", "version": 42,
-				"data": map[string]any{"key": "K1", "extra": liveExtra},
+				"data": map[string]any{"key": "K1", "title": "Attention Is All You Need", "extra": liveExtra},
 			})
 		case r.Method == http.MethodPatch && r.URL.Path == "/items/K1":
 			var body map[string]any

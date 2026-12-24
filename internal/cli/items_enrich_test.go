@@ -2322,7 +2322,7 @@ func TestItemsEnrichMissingSubjectsApplyMergesLiveTags(t *testing.T) {
 		if r.Method == http.MethodGet {
 			// The live item carries a tag the mirror never saw.
 			w.Header().Set("Last-Modified-Version", "11")
-			_, _ = w.Write([]byte(`{"key":"KBARE","version":11,"data":{"key":"KBARE","itemType":"journalArticle","extra":"Citation Key: mine2020","tags":[{"tag":"typed-by-hand"}]}}`))
+			_, _ = w.Write([]byte(`{"key":"KBARE","version":11,"data":{"key":"KBARE","itemType":"journalArticle","title":"Untagged","DOI":"10.1/bare","extra":"Citation Key: mine2020","tags":[{"tag":"typed-by-hand"}]}}`))
 			return
 		}
 		if r.Method == http.MethodPatch {
@@ -2578,6 +2578,10 @@ func TestItemsEnrichRepairPDFIsIdempotent(t *testing.T) {
 	children := []string{`{"key":"ATBROKE","data":{"itemType":"attachment","linkMode":"imported_file","filename":"gone.pdf"}}`}
 	posts := 0
 	zsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/items/KPDFAAAA" {
+			_, _ = w.Write([]byte(`{"key":"KPDFAAAA","version":4,"data":{"key":"KPDFAAAA","itemType":"journalArticle","DOI":"10.1/pdf"}}`))
+			return
+		}
 		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/children") {
 			_, _ = w.Write([]byte("[" + strings.Join(children, ",") + "]"))
 			return
@@ -2638,6 +2642,10 @@ func TestItemsEnrichLinkedFileApplyDownloadsAndPostsAttachment(t *testing.T) {
 
 	var gotBody []map[string]any
 	zsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/items/KPDFAAAA" {
+			_, _ = w.Write([]byte(`{"key":"KPDFAAAA","version":4,"data":{"key":"KPDFAAAA","itemType":"journalArticle","DOI":"10.1/pdf"}}`))
+			return
+		}
 		if r.Method == http.MethodGet && r.URL.Path == "/items/KPDFAAAA/children" {
 			_, _ = w.Write([]byte(`[]`))
 			return
@@ -2698,7 +2706,7 @@ func TestItemsEnrichApplyViaAPI(t *testing.T) {
 		if r.Method == http.MethodGet && r.URL.Path == "/items/K1" {
 			w.Header().Set("Last-Modified-Version", "42")
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"key":"K1","version":42,"data":{"key":"K1"}}`))
+			_, _ = w.Write([]byte(`{"key":"K1","version":42,"data":{"key":"K1","title":"Attention Is All You Need"}}`))
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -2760,7 +2768,7 @@ func captureItemsEnrichApplyPatch(t *testing.T, localExtra, liveExtra string) (m
 		if r.Method == http.MethodGet && r.URL.Path == "/items/K1" {
 			w.Header().Set("Last-Modified-Version", "42")
 			w.Header().Set("Content-Type", "application/json")
-			data := map[string]any{"key": "K1"}
+			data := map[string]any{"key": "K1", "title": "Attention Is All You Need"}
 			if liveExtra != "" {
 				data["extra"] = liveExtra
 			}
@@ -2825,6 +2833,7 @@ func TestItemsEnrichWriteThroughDoesNotReplayMirrorExtra(t *testing.T) {
 				"version": 42,
 				"data": map[string]any{
 					"key":   "K1",
+					"title": "Attention Is All You Need",
 					"extra": liveExtra,
 				},
 			})
@@ -4197,5 +4206,40 @@ func TestValidateEnrichItemsChecksADOIInExtra(t *testing.T) {
 		if finding.Autofixable || finding.RecommendedAction.Command != "" {
 			t.Errorf("finding %+v names a fixer that skips this item", finding)
 		}
+	}
+}
+
+// The DOI was corrected since the sync: the proposal holds the other work.
+func TestApplyEnrichProposalRefusesAChangedIdentity(t *testing.T) {
+	var writes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writes.Add(1)
+		}
+		w.Header().Set("Last-Modified-Version", "5")
+		_, _ = io.WriteString(w, `{"key":"K1","version":5,"data":{"key":"K1","version":5,"itemType":"journalArticle","title":"T","DOI":"10.1/right","tags":[]}}`)
+	}))
+	t.Cleanup(srv.Close)
+	planned := newEnrichIdentity("missing_abstract", map[string]any{"DOI": "10.1/wrong"})
+	for _, p := range []enrichProposal{
+		{Key: "K1", Action: enrichActionPatch, Fields: map[string]any{"abstractNote": "Other work"}, identity: planned},
+		{Key: "K1", Action: enrichActionTag, Tags: []string{"concept/other"}, identity: planned},
+		{Key: "K1", Action: enrichActionAttach, AttachMode: "linked-url", DownloadURL: "https://example.org/a.pdf", Attachment: map[string]any{"itemType": "attachment"}, identity: planned},
+		{Key: "K1", Action: enrichActionPatch, Fields: map[string]any{"date": "2020"}, identity: newEnrichIdentity("missing_doi", map[string]any{"title": "Another title"})},
+	} {
+		status, reason, _ := applyEnrichProposalWithContext(context.Background(), enrichPDFDownloaderFactory(http.DefaultClient), newEnrichWriteClient(t, srv.URL), &p, &rootFlags{})
+		if detail, _ := reason.(map[string]any); status != "conflict" || detail["code"] != "identity_changed" || writes.Load() != 0 {
+			t.Errorf("%s %v = %q, %v after %d writes; want an identity conflict", p.Action, p.identity, status, reason, writes.Load())
+		}
+	}
+	mesh := enrichProposal{identity: newEnrichIdentity("missing_mesh", map[string]any{"extra": "PMID: 111"})}
+	if enrichIdentityConflict(&mesh, map[string]any{"PMID": "222"}) == nil {
+		t.Error("another PMID = no conflict")
+	}
+	if conflict := enrichIdentityConflict(&mesh, map[string]any{"PMID": "111", "DOI": "10.1/filled-meanwhile"}); conflict != nil {
+		t.Errorf("same PMID with a DOI filled meanwhile = %v, want no conflict", conflict)
+	}
+	if conflict := enrichIdentityConflict(&enrichProposal{identity: newEnrichIdentity("missing_abstract", map[string]any{"DOI": "https://doi.org/10.1/RIGHT"})}, map[string]any{"extra": "DOI: 10.1/right"}); conflict != nil {
+		t.Errorf("same DOI in another form = %v, want no conflict", conflict)
 	}
 }
