@@ -4,6 +4,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1110,5 +1112,47 @@ func TestItemsAuditVerifyFilesRefusesOtherChecks(t *testing.T) {
 		if err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "--verify-files") || !strings.Contains(err.Error(), other) {
 			t.Errorf("--verify-files %s: err = %v, want a usage error naming both flags", other, err)
 		}
+	}
+}
+
+func TestItemsAuditVerifyFilesHonoursOutputFlags(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/items") {
+			fmt.Fprint(w, `[]`)
+			return
+		}
+		fmt.Fprint(w, "file:///nonexistent/gone.pdf")
+	}))
+	t.Cleanup(srv.Close)
+	auditIsolateEnv(t, "http://localhost:23119/api/users/0")
+	auditSeedDB(t, []json.RawMessage{
+		json.RawMessage(`{"key":"ATT","data":{"itemType":"attachment","contentType":"application/pdf","linkMode":"imported_file","filename":"gone.pdf"}}`),
+	})
+	run := func(flags *rootFlags) string {
+		t.Helper()
+		flags.timeout = 2 * time.Second
+		c, err := flags.newClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		redirectAuditLocalAPI(t, srv, c)
+		out, err := runItemsAuditVerifyFiles(t, flags, c, 0, scopeSelection{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := run(&rootFlags{}); !json.Valid([]byte(out)) {
+		t.Errorf("piped output is not JSON: %q", out)
+	}
+	if out := run(&rootFlags{quiet: true}); out != "" {
+		t.Errorf("--quiet printed %q", out)
+	}
+	records, err := csv.NewReader(strings.NewReader(run(&rootFlags{csv: true}))).ReadAll()
+	if err != nil || len(records) != 2 || !slices.Contains(records[0], "key") || !slices.Contains(records[1], "ATT") {
+		t.Errorf("--csv records = %v (err %v), want a header and the ATT row", records, err)
+	}
+	if out := run(&rootFlags{plain: true}); !strings.Contains(out, "ATT\t") && !strings.Contains(out, "\tATT") {
+		t.Errorf("--plain output = %q, want a tab-separated ATT row", out)
 	}
 }
