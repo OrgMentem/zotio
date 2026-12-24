@@ -2382,7 +2382,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			(isSchemaSyncResource(resource) || len(seenKeys) == totals.total)
 		sweepVerified := countsVerified && orderVerified && snapshotVerified
 		var keyListingErr error
-		if full && observedEverything && itemResource && storeResource == resource && !sweepVerified {
+		if full && observedEverything && keyParam != "" && storeResource == resource && !sweepVerified {
 			// A single key response needs no offset or version proof. Use
 			// its keys instead of the walk's, not their union: a key listed
 			// on an earlier page can be gone by the time the key read runs.

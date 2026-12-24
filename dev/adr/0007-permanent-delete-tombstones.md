@@ -634,3 +634,9 @@ or drops a row):
   `limit` and ignores unrequested rows. A plane that reports neither
   `Total-Results` nor a version cannot be verified: the pass warns and
   advances. The sweep rules of decision 6 do not change.
+- **2026-12-25 — a full pass sweeps saved searches by key listing.** Their
+  listing has no edit-stable order, so a walk of more than one page skipped the
+  sweep, and no other pass removes an erased saved search on the desktop.
+  Decision 6's `format=keys` fallback now applies to them as it does to items.
+  Collections keep the skip: the incremental reconciliation removes an erased
+  collection after it has repaired the members.
