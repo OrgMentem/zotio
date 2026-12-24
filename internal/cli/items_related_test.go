@@ -5,10 +5,12 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -422,5 +424,35 @@ func TestItemsRelatedAndGraphExcludeTrashedItems(t *testing.T) {
 		if len(got.Children)+len(got.Attachments)+len(got.Subcollections)+got.ChildCount+got.AttachmentCount != 0 {
 			t.Errorf("%s still lists trashed rows: %s", name, out)
 		}
+	}
+}
+
+func TestItemsRelatedSourceAndOutputFlags(t *testing.T) {
+	seedItemsRelatedStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"SRC00001","data":{"key":"SRC00001","itemType":"book","relations":{"dc:relation":"http://zotero.org/users/1/items/TGT00001"}}}`),
+	})
+	run := func(flags *rootFlags) (string, error) {
+		cmd := newItemsRelatedCmd(flags)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"SRC00001"})
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	if _, err := run(&rootFlags{dataSource: "live"}); ExitCode(err) != 2 {
+		t.Errorf("--data-source live error = %v, want usage error", err)
+	}
+	if out, err := run(&rootFlags{quiet: true}); err != nil || out != "" {
+		t.Errorf("--quiet = %q, %v; want no output", out, err)
+	}
+	out, err := run(&rootFlags{csv: true})
+	if err != nil {
+		t.Fatalf("--csv: %v", err)
+	}
+	rows, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+	if err != nil || len(rows) != 2 || !slices.Contains(rows[0], "target_uri") {
+		t.Errorf("--csv = %q (%v), want a header and one edge row", out, err)
 	}
 }
