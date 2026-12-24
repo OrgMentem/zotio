@@ -60,7 +60,7 @@ Use a cached baseline instead: the first run records today's library, and later 
           badge-path: badge.json
 ```
 
-With the default cache enabled, that recipe is quiet when nothing changed and loud when a new finding appears; the badge reads `no new findings` in bright green even if the legacy library still has old findings below the baseline. The action can also post the sticky PR comment, open a deduplicated issue on new retractions, check a manuscript via `manuscript`, publish a shields endpoint to a gist, and persist the zotio store cache between runs.
+With the default cache enabled, that recipe is quiet when nothing changed and loud when a new finding appears; the badge reads `no new findings` in bright green, unless a check was skipped, even if the legacy library still has old findings below the baseline. A baseline finding counts as resolved only if this run looked for it: a check that was skipped or not selected keeps its recorded findings, and a run with another scope than the baseline's resolves nothing and warns. A rewritten baseline keeps only this run's scope, so a later run with a wider scope reports the other findings as new: use one baseline file for each scope. With `--scope`, tag drift is reported as `not_applicable`. The action can also post the sticky PR comment, open a deduplicated issue on new retractions, check a manuscript via `manuscript`, publish a shields endpoint to a gist, and persist the zotio store cache between runs.
 
 
 ## Gate the manuscript too
@@ -97,9 +97,9 @@ A library-wide retraction check is noisy because people keep retracted papers on
       - run: zotio items bibcheck paper.tex --check-retractions --fail-on high
 ```
 
-bibcheck resolves each citation to a library item, then asks CrossRef about the DOI of exactly those items. A retraction is a critical `retracted_item` finding. An expression of concern is a high `expression_of_concern` finding. Both name the manuscript file and line that cites the paper. Corrections are not reported. With `--fail-on high`, a retraction or concern exits 11.
+bibcheck resolves each citation to a library item, then asks CrossRef about the DOI of exactly those items. A retraction, withdrawal or removal is a critical `retracted_item` finding. An expression of concern or a partial retraction is a high `expression_of_concern` finding. Each cited item gets one finding, for its most severe notice. Findings name the manuscript file and line that cites the paper. Corrections are not reported. With `--fail-on high`, a retraction or concern exits 11.
 
-The check uses the network, so it is off unless you pass the flag. If CrossRef cannot be reached, or a lookup fails, bibcheck does not report a clean result. It lists the skipped lookups in the output and in the JSON `skipped` field, and with `--fail-on` it exits 9. The JSON `retractions` field gives the counts of cited items checked, flagged, and unchecked (no DOI, or a failed lookup).
+The check uses the network, so it is off unless you pass the flag. If CrossRef cannot be reached, or a lookup fails, bibcheck does not report a clean result. It lists the skipped lookups in the output and in the JSON `skipped` field, and with `--fail-on` it exits 9. The JSON `retractions` field gives the counts of cited items checked, flagged, and unchecked (no DOI, or a failed lookup). A DOI that CrossRef does not know is also listed in the JSON as `unregistered`; the text output counts it as not checked. A cited key that several items hold is not checked: if one of them has a DOI, the key appears in `skipped`, and `--fail-on` exits 9.
 
 ![zotio items bibcheck resolving manuscript citekeys](../assets/demos/bibcheck.gif)
 

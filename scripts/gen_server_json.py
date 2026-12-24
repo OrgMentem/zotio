@@ -32,16 +32,16 @@ DESCRIPTION = (
     "and preview-first writes for AI agents."
 )
 
-# Optional for read-only local-desktop use (the local API needs no key); set it
-# to enable writes and reach group libraries. Mirrors the mcpb manifest's
+# Optional for reads and new items through the local desktop; set it to edit
+# items and to write to group libraries. Mirrors the mcpb manifest's
 # ZOTERO_API_KEY user_config.
 ENV_VARS = [
     {
         "name": "ZOTERO_API_KEY",
         "description": (
-            "Zotero Web API key. Optional for read-only use against the local "
-            "Zotero desktop app; required to enable writes and reach group "
-            "libraries."
+            "Zotero Web API key. Optional for reads and new items through the "
+            "local Zotero desktop app; required to edit items and to write to "
+            "group libraries."
         ),
         "isRequired": False,
         "isSecret": True,
