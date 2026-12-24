@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
 	"zotio/internal/store"
 )
 
@@ -544,6 +546,51 @@ func TestExtractPDFDOIPrefersTheArticlesOwnDOI(t *testing.T) {
 			want: "10.1002/14651858.CD013850.pub2",
 		},
 		{
+			// A parenthesis is escaped inside a PDF string.
+			name: "escaped parentheses in the info doi",
+			file: "lancet.pdf",
+			pdf:  flatePDF(t, "", []string{"BT (No identifier here) Tj ET"}, `<< /doi (10.1016/S0140-6736\(20\)30183-5) >>`),
+			want: "10.1016/S0140-6736(20)30183-5",
+		},
+		{
+			// A working paper without a DOI is not the first work it cites.
+			name: "labelled dois of the reference list",
+			file: "preprint.pdf",
+			pdf: flatePDF(t, "", []string{
+				"BT (A working paper) Tj ET",
+				"BT [(R)-20(EFERENCES)]TJ T* (LeCun. Deep learning. doi:10.1038/nature14539) Tj ET",
+				"BT (More work. https://doi.org/10.1038/s41586-020-2649-2) Tj ET",
+			}, ""),
+		},
+		{
+			name: "uncompressed reference list",
+			file: "plain.pdf",
+			pdf:  "%PDF-1.4\n1 0 obj\n<< >>\nstream\nBT (7. References and Notes) Tj T* (doi:10.1038/nature14539) Tj ET\nendstream\nendobj\n%%EOF\n",
+		},
+		{
+			name: "own bare doi beats a labelled reference",
+			file: "own.pdf",
+			pdf: flatePDF(t, "", []string{
+				"BT (Journal 1, 2020. 10.5555/own.article) Tj ET",
+				"BT (References) Tj T* (doi:10.1038/nature14539) Tj ET",
+			}, ""),
+			want: "10.5555/own.article",
+		},
+		{
+			name: "several linked dois name no article",
+			file: "links.pdf",
+			pdf: flatePDF(t,
+				"<< /A << /S /URI /URI (https://doi.org/10.1038/nature14539) >> >>\n<< /A << /S /URI /URI (https://doi.org/10.1000/other) >> >>",
+				[]string{"BT (A working paper) Tj ET"}, ""),
+		},
+		{
+			name: "one linked doi beside a reference list",
+			file: "link.pdf",
+			pdf: flatePDF(t,
+				"<< /A << /S /URI /URI (https://doi.org/10.1038/nature14539) >> >>",
+				[]string{"BT (References) Tj T* (LeCun. Deep learning.) Tj ET"}, ""),
+		},
+		{
 			name: "springer legacy filename",
 			file: "BF03392100.pdf",
 			pdf:  "no identifier in body",
@@ -718,6 +765,109 @@ func TestExtractPDFDOIStreamEdgeCases(t *testing.T) {
 			doi, _, err := extractPDFDOI(writeScanFile(t, dir, "paper.pdf", tc.pdf))
 			if err != nil || doi != tc.want {
 				t.Fatalf("doi = %q, err = %v; want %q", doi, err, tc.want)
+			}
+		})
+	}
+}
+
+// pagedPDF builds a PDF whose objects appear in the given order. Object 1 is
+// the catalog; streams are Flate-compressed.
+func pagedPDF(t *testing.T, objects ...string) string {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString("%PDF-1.5\n")
+	for _, object := range objects {
+		number, body, _ := strings.Cut(object, " ")
+		dict, content, isStream := strings.Cut(body, "|")
+		if !isStream {
+			fmt.Fprintf(&b, "%s 0 obj\n%s\nendobj\n", number, body)
+			continue
+		}
+		var compressed bytes.Buffer
+		zw := zlib.NewWriter(&compressed)
+		_, _ = zw.Write([]byte(content))
+		if err := zw.Close(); err != nil {
+			t.Fatalf("compress stream: %v", err)
+		}
+		fmt.Fprintf(&b, "%s 0 obj\n<< %s /Length %d /Filter /FlateDecode >>\nstream\n%s\nendstream\nendobj\n", number, dict, compressed.Len(), compressed.Bytes())
+	}
+	b.WriteString("trailer\n<< /Root 1 0 R >>\n%%EOF\n")
+	return b.String()
+}
+
+// The paper's own DOI stands on its first page, wherever that page is in the
+// file, and a readable first page without a DOI settles that there is none.
+func TestExtractPDFDOIReadsTheFirstPage(t *testing.T) {
+	dir := t.TempDir()
+	prose := "(" + strings.Repeat("words of running text ", 12) + ") Tj "
+	references := "7 |BT (References) Tj T* (doi:10.1038/nature14539) Tj T* (doi:10.1000/other) Tj ET"
+	moreReferences := "8 |BT (doi:10.1000/more) Tj ET"
+	tree := []string{"1 << /Type /Catalog /Pages 2 0 R >>", "2 << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+		"3 << /Type /Page /Parent 2 0 R /Contents 6 0 R /Annots [9 0 R 10 0 R] >>", "4 << /Type /Page /Contents 7 0 R >>", "5 << /Type /Page /Contents [8 0 R] >>"}
+	citedLink := "9 << /Subtype /Link /A << /S /URI /URI (https://doi.org/10.1038/nature14539) >> >>"
+	file := func(objects ...string) string { return pagedPDF(t, append(objects, tree...)...) }
+	for _, tc := range []struct{ name, pdf, want string }{
+		{name: "first page last in the file", pdf: file(references, moreReferences, "6 |BT "+prose+"(doi:10.5555/own.article) Tj ET"), want: "10.5555/own.article"},
+		{name: "bare doi on the first page", pdf: file(references, "6 |BT (Journal 1, 2020. 10.5555/own.article) Tj "+prose+"ET"), want: "10.5555/own.article"},
+		{name: "no doi on a readable first page", pdf: file("6 |BT "+prose+"ET", moreReferences, references, citedLink)},
+		{name: "crossmark link names the article", pdf: file("6 |BT "+prose+"ET", references, citedLink, "10 << /A << /S /URI /URI (http://crossmark.crossref.org/dialog/?doi=10.5555/own.article&domain=pdf) >> >>"), want: "10.5555/own.article"},
+		{name: "single link beside unreadable text", pdf: file("6 |BT <0012003400560078> Tj ET", references, "10 << /A 11 0 R >>", "11 << /S /URI /URI (https://doi.org/10.5555/own.article) >>"), want: "10.5555/own.article"},
+		{name: "info dictionary in an object stream", pdf: file("6 |BT "+prose+"ET", "20 /Type /ObjStm /N 2 /First 11|30 0 31 40 << /Title (Untitled) /Author (A)         >><< /Subject (J. Things, 12 \\(2020\\) 1-9. doi:10.5555/own.article) >>"), want: "10.5555/own.article"},
+		{name: "wiley article doi, not the journal's", pdf: file("6 |BT "+prose+"ET", `30 << /WPS-JOURNALDOI (10.1002/\(ISSN\)1099-1379) /WPS-ARTICLEDOI (10.1002/job.1) >>`), want: "10.1002/job.1"},
+		{name: "journal doi alone", pdf: file("6 |BT "+prose+"ET", `30 << /WPS-JOURNALDOI (10.1002/\(ISSN\)1099-1379) >>`)},
+		{name: "running text that ends on literature", pdf: file("6 |BT (We review the) Tj T* (literature.) Tj T* (references) Tj T* " + prose + "T* (doi:10.5555/own.article) Tj ET"), want: "10.5555/own.article"},
+		{name: "references on the first page", pdf: file("6 |BT " + prose + "T* (REFERENCES) Tj T* (doi:10.1038/nature14539) Tj ET")},
+		{name: "font changes at the slash", pdf: file(references, "6 |BT "+prose+"[(890; doi:)]TJ [(10.5555)]TJ/F2 8 Tf 59 0 Td [(/)]TJ/F1 8 Tf 2 0 Td [(own.article)]TJ 9 0 Td [(www)92(.example.com)]TJ ET"), want: "10.5555/own.article"},
+		{name: "sparse title page", pdf: file("6 |BT (A Study of Many Interesting Things) Tj T* (Jane Author, University) Tj ET", "7 |BT "+prose+"(see doi:10.1038/nature14539) Tj ET", moreReferences)},
+		{name: "link that is not the only one", pdf: file("6 |BT <0012003400560078> Tj ET", references, "10 << /A 11 0 R >>", "11 << /S /URI /URI (https://doi.org/10.1038/nature14539) >>", "12 << /S /URI /URI (https://doi.org/10.1000/other) >>")},
+		{name: "small capitals heading", pdf: file("6 |BT " + prose + "ET BT /F1 12 Tf (R) Tj /F1 9 Tf (EFERENCES) Tj ET BT (doi:10.1038/nature14539) Tj ET")},
+		{name: "annotation text named contents", pdf: file(references, "6 |BT "+prose+"(doi:10.5555/own.article) Tj ET", "3 << /Annots [ << /Contents (note) >> ] /Contents 6 0 R >>"), want: "10.5555/own.article"},
+		{name: "page tree that loops", pdf: pagedPDF(t, "1 << /Pages 2 0 R >>", "2 << /Kids [2 0 R] >>", "6 |BT (doi:10.5555/own.article) Tj ET"), want: "10.5555/own.article"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doi, _, err := extractPDFDOI(writeScanFile(t, dir, "paper.pdf", tc.pdf))
+			if err != nil || doi != tc.want {
+				t.Fatalf("doi = %q, err = %v; want %q", doi, err, tc.want)
+			}
+		})
+	}
+}
+
+// Small files built to expand: each must end quickly and find nothing.
+func TestExtractPDFDOIBoundsHostileFiles(t *testing.T) {
+	dir := t.TempDir()
+	var overlap, chain strings.Builder
+	for i := range 40_000 {
+		fmt.Fprintf(&overlap, "%d %d ", i+100, i%2)
+	}
+	first := overlap.Len()
+	overlap.WriteString(strings.Repeat("10.", 200_000))
+	var chainHeader strings.Builder
+	for i := range 60_000 {
+		fmt.Fprintf(&chainHeader, "%d %d ", i+100, chain.Len())
+		fmt.Fprintf(&chain, "<</Kids [%d 0 R]>> ", i+101)
+	}
+	var bare strings.Builder
+	for i := range 60_000 {
+		fmt.Fprintf(&bare, "%d 0 obj\n", i+100)
+	}
+	text := strings.Repeat("(some words here) Tj ", 40_000)
+	for name, pdf := range map[string]string{
+		"overlapping packed objects": pagedPDF(t, fmt.Sprintf("9 /Type /ObjStm /N 40000 /First %d|%s", first, overlap.String())),
+		"deep page tree":             pagedPDF(t, "1 << /Pages 100 0 R >>", fmt.Sprintf("9 /Type /ObjStm /N 60000 /First %d|%s", chainHeader.Len(), chainHeader.String()+chain.String())),
+		"objects without an end":     "%PDF-1.4\n" + bare.String(),
+		"stream keywords in a row":   "%PDF-1.4\n" + strings.Repeat("stream", 200_000),
+		"one stream named often": pagedPDF(t, "1 << /Pages 2 0 R >>", "2 << /Kids [3 0 R] >>",
+			"3 << /Contents ["+strings.Repeat("6 0 R ", 5_000)+"] >>", "6 |BT "+text+"ET"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			doi, _, err := extractPDFDOI(writeScanFile(t, dir, "paper.pdf", pdf))
+			if err != nil || doi != "" {
+				t.Fatalf("doi = %q, err = %v; want none", doi, err)
+			}
+			if elapsed := time.Since(start); elapsed > 20*time.Second {
+				t.Fatalf("scan took %s", elapsed)
 			}
 		})
 	}
