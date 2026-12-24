@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -420,6 +422,43 @@ func TestEnrichTitleKeyIgnoresMarkupEntitiesAndNormalisation(t *testing.T) {
 			if got.DOI != "10.1/x" {
 				t.Errorf("%s: %q vs %q = %+v, want a match", mode, tc.item, tc.provider, got)
 			}
+		}
+	}
+}
+
+// The wire form of an OpenAlex filter follows its documentation: the URL
+// encodes a comma once, a search value keeps it as text unless a filter name
+// follows at once, and another value holding one is quoted.
+func TestOpenAlexFilterWireForm(t *testing.T) {
+	var mu sync.Mutex
+	var raw []string
+	var filters []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		raw, filters = append(raw, r.URL.RawQuery), append(filters, r.URL.Query().Get("filter"))
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	withBase(t, &enrichOpenAlexBase, srv.URL)
+	s := testEnrichSession(http.DefaultClient)
+	for _, title := range []string{"Music, culture", "Sets,type:book"} {
+		if _, err := resolveDOIViaOpenAlex(context.Background(), s, map[string]any{"title": title}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := lookupOpenAlexWork(context.Background(), s, "10.5/A,1", "", "abstract", func(openAlexWork) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"title.search:Music, culture", "title.search:Sets, type:book", `doi:"10.5/a,1"`}
+	if !slices.Equal(filters, want) {
+		t.Fatalf("filters = %q, want %q", filters, want)
+	}
+	for _, q := range raw {
+		if strings.Contains(q, "%25") {
+			t.Fatalf("raw query %q encodes a percent sign: a value was escaped twice", q)
 		}
 	}
 }
