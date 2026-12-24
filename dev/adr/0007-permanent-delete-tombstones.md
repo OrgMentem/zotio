@@ -568,3 +568,22 @@ An inverse-window key never reaches that code — the version GET fails first.
   feed, and Web API writes reach the desktop only on the next Zotero sync.
 - Finding `zotio-ec7c129c5d58bd24`; commit `8b22538` (atomic reap, which closed
   the torn state only).
+- **2026-12-25 — a moved listing must be read whole before the checkpoint
+  advances.** A paged walk whose `Last-Modified-Version` changed, or was not
+  reported, did not read one snapshot: a removal before a page boundary shifts
+  an unchanged object into a page already read, and an insertion keeps
+  `Total-Results` equal. The next incremental sync never returns that object.
+  For items, trash, collections and saved searches, such a pass reads the key
+  listing with its own filters (`format=keys`, with `since`), fetches by key
+  (at most 50 per request) the listed objects the walk did not see, and stores
+  them as pages, pending-write reconciliation included. A key the keyed read no
+  longer returns was removed after the listing. If the listing or a keyed read
+  fails, the pass keeps the previous checkpoint, restarts its cursor and is
+  incomplete (exit 13). A resumed pass knows only its own keys, so it refetches
+  the earlier prefix too, unless a new walk costs fewer requests: then it
+  restarts its cursor and is incomplete. One-page and version-stable passes
+  send no extra request. The desktop returns the children of a requested item
+  and ignores `collectionKey` and `searchKey`, so there the keyed read sends no
+  `limit` and ignores unrequested rows. A plane that reports neither
+  `Total-Results` nor a version cannot be verified: the pass warns and
+  advances. The sweep rules of decision 6 do not change.

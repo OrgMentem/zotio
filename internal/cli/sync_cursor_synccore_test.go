@@ -57,19 +57,32 @@ func (world *synccoreResumeWorld) serve(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	since, _ := strconv.Atoi(r.URL.Query().Get("since"))
-	world.starts = append(world.starts, start)
+	keyListing := r.URL.Query().Get("format") == "keys"
+	if !keyListing {
+		world.starts = append(world.starts, start)
+	}
 	if world.shiftInPass && start > 0 {
 		world.removed = true
 	}
 	rows := make([]json.RawMessage, 0, 101)
+	keys := make([]string, 0, 101)
 	for i := range 101 {
 		if (world.removed && i == 3) || since >= 60 {
 			continue
 		}
 		rows = append(rows, synccoreItem(i, 60, "original"))
+		keys = append(keys, synccoreKey(i))
 	}
 	if world.replaced && since < 101 {
 		rows = append(rows, synccoreItem(101, 101, "replacement"))
+		keys = append(keys, synccoreKey(101))
+	}
+	if keyListing {
+		w.Header().Set("Total-Results", strconv.Itoa(len(keys)))
+		for _, key := range keys {
+			fmt.Fprintln(w, key)
+		}
+		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if !world.missingVersion {
@@ -332,6 +345,16 @@ func TestFullSyncRequiresOneSnapshotBeforeReapingItems(t *testing.T) {
 						}
 						fmt.Fprintln(w, synccoreKey(i))
 					}
+					return
+				}
+				if requested := r.URL.Query().Get("itemKey"); requested != "" {
+					rows := []json.RawMessage{}
+					for _, i := range []int{liveIndex, purgedIndex} {
+						if strings.Contains(requested, synccoreKey(i)) {
+							rows = append(rows, synccoreItem(i, 60, "listed"))
+						}
+					}
+					_ = json.NewEncoder(w).Encode(rows)
 					return
 				}
 				// At the second request, two removals from the read prefix
