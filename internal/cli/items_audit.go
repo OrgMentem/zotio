@@ -18,6 +18,7 @@ import (
 
 	"zotio/internal/client"
 	"zotio/internal/cliutil"
+	"zotio/internal/store"
 )
 
 // --- shared --scope adoption ---
@@ -450,6 +451,12 @@ func itemsAuditFindingAction(kind string) *RecommendedAction {
 // so counting them made every denominator meaningless — a 928-item library
 // reported 4018 "missing tags", mostly PDFs.
 
+// liveTopLevelItemsPredicate is the population of every item-level audit: the
+// library's top-level items, without those zotio trashed since the last sync
+// (the mirror keeps their live row until then).
+var liveTopLevelItemsPredicate = libraryTopLevelItemsPredicate + `
+	AND ` + store.ItemNotTrashedSQL("resources")
+
 // itemsAuditSummaryForScope keeps the unscoped summary on its folded
 // single-scan aggregate below. A scoped summary cannot use it: the cohort is a
 // key set, not a SQL predicate, and an IN-list sized to an arbitrary cohort
@@ -464,7 +471,7 @@ func itemsAuditSummaryForScope(ctx context.Context, db localQueryStore, sel scop
 SELECT id AS key
 FROM resources
 WHERE resource_type = 'items'
-	AND `+libraryTopLevelItemsPredicate)
+	AND `+liveTopLevelItemsPredicate)
 	if err != nil {
 		return itemsAuditSummary{}, err
 	}
@@ -509,7 +516,7 @@ SELECT
 	COUNT(CASE WHEN `+citationIncompletePredicate+` THEN 1 END) AS missing_citation
 FROM resources
 WHERE resource_type = 'items'
-	AND `+libraryTopLevelItemsPredicate)
+	AND `+liveTopLevelItemsPredicate)
 	if err != nil {
 		return itemsAuditSummary{}, err
 	}
@@ -555,7 +562,7 @@ SELECT
 	json_extract(data, '$.data.dateAdded') AS date_added
 FROM resources
 WHERE resource_type = 'items'
-	AND ` + libraryTopLevelItemsPredicate + `
+	AND ` + liveTopLevelItemsPredicate + `
 	AND (json_extract(data, '$.data.abstractNote') IS NULL OR TRIM(json_extract(data, '$.data.abstractNote')) = '')`
 	// Let items enrich scope missing-abstract candidates to a collection.
 	args := enrichCollectionFilterArgs(&query, "data", collection)
@@ -574,7 +581,7 @@ SELECT
 	json_extract(data, '$.data.dateAdded') AS date_added
 FROM resources
 WHERE resource_type = 'items'
-	AND ` + libraryTopLevelItemsPredicate + `
+	AND ` + liveTopLevelItemsPredicate + `
 	AND item_type IN ('journalArticle', 'conferencePaper', 'preprint')
 	AND (json_extract(data, '$.data.DOI') IS NULL OR TRIM(json_extract(data, '$.data.DOI')) = '')`
 	// Let items enrich scope missing-DOI candidates to a collection.
@@ -603,7 +610,7 @@ SELECT
 	json_extract(data, '$.data.dateAdded') AS date_added
 FROM resources
 WHERE resource_type = 'items'
-	AND ` + libraryTopLevelItemsPredicate + `
+	AND ` + liveTopLevelItemsPredicate + `
 	AND COALESCE(json_array_length(json_extract(data, '$.data.tags')), 0) = 0`
 	args := enrichCollectionFilterArgs(&query, "data", collection)
 	query += `
@@ -628,7 +635,7 @@ SELECT
 	json_extract(data, '$.data.dateAdded') AS date_added
 FROM resources
 WHERE resource_type = 'items'
-	AND ` + libraryTopLevelItemsPredicate + `
+	AND ` + liveTopLevelItemsPredicate + `
 	AND COALESCE(json_array_length(json_extract(data, '$.data.tags')), 0) = 0`
 	args := enrichCollectionFilterArgs(&query, "data", collection)
 	query += `
@@ -699,10 +706,10 @@ func sqlStringValue(v any) string {
 // citationVenueFields maps a citeable item type to the one Zotero field that
 // carries its venue. The field name differs per type and only journalArticle
 // has publicationTitle: conferencePaper has proceedingsTitle, preprint has
-// repository, book has publisher and bookSection has bookTitle. Testing the wrong field name flags every
-// item of that type forever, because Zotero never stores a field its type does
-// not define. One table therefore generates both the SQL predicate and the
-// missing-field annotation so the two can never drift.
+// repository, book has publisher and bookSection has bookTitle. Testing the
+// wrong field name flags every item of that type forever, because Zotero never
+// stores a field its type does not define. One table therefore generates both
+// the SQL predicate and the missing-field annotation so the two can never drift.
 var citationVenueFields = map[string]string{
 	"journalArticle":  "publicationTitle",
 	"conferencePaper": "proceedingsTitle",
@@ -868,7 +875,7 @@ SELECT
 	json_extract(data, '$.data.dateAdded') AS date_added
 FROM resources
 WHERE resource_type = 'items'
-	AND ` + libraryTopLevelItemsPredicate + `
+	AND ` + liveTopLevelItemsPredicate + `
 	AND ` + predicate
 	args := enrichCollectionFilterArgs(&query, "data", collection)
 	query += `
@@ -1071,6 +1078,7 @@ WHERE resource_type = 'items'
 	AND json_extract(data, '$.data.itemType') = 'attachment'
 	AND json_extract(data, '$.data.contentType') = 'application/pdf'
 	AND COALESCE(json_extract(data, '$.data.linkMode'), '') IN ('imported_file', 'linked_file', 'imported_url')
+	AND ` + store.ItemNotTrashedSQL("resources") + `
 ORDER BY date_added DESC`
 	return queryItemsAuditRows(ctx, db, query, limit)
 }
@@ -1130,6 +1138,7 @@ WHERE a.resource_type = 'items'
 	AND a.item_type = 'attachment'
 	AND COALESCE(json_extract(a.data, '$.data.linkMode'), '') IN ('imported_file', 'imported_url')
 	AND TRIM(COALESCE(json_extract(a.data, '$.data.md5'), '')) <> ''
+	AND `+store.ItemNotTrashedSQL("a")+`
 ORDER BY LOWER(TRIM(json_extract(a.data, '$.data.md5'))), parent, key`)
 }
 
@@ -1256,5 +1265,6 @@ WHERE a.resource_type = 'items'
 	AND COALESCE(a.parent_key, '') <> ''
 	AND json_extract(a.data, '$.data.contentType') = 'application/pdf'
 	AND json_extract(a.data, '$.data.linkMode') = 'linked_file'
+	AND `+store.ItemNotTrashedSQL("a")+`
 ORDER BY a.parent_key, a.id`)
 }

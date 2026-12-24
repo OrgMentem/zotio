@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"zotio/internal/store"
 )
 
 type itemAuthorRow struct {
@@ -102,7 +104,8 @@ SELECT
 	COUNT(DISTINCT i.id) AS item_count
 FROM resources i, json_each(json_extract(i.data,'$.data.creators')) AS creator
 WHERE i.resource_type='items'
-	AND json_extract(i.data,'$.data.itemType') NOT IN ('attachment','note','annotation')`
+	AND json_extract(i.data,'$.data.itemType') NOT IN ('attachment','note','annotation')
+	AND ` + store.ItemNotTrashedSQL("i")
 	args := make([]any, 0, 3)
 	if creatorType != "" {
 		query += `

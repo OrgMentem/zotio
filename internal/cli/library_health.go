@@ -1775,8 +1775,7 @@ func countCiteableItems(ctx context.Context, db localQueryStore) (int, error) {
 SELECT COUNT(*) AS count
 FROM resources
 WHERE resource_type = 'items'
-	AND `+libraryTopLevelItemsPredicate+`
-	AND `+store.ItemNotTrashedSQL("resources"))
+	AND `+liveTopLevelItemsPredicate)
 	if err != nil {
 		return 0, err
 	}

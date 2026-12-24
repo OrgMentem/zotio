@@ -5,14 +5,19 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"zotio/internal/store"
+
+	"github.com/spf13/cobra"
 )
 
 func seedAuditStore(t *testing.T) localQueryStore {
@@ -585,5 +590,105 @@ func TestCitationCheckRequiresBookTitleForChapters(t *testing.T) {
 	}
 	if len(rows) != 1 || sqlStringValue(rows[0]["key"]) != "BARE" || sqlStringValue(rows[0]["missing"]) != "bookTitle" {
 		t.Errorf("citation rows = %v, want BARE missing bookTitle", rows)
+	}
+}
+
+// zotio's trash write-through keeps the live row beside the items-trash row
+// until the next sync; no library judgment may count it.
+func TestAuditsSkipJustTrashedItems(t *testing.T) {
+	auditIsolateEnv(t, "")
+	gone := []json.RawMessage{
+		json.RawMessage(`{"key":"GONE","data":{"itemType":"journalArticle","collections":["COLL2222"],"tags":[{"tag":"AI"}],"creators":[{"lastName":"Ghost","creatorType":"author"}]}}`),
+		json.RawMessage(`{"key":"PDFGONE","data":{"itemType":"attachment","parentItem":"KEPT","contentType":"application/pdf","linkMode":"imported_file","md5":"aa"}}`),
+	}
+	auditSeedDB(t, append([]json.RawMessage{
+		json.RawMessage(`{"key":"KEPT","data":{"itemType":"journalArticle","title":"T","collections":["COLL2222"],"tags":[{"tag":"ai"}],"creators":[{"lastName":"Kept","creatorType":"author"}]}}`),
+		json.RawMessage(`{"key":"PDFKEPT","data":{"itemType":"attachment","parentItem":"KEPT","contentType":"application/pdf","linkMode":"linked_file","md5":"aa"}}`),
+		json.RawMessage(`{"key":"PDFKID","data":{"itemType":"attachment","parentItem":"GONE","contentType":"application/pdf","linkMode":"linked_file","md5":"aa"}}`),
+		json.RawMessage(`{"key":"PDFCOPY","data":{"itemType":"attachment","parentItem":"KEPT","contentType":"application/pdf","linkMode":"imported_file","md5":"bb"}}`),
+	}, gone...))
+	db := auditOpenDB(t)
+	if _, _, err := db.UpsertBatch("items-trash", gone); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	keys := func(rows []map[string]any, err error) []string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, r := range rows {
+			out = append(out, sqlStringValue(r["key"]))
+		}
+		slices.Sort(out)
+		return out
+	}
+	check := func(name string, got []string, want ...string) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+	check("missing abstract", keys(queryMissingAbstractItems(ctx, db, 0, "")), "KEPT")
+	check("missing DOI", keys(queryMissingDOIItems(ctx, db, 0, "")), "KEPT")
+	check("missing tags", keys(queryMissingTagsItems(ctx, db, 0)))
+	check("missing tags by key", keys(queryMissingTagsItemsForKeys(ctx, db, 0, "", []string{"GONE"})))
+	check("missing citation", keys(queryCitationIncompleteItems(ctx, db, 0, "")), "KEPT")
+	check("pdf attachments", keys(queryPDFAttachments(ctx, db, 0)), "PDFCOPY", "PDFKEPT")
+	check("md5 attachments", keys(queryStoredAttachmentsWithMD5(ctx, db)), "PDFCOPY")
+	check("nonportable", keys(queryNonportablePDFAttachments(ctx, db)), "PDFKEPT")
+
+	for _, sel := range []scopeSelection{{}, {Keys: map[string]bool{"KEPT": true, "GONE": true}}} {
+		summary, err := itemsAuditSummaryForScope(ctx, db, sel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if summary.TopLevelItems != 1 || summary.MissingAbstract != 1 || summary.MissingDOI != 1 || summary.MissingCitation != 1 {
+			t.Errorf("summary(restricted=%v) = %+v, want only KEPT", sel.restricted(), summary)
+		}
+	}
+
+	authors, err := queryItemAuthorsScoped(db, "", "", scopeSelection{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(authors) != 1 || sqlText(authors[0]["last_name"]) != "Kept" {
+		t.Errorf("authors = %v, want only Kept", authors)
+	}
+
+	auditCmd := &cobra.Command{}
+	auditCmd.SetContext(ctx)
+	res, err := readTagAudit(auditCmd, &rootFlags{}, tagAuditPreferFrequency)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TotalTags != 1 || len(res.Plans) != 0 {
+		t.Errorf("tag audit = %d tags, plans %+v, want only KEPT's tag", res.TotalTags, res.Plans)
+	}
+	ops, err := buildTagAuditFixOps(db, []tagAuditPlan{{Canonical: "ai", Aliases: []string{"AI"}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ops) != 0 {
+		t.Errorf("tag fix planned %d write(s) on a trashed item", len(ops))
+	}
+
+	cmd := newTagsInventoryCmd(&rootFlags{asJSON: true})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs(nil)
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var env struct {
+		Results []tagInventoryItem `json:"results"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if len(env.Results) != 1 || env.Results[0].Tag != "ai" || env.Results[0].LibraryCount != 1 {
+		t.Errorf("inventory = %+v, want only ai", env.Results)
 	}
 }

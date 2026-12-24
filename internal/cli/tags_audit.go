@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"zotio/internal/mutation"
+	"zotio/internal/store"
 )
 
 // tagAuditPrefer selects the canonical spelling within a duplicate tag group.
@@ -215,15 +216,17 @@ func newTagsAuditFixCmd(flags *rootFlags) *cobra.Command {
 // tagAuditDistinctQuery and tagAuditCountQuery enumerate library tags and their
 // item counts. They are shared by `tags audit` and the `library health`
 // tag-drift check so the two never drift.
-const tagAuditDistinctQuery = `
+var tagAuditDistinctQuery = `
 SELECT DISTINCT json_extract(tags.value, '$.tag') AS tag_name
 FROM resources, json_each(json_extract(data, '$.data.tags')) AS tags
-WHERE resource_type = 'items' AND tag_name IS NOT NULL AND tag_name != ''`
+WHERE resource_type = 'items' AND tag_name IS NOT NULL AND tag_name != ''
+	AND ` + store.ItemNotTrashedSQL("resources")
 
-const tagAuditCountQuery = `
+var tagAuditCountQuery = `
 SELECT json_extract(tags.value, '$.tag') AS tag_name, COUNT(*) AS item_count
 FROM resources, json_each(json_extract(data, '$.data.tags')) AS tags
 WHERE resource_type = 'items' AND tag_name IS NOT NULL AND tag_name != ''
+	AND ` + store.ItemNotTrashedSQL("resources") + `
 GROUP BY tag_name ORDER BY item_count DESC`
 
 // tagAuditAutomaticQuery names every distinct tag that carries Zotero's
@@ -232,21 +235,23 @@ GROUP BY tag_name ORDER BY item_count DESC`
 // tags are typically translator/MeSH imports where the source casing (often
 // Title Case) is the correct one, and a blanket case rewrite would corrupt
 // it. See buildTagAuditPlans.
-const tagAuditAutomaticQuery = `
+var tagAuditAutomaticQuery = `
 SELECT DISTINCT json_extract(tags.value, '$.tag') AS tag_name
 FROM resources, json_each(json_extract(data, '$.data.tags')) AS tags
 WHERE resource_type = 'items' AND tag_name IS NOT NULL AND tag_name != ''
-	AND CAST(json_extract(tags.value, '$.type') AS INTEGER) = 1`
+	AND CAST(json_extract(tags.value, '$.type') AS INTEGER) = 1
+	AND ` + store.ItemNotTrashedSQL("resources")
 
 // tagAuditDriftItemKeysQuery names every item carrying one of the drifted
 // spellings. It deliberately applies no item-type filter, matching
 // tagAuditAliasItemsQuery: `tags audit fix` renames the alias on every item
 // that carries it, attachments and notes included, so a finding that named a
 // narrower set would promise a fix the fixer does not perform.
-const tagAuditDriftItemKeysQuery = `
+var tagAuditDriftItemKeysQuery = `
 SELECT DISTINCT json_extract(tags.value, '$.tag') AS tag_name, r.id AS item_key
 FROM resources r, json_each(json_extract(r.data, '$.data.tags')) AS tags
 WHERE r.resource_type = 'items' AND tag_name IN (%s)
+	AND ` + store.ItemNotTrashedSQL("r") + `
 ORDER BY r.id ASC`
 
 // readTagAudit reads the audit from the local store. A missing store is a
@@ -400,7 +405,7 @@ func filterTagAuditFixOps(ops []mutation.Op, keys map[string]bool) []mutation.Op
 	return kept
 }
 
-const tagAuditAliasItemsQuery = `
+var tagAuditAliasItemsQuery = `
 SELECT data
 FROM resources r
 WHERE r.resource_type = 'items'
@@ -409,6 +414,7 @@ WHERE r.resource_type = 'items'
 		FROM json_each(json_extract(r.data, '$.data.tags')) AS tags
 		WHERE json_extract(tags.value, '$.tag') = ?
 	)
+	AND ` + store.ItemNotTrashedSQL("r") + `
 ORDER BY r.id ASC`
 
 func buildTagAuditFixOps(db localQueryStore, plans []tagAuditPlan, apply func(tagRenameUpdate) (string, any, error)) ([]mutation.Op, error) {
