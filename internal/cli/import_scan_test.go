@@ -240,6 +240,7 @@ func TestBuildLibraryDOIIndex(t *testing.T) {
 		json.RawMessage(`{"key":"I1","data":{"key":"I1","itemType":"journalArticle","title":"A","DOI":"10.1/A"}}`),
 		json.RawMessage(`{"key":"I2","data":{"key":"I2","itemType":"journalArticle","title":"B","DOI":"10.2/b"}}`),
 		json.RawMessage(`{"key":"I3","data":{"key":"I3","itemType":"book","title":"C"}}`),
+		json.RawMessage(`{"key":"I4","data":{"key":"I4","itemType":"film","title":"D","extra":"tex.x: y\nDOI: 10.3/D"}}`),
 		json.RawMessage(`{"key":"ATT","data":{"key":"ATT","itemType":"attachment","parentItem":"I1","contentType":"application/pdf"}}`),
 	}
 	if _, _, err := db.UpsertBatch("items", items); err != nil {
@@ -250,8 +251,12 @@ func TestBuildLibraryDOIIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildLibraryDOIIndex: %v", err)
 	}
-	if len(idx.byDOI) != 2 {
-		t.Errorf("indexed %d DOIs, want 2 (%v)", len(idx.byDOI), idx.byDOI)
+	if len(idx.byDOI) != 3 {
+		t.Errorf("indexed %d DOIs, want 3 (%v)", len(idx.byDOI), idx.byDOI)
+	}
+	// A type without a DOI field keeps its DOI in Extra.
+	if li := idx.byDOI["10.3/d"]; li.key != "I4" {
+		t.Errorf("Extra DOI entry = %+v, want key I4", li)
 	}
 	// Case-insensitive key; I1 has a PDF attachment.
 	if li, ok := idx.byDOI["10.1/a"]; !ok || li.key != "I1" || !li.hasPDF {

@@ -271,6 +271,10 @@ func buildLibraryDOIIndex(ctx context.Context, db *store.Store) (libraryDOIIndex
 		rawDOI, _ := stringValue(data["DOI"])
 		doi := normalizeDOI(rawDOI)
 		if doi == "" {
+			extra, _ := stringValue(data["extra"])
+			doi = extraDOI(extra)
+		}
+		if doi == "" {
 			continue
 		}
 		key, _ := stringValue(data["key"])
