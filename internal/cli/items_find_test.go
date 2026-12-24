@@ -3,6 +3,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -81,6 +82,17 @@ func TestFindRowMatchesExactRejectsPrefixOverMatch(t *testing.T) {
 		{"archiveID exact", "archiveID", "arXiv:2006.1100", findItemsQuery{ArXiv: "2006.1100"}, true},
 		{"archiveID longer stored", "archiveID", "arXiv:2006.11001", findItemsQuery{ArXiv: "2006.1100"}, false},
 		{"archiveID exact long", "archiveID", "arXiv:2006.11001", findItemsQuery{ArXiv: "2006.11001"}, true},
+		{"isbn bare", "ISBN", "9780262033848", findItemsQuery{ISBN: "978-0-262-03384-8"}, true},
+		{"isbn other hyphenation", "ISBN", "978-0262033848", findItemsQuery{ISBN: "978-0-262-03384-8"}, true},
+		{"isbn spaces", "ISBN", "978 0 262 03384 8", findItemsQuery{ISBN: "9780262033848"}, true},
+		{"isbn second of two", "ISBN", "0-262-03384-4 978-0-13-110362-7", findItemsQuery{ISBN: "9780131103627"}, true},
+		{"isbn-10 finds isbn-13", "ISBN", "9780131103627", findItemsQuery{ISBN: "0-13-110362-8"}, true},
+		{"isbn-13 finds isbn-10 with X", "ISBN", "080442957X", findItemsQuery{ISBN: "9780804429573"}, true},
+		{"isbn other book", "ISBN", "9780262033848", findItemsQuery{ISBN: "9780131103627"}, false},
+		{"isbn not an isbn", "ISBN", "n/a", findItemsQuery{ISBN: "n/a"}, false},
+		{"extra doi", "extra", "Publisher note\nDOI: 10.1234/ABC.", findItemsQuery{DOI: "10.1234/abc"}, true},
+		{"extra doi longer stored", "extra", "DOI: 10.1234/abcd", findItemsQuery{DOI: "10.1234/abc"}, false},
+		{"extra doi of another label", "extra", "Related DOI: 10.1234/abc", findItemsQuery{DOI: "10.1234/abc"}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,6 +309,7 @@ func TestItemsFindCommandLooksUpURLTitleAndOpenAlex(t *testing.T) {
 	if _, _, err := db.UpsertBatch("items", []json.RawMessage{
 		json.RawMessage(`{"key":"MATCH","data":{"key":"MATCH","itemType":"journalArticle","title":"\tThe Exact Title\u00a0","url":"HTTPS://Example.ORG/paper/#section","DOI":"https://doi.org/10.1234/ABC","extra":"OpenAlex ID: W2741809807"}}`),
 		json.RawMessage(`{"key":"OTHER","data":{"key":"OTHER","itemType":"journalArticle","title":"The Exact Title Extended","url":"https://example.org/other","DOI":"10.1234/ABCD","extra":"OpenAlex ID: W27418098070"}}`),
+		json.RawMessage(`{"key":"BOOK","data":{"key":"BOOK","itemType":"film","title":"No DOI field","extra":"DOI: 10.1234/film"}}`),
 	}); err != nil {
 		t.Fatalf("seed lookup items: %v", err)
 	}
@@ -307,11 +320,13 @@ func TestItemsFindCommandLooksUpURLTitleAndOpenAlex(t *testing.T) {
 	tests := []struct {
 		name string
 		args []string
+		want string
 	}{
 		{name: "URL", args: []string{"--url", "https://example.org/paper"}},
 		{name: "title", args: []string{"--title", " the exact title "}},
 		{name: "OpenAlex", args: []string{"--openalex", "https://openalex.org/W2741809807"}},
 		{name: "normalized DOI", args: []string{"--doi", "10.1234/ABC"}},
+		{name: "DOI in Extra", args: []string{"--doi", "10.1234/film"}, want: "BOOK"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -331,8 +346,8 @@ func TestItemsFindCommandLooksUpURLTitleAndOpenAlex(t *testing.T) {
 			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 				t.Fatalf("decode output %q: %v", stdout.String(), err)
 			}
-			if len(got.Results) != 1 || got.Results[0].Key != "MATCH" {
-				t.Fatalf("results = %+v, want MATCH", got.Results)
+			if len(got.Results) != 1 || got.Results[0].Key != cmp.Or(tt.want, "MATCH") {
+				t.Fatalf("results = %+v, want %s", got.Results, cmp.Or(tt.want, "MATCH"))
 			}
 		})
 	}

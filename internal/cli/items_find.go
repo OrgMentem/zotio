@@ -9,6 +9,8 @@ import (
 	"fmt"
 	neturl "net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -709,7 +711,10 @@ func findItemsCandidateSQL(q findItemsQuery) (string, []any) {
 	args := make([]any, 0, 12)
 	if q.DOI != "" {
 		// DOI normalization happens in Go. Keep URL-form and bare DOI rows.
-		clauses = append(clauses, `COALESCE(json_extract(data, '$.data.DOI'), '') <> ''`)
+		clauses = append(clauses, `(
+			COALESCE(json_extract(data, '$.data.DOI'), '') <> ''
+			OR COALESCE(json_extract(data, '$.data.extra'), '') LIKE '%doi:%'
+		)`)
 	}
 	if q.ArXiv != "" {
 		clauses = append(clauses, `(
@@ -947,11 +952,15 @@ func findRowMatchesExact(row map[string]any, query findItemsQuery) bool {
 		URL:             stringField("url"),
 		Extra:           stringField("extra"),
 	}
-	if query.DOI != "" && strings.EqualFold(normalizeDOI(d.DOI), query.DOI) {
+	if query.DOI != "" &&
+		(strings.EqualFold(normalizeDOI(d.DOI), query.DOI) || strings.EqualFold(extraDOI(d.Extra), query.DOI)) {
 		return true
 	}
-	if query.ISBN != "" && strings.TrimSpace(d.ISBN) == query.ISBN {
-		return true
+	if query.ISBN != "" {
+		stored := isbnKeys(d.ISBN)
+		if slices.ContainsFunc(isbnKeys(query.ISBN), func(key string) bool { return slices.Contains(stored, key) }) {
+			return true
+		}
 	}
 	if query.ArXiv != "" {
 		if normalizeFindArxivID(d.ArchiveID) == query.ArXiv ||
@@ -1013,6 +1022,38 @@ func findRowMatchesExact(row map[string]any, query findItemsQuery) bool {
 		return true
 	}
 	return false
+}
+
+var extraDOIPattern = regexp.MustCompile(`(?im)^[ \t]*DOI:[ \t]*(\S+)`)
+
+// extraDOI reads the "DOI: ..." line that Extra holds for item types without
+// a DOI field.
+func extraDOI(extra string) string {
+	if match := extraDOIPattern.FindStringSubmatch(extra); match != nil {
+		return normalizeDOI(match[1])
+	}
+	return ""
+}
+
+var isbnPattern = regexp.MustCompile(`\b(?:97[89][ -]?)?(?:[0-9][ -]?){9}[0-9Xx]\b`)
+
+// isbnKeys returns every ISBN in value as 13 bare digits, so hyphenation and
+// the ISBN-10 form do not hide a match. Zotero's field can hold several.
+func isbnKeys(value string) []string {
+	var keys []string
+	for _, match := range isbnPattern.FindAllString(value, -1) {
+		digits := strings.NewReplacer("-", "", " ", "").Replace(match)
+		if len(digits) == 10 {
+			digits = "978" + digits[:9]
+			sum := 0
+			for i := range len(digits) {
+				sum += int(digits[i]-'0') * (1 + 2*(i%2))
+			}
+			digits += strconv.Itoa((10 - sum%10) % 10)
+		}
+		keys = append(keys, digits)
+	}
+	return keys
 }
 
 func extraContainsExactTokenFold(extra, prefix, token string) bool {
