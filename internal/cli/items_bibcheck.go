@@ -52,6 +52,9 @@ var latexCiteCommands = func() map[string]latexCiteShape {
 	return commands
 }()
 
+// Quarto and pandoc-crossref labels, which share the @key syntax.
+var markdownCrossRefRE = regexp.MustCompile(`^(?:(?:[Ff]ig|[Tt]bl|[Ss]ec|[Ee]q|[Ll]st)[-:]|(?:[Tt]hm|[Ll]em|[Cc]or|[Pp]rp|[Cc]nj|[Dd]ef|[Ee]xm|[Ee]xr|[Ss]ol|[Rr]em|[Aa]lg|[Nn]te|[Tt]ip|[Ww]rn|[Ii]mp|[Cc]au)-)`)
+
 // A line that ends the paragraph an inline code span can wrap over.
 var markdownBlockStartRE = regexp.MustCompile("^[ \t\r]*(?:$|[-*+>|#]|[0-9]+[.)][ \t]|```|~~~|:::)")
 
@@ -1103,10 +1106,23 @@ func findClosingBackticks(s string, start, n int) (int, int) {
 	return -1, len(s)
 }
 
+// withoutCrossReferences drops Markdown occurrences that name a figure, table
+// or other label. A key the library holds exactly stays a citation.
+func withoutCrossReferences(occurrences []bibcheckOccurrence, byCiteKey map[string][]citekeyItem) []bibcheckOccurrence {
+	out := make([]bibcheckOccurrence, 0, len(occurrences))
+	for _, o := range occurrences {
+		if o.Format == "pandoc-markdown" && len(byCiteKey[o.CiteKey]) == 0 && markdownCrossRefRE.MatchString(o.CiteKey) {
+			continue
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
 // Cross-reference manuscript keys against the shared Better BibTeX citekey inventory.
 func buildBibcheckReportFromOccurrences(paths []string, formats map[string]string, occurrences []bibcheckOccurrence, items []citekeyItem, incompleteRows []map[string]any, source FindingSource) bibcheckReport {
 	byCiteKey := bibcheckItemsByCiteKey(items)
-	order, counts, locationsByCiteKey, occurrencesByFile := summarizeBibcheckOccurrences(occurrences)
+	order, counts, locationsByCiteKey, occurrencesByFile := summarizeBibcheckOccurrences(withoutCrossReferences(occurrences, byCiteKey))
 	keys, summary := buildBibcheckKeyResults(order, counts, byCiteKey)
 	findings, incompleteByFile := buildBibcheckFindings(order, locationsByCiteKey, byCiteKey, incompleteRows, source)
 	for _, finding := range findings {
@@ -1247,7 +1263,7 @@ type manuscriptUnresolvedCitation struct {
 // key held by none is unknown; a key held by several is ambiguous.
 func resolveManuscriptCitations(occurrences []bibcheckOccurrence, items []citekeyItem) manuscriptCitationResolution {
 	byCiteKey := bibcheckItemsByCiteKey(items)
-	order, counts, locationsByCiteKey, _ := summarizeBibcheckOccurrences(occurrences)
+	order, counts, locationsByCiteKey, _ := summarizeBibcheckOccurrences(withoutCrossReferences(occurrences, byCiteKey))
 	keys, _ := buildBibcheckKeyResults(order, counts, byCiteKey)
 	var out manuscriptCitationResolution
 	seen := make(map[string]bool, len(keys))
