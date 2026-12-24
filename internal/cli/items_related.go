@@ -103,12 +103,27 @@ func itemRelatedReportFromLocalStore(ctx context.Context, key, group string) (it
 // well as a key; only targets in the item's own library are looked up.
 func buildItemRelatedReport(ctx context.Context, db localQueryStore, key, group string, cap int) (itemRelatedReport, bool, error) {
 	report := itemRelatedReport{Key: key, Related: []itemRelationEdge{}}
+	// Refuse a trashed source, as items similar does. A trash row can outlive
+	// the live one, so look for it first.
+	inTrash := fmt.Errorf("item is in trash: %s", key)
+	if _, err := db.GetContext(ctx, "items-trash", key); err == nil {
+		return report, false, inTrash
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return report, false, fmt.Errorf("checking source item trash status: %w", err)
+	}
 	raw, err := db.GetContext(ctx, "items", key)
 	if errors.Is(err, store.ErrNotFound) {
 		return report, false, nil
 	}
 	if err != nil {
 		return report, false, fmt.Errorf("loading source item: %w", err)
+	}
+	live, err := db.QueryRawContext(ctx, `SELECT 1 FROM resources r WHERE r.resource_type='items' AND r.id=? AND `+store.ItemNotTrashedSQL("r"), key)
+	if err != nil {
+		return report, false, fmt.Errorf("checking source item trash status: %w", err)
+	}
+	if len(live) == 0 {
+		return report, false, inTrash
 	}
 	library := itemRelationLibrary(raw, group)
 
@@ -206,7 +221,7 @@ SELECT
 	COALESCE(json_extract(r.data,'$.data.title'), '') AS source_title,
 	COALESCE(r.item_type, json_extract(r.data,'$.data.itemType'), '') AS source_item_type
 FROM resources r, json_each(r.data, '$.data.relations') AS rel
-WHERE r.resource_type='items'
+WHERE r.resource_type='items' AND `+store.ItemNotTrashedSQL("r")+`
 ORDER BY r.id, rel.key`)
 	if err != nil {
 		return fmt.Errorf("querying incoming relations: %w", err)
@@ -313,8 +328,8 @@ func itemSummariesForKeys(ctx context.Context, db localQueryStore, keys map[stri
 	}
 	rows, err := db.QueryRawContext(ctx, `
 SELECT id AS key, COALESCE(json_extract(data,'$.data.title'), '') AS title, COALESCE(item_type, json_extract(data,'$.data.itemType'), '') AS item_type
-FROM resources
-WHERE resource_type='items' AND id IN (`+strings.Join(placeholders, ",")+")", args...)
+FROM resources r
+WHERE resource_type='items' AND id IN (`+strings.Join(placeholders, ",")+") AND "+store.ItemNotTrashedSQL("r"), args...)
 	if err != nil {
 		return nil, fmt.Errorf("looking up relation targets: %w", err)
 	}

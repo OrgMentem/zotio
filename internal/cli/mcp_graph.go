@@ -9,10 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"zotio/internal/store"
 )
 
 const graphNodeCap = 500
 const graphMaxDepth = 6
+
+const graphCollectionNotDeletedSQL = `COALESCE(json_extract(data,'$.data.deleted'), 0) IN (0, '0', '')`
 
 type graphCollectionNode struct {
 	Key            string                `json:"key"`
@@ -128,6 +132,7 @@ func graphCollectionChildren(ctx context.Context, qs localQueryStore, parentKey 
 SELECT id AS key
 FROM resources
 WHERE resource_type='collections' AND json_extract(data,'$.data.parentCollection')=?
+	AND `+graphCollectionNotDeletedSQL+`
 LIMIT 1`, parentKey)
 		if err != nil {
 			return nil, err
@@ -143,6 +148,7 @@ LIMIT 1`, parentKey)
 SELECT id AS key, json_extract(data,'$.data.name') AS name
 FROM resources
 WHERE resource_type='collections' AND json_extract(data,'$.data.parentCollection')=?
+	AND `+graphCollectionNotDeletedSQL+`
 ORDER BY name, id
 LIMIT ?`, parentKey, remaining+1)
 	if err != nil {
@@ -199,8 +205,8 @@ func (l MCPLibrary) ItemChildrenJSON(ctx context.Context, key string) ([]byte, e
 
 	rows, err := qs.QueryRawContext(ctx, `
 SELECT id AS key, item_type, json_extract(data,'$.data.title') AS title
-FROM resources
-WHERE resource_type='items' AND parent_key=?
+FROM resources r
+WHERE resource_type='items' AND parent_key=? AND `+store.ItemNotTrashedSQL("r")+`
 ORDER BY title, id
 LIMIT ?`, key, graphNodeCap+1)
 	if err != nil {
@@ -248,8 +254,8 @@ SELECT id AS key,
        json_extract(data,'$.data.title') AS title,
        json_extract(data,'$.data.contentType') AS content_type,
        json_extract(data,'$.data.linkMode') AS link_mode
-FROM resources
-WHERE resource_type='items' AND parent_key=? AND item_type='attachment'
+FROM resources r
+WHERE resource_type='items' AND parent_key=? AND item_type='attachment' AND `+store.ItemNotTrashedSQL("r")+`
 ORDER BY title, id
 LIMIT ?`, key, graphNodeCap+1)
 	if err != nil {
@@ -318,15 +324,15 @@ LIMIT ?`, key)
 	}
 	childCount, err := graphCount(ctx, qs, `
 SELECT COUNT(*) AS count
-FROM resources
-WHERE resource_type='items' AND parent_key=?`, key)
+FROM resources r
+WHERE resource_type='items' AND parent_key=? AND `+store.ItemNotTrashedSQL("r"), key)
 	if err != nil {
 		return nil, err
 	}
 	attachmentCount, err := graphCount(ctx, qs, `
 SELECT COUNT(*) AS count
-FROM resources
-WHERE resource_type='items' AND parent_key=? AND item_type='attachment'`, key)
+FROM resources r
+WHERE resource_type='items' AND parent_key=? AND item_type='attachment' AND `+store.ItemNotTrashedSQL("r"), key)
 	if err != nil {
 		return nil, err
 	}
