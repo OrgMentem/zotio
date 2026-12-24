@@ -1149,3 +1149,33 @@ func TestCollectionsExportRefusesAChangingCollection(t *testing.T) {
 		}
 	}
 }
+
+// An item filed in a collection and in its subcollection is one work: it must
+// appear once, or BibTeX gets a second key for it and CSL-JSON a duplicate id.
+func TestCollectionsExportListsASharedItemOnce(t *testing.T) {
+	// More than one itemKey batch of new items sits next to the shared one.
+	fresh := manyIDs("fresh", 60)
+	for _, format := range []string{"bibtex", "ris", "csljson", "json"} {
+		t.Run(format, func(t *testing.T) {
+			library := &exportLibrary{
+				collections: map[string][]string{
+					"ROOT": {"shared", "rootonly"},
+					"SUB":  append([]string{"shared"}, fresh...),
+					"SUB2": {"shared", "rootonly"},
+				},
+				children: map[string][]string{"ROOT": {"SUB", "SUB2"}},
+			}
+			library.start(t)
+			out, err := runCollectionsExportCmd(t, &rootFlags{dataSource: "live", noCache: true, timeout: 5 * time.Second}, "ROOT", "--format", format)
+			if err != nil {
+				t.Fatalf("export: %v", err)
+			}
+			marker := map[string]string{"bibtex": "@article{%s", "ris": "ID  - %s", "csljson": `"id":%q`, "json": `{"key":%q,"version"`}[format]
+			for _, key := range append([]string{"shared", "rootonly"}, fresh...) {
+				if n := strings.Count(out, fmt.Sprintf(marker, key)); n != 1 {
+					t.Fatalf("%s appears %d times, want 1", key, n)
+				}
+			}
+		})
+	}
+}
