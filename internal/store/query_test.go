@@ -175,6 +175,39 @@ func TestQueryItems_ItemTypeAndSort(t *testing.T) {
 	}
 }
 
+// Orders follow the desktop local API: date* fields are newest first without a
+// direction, others ascending; a direction applies without a sort field; dates
+// compare as dates and institutional creators by name.
+func TestQueryItems_SortMatchesZoteroDefaults(t *testing.T) {
+	s := queryTestStore(t)
+	if _, _, err := s.UpsertBatch("items", []json.RawMessage{
+		json.RawMessage(`{"key":"OLD","meta":{"parsedDate":"2021-03","creatorSummary":"Zeta Institute"},"data":{"key":"OLD","itemType":"book","title":"b","date":"March 2021","dateAdded":"2020-01-01T00:00:00Z","dateModified":"2020-01-01T00:00:00Z","accessDate":"2020-01-01T00:00:00Z","language":"fr","creators":[{"name":"Zeta Institute"}]}}`),
+		json.RawMessage(`{"key":"NEW","meta":{"parsedDate":"2019","creatorSummary":"Adams"},"data":{"key":"NEW","itemType":"case","caseName":"c","date":"2019","dateAdded":"2024-01-01T00:00:00Z","dateModified":"2024-01-01T00:00:00Z","accessDate":"2024-01-01T00:00:00Z","language":"en","creators":[{"lastName":"Adams"}]}}`),
+		json.RawMessage(`{"key":"NOTE","data":{"key":"NOTE","itemType":"note","note":"<p>a &amp; first</p><p>zzz</p>","dateAdded":"2022-01-01T00:00:00Z","dateModified":"2022-01-01T00:00:00Z"}}`),
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	for _, tc := range []struct{ sort, direction, want string }{
+		{"", "", "NEW,NOTE,OLD"},
+		{"", "asc", "OLD,NOTE,NEW"},
+		{"dateAdded", "", "NEW,NOTE,OLD"},
+		{"dateModified", "", "NEW,NOTE,OLD"},
+		{"date", "", "OLD,NEW,NOTE"},
+		{"accessDate", "", "NOTE,OLD,NEW"},
+		{"language", "desc", "OLD,NEW,NOTE"},
+		{"creator", "", "NOTE,NEW,OLD"},
+		{"title", "", "NOTE,OLD,NEW"},
+	} {
+		got, err := s.QueryItemsContext(context.Background(), ItemQuery{Sort: tc.sort, Direction: tc.direction})
+		if err != nil {
+			t.Fatalf("sort=%q: %v", tc.sort, err)
+		}
+		if keys := strings.Join(itemKeys(t, got), ","); keys != tc.want {
+			t.Errorf("sort=%q direction=%q = %s, want %s", tc.sort, tc.direction, keys, tc.want)
+		}
+	}
+}
+
 func TestQueryItems_TagCollectionTopLimit(t *testing.T) {
 	s := queryTestStore(t)
 	seedItems(t, s)
