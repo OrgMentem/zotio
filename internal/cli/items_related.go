@@ -122,9 +122,8 @@ func buildItemRelatedReport(ctx context.Context, db localQueryStore, key, group 
 	report := itemRelatedReport{Key: key, Related: []itemRelationEdge{}}
 	// Refuse a trashed source, as items similar does. A trash row can outlive
 	// the live one, so look for it first.
-	inTrash := fmt.Errorf("item is in trash: %s", key)
 	if _, err := db.GetContext(ctx, "items-trash", key); err == nil {
-		return report, false, inTrash
+		return report, false, itemInTrashError(key)
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return report, false, fmt.Errorf("checking source item trash status: %w", err)
 	}
@@ -140,7 +139,7 @@ func buildItemRelatedReport(ctx context.Context, db localQueryStore, key, group 
 		return report, false, fmt.Errorf("checking source item trash status: %w", err)
 	}
 	if len(live) == 0 {
-		return report, false, inTrash
+		return report, false, itemInTrashError(key)
 	}
 	library := itemRelationLibrary(raw, group)
 
