@@ -156,9 +156,13 @@ native streaming instead of polling.`,
 			flags.deliverSpool.cleanup()
 			flags.deliverSpool = nil
 
-			sig := make(chan os.Signal, 1)
-			signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
-			defer signal.Stop(sig)
+			// Polls, delivery, workflow and the idle wait all stop on this one
+			// context, so a stop has one outcome wherever it lands.
+			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
+			defer stop()
+			previous := cmd.Context()
+			cmd.SetContext(ctx)
+			defer cmd.SetContext(previous)
 
 			fmt.Fprintln(cmd.ErrOrStderr(), tailStartBanner(resource, interval, follow))
 
@@ -177,6 +181,11 @@ native streaming instead of polling.`,
 			if workflowPath != "" {
 				var err error
 				hook, err = newTailTriggerHook(dbPath, workflowPath, func(batch tailChangeBatch) error {
+					// Never start a run after a stop: it would only leave a
+					// checkpoint behind. The events stay owed.
+					if err := cmd.Context().Err(); err != nil {
+						return err
+					}
 					inv := workflowRunInvocation{
 						Yes:              flags.yes,
 						AllowDestructive: flags.allowDestructive,
@@ -227,7 +236,9 @@ native streaming instead of polling.`,
 				})
 			}
 			pollErr := poll()
-			if pollErr != nil {
+			// A follow tail told to stop mid-poll did not fail; a single
+			// poll that was stopped did not do its work.
+			if pollErr != nil && (!follow || !stoppedByCancel(ctx, pollErr)) {
 				if !follow || errors.Is(pollErr, errTailVersionUnavailable) {
 					return fmt.Errorf("initial tail poll: %w", pollErr)
 				}
@@ -246,13 +257,14 @@ native streaming instead of polling.`,
 
 			for {
 				select {
-				case <-cmd.Context().Done():
-					return cmd.Context().Err()
-				case <-sig:
+				case <-ctx.Done():
+					if !errors.Is(ctx.Err(), context.Canceled) {
+						return ctx.Err()
+					}
 					fmt.Fprintln(cmd.ErrOrStderr(), "\nShutting down gracefully...")
 					return nil
 				case <-timer.C:
-					if err := poll(); err != nil {
+					if err := poll(); err != nil && !stoppedByCancel(ctx, err) {
 						if errors.Is(err, errTailVersionUnavailable) {
 							return err
 						}

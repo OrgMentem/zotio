@@ -357,8 +357,8 @@ func TestTailFollowReturnsOnContextCancelAndStopsPolling(t *testing.T) {
 
 	select {
 	case err := <-errCh:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("tail error = %v, want context.Canceled", err)
+		if err != nil {
+			t.Fatalf("tail error = %v, want a clean stop", err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("tail did not return promptly after context cancellation")

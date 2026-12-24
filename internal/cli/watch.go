@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -212,6 +211,11 @@ preprint-check fix.`,
 							fmt.Fprintf(cmd.ErrOrStderr(), "[watch] %s library changed: %d upserted, %d deleted row(s)\n",
 								now.Format(time.RFC3339), pending.Upserted, pending.Deleted)
 						}
+						// Never start a run after a stop: it would only leave
+						// a checkpoint behind.
+						if err := ctx.Err(); err != nil {
+							return err
+						}
 						// Record the run ID before the run so a crash after the
 						// workflow completed finds it again at the next cycle.
 						if owedPath != "" && pending.RunID == "" {
@@ -248,7 +252,9 @@ preprint-check fix.`,
 				err := withInstallationWriterLock(cmd, flags, "watch cycle", func() error {
 					return cycle(cmd.Context())
 				})
-				if err != nil {
+				// A follow watcher told to stop did not fail; a --once run
+				// that was stopped did not do its work.
+				if err != nil && (once || !stoppedByCancel(ctx, err)) {
 					fmt.Fprintf(cmd.ErrOrStderr(), "[watch] %s cycle error: %v\n", time.Now().UTC().Format(time.RFC3339), err)
 				}
 				return err
@@ -258,22 +264,18 @@ preprint-check fix.`,
 				return runCycle(cmd.Context())
 			}
 
-			ctx, cancel := context.WithCancel(cmd.Context())
-			defer cancel()
+			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
+			defer stop()
 
-			sig := make(chan os.Signal, 1)
-			signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
-			defer signal.Stop(sig)
-
-			go func() {
-				select {
-				case <-sig:
-					cancel()
-				case <-ctx.Done():
+			// lastCycleErr is the failure of the last cycle that ran to its
+			// own end: a cycle cut off by the stop says nothing about it.
+			var lastCycleErr error
+			follow := func() {
+				if err := runCycle(ctx); !stoppedByCancel(ctx, err) {
+					lastCycleErr = err
 				}
-			}()
-
-			lastCycleErr := runCycle(ctx)
+			}
+			follow()
 
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
@@ -284,9 +286,10 @@ preprint-check fix.`,
 					if lastCycleErr != nil {
 						return fmt.Errorf("watch stopped after a failed sync cycle: %w", lastCycleErr)
 					}
+					fmt.Fprintln(cmd.ErrOrStderr(), "\nShutting down gracefully...")
 					return nil
 				case <-ticker.C:
-					lastCycleErr = runCycle(ctx)
+					follow()
 				}
 			}
 		},
@@ -305,6 +308,33 @@ preprint-check fix.`,
 	cmd.Flags().BoolVar(&workflowOnChange, "workflow-on-change", false, "With --workflow: run it only after a complete sync cycle that stored, rewrote, or reaped mirror rows; unchanged cycles log a skip")
 
 	return cmd
+}
+
+// stoppedByCancel reports whether err is nothing but the cancellation of ctx:
+// what a stop signal does to the work in flight. A failure with another cause,
+// alone or joined to a cancellation, is not.
+func stoppedByCancel(ctx context.Context, err error) bool {
+	return errors.Is(ctx.Err(), context.Canceled) && onlyCanceled(err)
+}
+
+func onlyCanceled(err error) bool {
+	for {
+		switch wrapped := err.(type) {
+		case interface{ Unwrap() []error }:
+			for _, e := range wrapped.Unwrap() {
+				if !onlyCanceled(e) {
+					return false
+				}
+			}
+			return len(wrapped.Unwrap()) > 0
+		case interface{ Unwrap() error }:
+			if inner := wrapped.Unwrap(); inner != nil {
+				err = inner
+				continue
+			}
+		}
+		return errors.Is(err, context.Canceled)
+	}
 }
 
 func watchSyncArgs(args []string) []string {
