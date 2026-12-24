@@ -41,6 +41,8 @@ type reparentFake struct {
 
 	// tempParentKey is what the connector's recovery lookup will report.
 	tempParentKey string
+	// filedInto records every updateSession target.
+	filedInto []string
 	// attachChildren is returned for the temporary parent's children.
 	attachChildren []string
 	// childrenOfTarget is returned for the destination item's children.
@@ -184,6 +186,20 @@ func (f *reparentFake) server(t *testing.T) *httptest.Server {
 	// --- desktop connector -------------------------------------------------
 	mux.HandleFunc("/connector/ping", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
+	})
+	// Desktop has a group library selected: the temporary parent must still be
+	// filed into the personal library root.
+	mux.HandleFunc("/connector/getSelectedCollection", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"libraryID":5,"name":"Group","targets":[{"id":"L1","name":"My Library","level":0},{"id":"L5","name":"Group","level":0}]}`))
+	})
+	mux.HandleFunc("/connector/updateSession", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Target string `json:"target"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.filedInto = append(f.filedInto, body.Target)
+		f.mu.Unlock()
 	})
 	mux.HandleFunc("/connector/saveItems", func(w http.ResponseWriter, r *http.Request) {
 		f.record("connector.saveItems")
@@ -2493,5 +2509,37 @@ func TestMarkedTemporaryParentsSkipsUnrelatedPages(t *testing.T) {
 	got, err := markedTemporaryParents(c, "TARGET01", time.Time{})
 	if n := pages.Load(); err != nil || !slices.Equal(got, []string{"ORPHAN01"}) || n != 1 {
 		t.Fatalf("got %v, error %v, %d pages; want ORPHAN01 in one page", got, err, n)
+	}
+}
+
+// With a group library selected in desktop, an untargeted temporary parent is
+// created in the group, where the personal-library lookup never finds it.
+func TestConnectorReparentFilesTemporaryParentIntoPersonalLibrary(t *testing.T) {
+	fake := &reparentFake{tempParentKey: "TEMP0001", attachChildren: []string{"ATTACH01"}}
+	srv := fake.server(t)
+	flags := reparentFlags(t, srv)
+	c, _ := flags.newWriteClient()
+	if _, detail, err := applyConnectorReparentUpload(context.Background(), reparentCmd(t), flags, c, reparentRequest(t, "TARGET01")); err != nil {
+		t.Fatalf("route failed: %v (detail %v)", err, detail)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.filedInto) != 1 || fake.filedInto[0] != "L1" {
+		t.Fatalf("updateSession targets = %v, want [L1]", fake.filedInto)
+	}
+}
+
+func TestConnectorReparentRefusesConnectorTarget(t *testing.T) {
+	fake := &reparentFake{tempParentKey: "TEMP0001", attachChildren: []string{"ATTACH01"}}
+	srv := fake.server(t)
+	flags := reparentFlags(t, srv)
+	flags.connectorTarget = "C9"
+	c, _ := flags.newWriteClient()
+	_, _, err := applyConnectorReparentUpload(context.Background(), reparentCmd(t), flags, c, reparentRequest(t, "TARGET01"))
+	if err == nil || ExitCode(err) != 2 {
+		t.Fatalf("err = %v (exit %d), want usage refusal", err, ExitCode(err))
+	}
+	if got := fake.sequence(); len(got) != 0 {
+		t.Fatalf("writes = %v, want none", got)
 	}
 }

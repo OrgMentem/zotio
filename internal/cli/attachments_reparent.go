@@ -346,6 +346,20 @@ func runConnectorReparent(ctx context.Context, cmd *cobra.Command, flags *rootFl
 		out.Resumed = true
 		return finishConnectorReparent(ctx, cmd, webClient, req, out, "")
 	}
+	// The temporary parent must be in the personal library, where every lookup
+	// below reads it. Without a target it follows the desktop's selection, which
+	// may be a group library.
+	if strings.TrimSpace(flags.connectorTarget) != "" {
+		return out, usageErr(fmt.Errorf("--connector-target does not apply to attaching to an existing item: the temporary parent goes to the personal library root; drop --connector-target"))
+	}
+	conn, err := connectorForCreate(flags)
+	if err != nil {
+		return out, err
+	}
+	rootTarget, err := connectorLibraryRootTarget(ctx, flags, conn)
+	if err != nil {
+		return out, err
+	}
 	source, err := openVerifiedAttachmentSource(req)
 	if err != nil {
 		return out, fmt.Errorf("opening connector attachment before creating its temporary parent: %w", err)
@@ -361,7 +375,7 @@ func runConnectorReparent(ctx context.Context, cmd *cobra.Command, flags *rootFl
 		"abstractNote": connectorTempParentMarker(nonce, req.ParentKey),
 	}
 
-	res, createErr := routeCreateItemVia(ctx, flags, "connector", webClient, tempItem, localFileURL(req.Path), false)
+	res, createErr := routeCreateItemViaWithOptions(ctx, flags, "connector", webClient, tempItem, localFileURL(req.Path), false, routeCreateOptions{target: rootTarget})
 	out.Session, out.ConnKey, out.ConnectorError = res.Session, res.ConnKey, res.ConnectorError
 	out.CreateCommitted = createErr == nil || (res.Session != "" && res.ConnectorError == "")
 	if createErr != nil {

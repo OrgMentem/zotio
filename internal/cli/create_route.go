@@ -97,6 +97,9 @@ type itemCreateResult struct {
 
 type routeCreateOptions struct {
 	preserveUnresolvedConnectorWrite bool
+	// target is an already resolved connector save target; when set it replaces
+	// the one derived from --connector-target and the item's collections.
+	target string
 }
 
 // routeCreateItem creates one Zotero item via the selected route.
@@ -343,7 +346,10 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 		if err != nil {
 			return itemCreateResult{}, err
 		}
-		target, err := resolveConnectorTargetForItem(ctx, flags, conn, item, collectionRequested)
+		target := opt.target
+		if target == "" {
+			target, err = resolveConnectorTargetForItem(ctx, flags, conn, item, collectionRequested)
+		}
 		if err != nil {
 			if flags.via == "connector" {
 				return itemCreateResult{}, err
