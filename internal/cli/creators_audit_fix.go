@@ -481,7 +481,7 @@ func rewriteCreatorDisplayName(creator map[string]any, displayName string) {
 }
 
 // creatorNameSuffixes follow a surname, with or without a comma.
-var creatorNameSuffixes = []string{"jr", "sr", "ii", "iii", "iv"}
+var creatorNameSuffixes = []string{"jr", "sr", "ii", "iii", "iv", "md", "phd", "esq"}
 
 func splitCreatorDisplayName(displayName, oldFirst, oldLast string) (first, last string) {
 	comma := strings.Contains(displayName, ",")
