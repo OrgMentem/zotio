@@ -20,8 +20,36 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// TeX citation commands accepted by items bibcheck.
-var latexCitationRE = regexp.MustCompile(`\\(?:citeauthor|citeyear|parencite|textcite|autocite|footcite|fullcite|citep|citet|cite|nocite)\*?(?:\s*\[[^\]\n]*\]){0,2}\s*\{([^}]*)\}`)
+// latexCiteShape says how a citation command takes its keys.
+type latexCiteShape struct {
+	multi  bool // biblatex multicite: repeated [pre][post]{keys} groups
+	volume bool // volcite family: {volume}[pages] comes before {keys}
+}
+
+// TeX citation commands accepted by items bibcheck: the natbib, biblatex and
+// csquotes commands whose argument names library keys. Starred forms match
+// the same entry.
+var latexCiteCommands = func() map[string]latexCiteShape {
+	commands := map[string]latexCiteShape{}
+	add := func(shape latexCiteShape, names string) {
+		for _, name := range strings.Fields(names) {
+			commands[name] = shape
+		}
+	}
+	add(latexCiteShape{}, `cite Cite nocite citet Citet citep Citep citealt Citealt citealp Citealp
+		citeauthor Citeauthor citefullauthor Citefullauthor citeyear citeyearpar citenum citetalias citepalias
+		parencite Parencite footcite footcitetext textcite Textcite smartcite Smartcite autocite Autocite
+		supercite fullcite footfullcite citetitle Citetitle citedate Citedate citeurl
+		notecite Notecite pnotecite Pnotecite fnotecite citefield citelist citename
+		textcquote blockcquote`)
+	add(latexCiteShape{multi: true}, `cites Cites parencites Parencites footcites footcitetexts
+		textcites Textcites smartcites Smartcites autocites Autocites supercites`)
+	add(latexCiteShape{volume: true}, `volcite Volcite pvolcite Pvolcite fvolcite ftvolcite
+		svolcite Svolcite tvolcite Tvolcite avolcite Avolcite`)
+	add(latexCiteShape{multi: true, volume: true}, `volcites Volcites pvolcites Pvolcites fvolcites ftvolcites
+		svolcites Svolcites tvolcites Tvolcites avolcites Avolcites`)
+	return commands
+}()
 
 // Pandoc citekey token finder; code spans/blocks are stripped before this runs.
 var pandocCitationRE = regexp.MustCompile(`(^|[^\\A-Za-z0-9_])-?@([A-Za-z0-9][A-Za-z0-9_:.#$%&+?<>~/.-]*)`)
@@ -298,26 +326,163 @@ func parseManuscriptCitationOccurrences(path string) ([]bibcheckOccurrence, stri
 // comments and literal environments, so a commented-out or verbatim \cite is
 // not read as a citation.
 func parseLatexCitationOccurrences(path, content string) []bibcheckOccurrence {
-	return latexCitationOccurrences(path, latexIncludeSearchText(content))
+	return latexCitationOccurrences(path, latexIncludeSearchText(content), content)
 }
 
-// latexCitationOccurrences matches citation commands over text that
-// latexIncludeSearchText has already masked. Masking preserves byte offsets,
-// so every occurrence keeps the line it has in the source.
-func latexCitationOccurrences(path, text string) []bibcheckOccurrence {
-	matches := latexCitationRE.FindAllStringSubmatchIndex(text, -1)
+// latexCitationOccurrences finds citation commands in text that
+// latexIncludeSearchText has already masked from source. Masking preserves
+// byte offsets, so every occurrence keeps the line it has in the source. An
+// occurrence reports the line of its command.
+func latexCitationOccurrences(path, text, source string) []bibcheckOccurrence {
 	lines := lineStartOffsets(text)
-	out := make([]bibcheckOccurrence, 0, len(matches))
-	for _, match := range matches {
-		if len(match) < 4 || match[2] < 0 || match[3] < 0 {
+	var closers map[int]int
+	out := make([]bibcheckOccurrence, 0)
+	for i := 0; i < len(text); {
+		k := strings.IndexByte(text[i:], '\\')
+		if k < 0 {
+			break
+		}
+		i += k
+		name := texControlWord(text, i)
+		if name == "" {
+			i += 2 // a control symbol, so \\cite is a line break and a word
 			continue
 		}
-		line := lineNumberForOffset(lines, match[0])
-		for _, key := range appendCiteKeyList(nil, text[match[2]:match[3]]) {
-			out = append(out, bibcheckOccurrence{CiteKey: key, File: path, Line: line, Format: "tex"})
+		start := i
+		i += 1 + len(name)
+		shape, ok := latexCiteCommands[name]
+		if !ok {
+			continue
+		}
+		if closers == nil {
+			closers = texGroupClosers(text)
+		}
+		line := lineNumberForOffset(lines, start)
+		for _, list := range latexCiteKeyGroups(text, source, i, shape, closers) {
+			for _, key := range appendCiteKeyList(nil, list) {
+				out = append(out, bibcheckOccurrence{CiteKey: key, File: path, Line: line, Format: "tex"})
+			}
 		}
 	}
 	return out
+}
+
+// latexCiteKeyGroups reads the arguments of the citation command whose name
+// ends at pos and returns the contents of its key groups.
+func latexCiteKeyGroups(text, source string, pos int, shape latexCiteShape, closers map[int]int) []string {
+	// group consumes the next argument if it opens with open.
+	group := func(open byte) (string, bool) {
+		p := skipTexSpace(text, pos)
+		if p >= len(text) || text[p] != open {
+			return "", false
+		}
+		end, ok := closers[p]
+		if !ok {
+			return "", false
+		}
+		pos = end + 1
+		return text[p+1 : end], true
+	}
+	if pos < len(text) && text[pos] == '*' {
+		pos++
+	}
+	if shape.multi { // (multiprenote)(multipostnote)
+		if _, ok := group('('); ok {
+			group('(')
+		}
+	}
+	var out []string
+	for {
+		if _, ok := group('['); ok {
+			group('[')
+		}
+		if shape.volume {
+			if _, ok := group('{'); !ok {
+				return out
+			}
+			group('[')
+		}
+		keys, ok := group('{')
+		if !ok {
+			return out
+		}
+		out = append(out, keys)
+		// A multicite reads on while another group follows; a blank line ends
+		// the paragraph, and with it the command. The source tells a blank
+		// line from a masked comment line.
+		if !shape.multi || hasBlankLine(source[pos:skipTexSpace(text, pos)]) {
+			return out
+		}
+	}
+}
+
+// texGroupClosers maps the offset of every {, [ and ( to the offset that
+// closes it, in one pass. A ] or ) closes every pending opener of its kind at
+// the same brace depth, as TeX ends a delimited argument at the first one.
+func texGroupClosers(text string) map[int]int {
+	type frame struct {
+		brace            int
+		brackets, parens []int
+	}
+	closers := make(map[int]int)
+	stack := []frame{{}}
+	for i := 0; i < len(text); i++ {
+		top := &stack[len(stack)-1]
+		switch text[i] {
+		case '\\':
+			i++
+		case '{':
+			stack = append(stack, frame{brace: i})
+		case '}':
+			if len(stack) > 1 {
+				closers[top.brace] = i
+				stack = stack[:len(stack)-1]
+			}
+		case '[':
+			top.brackets = append(top.brackets, i)
+		case '(':
+			top.parens = append(top.parens, i)
+		case ']':
+			for _, open := range top.brackets {
+				closers[open] = i
+			}
+			top.brackets = top.brackets[:0]
+		case ')':
+			for _, open := range top.parens {
+				closers[open] = i
+			}
+			top.parens = top.parens[:0]
+		}
+	}
+	return closers
+}
+
+// texControlWord returns the letters of the control word whose backslash is
+// at i, or "" for a control symbol.
+func texControlWord(s string, i int) string {
+	end := i + 1
+	for end < len(s) && isASCIILetter(s[end]) {
+		end++
+	}
+	return s[i+1 : end]
+}
+
+func skipTexSpace(s string, i int) int {
+	for i < len(s) && strings.IndexByte(" \t\r\n", s[i]) >= 0 {
+		i++
+	}
+	return i
+}
+
+// hasBlankLine reports whether a run of source holds an empty line.
+func hasBlankLine(s string) bool {
+	lines := strings.Split(s, "\n")
+	for i := 1; i < len(lines)-1; i++ {
+		if strings.TrimSpace(lines[i]) == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // bibcheckIncludeWalker follows \input{}/\include{} across every named root.
@@ -421,7 +586,7 @@ func (w *bibcheckIncludeWalker) walk(path, pathAbs, content, rootDir, rootAbsDir
 	citationStart, citationLine := 0, 0
 	appendCitations := func(end int) {
 		if cite && w.sourceOrder {
-			occurrences := latexCitationOccurrences(path, text[citationStart:end])
+			occurrences := latexCitationOccurrences(path, text[citationStart:end], content[citationStart:end])
 			for i := range occurrences {
 				occurrences[i].Line += citationLine
 			}
@@ -431,7 +596,7 @@ func (w *bibcheckIncludeWalker) walk(path, pathAbs, content, rootDir, rootAbsDir
 		}
 	}
 	if cite && !w.sourceOrder {
-		out = latexCitationOccurrences(path, text)
+		out = latexCitationOccurrences(path, text, content)
 	}
 	for _, inc := range latexIncludeTargets(text) {
 		appendCitations(inc.offset)
@@ -625,7 +790,8 @@ func lineNumberForOffset(starts []int, offset int) int {
 func appendCiteKeyList(keys []string, raw string) []string {
 	for _, part := range strings.Split(raw, ",") {
 		key := strings.TrimSpace(part)
-		if key == "" || key == "*" {
+		// A # is a macro parameter, as in \newcommand{\c}[1]{\cite{#1}}.
+		if key == "" || key == "*" || strings.Contains(key, "#") {
 			continue
 		}
 		keys = append(keys, key)
@@ -1137,8 +1303,8 @@ func printBibcheckReport(cmd *cobra.Command, flags *rootFlags, report bibcheckRe
 	for _, finding := range report.Findings {
 		// Prose, not a table: sanitized so a manuscript cannot forge a
 		// finding line or recolour the terminal, and never truncated,
-		// because a shortened key or path is a wrong report. latexCitationRE
-		// captures everything between the braces, so a \cite{} argument
+		// because a shortened key or path is a wrong report. The TeX parser
+		// takes everything between the braces, so a \cite{} argument
 		// reaches here with whatever bytes the file holds; the path comes
 		// from the filesystem. The key table above gets the same treatment
 		// through flags.printTable (root.go).
