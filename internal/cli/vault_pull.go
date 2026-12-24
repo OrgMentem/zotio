@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"html"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -337,10 +338,20 @@ func htmlNoteToMarkdown(noteHTML string) string {
 	return strings.Join(blocks, "\n\n")
 }
 
+// markdownHTMLStart matches the only text CommonMark can read as HTML: a "<"
+// that can open a tag, comment or autolink, and an "&" that forms an entity.
+var markdownHTMLStart = regexp.MustCompile(`<[A-Za-z/!?]|&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);`)
+
 // escapeMarkdownHTML prevents text decoded from remote HTML from becoming an
-// HTML tag or entity when Obsidian parses the resulting Markdown.
+// HTML tag or entity when Obsidian parses the resulting Markdown. Everything
+// else stays as typed, so quotes, callouts and "R&D" keep working.
 func escapeMarkdownHTML(s string) string {
-	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+	return markdownHTMLStart.ReplaceAllStringFunc(s, func(m string) string {
+		if m[0] == '<' {
+			return "&lt;" + m[1:]
+		}
+		return "&amp;" + m[1:]
+	})
 }
 
 var markdownHTMLEntityUnescaper = strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">")
