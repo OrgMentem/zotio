@@ -23,13 +23,17 @@ import (
 
 // latexCiteShape says how a citation command takes its keys.
 type latexCiteShape struct {
-	multi  bool // biblatex multicite: repeated [pre][post]{keys} groups
-	volume bool // volcite family: {volume}[pages] comes before {keys}
+	multi    bool // biblatex multicite: repeated [pre][post]{keys} groups
+	volume   bool // volcite family: {volume}[pages] comes before {keys}
+	language bool // csquotes: {language} comes first
+	// format marks \citename and its kin: [format]{field} must follow the key,
+	// which tells them from unrelated macros of the same name.
+	format bool
 }
 
-// TeX citation commands accepted by items bibcheck: the natbib, biblatex and
-// csquotes commands whose argument names library keys. Starred forms match
-// the same entry.
+// TeX commands that cite, as items bibcheck reads them: from natbib, biblatex,
+// csquotes, apacite and REVTeX. Starred forms match the same entry.
+// Declarations such as \shortcites and \defcitealias cite nothing.
 var latexCiteCommands = func() map[string]latexCiteShape {
 	commands := map[string]latexCiteShape{}
 	add := func(shape latexCiteShape, names string) {
@@ -41,8 +45,13 @@ var latexCiteCommands = func() map[string]latexCiteShape {
 		citeauthor Citeauthor citefullauthor Citefullauthor citeyear citeyearpar citenum citetalias citepalias
 		parencite Parencite footcite footcitetext textcite Textcite smartcite Smartcite autocite Autocite
 		supercite fullcite footfullcite citetitle Citetitle citedate Citedate citeurl
-		notecite Notecite pnotecite Pnotecite fnotecite citefield citelist citename
-		textcquote blockcquote`)
+		notecite Notecite pnotecite Pnotecite fnotecite
+		textcquote blockcquote onlinecite
+		citeA citeNP citeyearNP citeauthorNP fullciteA fullciteNP fullciteauthor
+		shortcite shortciteA shortciteNP shortciteauthor`)
+	add(latexCiteShape{format: true}, `citefield citelist citename`)
+	add(latexCiteShape{language: true}, `foreigntextcquote hyphentextcquote foreignblockcquote
+		hyphenblockcquote hybridblockcquote`)
 	add(latexCiteShape{multi: true}, `cites Cites parencites Parencites footcites footcitetexts
 		textcites Textcites smartcites Smartcites autocites Autocites supercites`)
 	add(latexCiteShape{volume: true}, `volcite Volcite pvolcite Pvolcite fvolcite ftvolcite
@@ -52,8 +61,18 @@ var latexCiteCommands = func() map[string]latexCiteShape {
 	return commands
 }()
 
+// csquotes environments that cite, as \begin{name}[pre][post]{key}.
+var latexCiteEnvironments = map[string]latexCiteShape{
+	"displaycquote":        {},
+	"foreigndisplaycquote": {language: true},
+	"hyphendisplaycquote":  {language: true},
+}
+
 // Quarto and pandoc-crossref labels, which share the @key syntax.
 var markdownCrossRefRE = regexp.MustCompile(`^(?:(?:[Ff]ig|[Tt]bl|[Ss]ec|[Ee]q|[Ll]st)[-:]|(?:[Tt]hm|[Ll]em|[Cc]or|[Pp]rp|[Cc]nj|[Dd]ef|[Ee]xm|[Ee]xr|[Ss]ol|[Rr]em|[Aa]lg|[Nn]te|[Tt]ip|[Ww]rn|[Ii]mp|[Cc]au)-)`)
+
+// Quote and list markers that can stand before a code fence.
+var markdownContainerRE = regexp.MustCompile(`^(?:>[ \t]*|(?:[-*+]|(?:[0-9]+|#)[.)])[ \t]+)+`)
 
 // A line that ends the paragraph an inline code span can wrap over.
 var markdownBlockStartRE = regexp.MustCompile("^[ \t\r]*(?:$|[-*+>|#]|[0-9]+[.)][ \t]|```|~~~|:::)")
@@ -356,6 +375,15 @@ func latexCitationOccurrences(path, text, source string) []bibcheckOccurrence {
 		start := i
 		i += 1 + len(name)
 		shape, ok := latexCiteCommands[name]
+		if name == "begin" {
+			if rest, found := strings.CutPrefix(text[i:], "{"); found {
+				if env, _, closed := strings.Cut(rest, "}"); closed {
+					if shape, ok = latexCiteEnvironments[env]; ok {
+						i += len(env) + 2
+					}
+				}
+			}
+		}
 		if !ok {
 			continue
 		}
@@ -391,6 +419,15 @@ func latexCiteKeyGroups(text, source string, pos int, shape latexCiteShape, clos
 	if pos < len(text) && text[pos] == '*' {
 		pos++
 	}
+	// A beamer overlay or an apacite prefix: \cite<2->{key}.
+	if pos < len(text) && text[pos] == '<' {
+		if end := strings.IndexByte(text[pos:lineEnd(text, pos)], '>'); end >= 0 {
+			pos += end + 1
+		}
+	}
+	if shape.language {
+		group('{')
+	}
 	if shape.multi { // (multiprenote)(multipostnote)
 		if _, ok := group('('); ok {
 			group('(')
@@ -410,6 +447,12 @@ func latexCiteKeyGroups(text, source string, pos int, shape latexCiteShape, clos
 		keys, ok := group('{')
 		if !ok {
 			return out
+		}
+		if shape.format {
+			group('[')
+			if p := skipTexSpace(text, pos); p >= len(text) || text[p] != '{' {
+				return out
+			}
 		}
 		out = append(out, keys)
 		// A multicite reads on while another group follows; a blank line ends
@@ -848,10 +891,9 @@ func texLiteralArg(line, name string, p int) (int, int) {
 func parsePandocMarkdownCitationOccurrences(path, content string) []bibcheckOccurrence {
 	out := make([]bibcheckOccurrence, 0)
 	line, lineStart := 1, true
-	var fenceChar byte
-	fenceLen := 0
 	// Each records how far a search for a closer already failed, so that
 	// unclosed openers cannot make the pass quadratic.
+	noFence := map[markdownFenceKind]markdownFenceMiss{}
 	noTicks := map[int]int{}
 	noParen, noBrace, noCommentEnd := 0, 0, false
 	// skip moves past a masked region, keeping the line count.
@@ -863,18 +905,8 @@ func parsePandocMarkdownCitationOccurrences(path, content string) []bibcheckOccu
 	for i < len(content) {
 		if lineStart {
 			lineStart = false
-			end := lineEnd(content, i)
-			ch, n, fence := bibcheckMarkdownFence(strings.TrimSpace(content[i:end]))
-			switch {
-			case fenceLen > 0:
-				if fence && ch == fenceChar && n >= fenceLen {
-					fenceLen = 0
-				}
-				i = end
-				continue
-			case fence:
-				fenceChar, fenceLen = ch, n
-				i = end
+			if end := markdownFencedBlockEnd(content, i, noFence); end >= 0 {
+				skip(end)
 				continue
 			}
 		}
@@ -912,7 +944,7 @@ func parsePandocMarkdownCitationOccurrences(path, content string) []bibcheckOccu
 			i++
 		case ']': // ](destination "title")
 			i++
-			if i < noParen || i >= len(content) || content[i] != '(' {
+			if i < noParen || i >= len(content) || content[i] != '(' || closesFootnoteRef(content, i-1) {
 				continue
 			}
 			if end := closingOnLine(content, i, '(', ')'); end >= 0 {
@@ -927,9 +959,10 @@ func parsePandocMarkdownCitationOccurrences(path, content string) []bibcheckOccu
 			}
 			i++
 		case '@':
-			prev, _ := utf8.DecodeLastRuneInString(content[:i])
+			// An email address. Underscores alone are emphasis: _@key said_.
+			prev, _ := utf8.DecodeLastRuneInString(strings.TrimRight(content[:i], "_"))
 			i++
-			if isCiteKeyRune(prev) { // an email address
+			if isCiteKeyRune(prev) {
 				continue
 			}
 			var key string
@@ -955,6 +988,61 @@ func parsePandocMarkdownCitationOccurrences(path, content string) []bibcheckOccu
 		}
 	}
 	return out
+}
+
+type markdownFenceKind struct {
+	ch     byte
+	quoted bool
+}
+
+// markdownFenceMiss records that no fence of at least n closes before until.
+type markdownFenceMiss struct{ n, until int }
+
+// markdownFencedBlockEnd returns the end of the closing line of the code fence
+// opened by the line at start, or -1. As in Pandoc, an opener that nothing
+// closes is ordinary text. A fence in a block quote closes within the quote.
+func markdownFencedBlockEnd(content string, start int, misses map[markdownFenceKind]markdownFenceMiss) int {
+	end := lineEnd(content, start)
+	opener := strings.TrimSpace(content[start:end])
+	prefix := markdownContainerRE.FindString(opener)
+	ch, n, ok := bibcheckMarkdownFence(opener[len(prefix):])
+	if !ok {
+		return -1
+	}
+	kind := markdownFenceKind{ch: ch, quoted: strings.Contains(prefix, ">")}
+	if miss, seen := misses[kind]; seen && start < miss.until && n >= miss.n {
+		return -1
+	}
+	for end < len(content) {
+		next := end + 1
+		end = lineEnd(content, next)
+		line := strings.TrimSpace(content[next:end])
+		if kind.quoted {
+			if line == "" {
+				break
+			}
+			line = strings.TrimLeft(line, "> \t")
+		}
+		if c, m, fence := bibcheckMarkdownFence(line); fence && c == ch && m >= n {
+			return end
+		}
+	}
+	misses[kind] = markdownFenceMiss{n: n, until: end}
+	return -1
+}
+
+// closesFootnoteRef reports whether the ] at i ends a [^label], after which a
+// parenthesis is prose, not a link destination.
+func closesFootnoteRef(s string, i int) bool {
+	for j := i - 1; j >= 0; j-- {
+		switch s[j] {
+		case '[':
+			return strings.HasPrefix(s[j+1:], "^")
+		case ']', ' ', '\n':
+			return false
+		}
+	}
+	return false
 }
 
 // isCiteKeyRune reports whether r is a letter, digit or underscore. Combining
@@ -1009,13 +1097,18 @@ func closingOnLine(s string, start int, open, closer byte) int {
 }
 
 // skipMarkdownURL returns the end of the bare or angle-bracketed URL that
-// continues at i. An unbalanced ) or ] belongs to the surrounding text.
+// continues at i. An unbalanced ) or ] belongs to the surrounding text, and so
+// does an @ that does not look like part of a path or query.
 func skipMarkdownURL(s string, i int) int {
 	parens, brackets := 0, 0
 	for ; i < len(s); i++ {
 		switch s[i] {
 		case ' ', '\t', '\r', '\n', '<', '>', '"', '`':
 			return i
+		case '@':
+			if prev, _ := utf8.DecodeLastRuneInString(s[:i]); !isCiteKeyRune(prev) && !strings.ContainsRune("/=:", prev) {
+				return i
+			}
 		case '(':
 			parens++
 		case '[':
