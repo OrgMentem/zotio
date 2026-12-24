@@ -174,9 +174,9 @@ func applyItemCollectionMoveLanded(c *client.Client, path, fromCol, toCol string
 	return status, reason, collectionMutationChanges(currentCollections, fromCol, toCol), err
 }
 
-// refuseChildFiling rejects a collections write on a child item. The server
-// applies "parentItem: false" to any PATCH that carries collections, so filing a
-// note or attachment would silently detach it from its parent.
+// refuseChildFiling rejects filing a child item. The server applies
+// "parentItem: false" to a PATCH whose collections list is not empty, so filing
+// a note or attachment would silently detach it from its parent.
 func refuseChildFiling(key string, data json.RawMessage) error {
 	parent := jsonStringField(data, "parentItem")
 	if parent == "" {

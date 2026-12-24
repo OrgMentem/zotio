@@ -763,6 +763,9 @@ func prepareItemsCreateObject(index int, item map[string]any) (map[string]any, b
 		}
 		return nil, false, usageErr(fmt.Errorf("%s: \"version\" is %s; a keyed create accepts only an absent version or numeric zero (remove \"version\" to create the item; use items update to change it)", itemsCreatePosition(index, key), raw))
 	}
+	if err := trimBodyTags(item); err != nil {
+		return nil, false, fmt.Errorf("%s: %w", itemsCreatePosition(index, key), err)
+	}
 	if hasKey {
 		item["version"] = 0
 	}
