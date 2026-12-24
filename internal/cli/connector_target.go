@@ -198,7 +198,8 @@ func connectorUnfiledTarget(ctx context.Context, flags *rootFlags, conn *connect
 
 // refuseMoveBetweenLibraries refuses to import into desktop's selected library
 // and then file into another one: Zotero moves an item between libraries by
-// copying it, so the keys the import reported would name erased items.
+// copying it, so the keys the import reported would name erased items. It also
+// refuses a target that desktop does not list, before anything is saved.
 func refuseMoveBetweenLibraries(ctx context.Context, conn *connector.Client, target string) error {
 	if target == "" {
 		return nil
@@ -212,11 +213,15 @@ func refuseMoveBetweenLibraries(ctx context.Context, conn *connector.Client, tar
 		if strings.HasPrefix(row.ID, "L") {
 			library = row.ID
 		}
-		if row.ID == target && library != "L"+strconv.Itoa(selected.LibraryID) {
+		if row.ID != target {
+			continue
+		}
+		if library != "L"+strconv.Itoa(selected.LibraryID) {
 			return preconditionErr(fmt.Errorf("Zotero desktop has %q selected, but this import goes to another library; select that library in Zotero and run again", selected.LibraryName))
 		}
+		return nil
 	}
-	return nil
+	return usageErr(fmt.Errorf("Zotero desktop lists no save target %q; run 'zotio import targets' for the valid ones", target))
 }
 
 func resolveConnectorTarget(ctx context.Context, flags *rootFlags, conn *connector.Client, collectionKey string) (string, error) {

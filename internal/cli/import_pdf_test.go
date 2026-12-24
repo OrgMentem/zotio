@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,6 +44,8 @@ type fakeImportPDFAPI struct {
 	recognizedTitle string
 	recognizedType  string
 	topItems        []map[string]any
+	priorItems      []map[string]any // what /items/top lists before the save
+	selection       string           // getSelectedCollection's answer; "" selects My Library
 	children        map[string][]map[string]any
 
 	collections     map[string]string // name -> key
@@ -90,7 +93,18 @@ func (f *fakeImportPDFAPI) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"title": f.recognizedTitle, "itemType": f.recognizedType})
+	case r.URL.Path == "/connector/getSelectedCollection":
+		if f.selection != "" {
+			_, _ = w.Write([]byte(f.selection))
+			return
+		}
+		servePersonalSelection(w)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/users/0/items/top":
+		// The imported item is listed only once the PDF was saved.
+		if f.saveStandaloneCalls == 0 {
+			_ = json.NewEncoder(w).Encode(f.priorItems)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(f.topItems)
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/children"):
 		key := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/users/0/items/"), "/children")
@@ -439,11 +453,12 @@ func TestImportPDFCollectionFilesIntoResolvedKey(t *testing.T) {
 		"data": map[string]any{"key": "ATT001", "itemType": "attachment", "contentType": "application/pdf"},
 	}}
 	f.itemVersion["ITEM001"] = 4
+	f.collections["Existing"] = "COLKEY01"
 
 	dir := t.TempDir()
 	path := writeImportPDFFixture(t, dir, "filed.pdf")
 	cmd := testApplyCmd()
-	op := importPDFOpWithOptions(cmd, f.flags(t), f.conn(), path, filepath.Base(path), 1, importPDFOptions{Collection: "COLKEY01", OnDuplicate: "create"})
+	op := importPDFOpWithOptions(cmd, f.flags(t), f.conn(), path, filepath.Base(path), 1, importPDFOptions{Collection: "Existing", OnDuplicate: "create"})
 
 	var collectionChange bool
 	for _, c := range op.Changes {
@@ -765,7 +780,13 @@ func TestWorkflowRunPartialPDFCreateBlocksResume(t *testing.T) {
 				rec.WriteHeader(http.StatusCreated)
 				_, _ = io.WriteString(rec, `{"canRecognize":false}`)
 			}
+		case "/connector/getSelectedCollection":
+			servePersonalSelection(rec)
 		case "/api/users/0/items/top":
+			if len(saves) == 0 {
+				_, _ = io.WriteString(rec, `[]`)
+				break
+			}
 			_, _ = fmt.Fprintf(rec, `[{"key":"ATCH0001","data":{"key":"ATCH0001","itemType":"attachment","title":"first.pdf","dateAdded":%q}}]`,
 				time.Now().UTC().Format(time.RFC3339))
 		default:
@@ -801,5 +822,79 @@ func TestWorkflowRunPartialPDFCreateBlocksResume(t *testing.T) {
 	}
 	if !slices.Equal(saves, []string{"first.pdf", "second.pdf"}) {
 		t.Fatalf("connector saves = %v, want each file sent once", saves)
+	}
+}
+
+// An import of the same paper a moment earlier is not this import's result.
+func TestImportPDFDoesNotAdoptAnEarlierItem(t *testing.T) {
+	f := newFakeImportPDFAPI(t)
+	f.recognizedTitle, f.recognizedType = "Twice Imported", "journalArticle"
+	f.topItems = []map[string]any{{
+		"key":  "EARLIER1",
+		"data": map[string]any{"key": "EARLIER1", "itemType": "journalArticle", "title": f.recognizedTitle, "dateAdded": time.Now().UTC().Format(time.RFC3339)},
+	}}
+	f.priorItems = f.topItems
+	path := writeImportPDFFixture(t, t.TempDir(), "again.pdf")
+	status, reason, err := importPDFOpWithOptions(testApplyCmd(), f.flags(t), f.conn(), path, "again.pdf", 1, importPDFOptions{OnDuplicate: "create"}).Apply()
+	if result, _ := reason.(importPDFResult); err != nil || status != "applied" || result.ItemKey != "" || result.KeysNote == "" {
+		t.Fatalf("apply = %q, %+v, %v; want no key for this import", status, reason, err)
+	}
+}
+
+// Zotero saves a PDF into the selected library, where zotio would not find it.
+func TestImportPDFRefusesWhileAGroupIsSelected(t *testing.T) {
+	f := newFakeImportPDFAPI(t)
+	f.selection = `{"libraryID":5,"libraryName":"Group","libraryEditable":true,"id":null,"name":"Group","targets":[{"id":"L1","name":"My Library","level":0},{"id":"L5","name":"Group","level":0}]}`
+	path := writeImportPDFFixture(t, t.TempDir(), "group.pdf")
+	status, _, err := importPDFOpWithOptions(testApplyCmd(), f.flags(t), f.conn(), path, "group.pdf", 1, importPDFOptions{OnDuplicate: "create"}).Apply()
+	if status != "failed" || err == nil || !strings.Contains(err.Error(), "Group") || f.saveStandaloneCalls != 0 {
+		t.Fatalf("apply = %q, %v after %d saves; want a refusal before the save", status, err, f.saveStandaloneCalls)
+	}
+}
+
+func TestImportPDFRefusesAFileThatIsNoPDF(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "page.pdf")
+	if err := os.WriteFile(path, []byte("<html>Sign in</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if op := importPDFOpWithOptions(testApplyCmd(), &rootFlags{}, nil, path, "page.pdf", 1, importPDFOptions{}); !strings.Contains(op.InvalidReason, "not a PDF") {
+		t.Fatalf("invalid reason = %q", op.InvalidReason)
+	}
+}
+
+// Two collections of one name: found out before the PDF is sent.
+func TestImportPDFNamedCollection(t *testing.T) {
+	rows := `[{"key":"COLL0001","data":{"name":"Same"}},{"key":"COLL0002","data":{"name":"Same"}},{"key":"COLL0003","data":{"name":"Only"}}]`
+	t.Setenv("ZOTERO_BASE_URL", "")
+	t.Setenv("ZOTERO_API_KEY", "")
+	oldTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = oldTransport })
+	http.DefaultTransport = externalHTTPRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		_, _ = io.WriteString(rec, rows)
+		return rec.Result(), nil
+	})
+	flags := &rootFlags{configPath: testConfigFile(t, "http://localhost:23119/api/users/0")}
+	if key, err := importPDFNamedCollection(flags, "Only"); err != nil || key != "COLL0003" {
+		t.Errorf("Only = %q, %v; want COLL0003", key, err)
+	}
+	// A create needs the Web API: without a key, refuse before the save.
+	flags.yes = true
+	if _, err := importPDFNamedCollection(flags, "New"); err == nil || !errors.Is(err, errMissingWriteKey) {
+		t.Errorf("New without a key: err = %v, want the missing key", err)
+	}
+	if _, err := importPDFNamedCollection(flags, "Same"); err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "--to") {
+		t.Errorf("Same: err = %v, want a usage error that names --to", err)
+	}
+}
+
+func TestImportPDFRefusesAnUnknownConnectorTarget(t *testing.T) {
+	f := newFakeImportPDFAPI(t)
+	flags := f.flags(t)
+	flags.connectorTarget = "C999"
+	path := writeImportPDFFixture(t, t.TempDir(), "target.pdf")
+	status, _, err := importPDFOpWithOptions(testApplyCmd(), flags, f.conn(), path, "target.pdf", 1, importPDFOptions{OnDuplicate: "create"}).Apply()
+	if status != "failed" || err == nil || !strings.Contains(err.Error(), "C999") || f.saveStandaloneCalls != 0 {
+		t.Fatalf("apply = %q, %v after %d saves; want a refusal before the save", status, err, f.saveStandaloneCalls)
 	}
 }

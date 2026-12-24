@@ -71,7 +71,13 @@ func TestImportPDFGuardSurvivesUntilJournalAndRendering(t *testing.T) {
 							return
 						}
 						w.WriteHeader(http.StatusOK)
+					case "/connector/getSelectedCollection":
+						servePersonalSelection(w)
 					case "/api/users/0/items/top":
+						if saves.Load() == 0 {
+							_, _ = io.WriteString(w, `[]`)
+							return
+						}
 						if _, err := os.Stat(pendingPath); err != nil {
 							t.Errorf("guard absent during key resolution: %v", err)
 						}
