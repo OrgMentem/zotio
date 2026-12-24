@@ -5,13 +5,17 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"zotio/internal/config"
 )
@@ -142,5 +146,35 @@ func TestInitUpdateCheckConsentDefaultsToYes(t *testing.T) {
 	}
 	if !reloaded.UpdateChecksEnabled() {
 		t.Fatal("default consent was not persisted")
+	}
+}
+
+// The CLI captures Ctrl-C as a context cancellation. A prompt that ignored it
+// would take the next Enter as "yes" and save the setting.
+func TestInitPromptStopsOnInterrupt(t *testing.T) {
+	home := isolateAuthHome(t)
+	cfgPath := filepath.Join(home, "config.toml")
+	ctx, cancel := context.WithCancel(context.Background())
+	stdin, answers := io.Pipe()
+	defer answers.Close()
+	cmd := newInitCmd(&rootFlags{configPath: cfgPath, timeout: time.Second})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs(nil)
+	cmd.SetIn(stdin)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("init error = %v, want the interruption", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("init still waits at the prompt after an interrupt")
+	}
+	if data, err := os.ReadFile(cfgPath); !os.IsNotExist(err) {
+		t.Fatalf("config after an interrupt = %q, %v; want none", data, err)
 	}
 }

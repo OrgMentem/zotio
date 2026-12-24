@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -184,7 +183,7 @@ maintainer sees it.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var text string
 			if useStdin {
-				data, err := io.ReadAll(cmd.InOrStdin())
+				data, err := readAllContext(commandContext(cmd), cmd.InOrStdin())
 				if err != nil {
 					return fmt.Errorf("reading stdin: %w", err)
 				}

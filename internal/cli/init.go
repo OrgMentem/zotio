@@ -5,6 +5,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -118,6 +119,9 @@ func runInit(cmd *cobra.Command, flags *rootFlags, launch bool) (initReport, err
 	if cfg.Updates == nil && !flags.noInput && !flags.agent && cfg.Path != "" {
 		updatesOK, updatesStep := runInitUpdateCheckStep(cmd, in, cfg)
 		report.Steps = append(report.Steps, updatesStep)
+		if err := initInterrupted(cmd, &report); err != nil {
+			return report, err
+		}
 		if !updatesOK {
 			report.OK = false
 			return report, configErr(fmt.Errorf("zotio init: %s", updatesStep.Detail))
@@ -125,12 +129,18 @@ func runInit(cmd *cobra.Command, flags *rootFlags, launch bool) (initReport, err
 	}
 	localOK, localStep := runInitLocalAPIStep(cmd, flags, launch)
 	report.Steps = append(report.Steps, localStep)
+	if err := initInterrupted(cmd, &report); err != nil {
+		return report, err
+	}
 	if !localOK {
 		setupRequired = true
 	}
 
 	keyOK, keyStep := runInitAPIKeyStep(cmd, flags, in, cfg)
 	report.Steps = append(report.Steps, keyStep)
+	if err := initInterrupted(cmd, &report); err != nil {
+		return report, err
+	}
 	if !keyOK {
 		setupRequired = true
 	}
@@ -138,6 +148,9 @@ func runInit(cmd *cobra.Command, flags *rootFlags, launch bool) (initReport, err
 	syncOK, syncStep, syncResources, syncErr := runInitSyncStep(cmd, flags, in, localOK)
 	report.Steps = append(report.Steps, syncStep)
 	report.Sync = syncResources
+	if err := initInterrupted(cmd, &report); err != nil {
+		return report, err
+	}
 	if syncErr != nil {
 		report.OK = false
 		return report, syncErr
@@ -165,6 +178,17 @@ func runInit(cmd *cobra.Command, flags *rootFlags, launch bool) (initReport, err
 	return report, nil
 }
 
+// initInterrupted reports a Ctrl-C that ended the last step, whose own error
+// would name the wrong cause.
+func initInterrupted(cmd *cobra.Command, report *initReport) error {
+	err := commandContext(cmd).Err()
+	if err == nil {
+		return nil
+	}
+	report.OK = false
+	return fmt.Errorf("zotio init interrupted: %w", err)
+}
+
 func runInitUpdateCheckStep(cmd *cobra.Command, in *bufio.Reader, cfg *config.Config) (bool, initStepReport) {
 	const question = "Check for zotio updates once a day? Queries GitHub releases only; nothing else is sent. [Y/n]: "
 
@@ -188,7 +212,7 @@ func runInitUpdateCheckStep(cmd *cobra.Command, in *bufio.Reader, cfg *config.Co
 func promptInitYesNo(cmd *cobra.Command, in *bufio.Reader, question string) (bool, bool, error) {
 	for {
 		fmt.Fprint(cmd.OutOrStdout(), question)
-		answer, err := in.ReadString('\n')
+		answer, err := readPrompt(commandContext(cmd), func() (string, error) { return in.ReadString('\n') })
 		if err != nil && err != io.EOF {
 			return false, false, err
 		}
@@ -203,6 +227,34 @@ func promptInitYesNo(cmd *cobra.Command, in *bufio.Reader, question string) (boo
 		default:
 			fmt.Fprintln(cmd.OutOrStdout(), "Please answer yes or no.")
 		}
+	}
+}
+
+// readPrompt runs a blocking terminal read and stops waiting when ctx ends.
+// The CLI captures Ctrl-C to cancel ctx, so a plain read would ignore it, and
+// the next Enter would answer the prompt and save a setting. The abandoned read
+// ends with the process.
+func readPrompt(ctx context.Context, read func() (string, error)) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err // Never start a read that turns the echo off.
+	}
+	type result struct {
+		text string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		text, err := read()
+		done <- result{text, err}
+	}()
+	select {
+	case res := <-done:
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return res.text, res.err
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
 }
 
@@ -270,11 +322,19 @@ func runInitAPIKeyStep(cmd *cobra.Command, flags *rootFlags, in *bufio.Reader, c
 // as a plain line.
 func readInitSecret(cmd *cobra.Command, in *bufio.Reader) (string, error) {
 	if f, ok := cmd.InOrStdin().(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-		secret, err := term.ReadPassword(int(f.Fd()))
+		state, stateErr := term.GetState(int(f.Fd()))
+		secret, err := readPrompt(commandContext(cmd), func() (string, error) {
+			secret, err := term.ReadPassword(int(f.Fd()))
+			return string(secret), err
+		})
+		if commandContext(cmd).Err() != nil && stateErr == nil {
+			// The abandoned read never turns the echo back on.
+			_ = term.Restore(int(f.Fd()), state)
+		}
 		fmt.Fprintln(cmd.OutOrStdout())
-		return string(secret), err
+		return secret, err
 	}
-	line, err := in.ReadString('\n')
+	line, err := readPrompt(commandContext(cmd), func() (string, error) { return in.ReadString('\n') })
 	if err == io.EOF {
 		err = nil
 	}
