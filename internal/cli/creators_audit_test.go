@@ -354,12 +354,40 @@ func TestCreatorsAuditJSONRunnableRenamesMatchTextPlan(t *testing.T) {
 	}
 }
 
+func TestCreatorsAuditCommandsNameTheGroup(t *testing.T) {
+	creatorAuditSeedCommandStore(t,
+		creatorAuditTestItem("K1", "One", "", nil, creatorAuditNameCreator("J. Smith")),
+		creatorAuditTestItem("K2", "Two", "", nil, creatorAuditNameCreator("John Smith")),
+	)
+	cmd := newCreatorsAuditCmd(&rootFlags{asJSON: true, group: "7", timeout: time.Second})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs(nil)
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var report creatorsAuditReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Groups) != 1 || len(report.Findings) != 1 {
+		t.Fatalf("report = %s, want one group and finding", out.String())
+	}
+	for _, command := range []string{report.Groups[0].Aliases[0].RenameCommand, report.Findings[0].RecommendedAction.Command} {
+		if !strings.HasSuffix(command, " --group 7") {
+			t.Errorf("command = %q, want it to name the group", command)
+		}
+	}
+}
+
 func TestCreatorsAuditORCIDSidecarAndEvidence(t *testing.T) {
 	dbPath := creatorAuditSeedCommandStore(t,
-		creatorAuditTestItem("L1", "Lee Initial", "10.555/lee-initial", nil, creatorAuditNameCreator("A. Lee")),
+		creatorAuditTestItem("L1", "Lee Initial", "https://doi.org/10.555/lee-initial", nil, creatorAuditNameCreator("A. Lee")),
 		creatorAuditTestItem("L2", "Lee Full", "10.555/lee-full", nil, creatorAuditNameCreator("Alice Lee")),
 		creatorAuditTestItem("S1", "Smith Initial", "10.555/smith-initial", nil, creatorAuditNameCreator("J. Smith")),
 		creatorAuditTestItem("S2", "Smith Full", "10.555/smith-full", nil, creatorAuditNameCreator("John Smith")),
+		// DataCite registers this DOI, so CrossRef answers 404: not a failure.
+		creatorAuditTestItem("S3", "Smith Dataset", "10.5281/zenodo.1", nil, creatorAuditNameCreator("John Smith")),
 	)
 
 	var hits atomic.Int32
@@ -369,6 +397,10 @@ func TestCreatorsAuditORCIDSidecarAndEvidence(t *testing.T) {
 		if err != nil {
 			t.Errorf("unescape CrossRef path %q: %v", r.URL.EscapedPath(), err)
 			http.Error(w, "bad DOI", http.StatusBadRequest)
+			return
+		}
+		if doi == "10.5281/zenodo.1" {
+			http.Error(w, "Resource not found.", http.StatusNotFound)
 			return
 		}
 		author, ok := map[string][3]string{
@@ -398,11 +430,11 @@ func TestCreatorsAuditORCIDSidecarAndEvidence(t *testing.T) {
 	}
 
 	report, _ := creatorAuditRunJSONCommand(t, "--orcid", "--include-ambiguous")
-	if got := hits.Load(); got != 4 {
+	if got := hits.Load(); got != 5 {
 		t.Fatalf("CrossRef hits with --orcid = %d, want one lookup per DOI-bearing candidate item", got)
 	}
-	if report.Summary.ORCID == nil || !report.Summary.ORCID.Enabled || report.Summary.ORCID.Lookups != 4 || report.Summary.ORCID.Captured != 4 || report.Summary.ORCID.Failed != 0 {
-		t.Fatalf("ORCID summary = %+v, want enabled/lookups=4/captured=4/failed=0", report.Summary.ORCID)
+	if report.Summary.ORCID == nil || !report.Summary.ORCID.Enabled || report.Summary.ORCID.Lookups != 5 || report.Summary.ORCID.Captured != 4 || report.Summary.ORCID.Failed != 0 {
+		t.Fatalf("ORCID summary = %+v, want enabled/lookups=5/captured=4/failed=0", report.Summary.ORCID)
 	}
 
 	rows := creatorAuditReadORCIDRows(t, dbPath)

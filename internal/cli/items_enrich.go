@@ -3073,17 +3073,6 @@ func resolveAbstractViaSemanticScholar(ctx context.Context, s *enrichSession, do
 	return abstract, true, nil
 }
 
-// CrossRef DOI fetch for the creator-audit pass, which counts a failed lookup
-// itself. Enrichment and validation use lookupCrossRefWork, which keeps a
-// provider failure apart from a missing record.
-func fetchCrossRefWorkByDOI(ctx context.Context, httpClient *http.Client, doi string) (crossRefWork, bool) {
-	work, err := fetchCrossRefWork(ctx, httpClient, doi, nil)
-	if err != nil {
-		return crossRefWork{}, false
-	}
-	return work, true
-}
-
 // OpenCitations registration probe for DOI validation mode. An answer is
 // (registered, nil): an empty result is OpenCitations saying it holds no record
 // of the DOI. Anything that is not an answer (transport failure, non-2xx, an

@@ -238,6 +238,11 @@ func runCreatorsAuditWithOptions(cmd *cobra.Command, ctx context.Context, flags 
 		groups = buildCreatorVariantGroups(occurrences)
 	}
 	groups = displayedCreatorVariantGroups(groups, includeAmbiguous)
+	for i := range groups {
+		for j := range groups[i].Aliases {
+			groups[i].Aliases[j].RenameCommand = libraryScopedCommand(flags, groups[i].Aliases[j].RenameCommand)
+		}
+	}
 	summary := creatorAuditSummary(scope.Expr, occurrences, groups)
 	summary.LocalEvaluation = scope.LocalEvaluation
 	if withORCID {
@@ -958,16 +963,21 @@ func captureCreatorAuditORCIDs(ctx context.Context, db localQueryStore, occurren
 		if err := ctx.Err(); err != nil {
 			return summary, err
 		}
-		doi := doiByItem[itemKey]
+		doi := normalizeDOI(doiByItem[itemKey])
 		if doi == "" {
 			continue
 		}
 		summary.Lookups++
-		work, ok := fetchCrossRefWorkByDOI(ctx, httpClient, doi)
+		work, err := fetchCrossRefWork(ctx, httpClient, doi, nil)
 		if err := ctx.Err(); err != nil {
 			return summary, err
 		}
-		if !ok {
+		// No record is an answer: CrossRef does not register the DOI (DataCite does,
+		// for one), so there is no ORCID to read and nothing is incomplete.
+		if isRegistryRecordAbsent(err) {
+			continue
+		}
+		if err != nil {
 			summary.Failed++
 			continue
 		}
@@ -1309,17 +1319,17 @@ func printCreatorsAuditReport(cmd *cobra.Command, report creatorsAuditReport) er
 			continue
 		}
 		for _, group := range groups {
-			fmt.Fprintf(out, "- %s (%d item(s); %d total with aliases)\n", group.Canonical, group.CanonicalItemCount, group.TotalItems)
+			fmt.Fprintf(out, "- %s (%d item(s); %d total with aliases)\n", sanitizeForTerminal(group.Canonical), group.CanonicalItemCount, group.TotalItems)
 			for _, alias := range group.Aliases {
 				keys := strings.Join(alias.ItemKeys, ", ")
 				if keys == "" {
 					keys = "no item keys"
 				}
-				fmt.Fprintf(out, "  - %s (%d item(s): %s)\n", alias.Name, alias.ItemCount, keys)
+				fmt.Fprintf(out, "  - %s (%d item(s): %s)\n", sanitizeForTerminal(alias.Name), alias.ItemCount, keys)
 				if alias.Unsafe {
 					fmt.Fprintln(out, "    REVIEW ONLY — UNSAFE same-surname candidate; not a runnable rename command")
 				} else if creatorVariantAliasRunnable(alias) {
-					fmt.Fprintf(out, "    %s\n", alias.RenameCommand)
+					fmt.Fprintf(out, "    %s\n", sanitizeForTerminal(alias.RenameCommand))
 				}
 			}
 			if len(group.Evidence) > 0 {
