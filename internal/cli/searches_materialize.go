@@ -150,7 +150,7 @@ func runSearchesMaterializeMutation(cmd *cobra.Command, flags *rootFlags, search
 			Changes:     []mutation.Change{{Field: "collections", Add: toCollection}},
 			Destructive: false,
 			Apply: func() (string, any, error) {
-				return applySearchesMaterializeCollectionAdd(writeClient, pathCopy, toCollection)
+				return applyItemCollectionMove(writeClient, pathCopy, "", toCollection)
 			},
 		})
 	}
@@ -324,27 +324,6 @@ func searchMaterializeItems(data json.RawMessage) ([]searchMaterializeItem, erro
 		}
 	}
 	return items, nil
-}
-
-func applySearchesMaterializeCollectionAdd(c *client.Client, path, toCollection string) (string, any, error) {
-	currentData, currentVersion, err := c.GetWithVersion(path, nil)
-	if err != nil {
-		return "failed", err.Error(), err
-	}
-	currentCollections, err := itemCollections(currentData)
-	if err != nil {
-		return "failed", err.Error(), err
-	}
-	if stringSliceContains(currentCollections, toCollection) {
-		return "no_op", "already in target collection", nil
-	}
-	nextCollections := append(append([]string(nil), currentCollections...), toCollection)
-	body := map[string]any{"collections": nextCollections}
-	// Fail closed when no write-plane version is available rather than
-	// dispatching a preconditionless PATCH that Zotero would reject with an
-	// opaque 428. patchWithVersionGuard sets If-Unmodified-Since-Version and
-	// maps 412/428 to "conflict".
-	return patchWithVersionGuard(c, path, body, currentVersion)
 }
 
 func searchesMaterializeSingleLine(toCollection string) func(mutation.Envelope) string {
