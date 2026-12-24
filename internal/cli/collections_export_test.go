@@ -986,7 +986,7 @@ type exportLibrary struct {
 	// childItems are the attachments of a parent. Like the desktop API, an
 	// itemKey query returns them along with the requested parents.
 	childItems map[string][]string
-	noVersion  bool // the desktop local API reports no library version
+	noVersion  bool // a server that sends no Last-Modified-Version
 	// onItemPage runs before each collection item page;
 	// returning false cuts the response short.
 	onItemPage func(l *exportLibrary, collKey string, start int) bool
