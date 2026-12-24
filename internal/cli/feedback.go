@@ -318,7 +318,9 @@ func newFeedbackListCmd(flags *rootFlags) *cobra.Command {
 					if flags.asJSON {
 						return printJSONFiltered(cmd.OutOrStdout(), []FeedbackEntry{}, flags)
 					}
-					fmt.Fprintln(cmd.OutOrStdout(), "No feedback entries found.")
+					if !flags.quiet {
+						fmt.Fprintln(cmd.OutOrStdout(), "No feedback entries found.")
+					}
 					return nil
 				}
 				return err

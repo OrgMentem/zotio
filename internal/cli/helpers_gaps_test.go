@@ -653,8 +653,7 @@ func TestClassifyAPIErrorConflictStaysAnErrorUnderIdempotent(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	flags := &rootFlags{}
 	root := newRootCmd(flags)
-	root.SilenceErrors = true
-	root.SilenceUsage = true
+	root.SilenceErrors, root.SilenceUsage = true, true
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
 	root.AddCommand(&cobra.Command{
@@ -852,5 +851,20 @@ func TestPrintErrorJSONPrintsOnceForUsageAndPrecondition(t *testing.T) {
 	}
 	if ExitCode(err) != 9 {
 		t.Fatalf("exit code = %d, want 9", ExitCode(err))
+	}
+}
+
+// A record can hold a list of strings (reasons, gaps) or an empty list; that
+// does not make it an envelope whose rows decide whether a field exists.
+func TestCheckSelectFieldsRejectsUnknownFieldBesideLists(t *testing.T) {
+	for data, wantError := range map[string]bool{
+		`{"results":[{"key":"A","reasons":["same author"]}]}`: true,
+		`{"results":[{"key":"A","gaps":[]}]}`:                 true,
+		`{"key":"A","gaps":["no doi"]}`:                       true,
+		`{"meta":{},"results":[]}`:                            false,
+	} {
+		if err := checkSelectFields(json.RawMessage(data), "nosuchfield"); (err != nil) != wantError {
+			t.Errorf("%s: error = %v, want error %v", data, err, wantError)
+		}
 	}
 }
