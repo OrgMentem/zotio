@@ -133,6 +133,52 @@ func reconcileIncrementalSync(ctx context.Context, c syncHTTPClient, db *store.S
 	return out
 }
 
+// restoreMovedDescendants reads by key what a permanent delete cascaded below
+// an item that turned out to have moved away first. An incremental pass lists
+// none of it again, since only the moved item changed. The work is found from
+// mirror state, so a failed read is retried by the next sync.
+func restoreMovedDescendants(ctx context.Context, c syncHTTPClient, db *store.Store, out *incrementalReapOutcome) {
+	// Each round stores or settles every key it reads, and a stored key can
+	// expose the next level down. A round with a failure ends the work.
+	reader := &keyReader{c: c}
+	var firstErr error
+	for ctx.Err() == nil && firstErr == nil {
+		keys, err := db.CascadedBelowLiveContext(ctx)
+		if err != nil {
+			firstErr = err
+			break
+		}
+		if len(keys) == 0 {
+			return
+		}
+		for batch := range slices.Chunk(keys, keyedReadBatchSize) {
+			firstErr = cmp.Or(firstErr, settleCascadedBatch(ctx, reader, db, batch))
+		}
+	}
+	if firstErr != nil {
+		out.warn(ctx, "items", fmt.Sprintf("could not restore the items below one that moved before its former parent was deleted: %v; the next `zotio sync` retries", firstErr))
+	}
+}
+
+func settleCascadedBatch(ctx context.Context, reader *keyReader, db *store.Store, keys []string) error {
+	found, err := reader.read(ctx, "/items", "itemKey", map[string]string{"includeTrashed": "1"}, keys, 0)
+	if err != nil {
+		return err
+	}
+	var present []store.MirrorRow
+	var absent []string
+	for _, key := range keys {
+		if raw, ok := found[key]; ok {
+			present = append(present, planeItemRow(key, raw))
+		} else {
+			absent = append(absent, key)
+		}
+	}
+	return trackSyncRowChanges(ctx, db, func() []syncRowRef { return mirrorRowRefs(present) }, func(ctx context.Context) error {
+		return db.SettleCascadedContext(ctx, present, absent)
+	})
+}
+
 // reapErasedFulltext removes full text that no item row owns and that a keyed
 // read, trashed items included, says the library no longer has. It works from
 // mirror state alone, so a run that stopped between a sweep and this step, or

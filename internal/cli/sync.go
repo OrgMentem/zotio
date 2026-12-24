@@ -618,6 +618,9 @@ Exit codes & warnings:
 				recordSyncReaped(ctx, "items-trash", "key_listing", reaped.trashReaped)
 				reconciliationIncomplete = reaped.incomplete
 			}
+			var moved incrementalReapOutcome
+			restoreMovedDescendants(ctx, c, db, &moved)
+			reconciliationIncomplete = reconciliationIncomplete || moved.incomplete
 
 			// Objects deleted upstream, from the Web API deletion feed. The
 			// deferred checkpoints advance only with these reaps; a feed that
