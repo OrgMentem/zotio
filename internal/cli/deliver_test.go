@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -20,4 +21,31 @@ func TestDeliverWebhookStatusHandling(t *testing.T) {
 	}, func(_ *testing.T, _ *httptest.Server, url string) error {
 		return deliverWebhook(context.Background(), url, []byte(`{"ok":true}`), false)
 	})
+}
+
+// A webhook URL carries its credential in the path, so no failure may quote it,
+// including the CR/LF a value read from a CRLF file ends with.
+func TestDeliverWebhookTrailingCRLFDoesNotLeakURL(t *testing.T) {
+	allowPrivateOutboundForTests.Store(true)
+	t.Cleanup(func() { allowPrivateOutboundForTests.Store(false) })
+	got := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.URL.Path
+	}))
+	t.Cleanup(srv.Close)
+
+	sink, err := ParseDeliverSinkWithContext(context.Background(), "webhook:"+srv.URL+"/services/SECRET\r\n")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if err := deliverWebhook(context.Background(), sink.Target, []byte(`{}`), false); err != nil {
+		t.Fatalf("parsed target did not deliver: %v", err)
+	}
+	if path := <-got; path != "/services/SECRET" {
+		t.Fatalf("path = %q", path)
+	}
+	err = deliverWebhook(context.Background(), srv.URL+"/services/SECRET\r", []byte(`{}`), false)
+	if err == nil || strings.Contains(err.Error(), "SECRET") {
+		t.Fatalf("error = %v, want a failure that does not quote the URL", err)
+	}
 }
