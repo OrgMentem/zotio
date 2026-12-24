@@ -7,11 +7,13 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -247,8 +249,14 @@ func TestSyncRestoresChildMovedBeforePermanentDelete(t *testing.T) {
 	stored(false, "failed refetch", below, deleted)
 
 	fake.keyedStatus = 0
-	erasedTestSync(t, base, dbPath)
+	_, summary, err := runDeletedFeedSyncSummary(t, base, dbPath, "--resources", deletedFeedResources)
+	if err != nil {
+		t.Fatal(err)
+	}
 	stored(true, "retry", moved, below)
+	if summary.Upserted == 0 {
+		t.Errorf("restored rows did not count as changes")
+	}
 	stored(false, "deleted by name", deletedFeedItemKey, deleted)
 }
 
@@ -314,9 +322,20 @@ func TestReadByKeyOnTheDesktopPlaneNeverTakesAHiddenKeyForErased(t *testing.T) {
 			t.Errorf("keyed read %s sent a limit, which cuts the desktop's listing", r.URL)
 		}
 		switch {
+		case r.URL.Query().Get("format") == "keys" && (route == "items" || route == "items/trash"):
+			keys := []string{"LIVE2345", "KIDS2345"}
+			if route == "items/trash" {
+				keys = []string{"TRSH2345", "UNDR2345"}
+			}
+			w.Header().Set("Last-Modified-Version", "7")
+			w.Header().Set("Total-Results", "2")
+			_, _ = w.Write([]byte(strings.Join(keys, "\n")))
+		case route == "items/GONE2345":
+			t.Errorf("read GONE2345 on its own although both key listings leave it out")
+			http.NotFound(w, r)
 		case route == "items":
-			// TRSH2345 and UNDR2345 are hidden; NOTE2345 is LIVE2345's child.
-			_, _ = w.Write([]byte("[" + object("LIVE2345") + "," + object("NOTE2345") + "]"))
+			// TRSH2345 and UNDR2345 are hidden; KIDS2345 is LIVE2345's child.
+			_, _ = w.Write([]byte("[" + object("LIVE2345") + "," + object("KIDS2345") + "]"))
 		case route == "collections":
 			_, _ = w.Write([]byte("[" + object("OTHR2345") + "," + object("COLL2345") + "]"))
 		case held[route]:
@@ -338,5 +357,162 @@ func TestReadByKeyOnTheDesktopPlaneNeverTakesAHiddenKeyForErased(t *testing.T) {
 		if err != nil || !slices.Equal(absent, tc.absent) {
 			t.Errorf("%s absent = %v, err %v; want %v", tc.path, absent, err, tc.absent)
 		}
+	}
+}
+
+// The desktop lists the children of a trashed item in the trash. Restoring the
+// parent leaves such a child unchanged, so only a read by key shows it is live.
+func TestSyncDesktopRestoreKeepsLeafNote(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	const note = "NOTE2345"
+	fake := newDeletedFeedFake("/api/users/0")
+	seedDeletedFeedFake(fake)
+	noteObject := deletedFeedItem(note, 9, `"itemType":"note","parentItem":"`+deletedFeedItemKey+`","note":"x"`)
+	fake.set("items")
+	fake.set("items/trash", deletedFeedItem(deletedFeedItemKey, 9, `"itemType":"book","deleted":1`), noteObject)
+	routeLocalAPIToHandler(t, fake)
+	base := "http://localhost:23119/api/users/0"
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	erasedTestSync(t, base, dbPath)
+
+	fake.set("items", deletedFeedItem(deletedFeedItemKey, 11, `"itemType":"book"`), noteObject)
+	fake.set("items/trash")
+	fake.version = 11
+	erasedTestSync(t, base, dbPath)
+
+	if !erasedTestHas(t, erasedTestOpen(t, dbPath), "items", note) {
+		t.Errorf("note of the restored item is gone")
+	}
+}
+
+// A purge elsewhere erases a child with an unconfirmed write: the write is
+// dropped, and said so.
+func TestSyncEmptiedTrashReportsDroppedWrite(t *testing.T) {
+	fake, base, dbPath := trashedErasedTestMirror(t)
+	db := erasedTestOpen(t, dbPath)
+	if err := db.RecordPendingWrite("items", deletedFeedChildKey, []byte(`[{"field":"tags","add":"foo"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	fake.set("items", deletedFeedItem(deletedFeedKeepKey, 8, `"itemType":"book","title":"Kept item"`))
+	fake.set("items/trash")
+	fake.version = 12
+	events, err := runDeletedFeedSync(t, base, dbPath, "--resources", deletedFeedResources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(events, func(ev map[string]any) bool {
+		return ev["reason"] == "deleted_upstream" && ev["key"] == deletedFeedChildKey
+	}) {
+		t.Errorf("no deleted_upstream warning for %s in %v", deletedFeedChildKey, events)
+	}
+}
+
+// A merge moved the child on the Web API, the desktop has not heard of it, and
+// the new parent is then deleted: the old parent the desktop still shows is not
+// proof that the child survived.
+func TestSyncKeepsChildOfUnconfirmedMoveSuppressed(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	const child = "MOVE2345"
+	parent := deletedFeedItem(deletedFeedItemKey, 5, `"itemType":"book"`)
+	other := deletedFeedItem(deletedFeedKeepKey, 5, `"itemType":"book"`)
+	fake := newDeletedFeedFake("/users/0")
+	fake.set("items", parent, other, deletedFeedItem(child, 5, `"itemType":"attachment","parentItem":"`+deletedFeedItemKey+`"`))
+	fake.set("items/trash")
+	fake.set("collections")
+	fake.set("searches")
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	base := srv.URL + "/users/0"
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	erasedTestSync(t, base, dbPath)
+
+	db := erasedTestOpen(t, dbPath)
+	moved := json.RawMessage(`{"key":"` + child + `","data":{"key":"` + child + `","itemType":"attachment","parentItem":"` + deletedFeedKeepKey + `"}}`)
+	if err := db.UpsertMirroredWrite("items", child, moved,
+		[]byte(`[{"field":"parentItem","remove":"`+deletedFeedItemKey+`","add":"`+deletedFeedKeepKey+`"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ReapMirroredItem(deletedFeedKeepKey); err != nil {
+		t.Fatal(err)
+	}
+	erasedTestSync(t, base, dbPath, "--full")
+
+	if erasedTestHas(t, db, "items", child) {
+		t.Errorf("erased child came back from a lagging desktop")
+	}
+}
+
+// One key that cannot be read costs its own batch, not the confirmed ones.
+func TestReapErasedFulltextKeepsProgressPastAFailingBatch(t *testing.T) {
+	fastRetryBackoff(t)
+	const bad = "ZZZZ2345"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Query().Get("itemKey"), bad) {
+			http.Error(w, "unavailable", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer srv.Close()
+	db := syncTestOpenStore(t)
+	defer db.Close()
+	keys := []string{bad}
+	for i := range keyedReadBatchSize {
+		keys = append(keys, fmt.Sprintf("AAAA%04d", i))
+	}
+	for _, key := range keys {
+		if _, err := db.UpsertFulltextContext(context.Background(), []string{key},
+			[]json.RawMessage{json.RawMessage(`{"content":"words"}`)}, "test", map[string]int{key: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reaped, err := reapErasedFulltext(context.Background(), syncTestClient(srv.URL), db)
+
+	if err == nil || reaped != keyedReadBatchSize {
+		t.Errorf("reaped = %d, err %v; want the confirmed batch of %d and the failure reported", reaped, err, keyedReadBatchSize)
+	}
+}
+
+// Expiry replaces both item states from one read, so it is over before either
+// item pass lists anything.
+func TestSyncExpiresItemWritesBeforeListing(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	fake := newDeletedFeedFake("/users/0")
+	seedDeletedFeedFake(fake)
+	var mu sync.Mutex
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/items") {
+			mu.Lock()
+			requests = append(requests, r.URL.RawQuery)
+			mu.Unlock()
+		}
+		fake.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	base := srv.URL + "/users/0"
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	erasedTestSync(t, base, dbPath)
+	db := erasedTestOpen(t, dbPath)
+	// Recorded under items-trash, the second item worker's resource.
+	if err := db.RecordPendingWrite("items-trash", deletedFeedKeepKey, []byte(`[{"field":"tags","add":"foo"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB().Exec(`UPDATE pending_writes SET written_at = ?`, time.Now().Add(-2*pendingWriteTTL)); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	requests = nil
+	mu.Unlock()
+
+	// One worker runs the items pass first, which has no markers of its own.
+	erasedTestSync(t, base, dbPath, "--concurrency", "1")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) == 0 || !strings.Contains(requests[0], "itemKey="+deletedFeedKeepKey) {
+		t.Errorf("item requests = %v, want the expiry's keyed read first", requests)
 	}
 }
