@@ -699,7 +699,7 @@ func sqlStringValue(v any) string {
 // citationVenueFields maps a citeable item type to the one Zotero field that
 // carries its venue. The field name differs per type and only journalArticle
 // has publicationTitle: conferencePaper has proceedingsTitle, preprint has
-// repository, and book has publisher. Testing the wrong field name flags every
+// repository, book has publisher and bookSection has bookTitle. Testing the wrong field name flags every
 // item of that type forever, because Zotero never stores a field its type does
 // not define. One table therefore generates both the SQL predicate and the
 // missing-field annotation so the two can never drift.
@@ -708,6 +708,7 @@ var citationVenueFields = map[string]string{
 	"conferencePaper": "proceedingsTitle",
 	"preprint":        "repository",
 	"book":            "publisher",
+	"bookSection":     "bookTitle",
 }
 
 // citationRenderFields maps an item type to the fields a reference needs to
