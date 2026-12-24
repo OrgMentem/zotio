@@ -133,7 +133,8 @@ func newTagsRenameCmd(flags *rootFlags) *cobra.Command {
 		Use:   "rename --from <oldTag> --to <newTag>",
 		Short: "Rename a tag across matching items",
 		Long: "Rename a tag on every item that carries it. When an item already carries the new name, " +
-			"the two tags merge; the merged tag is manual if either one was manual.",
+			"the two tags merge; the merged tag is manual if either one was manual. " +
+			"Trashed items are not included: they keep the old tag.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if flagFrom == "" {
