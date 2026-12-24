@@ -6,6 +6,22 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ### Fixed
 
+- **Withdrawn and removed papers count as retracted.** CrossRef withdrawal and
+  removal notices were read as corrections, so `items bibcheck` and `library
+  health` passed them; a partial retraction now counts as an expression of
+  concern. A `--fail-on` gate that passed before can fail for this reason.
+  `items bibcheck` reports one finding per cited item, at its most severe
+  notice.
+
+- **`items bibcheck --check-retractions` does not pass over a citation key that
+  several items hold.** The key is listed under `skipped`, and `--fail-on`
+  exits 9. The text output counts a DOI unknown to CrossRef as not checked.
+
+- **`items preprint-check` selects the right items.** It no longer reports
+  attachments, items already fixed, or items that only mention another arXiv
+  paper, and it finds arXiv records stored under other item types. On the Web
+  API it can still miss an item that names arXiv only in its URL or Extra.
+
 - **Cancelling an MCP health or related-items read stops its queries.** The
   `zotero://health/` and `zotero://items/{key}/related` resources passed the
   request's cancellation only as far as opening the store; the audit and
