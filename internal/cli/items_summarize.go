@@ -224,7 +224,7 @@ structured bundle; otherwise a readable Markdown brief you can paste into any LL
 			if err != nil {
 				warnings = append(warnings, fmt.Sprintf("reading annotations for item %s: %v", args[0], err))
 			}
-			fulltext := ""
+			var fulltext storedFulltext
 			if !opts.noFulltext {
 				fulltext, err = fulltextForItem(cmd.Context(), db, args[0])
 				if err != nil {
@@ -297,7 +297,7 @@ func summarizeCohort(ctx context.Context, cmd *cobra.Command, db *store.Store, s
 	var warnings []string
 	var focus map[string]*summarizeFocusHits
 	var annByKey map[string][]json.RawMessage
-	var ftByItem map[string]string
+	var ftByItem map[string]storedFulltext
 	if opts.focus != "" {
 		// Focus mode reads only ranked snippets and matching annotations for
 		// these keys; it never loads the cohort's full PDF text.
@@ -377,9 +377,9 @@ func summarizeWarnings(cmd *cobra.Command, command string, warnings []string, fl
 }
 
 // buildItemBundle assembles the bounded bundle from already-fetched inputs (pure;
-// no store access) so it is easy to test and reuse. fulltext is "" when omitted
-// or unavailable.
-func buildItemBundle(raw json.RawMessage, annRows []json.RawMessage, fulltext string, opts summarizeOpts) summarizeBundle {
+// no store access) so it is easy to test and reuse. fulltext is the zero value
+// when omitted or unavailable.
+func buildItemBundle(raw json.RawMessage, annRows []json.RawMessage, fulltext storedFulltext, opts summarizeOpts) summarizeBundle {
 	b, meta := newSummarizeBundle(raw)
 
 	// Cap after dropping empty entries (image or ink marks with no comment),
@@ -395,12 +395,12 @@ func buildItemBundle(raw json.RawMessage, annRows []json.RawMessage, fulltext st
 		b.Annotations = anns
 	}
 
-	fulltext = strings.TrimSpace(fulltext)
-	hasFulltext := fulltext != ""
+	content := strings.TrimSpace(fulltext.Content)
+	hasFulltext := content != ""
 	if hasFulltext {
-		excerpt, cut := truncateRunes(fulltext, opts.maxChars)
+		excerpt, cut := truncateRunes(content, opts.maxChars)
 		b.Fulltext = excerpt
-		b.Truncated.Fulltext = cut
+		b.Truncated.Fulltext = cut || fulltext.partial()
 	}
 
 	b.Gaps = itemGaps(meta, hasFulltext, opts.noFulltext)
@@ -603,8 +603,8 @@ func itemGaps(meta vaultMeta, hasFulltext, fulltextSkipped bool) []string {
 // attachment's own key, to the text fulltextForItem would pick for it: the
 // first PDF child with stored full text, or the standalone attachment's own.
 // One attachment listing serves the whole cohort.
-func fulltextByParentItemWithErr(ctx context.Context, db *store.Store) (map[string]string, error) {
-	out := make(map[string]string)
+func fulltextByParentItemWithErr(ctx context.Context, db *store.Store) (map[string]storedFulltext, error) {
+	out := make(map[string]storedFulltext)
 	attachments, err := db.QueryItemsContext(ctx, store.ItemQuery{ItemType: "attachment"})
 	if err != nil {
 		return out, fmt.Errorf("listing attachments: %w", err)
@@ -624,28 +624,24 @@ func fulltextByParentItemWithErr(ctx context.Context, db *store.Store) (map[stri
 			return out, fmt.Errorf("reading attachment %s: %w", key, err)
 		}
 		if ok {
-			out[owner] = fulltextContent(ft)
+			out[owner] = parseStoredFulltext(ft)
 		}
 	}
 	return out, nil
 }
 
-func fulltextForItem(ctx context.Context, db *store.Store, itemKey string) (string, error) {
+func fulltextForItem(ctx context.Context, db *store.Store, itemKey string) (storedFulltext, error) {
 	ft, ok, err := db.Fulltext(itemKey)
 	if err != nil {
-		return "", fmt.Errorf("reading item %s: %w", itemKey, err)
+		return storedFulltext{}, fmt.Errorf("reading item %s: %w", itemKey, err)
 	}
-	if ok {
-		return fulltextContent(ft), nil
+	if !ok {
+		ft, ok, err = fulltextForPDFAttachment(ctx, db, itemKey)
+		if err != nil || !ok {
+			return storedFulltext{}, err
+		}
 	}
-	ft, ok, err = fulltextForPDFAttachment(ctx, db, itemKey)
-	if err != nil {
-		return "", err
-	}
-	if ok {
-		return fulltextContent(ft), nil
-	}
-	return "", nil
+	return parseStoredFulltext(ft), nil
 }
 
 // fulltextForPDFAttachment finds the first PDF child with stored full text.
@@ -678,14 +674,33 @@ func fulltextForPDFAttachment(ctx context.Context, db *store.Store, itemKey stri
 	return nil, false, nil
 }
 
+// storedFulltext is the part of a Zotero full-text payload zotio reads. The
+// counters say how much of the document Zotero indexed: pages for a PDF,
+// characters for other text.
+type storedFulltext struct {
+	Content      string `json:"content"`
+	IndexedPages int    `json:"indexedPages"`
+	TotalPages   int    `json:"totalPages"`
+	IndexedChars int    `json:"indexedChars"`
+	TotalChars   int    `json:"totalChars"`
+}
+
+// partial reports that Zotero's index limit cut the document short, so
+// Content is not all of it.
+func (f storedFulltext) partial() bool {
+	return f.IndexedPages < f.TotalPages || f.IndexedChars < f.TotalChars
+}
+
+func parseStoredFulltext(raw json.RawMessage) storedFulltext {
+	var f storedFulltext
+	if json.Unmarshal(raw, &f) != nil {
+		return storedFulltext{}
+	}
+	return f
+}
+
 func fulltextContent(raw json.RawMessage) string {
-	var obj struct {
-		Content string `json:"content"`
-	}
-	if json.Unmarshal(raw, &obj) != nil {
-		return ""
-	}
-	return obj.Content
+	return parseStoredFulltext(raw).Content
 }
 
 func extractVenue(raw json.RawMessage) string {
