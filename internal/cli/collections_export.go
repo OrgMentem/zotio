@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -306,7 +307,9 @@ type collectionExportClient interface {
 
 // dataSourceItemReader routes enumeration reads through resolveRead, so the
 // export honors --data-source local|live|auto with the same policy,
-// provenance, and auto fallback as every other list read.
+// provenance, and auto fallback as every other list read. The first read picks
+// the source for the whole export: live and mirror offsets do not address the
+// same rows.
 type dataSourceItemReader struct {
 	ctx   context.Context
 	c     *client.Client
@@ -323,21 +326,24 @@ func (r *dataSourceItemReader) Get(path string, params map[string]string) (json.
 	if _, _, _, itemList := parseItemListPath(path); itemList {
 		resource = "items"
 	}
-	data, prov, err := resolveRead(ctx, r.c, r.flags, resource, true, path, params, nil)
+	flags := *r.flags
+	switch r.prov.Source {
+	case "local":
+		flags.dataSource = "local"
+	case "live":
+		// A later fallback is refused below, so its note would mislead.
+		flags.quiet = true
+	}
+	data, prov, err := resolveRead(ctx, r.c, &flags, resource, true, path, params, nil)
 	if err != nil {
 		return nil, err
 	}
-	r.recordProvenance(prov)
-	return data, nil
-}
-
-// recordProvenance keeps the least-fresh plane the artifact was assembled from:
-// one page served by the mirror makes the whole export mirror-derived, and
-// reporting it as live would overstate what the operator is holding.
-func (r *dataSourceItemReader) recordProvenance(prov DataProvenance) {
-	if r.prov.Source == "" || (r.prov.Source == "live" && prov.Source == "local") {
+	if r.prov.Source == "" {
 		r.prov = prov
+	} else if prov.Source != r.prov.Source {
+		return nil, preconditionErr(errors.New("Zotero's API became unreachable during the export, and mirror pages do not continue live ones; rerun, or use --data-source local"))
 	}
+	return data, nil
 }
 
 // exportPageSize clamps the requested page size to what the API will actually
