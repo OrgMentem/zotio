@@ -55,7 +55,9 @@ mutation preview/apply envelope.
 By default this previews item writes without sending network mutations. Pass --yes
 to apply. Tier-1 exact-normalized groups are planned automatically. Tier-2
 initial/full-name groups are planned only for explicit repeatable mappings such
-as --map "J. Smith=John Smith". Tier-3 ambiguous groups are never planned.
+as --map "J. Smith=John Smith". A mapping replaces the automatic rename of its
+alias, and automatic renames onto that alias follow it. Tier-3 ambiguous groups
+are never planned.
 
 Creator renames PATCH each affected item with its full creators array and a
 version precondition, preserving creatorType, creator order, and unrelated
@@ -202,12 +204,8 @@ func buildCreatorAuditFixPlans(groups []creatorVariantGroup, explicitMaps map[st
 		if !tier2Aliases[alias] {
 			return nil, fmt.Errorf("--map alias %q was not found in any tier-2 creator_variant_initials group", alias)
 		}
-		if existing, exists := plansByAlias[alias]; exists {
-			if existing.canonical != canonical {
-				return nil, fmt.Errorf("--map alias %q conflicts with automatic tier-1 rename to %q", alias, existing.canonical)
-			}
-			continue
-		}
+		// The operator's target replaces the automatic one.
+		delete(plansByAlias, alias)
 		for _, group := range groups {
 			if group.Tier != creatorVariantTierInitials {
 				continue
@@ -224,6 +222,21 @@ func buildCreatorAuditFixPlans(groups []creatorVariantGroup, explicitMaps map[st
 				})
 			}
 		}
+	}
+
+	// An automatic rename onto a name that --map renames away follows it, so
+	// one run is enough.
+	for alias, plan := range plansByAlias {
+		target, mapped := explicitMaps[plan.canonical]
+		if _, explicit := explicitMaps[alias]; explicit || !mapped {
+			continue
+		}
+		if target == alias {
+			delete(plansByAlias, alias)
+			continue
+		}
+		plan.canonical = target
+		plansByAlias[alias] = plan
 	}
 
 	aliases := make([]string, 0, len(plansByAlias))
