@@ -1675,6 +1675,14 @@ func applyUndoMembership(c *client.Client, path string, changes []mutation.Chang
 		case "collections":
 			took := mutation.Change{Field: ch.Field}
 			if name, ok := ch.Add.(string); ok && name != "" && !undoContains(nextColls, name) {
+				if parent := stringFromMap(live, "parentItem"); parent != "" {
+					// Zotero turns a child into a standalone item when a PATCH
+					// files it, so the item moved under a parent stays there.
+					return "conflict", map[string]any{
+						"code":    "child_item",
+						"message": fmt.Sprintf("the item is now a child of %s, and filing it into collection %s again would detach it", parent, name),
+					}, nil, nil
+				}
 				nextColls = append(nextColls, name)
 				collsChanged = true
 				took.Add = name

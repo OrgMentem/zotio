@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -203,5 +204,29 @@ func TestJournalUndoRefusesLegacyTagRename(t *testing.T) {
 	refused, _ := journal["refused"].([]any)
 	if len(refused) != 1 {
 		t.Fatalf("journal = %#v, want exactly one refusal", env.Journal)
+	}
+}
+
+// A note taken out of a collection and then put under a parent must stay there:
+// filing it again would detach it.
+func TestUndoMembershipLeavesChildAttached(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected write: %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Last-Modified-Version", "7")
+		_, _ = io.WriteString(w, `{"key":"NTAA2345","version":7,"data":{"itemType":"note","parentItem":"PRNT2345","tags":[]}}`)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	c, err := (&rootFlags{}).newClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, reason, _, err := applyUndoMembership(c, "/items/NTAA2345", []mutation.Change{{Field: "collections", Add: "CLCT2345"}}, nil)
+	detail, _ := reason.(map[string]any)
+	if err != nil || status != "conflict" || detail["code"] != "child_item" {
+		t.Fatalf("undo = %s %v %v, want a child_item conflict", status, reason, err)
 	}
 }
