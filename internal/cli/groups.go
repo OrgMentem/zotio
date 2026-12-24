@@ -169,7 +169,7 @@ ready for write, and 0 otherwise.`,
 			}
 			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "group %s %s: read=%t write=%t, %d items\n",
 				groupID,
-				report["name"],
+				sanitizeForTerminal(fmt.Sprint(report["name"])),
 				report["ready_for_read"],
 				report["ready_for_write"],
 				report["num_items"],

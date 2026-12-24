@@ -932,7 +932,7 @@ func writeFanoutReport(w io.Writer, flags *rootFlags, report fanoutReport, struc
 		case block.Store.SyncedAt != nil:
 			heading += " — synced " + block.Store.SyncedAt.Format(time.RFC3339)
 		}
-		if _, err := fmt.Fprintf(w, "== %s ==\n", bold(heading)); err != nil {
+		if _, err := fmt.Fprintf(w, "== %s ==\n", bold(sanitizeForTerminal(heading))); err != nil {
 			return err
 		}
 		// EVERY payload, including one the aggregate parsed: this branch runs

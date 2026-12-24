@@ -636,7 +636,7 @@ Exit codes & warnings:
 						degradedResources = append(degradedResources, detail)
 					}
 					if humanFriendly {
-						fmt.Fprintf(os.Stderr, "  %s: error: %v\n", res.Resource, res.Err)
+						fmt.Fprintf(os.Stderr, "  %s: error: %s\n", res.Resource, sanitizeErrorForTerminal(res.Err.Error()))
 					}
 					errCount++
 					if full {
@@ -646,7 +646,7 @@ Exit codes & warnings:
 					detail := fmt.Sprintf("%s: %v", res.Resource, res.Warn)
 					warnedResources = append(warnedResources, detail)
 					if humanFriendly {
-						fmt.Fprintf(os.Stderr, "  %s: warning: %v\n", res.Resource, res.Warn)
+						fmt.Fprintf(os.Stderr, "  %s: warning: %s\n", res.Resource, sanitizeErrorForTerminal(res.Warn.Error()))
 					}
 					warnCount++
 					if full {
