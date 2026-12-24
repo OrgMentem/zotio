@@ -4267,3 +4267,25 @@ func TestApplyEnrichProposalKeepsAPDFItDidNotDownload(t *testing.T) {
 		t.Fatalf("the earlier PDF is gone: %v", err)
 	}
 }
+
+func TestUnpaywallLinkURLIsAPDF(t *testing.T) {
+	for _, tc := range []struct{ pdf, url, want string }{
+		{"https://repo.example/download/1", "https://repo.example/record/1", "https://repo.example/download/1"},
+		{"", "https://repo.example/record/1", ""},
+		{"", "https://repo.example/a.pdf", "https://repo.example/a.pdf"},
+		{"", "https://arxiv.org/pdf/2301.08745", "https://arxiv.org/pdf/2301.08745"},
+	} {
+		var resp unpaywallResponse
+		resp.BestOA.URLForPDF, resp.BestOA.URL = tc.pdf, tc.url
+		if got := unpaywallLinkURL(resp); got != tc.want {
+			t.Errorf("url_for_pdf %q, url %q = %q, want %q", tc.pdf, tc.url, got, tc.want)
+		}
+	}
+}
+
+func TestCrossRefCandidateNamesAnOrganisation(t *testing.T) {
+	got := crossRefCandidates([]crossRefWork{{DOI: "10.1/a", Title: []string{"Global report"}, Author: []crossRefAuthor{{Name: "World Health Organization"}}}})
+	if len(got) != 1 || got[0].AuthorName != "World Health Organization" {
+		t.Fatalf("candidates = %+v, want the organisation as first author", got)
+	}
+}

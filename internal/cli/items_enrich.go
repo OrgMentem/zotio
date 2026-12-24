@@ -2803,7 +2803,7 @@ func crossRefCandidates(works []crossRefWork) []enrichCandidate {
 		c := enrichCandidate{DOI: doi, Title: w.Title[0], RawType: w.Type}
 		c.WorkType = enrichDOIWorkType(doi, crossRefWorkType(w.Type))
 		if len(w.Author) > 0 {
-			c.Family = w.Author[0].Family
+			c.Family, c.AuthorName = w.Author[0].Family, w.Author[0].Name
 		}
 		c.Year, _ = strconv.Atoi(crossRefYear(w.Published))
 		candidates = append(candidates, c)
@@ -2860,12 +2860,19 @@ func lookupUnpaywall(ctx context.Context, s *enrichSession, doi, email, kind str
 // accepted.
 func unpaywallLinkURL(resp unpaywallResponse) string {
 	for _, candidate := range []string{resp.BestOA.URLForPDF, resp.BestOA.URL} {
-		if candidate != "" && validateExternalHTTPURL(candidate, true) == nil {
+		if candidate == "" || validateExternalHTTPURL(candidate, true) != nil {
+			continue
+		}
+		// Without a PDF address, "url" is often the landing page, which must
+		// not be attached as a PDF.
+		if parsed, err := url.Parse(candidate); candidate == resp.BestOA.URLForPDF || err == nil && pdfURLPathRE.MatchString(parsed.Path) {
 			return candidate
 		}
 	}
 	return ""
 }
+
+var pdfURLPathRE = regexp.MustCompile(`(?i)(?:\.pdf$|/pdf(?:/|$))`)
 
 // unpaywallDownloadURL is the URL a linked-file download may start from;
 // the downloader applies its own guards.
