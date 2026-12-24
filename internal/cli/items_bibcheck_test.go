@@ -721,11 +721,6 @@ func TestBibcheckUnmatchedBacktickDoesNotDropTrailingCitations(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("citeKeysFromOccurrences(parsePandocMarkdownCitationOccurrences()) = %#v, want %#v (unmatched backtick must not drop citekeys)", got, want)
 	}
-	// Also verify strip helper directly preserves remainder.
-	stripped := stripMarkdownInlineCode("a `unclosed and @alpha rest")
-	if !strings.Contains(stripped, "@alpha") {
-		t.Fatalf("stripMarkdownInlineCode(%q) = %q, want remainder preserved including @alpha", "a `unclosed and @alpha rest", stripped)
-	}
 }
 
 func citeKeysFromOccurrences(occurrences []bibcheckOccurrence) []string {
@@ -1024,5 +1019,40 @@ func TestBibcheckLatexURLPercentDoesNotHideInclude(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].CiteKey != "inChapter" || got[0].Line != 2 {
 		t.Fatalf("occurrences = %+v, want inChapter at line 2", got)
+	}
+}
+
+func TestBibcheckPandocCiteKeyGrammar(t *testing.T) {
+	cases := map[string][]string{
+		"[@Ødegaard2020; -@müller2019] @王2020.":                          {"Ødegaard2020", "müller2019", "王2020"},
+		"@{a key} @{https://x.org/b?n=1&d={2}}, p. 3":                    {"a key", "https://x.org/b?n=1&d={2}"},
+		"@Foo_bar.baz. @Foo_bar--baz @_x @a=b @k:":                       {"Foo_bar.baz", "Foo_bar", "_x", "a", "k"},
+		"josé@example.com":                                               {},
+		"A bare @media screen rule":                                      {"media"},
+		"[x](https://medium.com/@someone/post) @a":                       {"a"},
+		"[y](img/@2x.png \"t (1)\") <https://x.org/@u> @a":               {"a"},
+		"see https://x.org/(p)/@u, [see https://x.org] [@a]":             {"a"},
+		"<!-- @old -->\n<!--\n```\n@older\n-->\n@a":                      {"a"},
+		"an unclosed <!-- @a":                                            {"a"},
+		"`<!--` @a -->":                                                  {"a"},
+		"```\n<!--\n```\n@a -->":                                         {"a"},
+		"```x``` is code\n\n@a":                                          {"a"},
+		"`` a ` @no `` @a":                                               {"a"},
+		"\\`@a` and \\\\@b":                                              {"a", "b"},
+		"wrapped `code\n@no` then @a":                                    {"a"},
+		"stray ` tick\n\n@a ` @b":                                        {"a", "b"},
+		"- stray ` tick\n- @a `":                                         {"a"},
+		"---\nabstract: |\n  See @a.\nnocite: '@*'\n---\n[^1]: Note @b.": {"a", "b"},
+		"text\r\n```\r\n@no\r\n```\r\n@a\r\n":                            {"a"},
+	}
+	for content, want := range cases {
+		got := citeKeysFromOccurrences(parsePandocMarkdownCitationOccurrences("", content))
+		if len(got)+len(want) > 0 && !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: keys = %q, want %q", content, got, want)
+		}
+	}
+	got := parsePandocMarkdownCitationOccurrences("", "<!--\n\n-->\n`a\nb` @x\n```\n\n```\n@y\n")
+	if len(got) != 2 || got[0].Line != 5 || got[1].Line != 9 {
+		t.Fatalf("occurrences = %+v, want lines 5 and 9", got)
 	}
 }
