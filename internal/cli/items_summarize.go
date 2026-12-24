@@ -433,9 +433,12 @@ func newSummarizeBundle(raw json.RawMessage) (summarizeBundle, vaultMeta) {
 // matching annotations and PDF-text snippets, each in FTS rank order.
 type summarizeFocusHits struct {
 	fulltextStatus string
-	annotationsOK  bool
-	annotations    []annotationSummary
-	fulltext       []store.FulltextSearchResult
+	// fulltextPartial: Zotero indexed only part of a document, so the search
+	// did not see all of its text.
+	fulltextPartial bool
+	annotationsOK   bool
+	annotations     []annotationSummary
+	fulltext        []store.FulltextSearchResult
 }
 
 // loadSummarizeFocus runs the --focus searches once for the whole selection.
@@ -493,8 +496,9 @@ func loadSummarizeFocus(ctx context.Context, db *store.Store, keys []string, lab
 	}
 	for key, h := range hits {
 		h.fulltextStatus = focusFulltextNotIndexed
-		if indexed[key] {
+		if partial, ok := indexed[key]; ok {
 			h.fulltextStatus = focusFulltextNoMatch
+			h.fulltextPartial = partial
 		}
 	}
 	matches, err := db.SearchFulltextContext(ctx, store.FulltextSearch{Query: opts.focus, Limit: -1, ParentKeys: keys})
@@ -552,6 +556,7 @@ func buildFocusBundle(raw json.RawMessage, hits *summarizeFocusHits, opts summar
 		})
 	}
 
+	b.Truncated.Fulltext = hits.fulltextPartial
 	remaining := opts.maxChars
 	for _, m := range hits.fulltext {
 		text := strings.TrimSpace(m.Snippet)
@@ -690,9 +695,10 @@ type storedFulltext struct {
 }
 
 // partial reports that Zotero's index limit cut the document short, so
-// Content is not all of it.
+// Content is not all of it. A missing count proves no cut.
 func (f storedFulltext) partial() bool {
-	return f.IndexedPages < f.TotalPages || f.IndexedChars < f.TotalChars
+	return (f.IndexedPages > 0 && f.IndexedPages < f.TotalPages) ||
+		(f.IndexedChars > 0 && f.IndexedChars < f.TotalChars)
 }
 
 func parseStoredFulltext(raw json.RawMessage) storedFulltext {

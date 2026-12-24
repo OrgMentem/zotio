@@ -606,7 +606,9 @@ WHERE resources_fts MATCH ?
 // child attachment whose synced full text is non-blank: the documents
 // SearchFulltextContext can match for that parent. A parent outside the
 // result has nothing to search, which a caller must not report as "searched,
-// no match". The text itself is not returned.
+// no match". The value is true when Zotero's index limit cut at least one of
+// those documents short, so a search does not see all of it; a missing page or
+// character count proves no cut. The text itself is not returned.
 func (s *Store) FulltextIndexedParentsContext(ctx context.Context, parentKeys []string) (map[string]bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -620,7 +622,9 @@ func (s *Store) FulltextIndexedParentsContext(ctx context.Context, parentKeys []
 		return nil, err
 	}
 	rows, err := s.queryWithBusyRetryContext(ctx, `
-SELECT DISTINCT attachment.parent_key
+SELECT attachment.parent_key, MAX(
+	COALESCE(json_extract(ft.data, '$.indexedPages') BETWEEN 1 AND json_extract(ft.data, '$.totalPages') - 1, 0)
+	OR COALESCE(json_extract(ft.data, '$.indexedChars') BETWEEN 1 AND json_extract(ft.data, '$.totalChars') - 1, 0))
 FROM resources ft
 JOIN resources attachment
 	ON attachment.resource_type = 'items'
@@ -628,17 +632,19 @@ JOIN resources attachment
 WHERE ft.resource_type = 'fulltext'
 	AND attachment.parent_key IN (SELECT value FROM json_each(?))
 	AND trim(COALESCE(json_extract(ft.data, '$.content'), '')) <> ''
-	AND `+ItemNotTrashedSQL("attachment"), string(keys))
+	AND `+ItemNotTrashedSQL("attachment")+`
+GROUP BY attachment.parent_key`, string(keys))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var key string
-		if err := rows.Scan(&key); err != nil {
+		var partial bool
+		if err := rows.Scan(&key, &partial); err != nil {
 			return nil, err
 		}
-		indexed[key] = true
+		indexed[key] = partial
 	}
 	return indexed, rows.Err()
 }
