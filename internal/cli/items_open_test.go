@@ -5,6 +5,9 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"zotio/internal/cliutil"
@@ -45,6 +48,29 @@ func TestItemsOpenVerifyEnvLaunchPrintsWouldOpen(t *testing.T) {
 	}
 	if stderr != "" {
 		t.Fatalf("stderr: want empty, got %q", stderr)
+	}
+}
+
+// --dry-run launches nothing, even with --launch.
+func TestItemsOpenDryRunDoesNotLaunch(t *testing.T) {
+	name, _ := launchCommand(runtime.GOOS, "zotero://select/library")
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "launched")
+	stub := "#!/bin/sh\n: > '" + marker + "'\n"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(stub), 0o755); err != nil {
+		t.Fatalf("write fake launcher: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	stdout, _, err := executeItemsOpenWith(&rootFlags{dryRun: true}, "--launch", "ABCD2345")
+	if err != nil {
+		t.Fatalf("items open --launch --dry-run returned error: %v", err)
+	}
+	if stdout != "would open: zotero://select/library/items/ABCD2345\n" {
+		t.Errorf("stdout = %q, want the would-open line", stdout)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("dry run launched the desktop handler (stat err = %v)", err)
 	}
 }
 

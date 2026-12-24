@@ -51,7 +51,7 @@ func newItemsOpenCmd(flags *rootFlags) *cobra.Command {
 		Long: `Build a zotero:// desktop deep link for an item (default), a collection
 (--target collection), or a PDF attachment (--target attachment), then print it or
 launch it (--launch) via the OS handler (open on macOS, xdg-open on Linux,
-rundll32 on Windows).
+rundll32 on Windows). --launch --dry-run prints the link and launches nothing.
 
 The link targets the personal library by default, or a group library when the
 global --group <id> flag (or ZOTERO_GROUP) is set. With --agent/--json the
@@ -89,7 +89,7 @@ command emits {uri, target_type, library_scope, launched}.`,
 				fmt.Fprintln(cmd.OutOrStdout(), uri)
 				return nil
 			}
-			if cliutil.IsVerifyEnv() {
+			if flags.dryRun || cliutil.IsVerifyEnv() {
 				if flags.asJSON {
 					return emit(false)
 				}
