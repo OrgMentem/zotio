@@ -224,7 +224,7 @@ func TestItemsDeletePermanentCountsAllDescendants(t *testing.T) {
 	writes := semanticsServer(t, map[string]string{
 		// A regular item: numChildren sees the attachment, not its annotations.
 		"/items/REGLAB23":          `{"key":"REGLAB23","version":7,"data":{"itemType":"book"},"meta":{"numChildren":1}}`,
-		"/items/REGLAB23/children": `[{"key":"PDFFAB23","data":{"itemType":"attachment","contentType":"application/pdf"},"meta":{"numChildren":2}}]`,
+		"/items/REGLAB23/children": `[{"key":"PDFFAB23","data":{"itemType":"attachment","contentType":"application/pdf"},"meta":{"numChildren":false}}]`,
 		"/items/PDFFAB23/children": `[{"key":"ANNAAB23","data":{"itemType":"annotation"}},{"key":"ANNBAB23","data":{"itemType":"annotation"}}]`,
 		// The server sends no numChildren for an EPUB.
 		"/items/EPUBAB23":          `{"key":"EPUBAB23","version":7,"data":{"itemType":"attachment","contentType":"application/epub+zip"},"meta":{}}`,
@@ -252,5 +252,28 @@ func TestItemsDeletePermanentCountsAllDescendants(t *testing.T) {
 	}
 	if len(writes()) != 0 {
 		t.Errorf("preview wrote: %+v", writes())
+	}
+}
+
+// An empty list files nothing, so the server keeps the parent.
+func TestItemsUpdateAcceptsEmptyCollectionsOnChild(t *testing.T) {
+	writes := semanticsServer(t, map[string]string{
+		"/items/NTAA2345": `{"key":"NTAA2345","version":7,"data":{"itemType":"note","parentItem":"PRNT2345"}}`,
+	})
+	if _, err := runSemanticsCmd(newItemsUpdateCmd(semanticsFlags()), "", "NTAA2345", "--collections", "[]"); err != nil || len(writes()) != 1 {
+		t.Fatalf("update = %v with writes %+v, want one PATCH", err, writes())
+	}
+}
+
+func TestPrepareItemsCreateObjectTrimsTags(t *testing.T) {
+	item, _, err := prepareItemsCreateObject(0, map[string]any{"itemType": "book", "tags": []any{map[string]any{"tag": " foo "}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := item["tags"].([]any)[0].(map[string]any)["tag"]; got != "foo" {
+		t.Errorf("tag = %q, want foo", got)
+	}
+	if _, _, err := prepareItemsCreateObject(0, map[string]any{"itemType": "book", "tags": []any{map[string]any{"tag": " "}}}); ExitCode(err) != 2 {
+		t.Errorf("blank tag = %v, want a usage error", err)
 	}
 }
