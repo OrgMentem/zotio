@@ -90,21 +90,12 @@ func fetchRecentItems(ctx context.Context, c *client.Client, flags *rootFlags, l
 	}
 
 	filtered := make([]map[string]any, 0)
-	var provenance DataProvenance
-	for start := 0; ; {
-		pageParams := cloneStringMap(params)
-		pageParams["start"] = strconv.Itoa(start)
-		pageParams["limit"] = strconv.Itoa(pageSize)
-		data, prov, err := resolveRead(ctx, c, flags, "items", false, "/items", pageParams, nil)
-		if err != nil {
-			return nil, DataProvenance{}, err
-		}
-		if start == 0 {
-			provenance = prov
-		}
+	// accept keeps the rows the filters allow and reports when no later row can
+	// be wanted: the limit is reached, or the newest-first order passed the cutoff.
+	accept := func(data json.RawMessage) (bool, int, error) {
 		var items []map[string]any
 		if err := json.Unmarshal(data, &items); err != nil {
-			return nil, DataProvenance{}, fmt.Errorf("parsing items response: %w", err)
+			return false, 0, fmt.Errorf("parsing items response: %w", err)
 		}
 		for _, item := range items {
 			if itemType != "" && jsonStringFieldFromMap(item, "itemType") != itemType {
@@ -116,21 +107,48 @@ func fetchRecentItems(ctx context.Context, c *client.Client, flags *rootFlags, l
 					continue
 				}
 				if added.Before(cutoff) {
-					out, err := json.Marshal(filtered)
-					return out, provenance, err
+					return true, len(items), nil
 				}
 			}
 			filtered = append(filtered, item)
 			if limit > 0 && len(filtered) >= limit {
-				out, err := json.Marshal(filtered)
-				return out, provenance, err
+				return true, len(items), nil
 			}
 		}
-		if len(items) < pageSize {
-			break
-		}
-		start += len(items)
+		return false, len(items), nil
 	}
-	out, err := json.Marshal(filtered)
-	return out, provenance, err
+
+	// The whole walk is one live fetch, so auto mode picks one source: a page
+	// that fails falls back to the mirror for the whole result, never a mix.
+	data, prov, err := resolveReadViaClient(ctx, c, flags, "items", false, "/items", params, func() (json.RawMessage, error) {
+		for start := 0; ; {
+			pageParams := cloneStringMap(params)
+			pageParams["start"] = strconv.Itoa(start)
+			pageParams["limit"] = strconv.Itoa(pageSize)
+			page, err := c.GetWithHeadersContext(ctx, "/items", pageParams, nil)
+			if err != nil {
+				return nil, err
+			}
+			done, rows, err := accept(page)
+			if err != nil {
+				return nil, err
+			}
+			if done || rows < pageSize {
+				return json.Marshal(filtered)
+			}
+			start += rows
+		}
+	})
+	if err != nil {
+		return nil, DataProvenance{}, err
+	}
+	// The mirror answers every match at once, so it still needs the filters.
+	if prov.Source != "live" {
+		filtered = filtered[:0]
+		if _, _, err := accept(data); err != nil {
+			return nil, DataProvenance{}, err
+		}
+		data, err = json.Marshal(filtered)
+	}
+	return data, prov, err
 }
