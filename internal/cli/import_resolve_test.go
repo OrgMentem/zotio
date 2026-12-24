@@ -446,6 +446,7 @@ func TestImportResolveManifestReclassifiesEditedCreateAgainstLibrary(t *testing.
 	if _, _, err := db.UpsertBatchContext(context.Background(), "items", []json.RawMessage{
 		json.RawMessage(`{"key":"NNWIIM8C","data":{"key":"NNWIIM8C","itemType":"journalArticle","title":"Held","DOI":"10.1007/bf03392100"}}`),
 		json.RawMessage(`{"key":"PDFNNWII","data":{"key":"PDFNNWII","itemType":"attachment","parentItem":"NNWIIM8C","contentType":"application/pdf"}}`),
+		json.RawMessage(`{"key":"NOPDF222","data":{"key":"NOPDF222","itemType":"journalArticle","title":"Bare","DOI":"10.1/nopdf"}}`),
 	}); err != nil {
 		t.Fatalf("seed library item: %v", err)
 	}
@@ -465,6 +466,9 @@ func TestImportResolveManifestReclassifiesEditedCreateAgainstLibrary(t *testing.
 			Path: "/tmp/BF03392100.pdf", Classification: "new", Action: "create",
 			IdentifierType: "doi", Identifier: "10.1007/BF03392100", Status: "resolved",
 			Item: map[string]any{"itemType": "journalArticle", "title": "Held", "DOI": "10.1007/BF03392100"},
+		}, {
+			// A discovered work has no file, so there is nothing to attach.
+			Classification: "new", Action: "create", IdentifierType: "doi", Identifier: "10.1/nopdf", Status: "unresolved",
 		}},
 	}); err != nil {
 		t.Fatalf("encode manifest: %v", err)
@@ -488,6 +492,9 @@ func TestImportResolveManifestReclassifiesEditedCreateAgainstLibrary(t *testing.
 	entry := got.Entries[0]
 	if entry.Classification != "duplicate" || entry.Action == "create" || entry.MatchedKey != "NNWIIM8C" || entry.Item != nil {
 		t.Fatalf("entry = %+v, want a duplicate of NNWIIM8C that apply does not create", entry)
+	}
+	if bare := got.Entries[1]; bare.Classification != "duplicate" || bare.Action != "skip" || bare.MatchedKey != "NOPDF222" {
+		t.Fatalf("entry without a file = %+v, want a skipped duplicate of NOPDF222", bare)
 	}
 }
 
@@ -650,5 +657,65 @@ func TestImportEntrySourceURLEncodesReservedDOICharacters(t *testing.T) {
 	}
 	if got := itemCreateSourceURI(map[string]any{"DOI": "10.1000/456#789"}); got != "https://doi.org/10.1000/456%23789" {
 		t.Fatalf("item source URI = %q, want the # encoded", got)
+	}
+}
+
+// Two PDFs of one paper propose one item; the second file is named, not
+// dropped.
+func TestImportResolveDirectoryCreatesOneItemPerDOI(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a 10.1234%2Fdemo.pdf", "b 10.1234%2FDEMO.pdf"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"message":{"type":"journal-article","title":["Demo"]}}`))
+	}))
+	t.Cleanup(srv.Close)
+	withBase(t, &enrichCrossRefBase, srv.URL)
+	iprSeedSyncedLibrary(t)
+
+	cmd := newImportResolveCmd(&rootFlags{timeout: 5 * time.Second})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{dir})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("import resolve dir: %v", err)
+	}
+	var got importManifest
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	if len(got.Entries) != 2 || got.Entries[0].Action != "create" {
+		t.Fatalf("entries = %+v, want the first to create the item", got.Entries)
+	}
+	if second := got.Entries[1]; second.Action != "skip" || second.Item != nil || !strings.Contains(second.Note, "entry 1") {
+		t.Fatalf("second entry = %+v, want a skip naming entry 1", second)
+	}
+
+	// Entries that a provider failure left unresolved become creates only in
+	// the refresh, which must apply the same rule.
+	for i := range got.Entries {
+		got.Entries[i].Action, got.Entries[i].Status, got.Entries[i].Item = "create", "unresolved", nil
+	}
+	manifestPath := writeImportApplyTestManifest(t, got)
+	cmd = newImportResolveCmd(&rootFlags{timeout: 5 * time.Second})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{manifestPath})
+	out.Reset()
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("import resolve manifest: %v", err)
+	}
+	got = importManifest{}
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("decode refreshed manifest: %v", err)
+	}
+	if got.Entries[0].Action != "create" || got.Entries[1].Action != "skip" {
+		t.Fatalf("refreshed entries = %+v, want one create", got.Entries)
 	}
 }
