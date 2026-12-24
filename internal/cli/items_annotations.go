@@ -28,13 +28,19 @@ func newItemsAnnotationsCmd(flags *rootFlags) *cobra.Command {
 			if err := requireParentItem(cmd.Context(), c, flags, args[0]); err != nil {
 				return err
 			}
-			path := "/items/{itemKey}/children"
-			path = replacePathParam(path, "itemKey", args[0])
-			params := map[string]string{"itemType": "annotation"}
-			data, prov, err := resolveRead(cmd.Context(), c, flags, "items", false, path, params, nil)
+			// A paper's annotations are children of its attachments, so walk
+			// them as export and timeline do.
+			reader := newAnnotationReader(cmd, flags, flags, c)
+			annotations, err := reader.childAnnotations(cmd.Context(), args[0])
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}
+			data, err := json.Marshal(annotations)
+			if err != nil {
+				return err
+			}
+			prov := reader.provenance()
+			prov.ResourceType = "items"
 			if flagColor != "" || flagType != "" {
 				data, err = filterAnnotationItems(data, flagColor, flagType)
 				if err != nil {

@@ -2,7 +2,14 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -143,5 +150,63 @@ func TestFilterAnnotationItems_AllColors(t *testing.T) {
 		if c := jsonStringField(got[0], "annotationColor"); c != tc.hex {
 			t.Fatalf("%s matched %q, want %q", tc.name, c, tc.hex)
 		}
+	}
+}
+
+// Annotations are children of a paper's attachments, not of the paper, and
+// Zotero returns 25 rows per request unless paged.
+func TestItemsAnnotationsReadsThroughAttachments(t *testing.T) {
+	const total = 30
+	annotations := make([]string, 0, total)
+	for i := range total {
+		key := fmt.Sprintf("ANN%03d", i)
+		annotations = append(annotations, `{"key":"`+key+`","data":{"key":"`+key+`","itemType":"annotation","parentItem":"PDFA2345"}}`)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit == 0 {
+			limit = 25
+		}
+		start, _ := strconv.Atoi(r.URL.Query().Get("start"))
+		page := func(rows []string) {
+			from := min(start, len(rows))
+			_, _ = w.Write([]byte("[" + strings.Join(rows[from:min(from+limit, len(rows))], ",") + "]"))
+		}
+		switch r.URL.Path {
+		case "/users/0/items/PAPR2345":
+			_, _ = w.Write([]byte(`{"key":"PAPR2345","data":{"key":"PAPR2345","itemType":"journalArticle"}}`))
+		case "/users/0/items/PAPR2345/children":
+			if r.URL.Query().Get("itemType") == "annotation" {
+				page(nil)
+				return
+			}
+			page([]string{`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","parentItem":"PAPR2345"}}`})
+		case "/users/0/items/PDFA2345/children":
+			page(annotations)
+		default:
+			t.Errorf("unexpected request %s", r.URL.String())
+			http.Error(w, "unexpected request", http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+
+	cmd := newItemsAnnotationsCmd(&rootFlags{asJSON: true, dataSource: "live", noCache: true})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"PAPR2345"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("items annotations: %v", err)
+	}
+	env := decodeResultsArrayEnvelope(t, out.Bytes())
+	if len(env.Results) != total {
+		t.Fatalf("got %d annotations, want %d", len(env.Results), total)
+	}
+	if data, ok := env.Results[0]["data"].(map[string]any); !ok || data["parentItem"] != "PDFA2345" {
+		t.Fatalf("results[0] = %#v, want the raw Zotero item", env.Results[0])
 	}
 }
