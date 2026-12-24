@@ -37,7 +37,7 @@ func newItemsChildrenCmd(flags *rootFlags) *cobra.Command {
 			if flagItemType != "" {
 				params["itemType"] = fmt.Sprintf("%v", flagItemType)
 			}
-			data, prov, err := resolveRead(cmd.Context(), c, flags, "items", false, path, params, nil)
+			data, prov, err := resolveListRead(cmd.Context(), c, flags, "items", false, path, params)
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}
