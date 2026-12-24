@@ -42,8 +42,8 @@ jobs:
         with:
           persist-credentials: false
       # Scoped to go.mod rather than a recursive scan: the docs toolchain pins
-      # in docs/requirements.txt are not shipped in any binary, and failing the
-      # release gate on them would train everyone to ignore this job.
+      # in docs/requirements.txt are not shipped in any binary, and failing
+      # this job on them would train everyone to ignore it.
       #
       # The action pin fixes action.yml, not the image it runs: that action.yml
       # names docker://ghcr.io/google/osv-scanner-action:v2.5.1, a mutable tag.
