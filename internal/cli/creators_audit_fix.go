@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -107,7 +108,7 @@ supported.`,
 			}
 
 			var renameApply func(creatorRenameUpdate) (string, any, error)
-			ops, err := buildCreatorAuditFixOps(db, plans, func(update creatorRenameUpdate) (string, any, error) {
+			ops, err := buildCreatorAuditFixOps(db, plans, creatorNameSplits(occurrences), func(update creatorRenameUpdate) (string, any, error) {
 				if renameApply == nil {
 					err := errors.New("write client not initialized")
 					return "failed", err.Error(), err
@@ -256,7 +257,7 @@ func creatorVariantItemKeySet(member *creatorNameVariant) map[string]bool {
 	return keys
 }
 
-func buildCreatorAuditFixOps(db localQueryStore, plans []creatorAuditFixPlan, apply func(creatorRenameUpdate) (string, any, error)) ([]mutation.Op, error) {
+func buildCreatorAuditFixOps(db localQueryStore, plans []creatorAuditFixPlan, splits map[string]creatorNameSplit, apply func(creatorRenameUpdate) (string, any, error)) ([]mutation.Op, error) {
 	if len(plans) == 0 {
 		return nil, nil
 	}
@@ -281,6 +282,9 @@ func buildCreatorAuditFixOps(db localQueryStore, plans []creatorAuditFixPlan, ap
 		item, err := loadCreatorAuditFixItem(db, key)
 		if err != nil {
 			return nil, fmt.Errorf("loading item %s: %w", key, err)
+		}
+		for alias, canonical := range renamesByItem[key] {
+			renamesByItem[key][alias] = creatorRenameTarget(item, alias, canonical, splits[canonical])
 		}
 		update, ok, err := buildCreatorRenameUpdate(key, item, renamesByItem[key])
 		if err != nil {
@@ -361,8 +365,10 @@ func renamedItemCreators(item map[string]any, renames map[string]string) ([]any,
 		display := creatorDisplayNameFromObject(copied)
 		if canonical, ok := renames[display]; ok {
 			rewriteCreatorDisplayName(copied, canonical)
-			changed = true
-			changedAliases[display] = canonical
+			if !reflect.DeepEqual(copied, creatorObj) {
+				changed = true
+				changedAliases[display] = canonical
+			}
 		}
 		renamed = append(renamed, copied)
 	}
@@ -397,14 +403,29 @@ func creatorDisplayNameFromObject(creator map[string]any) string {
 	return display
 }
 
+// rewriteCreatorDisplayName gives creator the display name displayName. The
+// result depends only on the two arguments, so the write-plane PATCH and the
+// mirror write-through, which both call it, produce the same record.
+//
+// A display name does not say where the surname starts, so the stored creator
+// does where it can: a single-field name stays single-field; "Last, First" is
+// an explicit split; otherwise the old surname (or given name, with a surname
+// of as many words as before) is kept. Only a name that shares neither is split
+// at its last space. Renaming to the current display name changes nothing.
 func rewriteCreatorDisplayName(creator map[string]any, displayName string) {
+	if collapseCreatorWhitespace(displayName) == creatorDisplayNameFromObject(creator) {
+		return
+	}
 	if name, ok := creator["name"].(string); ok && collapseCreatorWhitespace(name) != "" {
 		creator["name"] = displayName
 		delete(creator, "firstName")
 		delete(creator, "lastName")
 		return
 	}
-	firstName, lastName := parseCreatorSingleName(displayName)
+	oldFirst, _ := creator["firstName"].(string)
+	oldLast, _ := creator["lastName"].(string)
+	oldFirst, oldLast = collapseCreatorWhitespace(oldFirst), collapseCreatorWhitespace(oldLast)
+	firstName, lastName := splitCreatorDisplayName(displayName, oldFirst, oldLast)
 	delete(creator, "name")
 	if firstName != "" {
 		creator["firstName"] = firstName
@@ -416,6 +437,101 @@ func rewriteCreatorDisplayName(creator map[string]any, displayName string) {
 	} else {
 		delete(creator, "lastName")
 	}
+}
+
+func splitCreatorDisplayName(displayName, oldFirst, oldLast string) (first, last string) {
+	// A surname that itself holds a comma ("Smith, Jr.") makes a comma in the
+	// new name part of the surname, not a "Last, First" separator.
+	explicit := strings.Contains(displayName, ",") && !strings.Contains(oldLast, ",")
+	if oldFirst == "" && oldLast != "" {
+		// Stored as a surname only (institutions). It splits only when the
+		// comma form reorders the very same words: "John Smith" -> "Smith, John".
+		if explicit {
+			first, last = parseCreatorSingleName(displayName)
+			if strings.EqualFold(collapseCreatorWhitespace(first+" "+last), oldLast) {
+				return first, last
+			}
+		}
+		return "", displayName
+	}
+	if explicit {
+		return parseCreatorSingleName(displayName)
+	}
+	words := strings.Fields(displayName)
+	lastWords := len(strings.Fields(oldLast))
+	if cut := len(words) - lastWords; lastWords > 0 && cut >= 0 {
+		if strings.EqualFold(strings.Join(words[cut:], " "), oldLast) {
+			return strings.Join(words[:cut], " "), strings.Join(words[cut:], " ")
+		}
+		firstWords := len(strings.Fields(oldFirst))
+		if firstWords > 0 && firstWords == cut && strings.EqualFold(strings.Join(words[:cut], " "), oldFirst) {
+			return strings.Join(words[:cut], " "), strings.Join(words[cut:], " ")
+		}
+	}
+	return parseCreatorSingleName(displayName)
+}
+
+// creatorNameSplit is where a stored record says a display name divides.
+type creatorNameSplit struct{ first, last string }
+
+// creatorNameSplits maps each display name to the split its records store:
+// the most frequent one, then the longer surname. Single-field names without a
+// comma and one-part names carry no split.
+func creatorNameSplits(occurrences []*creatorOccurrence) map[string]creatorNameSplit {
+	counts := make(map[string]map[creatorNameSplit]int)
+	for _, occ := range occurrences {
+		if occ.SingleField || occ.FirstName == "" || occ.LastName == "" {
+			continue
+		}
+		if counts[occ.DisplayName] == nil {
+			counts[occ.DisplayName] = make(map[creatorNameSplit]int)
+		}
+		counts[occ.DisplayName][creatorNameSplit{occ.FirstName, occ.LastName}]++
+	}
+	splits := make(map[string]creatorNameSplit, len(counts))
+	for display, bySplit := range counts {
+		var best creatorNameSplit
+		for split, n := range bySplit {
+			switch {
+			case n < bySplit[best]:
+			case n > bySplit[best], len(split.last) > len(best.last),
+				len(split.last) == len(best.last) && split.last > best.last:
+				best = split
+			}
+		}
+		splits[display] = best
+	}
+	return splits
+}
+
+// creatorRenameTarget is the name to rename alias to on item: canonical, or its
+// "Last, First" form when a two-part record on the item would otherwise not get
+// the split the canonical records store. The split travels inside the name so
+// that the plan shows it and the write and the mirror replay agree on it.
+func creatorRenameTarget(item map[string]any, alias, canonical string, split creatorNameSplit) string {
+	if split.last == "" || strings.Contains(split.last, ",") {
+		return canonical
+	}
+	data, _ := item["data"].(map[string]any)
+	creators, _ := data["creators"].([]any)
+	for _, raw := range creators {
+		creator, ok := raw.(map[string]any)
+		if !ok || creatorDisplayNameFromObject(creator) != alias {
+			continue
+		}
+		name, _ := creator["name"].(string)
+		first, _ := creator["firstName"].(string)
+		last, _ := creator["lastName"].(string)
+		if collapseCreatorWhitespace(name) != "" || collapseCreatorWhitespace(first) == "" || strings.Contains(last, ",") {
+			continue
+		}
+		copied := copyCreatorObject(creator)
+		rewriteCreatorDisplayName(copied, canonical)
+		if copied["firstName"] != split.first || copied["lastName"] != split.last {
+			return split.last + ", " + split.first
+		}
+	}
+	return canonical
 }
 
 // applyCreatorRenameUpdate performs the rename(s) against the write plane.

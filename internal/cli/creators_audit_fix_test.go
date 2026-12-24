@@ -483,3 +483,62 @@ func TestCreatorsAuditFixMapParsingErrors(t *testing.T) {
 		t.Fatalf("whitespace-collapsed map = %v, %v; want J. Smith -> John Smith", got, err)
 	}
 }
+
+func TestRewriteCreatorDisplayNameKeepsKnownSplit(t *testing.T) {
+	two := func(first, last string) map[string]any {
+		return map[string]any{"creatorType": "author", "firstName": first, "lastName": last}
+	}
+	lastOnly := func(last string) map[string]any {
+		return map[string]any{"creatorType": "author", "lastName": last}
+	}
+	for _, tt := range []struct {
+		creator map[string]any
+		to      string
+		want    map[string]any
+	}{
+		{two("L.", "van Beethoven"), "Ludwig van Beethoven", two("Ludwig", "van Beethoven")},
+		{two("Gabriel", "Garcia Marquez"), "Gabriel García Márquez", two("Gabriel", "García Márquez")},
+		{two("Gabriel", "García Márquez"), "Gabriel García Márquez", two("Gabriel", "García Márquez")},
+		{two("Gabriel García", "Márquez"), "García Márquez, Gabriel", two("Gabriel", "García Márquez")},
+		{two("John", "Smith"), "John Smithson", two("John", "Smithson")},
+		{lastOnly("World Health Organization"), "World Health Organisation", lastOnly("World Health Organisation")},
+		{lastOnly("Acme Inc."), "Acme, Inc.", lastOnly("Acme, Inc.")},
+		{lastOnly("John Smith"), "Smith, John", two("John", "Smith")},
+	} {
+		from := creatorDisplayNameFromObject(tt.creator)
+		got := copyCreatorObject(tt.creator)
+		rewriteCreatorDisplayName(got, tt.to)
+		if !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("rename %q -> %q = %v, want %v", from, tt.to, got, tt.want)
+		}
+	}
+}
+
+// The canonical record knows where the surname starts; the alias records, each
+// split differently, must get that split remotely and in the mirror alike.
+func TestCreatorsAuditFixAndRenameUseCanonicalSplit(t *testing.T) {
+	items := []json.RawMessage{
+		json.RawMessage(`{"key":"K1","version":1,"data":{"key":"K1","version":1,"itemType":"book","creators":[{"creatorType":"author","firstName":"Gabriel","lastName":"García Márquez"}]}}`),
+		json.RawMessage(`{"key":"K2","version":2,"data":{"key":"K2","version":2,"itemType":"book","creators":[{"creatorType":"author","firstName":"Gabriel","lastName":"García Márquez"}]}}`),
+		json.RawMessage(`{"key":"K3","version":3,"data":{"key":"K3","version":3,"itemType":"book","creators":[{"creatorType":"author","firstName":"gabriel","lastName":"garcía márquez"}]}}`),
+		json.RawMessage(`{"key":"K4","version":4,"data":{"key":"K4","version":4,"itemType":"book","creators":[{"creatorType":"author","firstName":"G. García","lastName":"Márquez"}]}}`),
+	}
+	want := []map[string]string{{"creatorType": "author", "firstName": "Gabriel", "lastName": "García Márquez"}}
+	seedCreatorAuditFixStore(t, items)
+	srv := newCreatorAuditFixServer(t, items)
+	oldMirror := mirrorWriteThrough
+	mirrorWriteThrough = applyMirrorWriteThrough
+	t.Cleanup(func() { mirrorWriteThrough = oldMirror })
+
+	if _, _, err := runCreatorAuditFixCmd(t, creatorAuditFixApplyFlags(), srv.server.URL); err != nil {
+		t.Fatalf("creators audit fix apply: %v", err)
+	}
+	assertCreatorPatch(t, srv.patches["K3"], "3", want)
+	assertStoredCreators(t, "K3", want)
+
+	if _, err := runCreatorsRenameTestCmd(t, creatorAuditFixApplyFlags(), srv.server.URL, "--from", "G. García Márquez", "--to", "Gabriel García Márquez"); err != nil {
+		t.Fatalf("creators rename apply: %v", err)
+	}
+	assertCreatorPatch(t, srv.patches["K4"], "4", want)
+	assertStoredCreators(t, "K4", want)
+}
