@@ -1724,7 +1724,7 @@
   },
   {
     "name": "items_add_to_collection",
-    "description": "Add an item to a top-level collection identified by name, creating the\ncollection when no collection of that name exists.\n\nPrefer this when you know the collection by name. When you already have the\ncollection key, or need to move many items at once or remove a membership, use\n'zotio items move --to \u003ccollectionKey\u003e' (also --from, --keys-from); this command\nresolves the name and then applies the same membership change.\n\nThe plan holds two operations when the collection has to be created -- a\ncollection create plus an item membership change -- because two writes happen.",
+    "description": "Add an item to a top-level collection identified by name, creating the\ncollection when no top-level collection of that name exists. Nested collections\nare ignored. When several top-level collections share the name, the command\nrefuses; pick one with 'zotio items move --to \u003ccollectionKey\u003e'.\n\nPrefer this when you know the collection by name. When you already have the\ncollection key, or need to move many items at once or remove a membership, use\n'zotio items move --to \u003ccollectionKey\u003e' (also --from, --keys-from); this command\nresolves the name and then applies the same membership change.\n\nThe plan holds two operations when the collection has to be created -- a\ncollection create plus an item membership change -- because two writes happen.",
     "inputSchema": {
       "properties": {
         "allow-destructive": {
@@ -2421,7 +2421,7 @@
           "type": "integer"
         },
         "sort": {
-          "description": "Sort field (dateAdded, dateModified, title, creator, type, date, publisher, publicationTitle, journalAbbreviation,...",
+          "description": "Sort field (dateAdded, dateModified, title, creator, itemType, date, publisher, publicationTitle, journalAbbreviation,...",
           "type": "string"
         },
         "start": {
@@ -2610,7 +2610,7 @@
   },
   {
     "name": "items_open",
-    "description": "Build a zotero:// desktop deep link for an item (default), a collection\n(--target collection), or a PDF attachment (--target attachment), then print it or\nlaunch it (--launch) via the OS handler (open on macOS, xdg-open on Linux,\nrundll32 on Windows).\n\nThe link targets the personal library by default, or a group library when the\nglobal --group \u003cid\u003e flag (or ZOTERO_GROUP) is set. With --agent/--json the\ncommand emits {uri, target_type, library_scope, launched}.",
+    "description": "Build a zotero:// desktop deep link for an item (default), a collection\n(--target collection), or a PDF attachment (--target attachment), then print it or\nlaunch it (--launch) via the OS handler (open on macOS, xdg-open on Linux,\nrundll32 on Windows). --launch --dry-run prints the link and launches nothing.\n\nThe link targets the personal library by default, or a group library when the\nglobal --group \u003cid\u003e flag (or ZOTERO_GROUP) is set. With --agent/--json the\ncommand emits {uri, target_type, library_scope, launched}.",
     "inputSchema": {
       "properties": {
         "allow-destructive": {
@@ -3982,7 +3982,7 @@
   },
   {
     "name": "tags_delete",
-    "description": "Delete one or more tags by removing each from every item that carries it. Each carrier is one version-guarded item write, so the run is previewed by default, journaled, and undone with `journal undo`. Zotero's DELETE /tags endpoint is never called.",
+    "description": "Delete one or more tags by removing each from every item that carries it. Trashed items are not included: they keep the tag. Each carrier is one version-guarded item write, so the run is previewed by default, journaled, and undone with `journal undo`. Zotero's DELETE /tags endpoint is never called.",
     "inputSchema": {
       "properties": {
         "allow-destructive": {
@@ -4144,7 +4144,7 @@
   },
   {
     "name": "tags_rename",
-    "description": "Rename a tag across matching items",
+    "description": "Rename a tag on every item that carries it. When an item already carries the new name, the two tags merge; the merged tag is manual if either one was manual. Trashed items are not included: they keep the old tag.",
     "inputSchema": {
       "properties": {
         "allow-destructive": {

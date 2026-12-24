@@ -1770,7 +1770,9 @@ zotio items
 Add an item to a named collection, creating it when needed
 
 Add an item to a top-level collection identified by name, creating the
-collection when no collection of that name exists.
+collection when no top-level collection of that name exists. Nested collections
+are ignored. When several top-level collections share the name, the command
+refuses; pick one with 'zotio items move --to &lt;collectionKey&gt;'.
 
 Prefer this when you know the collection by name. When you already have the
 collection key, or need to move many items at once or remove a membership, use
@@ -2059,8 +2061,8 @@ zotio items delete <itemKey...> | --keys-from <file|-> [flags]
 Examples:
 
 ```bash
-zotio items delete ABC12345
-  zotio items delete ABC12345 DEF67890 --yes
+zotio items delete ABCD2345
+  zotio items delete ABCD2345 EFGH6789 --yes
   zotio items delete --keys-from dead-imports.txt --yes
 ```
 
@@ -2431,7 +2433,7 @@ zotio items list --limit 20 --item-type journalArticle
 | `--limit` | `int` | `0` | Maximum number of items to return (0 = no limit) |
 | `--query` | `string` |  | Quick search across title, creator, and year; quote multi-word queries |
 | `--since-version` | `int` | `0` | Return only items modified after this library version number |
-| `--sort` | `string` |  | Sort field (dateAdded, dateModified, title, creator, type, date, publisher, publicationTitle, journalAbbreviation,... |
+| `--sort` | `string` |  | Sort field (dateAdded, dateModified, title, creator, itemType, date, publisher, publicationTitle, journalAbbreviation,... |
 | `--start` | `int` | `0` | Pagination offset (zero-based) |
 | `--tag` | `string` |  | Filter by tag name |
 
@@ -2523,7 +2525,7 @@ Print or launch a Zotero desktop deep link (item, collection, or PDF)
 Build a zotero:// desktop deep link for an item (default), a collection
 (--target collection), or a PDF attachment (--target attachment), then print it or
 launch it (--launch) via the OS handler (open on macOS, xdg-open on Linux,
-rundll32 on Windows).
+rundll32 on Windows). --launch --dry-run prints the link and launches nothing.
 
 The link targets the personal library by default, or a group library when the
 global --group &lt;id&gt; flag (or ZOTERO_GROUP) is set. With --agent/--json the
@@ -2611,7 +2613,7 @@ zotio items restore <itemKey...> | --keys-from <file|-> [flags]
 Examples:
 
 ```bash
-zotio items restore ABC12345
+zotio items restore ABCD2345
   zotio items restore --keys-from keys.txt --yes
 ```
 
@@ -2728,7 +2730,7 @@ zotio items tags [itemKey]
 Examples:
 
 ```bash
-zotio items tags list ABC12345
+zotio items tags list ABCD2345
 ```
 
 #### `zotio items tags add`
@@ -2757,7 +2759,7 @@ zotio items tags list <itemKey>
 Examples:
 
 ```bash
-zotio items tags list ABC12345
+zotio items tags list ABCD2345
 ```
 
 #### `zotio items tags remove`
@@ -2889,7 +2891,7 @@ zotio items update <itemKey> [flags]
 Examples:
 
 ```bash
-zotio items update ABCD1234 --title "Updated title"
+zotio items update ABCD2345 --title "Updated title"
 ```
 
 | Flag | Type | Default | Description |
@@ -3714,7 +3716,7 @@ zotio tags audit fix --yes
 
 Delete tags by removing them from every item that carries them
 
-Delete one or more tags by removing each from every item that carries it. Each carrier is one version-guarded item write, so the run is previewed by default, journaled, and undone with `journal undo`. Zotero's DELETE /tags endpoint is never called.
+Delete one or more tags by removing each from every item that carries it. Trashed items are not included: they keep the tag. Each carrier is one version-guarded item write, so the run is previewed by default, journaled, and undone with `journal undo`. Zotero's DELETE /tags endpoint is never called.
 
 ```
 zotio tags delete <name>... [flags]
@@ -3792,6 +3794,8 @@ zotio tags prune --automatic [--min-items N] [flags]
 ### `zotio tags rename`
 
 Rename a tag across matching items
+
+Rename a tag on every item that carries it. When an item already carries the new name, the two tags merge; the merged tag is manual if either one was manual. Trashed items are not included: they keep the old tag.
 
 ```
 zotio tags rename --from <oldTag> --to <newTag> [flags]
