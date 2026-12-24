@@ -641,7 +641,7 @@ func TestAppliedPermanentDeleteWritesTheMarkerAndSuppressesTheStaleRow(t *testin
 			return
 		}
 		w.Header().Set("Last-Modified-Version", "7")
-		_, _ = w.Write([]byte(`{"key":"AZAZ0004","version":7,"data":{"key":"AZAZ0004","itemType":"book"}}`))
+		_, _ = w.Write([]byte(`{"key":"AZAZ0004","version":7,"data":{"key":"AZAZ0004","itemType":"book"},"meta":{"numChildren":0}}`))
 	}))
 	defer writePlane.Close()
 

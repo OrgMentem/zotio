@@ -33,6 +33,9 @@ func TestItemsCmdsReplacementAndDeletePreviews(t *testing.T) {
 		case "/users/0/collections/CHILDAA3/collections", "/users/0/collections/GRANDAA2/collections":
 			_, _ = io.WriteString(w, `[]`)
 			return
+		case "/users/0/items/ABCD2345/children":
+			_, _ = io.WriteString(w, `[{"key":"NOTEAA22","data":{"itemType":"note"},"meta":{"numChildren":0}},{"key":"LINKAA22","data":{"itemType":"attachment","linkMode":"linked_url"}}]`)
+			return
 		}
 		w.Header().Set("Last-Modified-Version", "7")
 		_, _ = io.WriteString(w, `{"key":"ABCD2345","version":7,"data":{"title":"Target title","name":"Target collection","tags":[{"tag":"old"}],"collections":["EFGH6789"]},"meta":{"numChildren":2,"numItems":4,"numCollections":1}}`)

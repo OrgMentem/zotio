@@ -31,7 +31,7 @@ func TestWriteCommandsPreviewWithoutApproval(t *testing.T) {
 		w.Header().Set("Last-Modified-Version", "42")
 		switch r.URL.Path {
 		case "/users/0/items/ITEMAAA2":
-			_, _ = io.WriteString(w, `{"key":"ITEMAAA2","data":{"title":"Item","deleted":0}}`)
+			_, _ = io.WriteString(w, `{"key":"ITEMAAA2","data":{"title":"Item","deleted":0},"meta":{"numChildren":0}}`)
 		case "/users/0/items/TRASHED2":
 			_, _ = io.WriteString(w, `{"key":"TRASHED2","data":{"title":"Item","deleted":1}}`)
 		case "/users/0/collections/CLCTAB23":

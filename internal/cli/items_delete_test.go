@@ -51,7 +51,7 @@ func deleteVersionServer(t *testing.T, version string) (*httptest.Server, *[]del
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			w.Header().Set("Last-Modified-Version", version)
-			_, _ = w.Write([]byte(`{"key":"K","version":` + version + `,"data":{}}`))
+			_, _ = w.Write([]byte(`{"key":"K","version":` + version + `,"data":{},"meta":{"numChildren":0}}`))
 			return
 		}
 		mu.Lock()
@@ -108,7 +108,7 @@ func TestItemsDeletePermanentRequiresDestructiveGate(t *testing.T) {
 			t.Error("permanent delete applied without --allow-destructive")
 		}
 		w.Header().Set("Last-Modified-Version", "42")
-		_, _ = w.Write([]byte(`{"key":"K","version":42,"data":{}}`))
+		_, _ = w.Write([]byte(`{"key":"K","version":42,"data":{},"meta":{"numChildren":0}}`))
 	}))
 	defer srv.Close()
 
