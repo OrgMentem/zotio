@@ -381,3 +381,25 @@ func TestFetchArxivPreprintCandidatesSelectsBibliographicItemsAcrossPages(t *tes
 		}
 	}
 }
+
+// An item that already records the published DOI, as preprint-check fix
+// leaves it, is not reported again.
+func TestCheckPreprintCandidateDropsRemediatedItem(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Hostname() == "export.arxiv.org" {
+			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<arxiv:doi>10.2000/published</arxiv:doi>`)), nil
+		}
+		return testHTTPResponse(http.StatusOK, crossrefWorkJSON("10.2000/published", "Journal", 2025)), nil
+	})}
+	item := map[string]any{"key": "PUB1", "data": map[string]any{
+		"url":   "https://arxiv.org/abs/2401.00001",
+		"extra": "zotio preprint-check: published as doi:10.2000/published (Journal, 2025) on 2026-10-01",
+	}}
+	result, err := checkPreprintCandidate(context.Background(), item, client)
+	if err != nil {
+		t.Fatalf("checkPreprintCandidate: %v", err)
+	}
+	if findings := preprintCheckFindings([]preprintCheckResult{result}); len(findings) != 0 {
+		t.Fatalf("findings = %+v, want none for a remediated item", findings)
+	}
+}
