@@ -153,18 +153,18 @@ func TestActiveGroupIDIsRaceFreeAgainstConcurrentGroupScopeWrites(t *testing.T) 
 					}
 				}
 
-				vid := vaultLibraryID(nil)
+				vid := vaultLibraryIDFor(activeGroupIDLocked(), nil)
 				if vid != "" && vid != "groups/11111" && vid != "groups/22222" {
 					if !strings.HasPrefix(vid, "users/") {
 						select {
-						case errCh <- "vaultLibraryID()=" + vid + " not in allowed set":
+						case errCh <- "vaultLibraryIDFor()=" + vid + " not in allowed set":
 						default:
 						}
 					}
 				}
 				if vid == "groups/" {
 					select {
-					case errCh <- "vaultLibraryID()=groups/ is torn value":
+					case errCh <- "vaultLibraryIDFor()=groups/ is torn value":
 					default:
 					}
 				}

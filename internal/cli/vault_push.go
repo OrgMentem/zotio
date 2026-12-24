@@ -1099,25 +1099,6 @@ func loadVaultNoteSet(outDir string) (vaultNoteSet, error) {
 	return set, nil
 }
 
-func loadPushNotesWithWarnings(outDir string) ([]*pushNote, []string, error) {
-	set, err := loadVaultNoteSet(outDir)
-	return set.notes, set.warnings, err
-}
-
-func loadPushNotes(outDir string) ([]*pushNote, error) {
-	notes, _, err := loadPushNotesWithWarnings(outDir)
-	return notes, err
-}
-
-func parsePushNote(path string) (*pushNote, error) {
-	data, err := readVaultFile(path)
-	if err != nil || data == nil {
-		return nil, err
-	}
-	body := string(data)
-	return parsePushNoteData(path, body, parseVaultNoteIdentity(body))
-}
-
 func parsePushNoteData(path, body string, id vaultNoteIdentity) (*pushNote, error) {
 	region, has := extractNotesRegion(body)
 	st, serr := parseStateComment(body)
