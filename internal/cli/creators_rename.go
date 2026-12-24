@@ -28,7 +28,13 @@ own choosing) with this command.
 The rename PATCHes each affected item with its full creators array and a
 version precondition, preserving creatorType, creator order, and unrelated
 creators. It handles both creator shapes: firstName/lastName and a single name
-field.`,
+field.
+
+A display name does not say where the surname starts. Write --to as
+"Last, First" to set the split. Otherwise a record takes the split that records
+already named --to store, then keeps its own surname when --to ends with it. A
+single-field or surname-only name stays that way. Renaming a name to itself
+changes nothing.`,
 		Example: `  # Without --allow-destructive the preview is refused (ok:false, destructive_opt_in_required)
   zotio creators rename --from "Adam J Rock" --to "Adam J. Rock" --allow-destructive
   zotio creators rename --from "Adam J Rock" --to "Adam J. Rock" --allow-destructive --yes
@@ -68,8 +74,13 @@ field.`,
 			}
 
 			plans := []creatorAuditFixPlan{{alias: flagFrom, canonical: flagTo, itemKeys: itemKeys}}
+			// The whole library says how --to divides, not only --scope.
+			library, err := queryCreatorAuditOccurrences(db, scopeResult{All: true})
+			if err != nil {
+				return fmt.Errorf("querying creators: %w", err)
+			}
 			var renameApply func(creatorRenameUpdate) (string, any, error)
-			ops, err := buildCreatorAuditFixOps(db, plans, func(update creatorRenameUpdate) (string, any, error) {
+			ops, err := buildCreatorAuditFixOps(db, plans, creatorNameSplits(library), func(update creatorRenameUpdate) (string, any, error) {
 				if renameApply == nil {
 					err := errors.New("write client not initialized")
 					return "failed", err.Error(), err

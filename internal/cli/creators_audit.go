@@ -95,7 +95,10 @@ type creatorOccurrence struct {
 	NormLast     string
 	FirstTokens  []string
 	NameHash     string
-	ORCIDs       []creatorORCIDAttribution
+	// SingleField marks a name stored in the single name field with no comma:
+	// its first/last parts above are a guess at the last space.
+	SingleField bool
+	ORCIDs      []creatorORCIDAttribution
 }
 
 type creatorORCIDAttribution struct {
@@ -317,6 +320,7 @@ WHERE i.resource_type='items'
 			NormLast:     normLast,
 			FirstTokens:  creatorAuditTokens(normFirst),
 			NameHash:     creatorAuditNameHash(normFull),
+			SingleField:  lastName == "" && name != "" && !strings.Contains(name, ","),
 		}
 		occurrences = append(occurrences, occ)
 	}
