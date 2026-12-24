@@ -13,10 +13,7 @@
 
 package mutation
 
-import (
-	"fmt"
-	"slices"
-)
+import "fmt"
 
 // reversibleFields lists membership changes whose planned Changes invert on
 // their own. Captured Revert changes, creates, trash and restore use other paths.
@@ -181,10 +178,23 @@ func InverseOps(entry JournalEntry) (inverse []Op, refused []ReversalRefusal) {
 			Changes: inv,
 		})
 	}
-	// Undo the last write first: when a run wrote one item twice, each inverse
-	// expects the state its own op left behind.
-	slices.Reverse(inverse)
+	reverseWritesPerKey(inverse)
 	return inverse, refused
+}
+
+// reverseWritesPerKey puts the inverses of one item last write first, because
+// each expects the state its own op left behind. Writes to different items are
+// independent and keep the order of the run.
+func reverseWritesPerKey(inverse []Op) {
+	slots := map[string][]int{}
+	for i, op := range inverse {
+		slots[op.Key] = append(slots[op.Key], i)
+	}
+	for _, at := range slots {
+		for i, j := 0, len(at)-1; i < j; i, j = i+1, j-1 {
+			inverse[at[i]], inverse[at[j]] = inverse[at[j]], inverse[at[i]]
+		}
+	}
 }
 
 // IsCreateKind reports whether an op kind creates a new top-level item whose

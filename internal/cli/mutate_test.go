@@ -32,6 +32,8 @@ func TestWriteCommandsPreviewWithoutApproval(t *testing.T) {
 		switch r.URL.Path {
 		case "/users/0/items/ITEMAAA2":
 			_, _ = io.WriteString(w, `{"key":"ITEMAAA2","data":{"title":"Item","deleted":0}}`)
+		case "/users/0/items/TRASHED2":
+			_, _ = io.WriteString(w, `{"key":"TRASHED2","data":{"title":"Item","deleted":1}}`)
 		case "/users/0/collections/CLCTAB23":
 			_, _ = io.WriteString(w, `{"key":"CLCTAB23","data":{"name":"Collection"}}`)
 		default:
@@ -52,7 +54,7 @@ func TestWriteCommandsPreviewWithoutApproval(t *testing.T) {
 		{"item update", "items.update", "items update ITEMAAA2 --title New"},
 		{"item trash", "items.delete", "items delete ITEMAAA2"},
 		{"item purge", "items.delete", "items delete ITEMAAA2 --permanent --allow-destructive"},
-		{"item restore", "items.restore", "items restore ITEMAAA2"},
+		{"item restore", "items.restore", "items restore TRASHED2"},
 		{"collection create", "collections.create", "collections create --name New"},
 		{"collection update", "collections.update", "collections update CLCTAB23 --name New"},
 		{"collection delete", "collections.delete", "collections delete CLCTAB23 --allow-destructive"},
