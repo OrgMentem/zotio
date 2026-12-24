@@ -3473,6 +3473,11 @@ const clearStoredVersionsSQL = `UPDATE resources
 	SET data = json_remove(data, '$.version', '$.data.version')
 	WHERE COALESCE(json_extract(data, '$.version'), json_extract(data, '$.data.version')) IS NOT NULL`
 
+// resumesFirstPassSQL is true for a sync_state row that holds only the resume
+// cursor of an unfinished first pass from the bound plane.
+const resumesFirstPassSQL = `(cursor_source IS NULL AND json_valid(COALESCE(cursor_scope, ''))
+	AND json_extract(cursor_scope, '$.plane') IS ?)`
+
 // PrepareItemSyncVersionsContext clears unbound or foreign versions from both
 // item states. A full pass also clears versions for its selected resources.
 // Either feed can remove the other's rows through lifecycle arbitration, and
@@ -3480,6 +3485,11 @@ const clearStoredVersionsSQL = `UPDATE resources
 // foreign item checkpoint is invalidated in the same transaction: returning to
 // that plane must refetch rows the other feed removed, even if they have not
 // changed there. Do not stamp freshness.
+//
+// A first pass that stopped early has no cursor_source yet: only completion
+// records one. Its resume cursor names its plane in cursor_scope. For that plane
+// the cursor and the versions of the rows already read are kept, or a library
+// above the page cap would start over on every run and never complete.
 func (s *Store) PrepareItemSyncVersionsContext(ctx context.Context, source string, resetLive, resetTrash bool) error {
 	release, err := s.acquireWrite(ctx)
 	if err != nil {
@@ -3495,15 +3505,16 @@ func (s *Store) PrepareItemSyncVersionsContext(ctx context.Context, source strin
 		SELECT item_types.resource_type
 		FROM (SELECT 'items' AS resource_type UNION ALL SELECT 'items-trash') AS item_types
 		LEFT JOIN sync_state USING (resource_type)
-		WHERE COALESCE(cursor_source, '') != ?
+		WHERE (COALESCE(cursor_source, '') != ? AND NOT `+resumesFirstPassSQL+`)
 		   OR (item_types.resource_type = 'items' AND ?)
 		   OR (item_types.resource_type = 'items-trash' AND ?)
-	)`, source, resetLive, resetTrash); err != nil {
+	)`, source, source, resetLive, resetTrash); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sync_state
 		SET library_version = NULL, cursor_source = NULL, last_cursor = '0', cursor_scope = NULL
-		WHERE resource_type IN ('items', 'items-trash') AND COALESCE(cursor_source, '') != ?`, source); err != nil {
+		WHERE resource_type IN ('items', 'items-trash') AND COALESCE(cursor_source, '') != ?
+		  AND NOT `+resumesFirstPassSQL, source, source); err != nil {
 		return err
 	}
 	return tx.Commit()
