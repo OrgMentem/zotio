@@ -134,6 +134,10 @@ func checkPreprintCandidate(ctx context.Context, item map[string]any, httpClient
 	}
 	if found {
 		result.Status = "published"
+		// Already recorded on the item, so there is nothing left to report.
+		if watchPreprintRemediated(item, watchPreprintEntry{DOI: match.DOI}) {
+			result.Status = "remediated"
+		}
 		result.DOI = match.DOI
 		result.Venue = match.Venue
 		result.Year = match.Year
