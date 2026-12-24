@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"zotio/internal/store"
 )
 
 // expose an overridable COCI references base URL for tests and provider swaps.
@@ -54,6 +56,9 @@ type collectionGapsReport struct {
 	// failed it, keyed by item key.
 	Sources []referenceSourceSummary `json:"sources"`
 	Rows    []collectionGapRow       `json:"results"`
+	// unscanned of the doiItems DOI-bearing collection items were left out by
+	// --limit; the command reports them on stderr.
+	unscanned, doiItems int
 }
 
 func newCollectionsGapsCmd(flags *rootFlags) *cobra.Command {
@@ -88,6 +93,9 @@ func newCollectionsGapsCmd(flags *rootFlags) *cobra.Command {
 				return errUnsyncedStoreFor(cmd, flags)
 			}
 			defer rawDB.Close()
+			if err := requireItemsMirrorPass(cmd, flags, rawDB, "collections gaps", "citation gaps"); err != nil {
+				return err
+			}
 			if err := verifyMirrorCollectionExists(cmd.Context(), rawDB, args[0]); err != nil {
 				return err
 			}
@@ -102,6 +110,10 @@ func newCollectionsGapsCmd(flags *rootFlags) *cobra.Command {
 				}
 			} else if err := printCollectionGapsReport(cmd, report); err != nil {
 				return err
+			}
+			if report.unscanned > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: --limit %d left %d of %d DOI-bearing collection items unscanned; gap counts are a lower bound (--limit 0 scans all)\n",
+					flagLimit, report.unscanned, report.doiItems)
 			}
 			if report.Incomplete {
 				// The report above already carries sources[] and the counts, so
@@ -119,9 +131,13 @@ func newCollectionsGapsCmd(flags *rootFlags) *cobra.Command {
 
 // aggregate references, exclude whole-library DOI holdings, and rank missing cited DOIs.
 func buildCollectionGapsReportWithCache(ctx context.Context, db localQueryStore, httpClient *http.Client, providerCache *providerJSONCache, collectionKey string, limit int, top int) (collectionGapsReport, error) {
-	items, err := queryCollectionGapItems(db, collectionKey, limit)
+	items, err := queryCollectionGapItems(db, collectionKey)
 	if err != nil {
 		return collectionGapsReport{}, fmt.Errorf("querying collection DOI items: %w", err)
+	}
+	doiItems := len(items)
+	if limit > 0 && doiItems > limit {
+		items = items[:limit]
 	}
 	libraryDOIs, err := queryLibraryDOISet(db)
 	if err != nil {
@@ -179,29 +195,23 @@ func buildCollectionGapsReportWithCache(ctx context.Context, db localQueryStore,
 		Incomplete: failed > 0 || truncated > 0,
 		Sources:    agg.Sources,
 		Rows:       rows,
+		unscanned:  doiItems - len(items),
+		doiItems:   doiItems,
 	}, nil
 }
 
-func queryCollectionGapItems(db localQueryStore, collectionKey string, limit int) ([]collectionGapItem, error) {
-	query := `
+func queryCollectionGapItems(db localQueryStore, collectionKey string) ([]collectionGapItem, error) {
+	rows, err := db.QueryRaw(`
 SELECT
 	id AS key,
 	json_extract(data, '$.data.title') AS title,
 	json_extract(data, '$.data.DOI') AS doi
 FROM resources
 WHERE resource_type = 'items'
-	AND COALESCE(parent_key, '') = ''
-	AND item_type NOT IN ('attachment', 'note', 'annotation')
+	AND `+statsItemsPredicate+`
 	AND NULLIF(TRIM(COALESCE(json_extract(data, '$.data.DOI'), '')), '') IS NOT NULL
 	AND EXISTS (SELECT 1 FROM json_each(json_extract(data, '$.data.collections')) c WHERE c.value = ?)
-ORDER BY json_extract(data, '$.data.dateModified') DESC, id ASC`
-	args := []any{collectionKey}
-	if limit > 0 {
-		query += `
-LIMIT ?`
-		args = append(args, limit)
-	}
-	rows, err := db.QueryRaw(query, args...)
+ORDER BY json_extract(data, '$.data.dateModified') DESC, id ASC`, collectionKey)
 	if err != nil {
 		return nil, err
 	}
@@ -218,10 +228,12 @@ LIMIT ?`
 
 func queryLibraryDOISet(db localQueryStore) (map[string]bool, error) {
 	rows, err := db.QueryRaw(`
-SELECT json_extract(data, '$.data.DOI') AS doi
+SELECT json_extract(data, '$.data.DOI') AS doi, json_extract(data, '$.data.extra') AS extra
 FROM resources
 WHERE resource_type = 'items'
-	AND NULLIF(TRIM(COALESCE(json_extract(data, '$.data.DOI'), '')), '') IS NOT NULL`)
+	AND ` + store.ItemNotTrashedSQL("resources") + `
+	AND (NULLIF(TRIM(COALESCE(json_extract(data, '$.data.DOI'), '')), '') IS NOT NULL
+		OR COALESCE(json_extract(data, '$.data.extra'), '') LIKE '%doi%')`)
 	if err != nil {
 		return nil, err
 	}
@@ -230,8 +242,27 @@ WHERE resource_type = 'items'
 		if doi := normalizedGapDOI(sqlStringValue(row["doi"])); doi != "" {
 			out[doi] = true
 		}
+		for _, doi := range extraDOIs(sqlStringValue(row["extra"])) {
+			out[doi] = true
+		}
 	}
 	return out, nil
+}
+
+// extraDOIs returns the normalized DOIs on the "DOI:" lines of Zotero's Extra
+// field, where item types without a DOI field keep them.
+func extraDOIs(extra string) []string {
+	var out []string
+	for line := range strings.SplitSeq(extra, "\n") {
+		name, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(name), "doi") {
+			continue
+		}
+		if doi := normalizedGapDOI(strings.TrimSpace(value)); doi != "" {
+			out = append(out, doi)
+		}
+	}
+	return out
 }
 
 type cociReference struct {

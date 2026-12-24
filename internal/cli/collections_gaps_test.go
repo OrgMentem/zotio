@@ -331,3 +331,61 @@ func TestCollectionGapsReportsPartialSourceFailure(t *testing.T) {
 		t.Fatalf("human output does not mark the partial scan:\n%s", out.String())
 	}
 }
+
+// stubGapProviders points every reference provider at one server that reports
+// cited for each source.
+func stubGapProviders(t *testing.T, cited string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/coci/") {
+			_, _ = w.Write([]byte(cited))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	withBase(t, &collectionGapsOpenCitationsBase, srv.URL+"/coci")
+	withBase(t, &enrichSemanticScholarBase, srv.URL+"/s2")
+	withBase(t, &enrichCrossRefBase, srv.URL+"/crossref")
+}
+
+func TestCollectionGapsTreatsExtraDOIsAsHeldAndIgnoresTrash(t *testing.T) {
+	db := seedStoreWithItems(t, []json.RawMessage{
+		json.RawMessage(`{"key":"SRC","data":{"key":"SRC","itemType":"journalArticle","DOI":"10.1000/source","collections":["COL"]}}`),
+		json.RawMessage(`{"key":"BOOK","data":{"key":"BOOK","itemType":"book","extra":"Citation Key: x\nDOI: https://doi.org/10.1000/IN-EXTRA"}}`),
+		json.RawMessage(`{"key":"BIN","data":{"key":"BIN","itemType":"journalArticle","DOI":"10.1000/trashed","collections":["COL"]}}`),
+	})
+	trashInMirror(t, db.Store, "BIN")
+	stubGapProviders(t, `[{"cited":"10.1000/in-extra"},{"cited":"10.1000/trashed"}]`)
+
+	report, err := buildCollectionGapsReportWithCache(context.Background(), db, http.DefaultClient, nil, "COL", 0, 0)
+	if err != nil {
+		t.Fatalf("build report: %v", err)
+	}
+	if report.Summary.ItemsScanned != 1 || report.Summary.AlreadyInLibrary != 1 || len(report.Rows) != 1 || report.Rows[0].DOI != "10.1000/trashed" {
+		t.Fatalf("summary = %+v rows = %+v; want one source, the Extra DOI held, the trashed DOI a gap", report.Summary, report.Rows)
+	}
+}
+
+func TestCollectionsGapsSaysWhenLimitLeavesItemsUnscanned(t *testing.T) {
+	seedCommandMirror(t, true,
+		`{"key":"S1","data":{"key":"S1","itemType":"journalArticle","DOI":"10.1000/s1","collections":["COL"]}}`,
+		`{"key":"S2","data":{"key":"S2","itemType":"journalArticle","DOI":"10.1000/s2","collections":["COL"]}}`,
+		`{"key":"S3","data":{"key":"S3","itemType":"journalArticle","DOI":"10.1000/s3","collections":["COL"]}}`,
+	)
+	stubGapProviders(t, `[{"cited":"10.1000/gap"}]`)
+
+	for _, asJSON := range []bool{false, true} {
+		cmd := newCollectionsGapsCmd(&rootFlags{asJSON: asJSON, noCache: true})
+		var stdout, stderr bytes.Buffer
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&stderr)
+		cmd.SetArgs([]string{"COL", "--limit", "1"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("json=%v: %v", asJSON, err)
+		}
+		if got := stderr.String(); !strings.Contains(got, "2 of 3 DOI-bearing collection items") {
+			t.Errorf("json=%v: stderr = %q, want the unscanned count", asJSON, got)
+		}
+	}
+}

@@ -187,3 +187,17 @@ func TestLibraryPrismaRejectsInvalidByAsUsageError(t *testing.T) {
 		t.Fatalf("invalid --by exit = %d (%v), want usage exit 2", code, err)
 	}
 }
+
+func TestLibraryPrismaExcludesTrashedRecords(t *testing.T) {
+	db := seedPrismaStore(t,
+		json.RawMessage(`{"key":"A","data":{"key":"A","itemType":"journalArticle","title":"Same","DOI":"10.1000/a"}}`),
+		json.RawMessage(`{"key":"B","data":{"key":"B","itemType":"journalArticle","title":"Same","DOI":"10.1000/a"}}`),
+		json.RawMessage(`{"key":"C","data":{"key":"C","itemType":"book","title":"Other","deleted":true}}`),
+	)
+	trashInMirror(t, db.Store, "B")
+
+	report := prismaReportForTest(t, db, "library", "all")
+	if report.Identified.Total != 1 || report.DuplicateRecordsRemoved != 0 || report.DuplicateClusters != 0 {
+		t.Fatalf("report = %+v, want one identified record and no duplicates", report)
+	}
+}

@@ -7,9 +7,9 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-)
 
-const collectionStatsEligibleItemPredicate = "item_type NOT IN ('attachment','note','annotation')"
+	"zotio/internal/store"
+)
 
 // sqlWhitespaceCharSet is the character set every TRIM() over user-supplied
 // Zotero JSON text must pass explicitly. SQLite's one-argument TRIM(X) strips
@@ -26,16 +26,7 @@ const collectionStatsEligibleItemPredicate = "item_type NOT IN ('attachment','no
 const sqlWhitespaceCharSet = `char(32)||char(9)||char(10)||char(11)||char(12)||char(13)`
 
 func queryCollectionStatsSummary(db localQueryStore, collKey string) (total int, minYear, maxYear string, err error) {
-	rows, err := db.QueryRaw(`
-SELECT
-  COUNT(*) AS total,
-  MIN(CASE WHEN SUBSTR(COALESCE(json_extract(data,'$.data.date'),''),1,4) GLOB '[12][0-9][0-9][0-9]'
-       THEN SUBSTR(json_extract(data,'$.data.date'),1,4) END) AS min_year,
-  MAX(CASE WHEN SUBSTR(COALESCE(json_extract(data,'$.data.date'),''),1,4) GLOB '[12][0-9][0-9][0-9]'
-       THEN SUBSTR(json_extract(data,'$.data.date'),1,4) END) AS max_year
-FROM resources
-WHERE resource_type='items'
-  AND `+collectionStatsEligibleItemPredicate+`
+	total, byYear, err := queryItemYearCounts(db, statsItemsPredicate+`
   AND EXISTS (
     SELECT 1 FROM json_each(json_extract(data,'$.data.collections')) c
     WHERE c.value = ?
@@ -43,21 +34,11 @@ WHERE resource_type='items'
 	if err != nil {
 		return 0, "", "", err
 	}
-	if len(rows) == 0 {
-		return 0, "", "", nil
-	}
-	if v, ok := rows[0]["total"]; ok {
-		n, err := toInt64(v)
-		if err != nil {
-			return 0, "", "", err
+	for year := range byYear {
+		if minYear == "" || year < minYear {
+			minYear = year
 		}
-		total = int(n)
-	}
-	if v, ok := rows[0]["min_year"]; ok && v != nil {
-		minYear, _ = v.(string)
-	}
-	if v, ok := rows[0]["max_year"]; ok && v != nil {
-		maxYear, _ = v.(string)
+		maxYear = max(maxYear, year)
 	}
 	return total, minYear, maxYear, nil
 }
@@ -69,13 +50,13 @@ FROM resources a
 WHERE a.resource_type='items'
   AND a.item_type='attachment'
   AND json_extract(a.data,'$.data.contentType')='application/pdf'
-  AND EXISTS (
-    SELECT 1 FROM resources i
-    WHERE i.resource_type='items'
-      AND i.id = a.parent_key
-      AND i.`+collectionStatsEligibleItemPredicate+`
+  AND `+store.ItemNotTrashedSQL("a")+`
+  AND a.parent_key IN (
+    SELECT id FROM resources
+    WHERE resource_type='items'
+      AND `+statsItemsPredicate+`
       AND EXISTS (
-        SELECT 1 FROM json_each(json_extract(i.data,'$.data.collections')) c
+        SELECT 1 FROM json_each(json_extract(data,'$.data.collections')) c
         WHERE c.value = ?
       )
   )`, collKey)
@@ -92,6 +73,15 @@ WHERE a.resource_type='items'
 	return int(n), nil
 }
 
+// itemVenueSQL is the venue both stats commands count: the fields `items venues`
+// reads, in its order, with a blank field passing to the next one.
+const itemVenueSQL = `COALESCE(
+    NULLIF(TRIM(json_extract(data,'$.data.publicationTitle'), ` + sqlWhitespaceCharSet + `),''),
+    NULLIF(TRIM(json_extract(data,'$.data.bookTitle'), ` + sqlWhitespaceCharSet + `),''),
+    NULLIF(TRIM(json_extract(data,'$.data.conferenceName'), ` + sqlWhitespaceCharSet + `),''),
+    NULLIF(TRIM(json_extract(data,'$.data.publisher'), ` + sqlWhitespaceCharSet + `),'')
+  )`
+
 // queryCollectionTopVenues trims inside SQL on purpose: the trimmed value is
 // the GROUP BY key, so trimming after the scan would keep the grouping on
 // untrimmed text and split "Nature" from "\tNature" into two venues.
@@ -101,15 +91,11 @@ func queryCollectionTopVenues(db localQueryStore, collKey string, top int) ([]ma
 	}
 	return db.QueryRaw(`
 SELECT
-  COALESCE(
-    NULLIF(TRIM(json_extract(data,'$.data.publicationTitle'), `+sqlWhitespaceCharSet+`),''),
-    NULLIF(TRIM(json_extract(data,'$.data.bookTitle'), `+sqlWhitespaceCharSet+`),''),
-    NULLIF(TRIM(json_extract(data,'$.data.publisher'), `+sqlWhitespaceCharSet+`),'')
-  ) AS venue,
+  `+itemVenueSQL+` AS venue,
   COUNT(*) AS count
 FROM resources
 WHERE resource_type='items'
-  AND `+collectionStatsEligibleItemPredicate+`
+  AND `+statsItemsPredicate+`
   AND EXISTS (
     SELECT 1 FROM json_each(json_extract(data,'$.data.collections')) c
     WHERE c.value = ?
@@ -146,6 +132,9 @@ func newCollectionsStatsCmd(flags *rootFlags) *cobra.Command {
 				return errUnsyncedStoreFor(cmd, flags)
 			}
 			defer rawDB.Close()
+			if err := requireItemsMirrorPass(cmd, flags, rawDB, "collections stats", "collection statistics"); err != nil {
+				return err
+			}
 			if err := verifyMirrorCollectionExists(cmd.Context(), rawDB, collKey); err != nil {
 				return err
 			}
