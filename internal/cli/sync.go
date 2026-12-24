@@ -277,8 +277,10 @@ collections and trash rows on any sync).
 
 --since-version needs a completed sync of each selected resource from the same
 API; without one, sync exits 9 before any request and asks for a plain
-'zotio sync' first. --max-pages and --latest-only cap a pass: a capped first
-pass keeps its resume point and does not count as a completed sync.
+'zotio sync' first. A --since-version above the stored version stores the rows
+but keeps the stored version, so the next plain sync reads the changes between.
+--max-pages and --latest-only cap a pass: a capped first pass keeps its resume
+point and does not count as a completed sync.
 
 Per-item-type schema resources are excluded from the default sync because each
 selected resource makes one request per cached item type. Select
@@ -2423,6 +2425,17 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 					Reason   string `json:"reason"`
 					Message  string `json:"message"`
 				}{"sync_anomaly", resource, "sweep_skipped_unverified_snapshot", message})
+			}
+		}
+		if sinceVersion > 0 {
+			// A threshold above the checkpoint leaves the versions between
+			// them unread, so the checkpoint must not move past them.
+			checkpoint, cerr := db.GetLibraryVersion(resource, c.Plane())
+			if cerr != nil {
+				return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("reading library-version checkpoint for %s: %w", resource, cerr), Duration: time.Since(started)}
+			}
+			if sinceVersion > checkpoint {
+				libraryVersion = checkpoint
 			}
 		}
 		if unrecovered != nil {
