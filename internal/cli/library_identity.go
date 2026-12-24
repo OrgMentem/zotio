@@ -28,22 +28,6 @@ func canonicalGroupID(group string) string {
 	return strconv.FormatUint(id, 10)
 }
 
-// libraryIdentityFor returns the canonical identity of the library a command
-// targets, users/<id> or groups/<id>, from evidence zotio already holds and
-// without a network request: the numeric group selector, a library prefix in
-// the configured base URL, then the user ID bound to the configured API key
-// (config.Load drops an ID cached for another key) or resolved earlier in this
-// process. It returns "" when none of them names the library, as for the
-// desktop alias users/0 with no key binding.
-func libraryIdentityFor(configPath, group string) (string, error) {
-	cfg, err := config.Load(configPath)
-	if err != nil {
-		return "", configErr(err)
-	}
-	identity, _ := configuredLibrary(cfg, group, true)
-	return identity, nil
-}
-
 // explicitLibraryIdentityFor is the library an explicit selector names: the
 // group selector, or a library prefix in the configured base URL (a group on
 // the desktop base; a user or group on a Web base). It ignores the API key's
@@ -89,12 +73,6 @@ func configuredLibrary(cfg *config.Config, group string, processCache bool) (ide
 		return library, true
 	}
 	return "", false
-}
-
-// targetLibraryIdentityOrMirror is targetLibraryIdentityWithMirror for a
-// caller that has not opened the selected library's mirror.
-func (f *rootFlags) targetLibraryIdentityOrMirror(ctx context.Context) (identity, warning string, err error) {
-	return f.libraryIdentityOrMirror(ctx, true)
 }
 
 // readLibraryIdentityOrMirror is readLibraryIdentityWithMirror for a caller
