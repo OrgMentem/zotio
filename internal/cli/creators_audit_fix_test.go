@@ -508,6 +508,7 @@ func TestRewriteCreatorDisplayNameKeepsKnownSplit(t *testing.T) {
 		{lastOnly("Müller"), "Müller, Hans", two("Hans", "Müller")},
 		{two("John", "Smith Jr."), "John Smith, Jr.", two("John", "Smith, Jr.")},
 		{two("John", "Smith, Jr."), "John Smith Jr.", two("John", "Smith Jr.")},
+		{two("García", "Márquez Gabriel"), "García Márquez, Gabriel", two("Gabriel", "García Márquez")},
 		{two("John", "Paul"), "Smith, John Paul", two("John Paul", "Smith")},
 	} {
 		from := creatorDisplayNameFromObject(tt.creator)
