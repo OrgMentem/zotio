@@ -5,6 +5,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -25,17 +26,22 @@ func newItemsAnnotationsCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			if err := requireParentItem(cmd.Context(), c, flags, args[0]); err != nil {
-				return err
-			}
 			// A paper's annotations are children of its attachments, so walk
 			// them as export and timeline do.
 			reader := newAnnotationReader(cmd, flags, flags, c)
-			annotations, err := reader.childAnnotations(cmd.Context(), args[0])
+			data, err := reader.get(cmd.Context(), "items", "/items/"+url.PathEscape(args[0]), nil)
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}
-			data, err := json.Marshal(annotations)
+			item, err := decodeZoteroItem(data)
+			if err != nil {
+				return err
+			}
+			annotations, err := reader.childAnnotations(cmd.Context(), args[0], item)
+			if err != nil {
+				return classifyAPIError(err, flags)
+			}
+			data, err = json.Marshal(annotations)
 			if err != nil {
 				return err
 			}

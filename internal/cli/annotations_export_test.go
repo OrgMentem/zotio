@@ -162,7 +162,9 @@ func TestAnnotationsTimelineRequestsChildrenOnlyForParentsWithChildren(t *testin
 			]`))
 		case "/users/0/items/HASKIDS/children":
 			countChildRequest("HASKIDS")
-			_, _ = w.Write([]byte(`[{"key":"ANNKEPT","version":1,"data":{"key":"ANNKEPT","itemType":"annotation","parentItem":"HASKIDS","dateAdded":"2026-08-08T10:00:00Z","annotationColor":"#ffd400","annotationType":"highlight","annotationText":"A highlighted passage"}}]`))
+			_, _ = w.Write([]byte(`[{"key":"KIDPDF","data":{"key":"KIDPDF","itemType":"attachment","contentType":"application/pdf","parentItem":"HASKIDS"}}]`))
+		case "/users/0/items/KIDPDF/children":
+			_, _ = w.Write([]byte(`[{"key":"ANNKEPT","version":1,"data":{"key":"ANNKEPT","itemType":"annotation","parentItem":"KIDPDF","dateAdded":"2026-08-08T10:00:00Z","annotationColor":"#ffd400","annotationType":"highlight","annotationText":"A highlighted passage"}}]`))
 		case "/users/0/items/NOKIDS/children":
 			countChildRequest("NOKIDS")
 			_, _ = w.Write([]byte(`[{"key":"ANNLEAKED","version":1,"data":{"key":"ANNLEAKED","itemType":"annotation","parentItem":"NOKIDS","dateAdded":"2026-08-09T10:00:00Z","annotationColor":"#a28ae5","annotationType":"highlight","annotationText":"Must not be fetched"}}]`))
@@ -197,8 +199,8 @@ func TestAnnotationsTimelineRequestsChildrenOnlyForParentsWithChildren(t *testin
 	if len(env.Results) != 1 {
 		t.Fatalf("results = %#v, want exactly the one annotation of the parent with children", env.Results)
 	}
-	if env.Results[0]["key"] != "ANNKEPT" || env.Results[0]["parent_item"] != "HASKIDS" {
-		t.Fatalf("results[0] = %#v, want annotation ANNKEPT of parent HASKIDS", env.Results[0])
+	if env.Results[0]["key"] != "ANNKEPT" || env.Results[0]["parent_item"] != "KIDPDF" {
+		t.Fatalf("results[0] = %#v, want annotation ANNKEPT of attachment KIDPDF", env.Results[0])
 	}
 }
 
@@ -222,7 +224,7 @@ func annotationsExportTestServer(t *testing.T) {
 		case r.URL.Path == "/users/0/items" && r.URL.Query().Get("itemType") == "annotation":
 			_, _ = w.Write([]byte("[" + strings.Join(anns, ",") + "]"))
 		case r.URL.Path == "/users/0/items/PDF1":
-			_, _ = w.Write([]byte(`{"key":"PDF1","data":{"key":"PDF1","itemType":"attachment","parentItem":"PAPER1"}}`))
+			_, _ = w.Write([]byte(`{"key":"PDF1","data":{"key":"PDF1","itemType":"attachment","contentType":"application/pdf","parentItem":"PAPER1"}}`))
 		case r.URL.Path == "/users/0/items/PAPER1":
 			_, _ = w.Write([]byte(paper))
 		case r.URL.Path == "/users/0/collections/CDEF2345":
@@ -230,8 +232,8 @@ func annotationsExportTestServer(t *testing.T) {
 		case r.URL.Path == "/users/0/collections/CDEF2345/items/top":
 			_, _ = w.Write([]byte("[" + paper + "]"))
 		case r.URL.Path == "/users/0/items/PAPER1/children":
-			_, _ = w.Write([]byte(`[{"key":"PDF1","data":{"key":"PDF1","itemType":"attachment","parentItem":"PAPER1"}}]`))
-		case r.URL.Path == "/users/0/items/PDF1/children":
+			_, _ = w.Write([]byte(`[{"key":"PDF1","data":{"key":"PDF1","itemType":"attachment","contentType":"application/pdf","parentItem":"PAPER1"}}]`))
+		case r.URL.Path == "/users/0/items/PDF1/children" && r.URL.Query().Get("itemType") == "annotation":
 			_, _ = w.Write([]byte("[" + strings.Join(anns, ",") + "]"))
 		default:
 			t.Errorf("unexpected request %s", r.URL.String())
@@ -364,7 +366,7 @@ func TestAnnotationsExportPagesThroughAttachmentsAndAnnotations(t *testing.T) {
 	attachments := make([]string, 0, 30)
 	for i := range 30 {
 		key := fmt.Sprintf("PDF%03d", i)
-		attachments = append(attachments, `{"key":"`+key+`","data":{"key":"`+key+`","itemType":"attachment","parentItem":"PAPER1"}}`)
+		attachments = append(attachments, `{"key":"`+key+`","data":{"key":"`+key+`","itemType":"attachment","contentType":"application/pdf","parentItem":"PAPER1"}}`)
 	}
 	page := func(w http.ResponseWriter, r *http.Request, rows []string) {
 		limit, start := 25, 0
@@ -389,7 +391,7 @@ func TestAnnotationsExportPagesThroughAttachmentsAndAnnotations(t *testing.T) {
 			_, _ = w.Write([]byte("[" + paper + "]"))
 		case r.URL.Path == "/users/0/items/PAPER1/children":
 			page(w, r, attachments)
-		case r.URL.Path == "/users/0/items/PDF000/children":
+		case r.URL.Path == "/users/0/items/PDF000/children" && r.URL.Query().Get("itemType") == "annotation":
 			page(w, r, annotations)
 		case strings.HasPrefix(r.URL.Path, "/users/0/items/PDF") && strings.HasSuffix(r.URL.Path, "/children"):
 			_, _ = w.Write([]byte("[]"))
@@ -447,7 +449,7 @@ func TestAnnotationsExportLocalIgnoresStaleChildCount(t *testing.T) {
 	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1")
 	seedAnnotationSearchStore(t, []json.RawMessage{
 		json.RawMessage(`{"key":"PAPR2345","meta":{"numChildren":0},"data":{"key":"PAPR2345","itemType":"journalArticle","title":"Stale"}}`),
-		json.RawMessage(`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","parentItem":"PAPR2345"}}`),
+		json.RawMessage(`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","contentType":"application/pdf","parentItem":"PAPR2345"}}`),
 		json.RawMessage(`{"key":"ANNA2345","data":{"key":"ANNA2345","itemType":"annotation","parentItem":"PDFA2345","annotationText":"new highlight"}}`),
 	})
 	out, err := runAnnotationsExportTest(t, &rootFlags{asJSON: true, dataSource: "local"}, "--scope", "item:PAPR2345")
@@ -468,8 +470,13 @@ func TestAnnotationsExportReadsStandaloneAttachment(t *testing.T) {
 		case "/users/0/collections/CDEF2345":
 			_, _ = w.Write([]byte(`{"key":"CDEF2345","data":{"key":"CDEF2345"}}`))
 		case "/users/0/collections/CDEF2345/items/top":
-			_, _ = w.Write([]byte(`[{"key":"PDFS2345","data":{"key":"PDFS2345","itemType":"attachment","title":"Solo"}}]`))
+			_, _ = w.Write([]byte(`[{"key":"PDFS2345","data":{"key":"PDFS2345","itemType":"attachment","contentType":"application/pdf","title":"Solo"}}]`))
 		case "/users/0/items/PDFS2345/children":
+			// The desktop API lists nothing without itemType=annotation.
+			if r.URL.Query().Get("itemType") != "annotation" {
+				_, _ = w.Write([]byte("[]"))
+				return
+			}
 			_, _ = w.Write([]byte(`[{"key":"ANNS2345","data":{"key":"ANNS2345","itemType":"annotation","parentItem":"PDFS2345","annotationText":"solo highlight"}}]`))
 		default:
 			t.Errorf("unexpected request %s", r.URL.String())
@@ -497,7 +504,7 @@ func TestAnnotationsExportQueryScopeSelectsTopLevelItems(t *testing.T) {
 	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1")
 	seedAnnotationSearchStore(t, []json.RawMessage{
 		json.RawMessage(`{"key":"PAPR2345","data":{"key":"PAPR2345","itemType":"journalArticle","title":"A Paper"}}`),
-		json.RawMessage(`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","parentItem":"PAPR2345","title":"psychology.pdf"}}`),
+		json.RawMessage(`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","contentType":"application/pdf","parentItem":"PAPR2345","title":"psychology.pdf"}}`),
 		json.RawMessage(`{"key":"ANNA2345","data":{"key":"ANNA2345","itemType":"annotation","parentItem":"PDFA2345","annotationText":"highlight"}}`),
 	})
 	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
@@ -581,7 +588,7 @@ func TestAnnotationsTabularOutput(t *testing.T) {
 func TestAnnotationsExportLocalKeepsOrphanAnnotation(t *testing.T) {
 	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1")
 	seedAnnotationSearchStore(t, []json.RawMessage{
-		json.RawMessage(`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","parentItem":"GNEX2345"}}`),
+		json.RawMessage(`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","contentType":"application/pdf","parentItem":"GNEX2345"}}`),
 		json.RawMessage(`{"key":"ANNA2345","data":{"key":"ANNA2345","itemType":"annotation","parentItem":"PDFA2345","annotationText":"orphan highlight"}}`),
 	})
 	// A synced mirror answers "not found" for the missing parent.
