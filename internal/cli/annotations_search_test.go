@@ -219,11 +219,6 @@ func TestAnnotationsSearchLiveScopeFiltersByAttachmentParent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		q := r.URL.Query()
-		// The owner lookup; a deleted attachment leaves the row without an owner.
-		if strings.HasPrefix(r.URL.Path, "/users/0/items/") {
-			http.NotFound(w, r)
-			return
-		}
 		switch {
 		case r.URL.Path == "/users/0/items" && q.Get("itemType") == "annotation":
 			_, _ = w.Write([]byte("[" + strings.Join(anns, ",") + "]"))
@@ -275,8 +270,8 @@ func TestAnnotationsSearchLiveScopeFiltersByAttachmentParent(t *testing.T) {
 	if got := strings.Join(keys, ","); got != "A00,A10,A20,A30,A40" {
 		t.Fatalf("keys = %q, want the first five in-scope annotations", got)
 	}
-	if lookups > (n+49)/50 {
-		t.Fatalf("attachment lookups = %d, want <= %d", lookups, (n+49)/50)
+	if lookups > (n+49)/50+1 {
+		t.Fatalf("owner lookups = %d, want <= %d", lookups, (n+49)/50+1)
 	}
 }
 
@@ -293,11 +288,6 @@ func TestAnnotationsSearchScopeKeepsStandaloneAttachmentAnnotations(t *testing.T
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		q := r.URL.Query()
-		// The owner lookup; a deleted attachment leaves the row without an owner.
-		if strings.HasPrefix(r.URL.Path, "/users/0/items/") {
-			http.NotFound(w, r)
-			return
-		}
 		switch {
 		case r.URL.Path == "/users/0/items" && q.Get("itemType") == "annotation":
 			mu.Lock()
@@ -430,10 +420,10 @@ func TestAnnotationsSearchAutoFallsBackToLiveWithoutMirror(t *testing.T) {
 		switch {
 		case r.URL.Path == "/users/0/items" && r.URL.Query().Get("itemType") == "annotation":
 			_, _ = w.Write([]byte(`[{"key":"ANN1","version":1,"data":{"key":"ANN1","itemType":"annotation","parentItem":"PDF1","annotationText":"Live needle passage"}}]`))
-		case r.URL.Path == "/users/0/items/PDF1":
-			_, _ = w.Write([]byte(`{"key":"PDF1","data":{"key":"PDF1","itemType":"attachment","parentItem":"PAPER1"}}`))
-		case r.URL.Path == "/users/0/items/PAPER1":
-			_, _ = w.Write([]byte(`{"key":"PAPER1","data":{"key":"PAPER1","itemType":"journalArticle","title":"Needle Paper"}}`))
+		case r.URL.Path == "/users/0/items" && r.URL.Query().Get("itemKey") == "PDF1":
+			_, _ = w.Write([]byte(`[{"key":"PDF1","data":{"key":"PDF1","itemType":"attachment","parentItem":"PAPER1"}}]`))
+		case r.URL.Path == "/users/0/items" && r.URL.Query().Get("itemKey") == "PAPER1":
+			_, _ = w.Write([]byte(`[{"key":"PAPER1","data":{"key":"PAPER1","itemType":"journalArticle","title":"Needle Paper"}}]`))
 		default:
 			t.Errorf("unexpected request %s", r.URL.String())
 			http.Error(w, "unexpected request", http.StatusNotFound)
@@ -664,5 +654,62 @@ func TestAnnotationsSearchQueryScopeSelectsTopLevelItems(t *testing.T) {
 	}
 	if env := decodeResultsArrayEnvelope(t, out.Bytes()); len(env.Results) != 1 {
 		t.Fatalf("results = %#v, want the paper's annotation", env.Results)
+	}
+}
+
+// Owners are read in itemKey batches: one request per attachment and parent
+// cost up to two requests per result.
+func TestAnnotationsSearchLiveReadsOwnersInBatches(t *testing.T) {
+	const n = 60
+	anns := make([]string, 0, n)
+	for i := range n {
+		anns = append(anns, fmt.Sprintf(`{"key":"A%02d","data":{"key":"A%02d","itemType":"annotation","parentItem":"PDF%02d","annotationText":"needle"}}`, i, i, i))
+	}
+	var mu sync.Mutex
+	owners := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		q := r.URL.Query()
+		switch {
+		case r.URL.Path == "/users/0/items" && q.Get("itemType") == "annotation":
+			_, _ = w.Write([]byte("[" + strings.Join(anns, ",") + "]"))
+		case r.URL.Path == "/users/0/items" && q.Get("itemKey") != "":
+			mu.Lock()
+			owners++
+			mu.Unlock()
+			var rows []string
+			for _, key := range strings.Split(q.Get("itemKey"), ",") {
+				if key == "PAPR2345" {
+					rows = append(rows, `{"key":"PAPR2345","data":{"key":"PAPR2345","itemType":"journalArticle","title":"A Paper"}}`)
+					continue
+				}
+				rows = append(rows, fmt.Sprintf(`{"key":%q,"data":{"key":%q,"itemType":"attachment","parentItem":"PAPR2345"}}`, key, key))
+			}
+			_, _ = w.Write([]byte("[" + strings.Join(rows, ",") + "]"))
+		default:
+			t.Errorf("unexpected request %s", r.URL.String())
+			http.Error(w, "unexpected request", http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+
+	cmd := newAnnotationsSearchCmd(&rootFlags{asJSON: true, dataSource: "live", noCache: true})
+	cmd.SetArgs([]string{"needle", "--limit", "0"})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("annotations search: %v", err)
+	}
+	env := decodeResultsArrayEnvelope(t, out.Bytes())
+	if len(env.Results) != n || env.Results[n-1]["item_key"] != "PAPR2345" {
+		t.Fatalf("got %d results, want %d owned by PAPR2345", len(env.Results), n)
+	}
+	// 60 attachments in two batches and their one parent in a third.
+	if owners != 3 {
+		t.Fatalf("owner requests = %d, want 3", owners)
 	}
 }

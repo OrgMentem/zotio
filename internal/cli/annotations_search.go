@@ -226,47 +226,35 @@ and annotations timeline.`,
 						own = append(own, item)
 					}
 				}
-				annotations := annotationSummariesFromItems(own)
-				var attachmentParent map[string]string
-				if scoped {
-					var perr error
-					attachmentParent, perr = fetchAttachmentParents(c, annotations)
-					if perr != nil {
-						return perr
+				var rows []annotationRow
+				for _, annotation := range annotationSummariesFromItems(own) {
+					if flagColor == "" || annotationColorMatches(annotation.Color, flagColor) {
+						rows = append(rows, annotationRow{Summary: annotation})
 					}
 				}
-				filtered := make([]annotationSummary, 0, len(annotations))
-				for _, annotation := range annotations {
-					if scoped {
-						owner := attachmentParent[annotation.ParentItem]
-						if !cohort[owner] {
-							continue
-						}
-						annotation.ItemKey = owner
-					}
-					if flagColor != "" && !annotationColorMatches(annotation.Color, flagColor) {
-						continue
-					}
-					filtered = append(filtered, annotation)
-					if flagLimit > 0 && len(filtered) >= flagLimit {
-						break
-					}
+				// The owner decides a scoped match, so a scoped search reads the
+				// owners before --limit; an unscoped one only those it keeps.
+				if !scoped && flagLimit > 0 && len(rows) > flagLimit {
+					rows = rows[:flagLimit]
 				}
-				// Fill item_key and item_title from the shared owner lookup, so a
+				// The shared owner lookup fills item_key and item_title, so a
 				// search served live carries the same fields as one served from
 				// the index.
-				rows := make([]annotationRow, 0, len(filtered))
-				for _, annotation := range filtered {
-					rows = append(rows, annotationRow{Summary: annotation})
-				}
 				liveFlags := *flags
 				liveFlags.dataSource = "live"
 				rows, oerr := newAnnotationReader(cmd, flags, &liveFlags, c).attachOwners(cmd.Context(), rows)
 				if oerr != nil {
 					return oerr
 				}
-				for i, row := range rows {
-					filtered[i] = row.Summary
+				filtered := make([]annotationSummary, 0, len(rows))
+				for _, row := range rows {
+					if scoped && !cohort[row.Summary.ItemKey] {
+						continue
+					}
+					filtered = append(filtered, row.Summary)
+					if flagLimit > 0 && len(filtered) >= flagLimit {
+						break
+					}
 				}
 				return printAnnotationRows(cmd.OutOrStdout(), filtered, flags, DataProvenance{Source: "live", Reason: reason, ResourceType: "annotations"})
 			}
@@ -318,50 +306,6 @@ func requireScopeItems(spec scopeSpec, require func(key string) error) error {
 		}
 	}
 	return nil
-}
-
-// annotationAttachmentChunk is how many attachment keys go into one itemKey
-// request; the Zotero API caps itemKey at 50 keys.
-const annotationAttachmentChunk = 50
-
-// fetchAttachmentParents maps each annotation's attachment key to the item
-// that owns it, the key a scope names: the attachment's parentItem, or the
-// attachment itself when it is a standalone file with no parent.
-func fetchAttachmentParents(c zoteroGetter, annotations []annotationSummary) (map[string]string, error) {
-	seen := make(map[string]bool, len(annotations))
-	keys := make([]string, 0, len(annotations))
-	for _, annotation := range annotations {
-		if annotation.ParentItem == "" || seen[annotation.ParentItem] {
-			continue
-		}
-		seen[annotation.ParentItem] = true
-		keys = append(keys, annotation.ParentItem)
-	}
-	parents := make(map[string]string, len(keys))
-	for start := 0; start < len(keys); start += annotationAttachmentChunk {
-		end := min(start+annotationAttachmentChunk, len(keys))
-		items, err := fetchZoteroItems(c, "/items", map[string]string{
-			"itemKey": strings.Join(keys[start:end], ","),
-		}, 0)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			data, _ := item["data"].(map[string]any)
-			if data == nil {
-				data = item
-			}
-			key, _ := data["key"].(string)
-			parent, _ := data["parentItem"].(string)
-			if parent == "" {
-				parent = key
-			}
-			if key != "" {
-				parents[key] = parent
-			}
-		}
-	}
-	return parents, nil
 }
 
 // annotationColorSpellings returns every stored spelling that one requested

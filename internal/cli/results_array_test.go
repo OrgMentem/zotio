@@ -380,11 +380,6 @@ func annotationEnvelopeFixture() string {
 
 func TestAnnotationsSearchResultsIsArray(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The owner lookup; a deleted attachment leaves the row without an owner.
-		if r.URL.Path == "/users/0/items/PARENT1" {
-			http.NotFound(w, r)
-			return
-		}
 		if r.URL.Path != "/users/0/items" {
 			t.Errorf("unexpected request path %q", r.URL.Path)
 			http.Error(w, "unexpected request path", http.StatusBadRequest)
