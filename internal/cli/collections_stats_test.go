@@ -229,7 +229,7 @@ func TestQueryCollectionTopVenuesFallbackAndOrdering(t *testing.T) {
 		json.RawMessage(`{"key":"VO4","version":1,"data":{"key":"VO4","itemType":"journalArticle","title":"VO4","collections":["COL2"],"publicationTitle":"Other Library Journal"}}`),
 		json.RawMessage(`{"key":"VO5","version":1,"data":{"key":"VO5","itemType":"journalArticle","title":"VO5","collections":[]}}`),
 
-		// Ineligible item types in COL1: statsItemsPredicate
+		// Ineligible item types in COL1: liveTopLevelItemsPredicate
 		// rejects item_type IN ('attachment','note','annotation'). Five notes,
 		// so a broken predicate would rank "Notes Digest" first.
 		json.RawMessage(`{"key":"VN1","version":1,"data":{"key":"VN1","itemType":"note","note":"n1","collections":["COL1"],"publicationTitle":"Notes Digest"}}`),

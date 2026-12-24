@@ -15,12 +15,6 @@ import (
 	"zotio/internal/store"
 )
 
-// statsItemsPredicate is the item population that stats, gaps and prisma count:
-// the library's top-level items, without those in the trash. A trashed item
-// keeps its live row until the next sync.
-var statsItemsPredicate = libraryTopLevelItemsPredicate + `
-	AND ` + store.ItemNotTrashedSQL("resources")
-
 type libraryStats struct {
 	ItemsByType []libraryTypeCount  `json:"items_by_type"`
 	ItemsByYear []libraryYearCount  `json:"items_by_year"`
@@ -155,7 +149,7 @@ func queryLibraryItemsByType(db localQueryStore) ([]libraryTypeCount, error) {
 	rows, err := db.QueryRaw(`
 SELECT json_extract(data,'$.data.itemType') AS item_type, COUNT(*) AS count
 FROM resources WHERE resource_type='items'
-	AND ` + statsItemsPredicate + `
+	AND ` + liveTopLevelItemsPredicate + `
 GROUP BY item_type ORDER BY count DESC`)
 	if err != nil {
 		return nil, err
@@ -207,7 +201,7 @@ GROUP BY raw_date`, args...)
 
 // queryLibraryItemsByYear returns the newest years first; years caps how many.
 func queryLibraryItemsByYear(db localQueryStore, years int) ([]libraryYearCount, error) {
-	_, byYear, err := queryItemYearCounts(db, statsItemsPredicate)
+	_, byYear, err := queryItemYearCounts(db, liveTopLevelItemsPredicate)
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +234,7 @@ func queryLibraryItemsAdded(db localQueryStore, addedBy string) ([]libraryAddedC
 SELECT ` + periodExpression + ` AS period, COUNT(*) AS count
 FROM resources
 WHERE resource_type='items'
-	AND ` + statsItemsPredicate + `
+	AND ` + liveTopLevelItemsPredicate + `
 	AND LENGTH(` + dateAddedExpression + `) = 20
 	AND strftime('%Y-%m-%dT%H:%M:%SZ', ` + dateAddedExpression + `) = ` + dateAddedExpression + `
 GROUP BY period
@@ -264,7 +258,7 @@ SELECT
 	`+itemVenueSQL+` AS venue,
 	COUNT(*) AS count
 FROM resources WHERE resource_type='items'
-	AND `+statsItemsPredicate+`
+	AND `+liveTopLevelItemsPredicate+`
 GROUP BY venue HAVING venue IS NOT NULL
 ORDER BY count DESC, venue LIMIT ?`, sqliteLimit(top))
 	if err != nil {

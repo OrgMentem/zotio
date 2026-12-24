@@ -199,7 +199,7 @@ SELECT
 FROM resources
 WHERE resource_type='items'
 	AND %s%s
-ORDER BY id`, statsItemsPredicate, clause), args...)
+ORDER BY id`, liveTopLevelItemsPredicate, clause), args...)
 	if err != nil {
 		return nil, err
 	}

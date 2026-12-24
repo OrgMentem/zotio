@@ -208,7 +208,7 @@ SELECT
 	json_extract(data, '$.data.DOI') AS doi
 FROM resources
 WHERE resource_type = 'items'
-	AND `+statsItemsPredicate+`
+	AND `+liveTopLevelItemsPredicate+`
 	AND NULLIF(TRIM(COALESCE(json_extract(data, '$.data.DOI'), '')), '') IS NOT NULL
 	AND EXISTS (SELECT 1 FROM json_each(json_extract(data, '$.data.collections')) c WHERE c.value = ?)
 ORDER BY json_extract(data, '$.data.dateModified') DESC, id ASC`, collectionKey)
