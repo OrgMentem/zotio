@@ -258,6 +258,10 @@ func TestItemsBibliographyTagScopeIsLiteral(t *testing.T) {
 	if ExitCode(err) != 2 || len(tags) != 0 {
 		t.Fatalf("err = %v, requests = %q; want exit 2 and no request", err, tags)
 	}
+	// Without spaces the Web API reads "||" literally.
+	if _, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography", "--scope", "tag:a||b"}); ExitCode(err) == 2 || len(tags) == 0 || tags[0] != "a||b" {
+		t.Fatalf("err = %v, requests = %q; want the literal tag a||b", err, tags)
+	}
 }
 
 func bibFeed(t *testing.T, rows []string, render func(w http.ResponseWriter, r *http.Request)) {
@@ -354,17 +358,21 @@ func TestItemsBibliographyRendersOneSortedBibliography(t *testing.T) {
 		works             int
 		wantErr           bool
 	}{
-		{"library with children past the cap", "library", "/users/0/items/top", 120, false},
-		{"collection", "collection:ABCD2345", "/users/0/collections/ABCD2345/items/top", 53, false},
+		{"library with children past the cap", "library", "/users/0/items", 120, false},
+		{"collection", "collection:ABCD2345", "/users/0/collections/ABCD2345/items", 53, false},
 		{"tag", "tag:x", "/users/0/items", 53, false},
 		{"too many for one request", "library", "", 151, true},
-		{"tag feed too long", "tag:x", "", 76, true},
+		{"tag with children past the cap", "tag:x", "/users/0/items", 76, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateCSLTestEnv(t)
 			var requests []string
 			bibFeed(t, bibRows(tc.works), func(w http.ResponseWriter, r *http.Request) {
 				requests = append(requests, r.URL.Path+"?itemKey="+r.URL.Query().Get("itemKey"))
+				// The Web API renders every listed item, a note too.
+				if got := r.URL.Query().Get("itemType"); got != "-attachment || note || annotation" {
+					t.Errorf("itemType = %q, want regular items only", got)
+				}
 				_, _ = w.Write([]byte("<bib/>"))
 			})
 			out, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography", "--scope", tc.scope})
@@ -400,6 +408,22 @@ func TestItemsBibliographyRefusesLargeManuscriptBib(t *testing.T) {
 	out, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography", "--manuscript", manuscript})
 	if ExitCode(err) != 2 || out.Len() != 0 || len(api.snapshot()) != 0 {
 		t.Fatalf("err = %v, output = %q, renders = %v; want exit 2 and nothing rendered", err, out.String(), api.snapshot())
+	}
+}
+
+// The manuscript cites BETA's key, so BETA must not lose it to an item that
+// happens to export the same key.
+func TestItemsBibliographyRefusesTakenCitedKey(t *testing.T) {
+	isolateCSLTestEnv(t)
+	mbSeedCiteKeys(t, map[string]string{"ITEMA": "alpha", "ITEMB": "beta"})
+	bibFeed(t, []string{bibRow("ITEMA", "book", ""), `{"key":"ITEMB","data":{"key":"ITEMB","itemType":"book","citationKey":"beta"}}`}, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"key":"ITEMA","bibtex":"\n@book{beta,\n}\n"},{"key":"ITEMB","bibtex":"\n@book{beta,\n}\n"}]`))
+	})
+	path := filepath.Join(t.TempDir(), "paper.md")
+	writeTestFile(t, path, "@alpha @beta\n")
+	out, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography", "--manuscript", path, "--format", "bibtex"})
+	if err == nil || !strings.Contains(err.Error(), "ITEMB") || out.Len() != 0 {
+		t.Fatalf("err = %v, output = %q; want an error naming ITEMB and no output", err, out.String())
 	}
 }
 
