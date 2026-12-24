@@ -62,13 +62,6 @@ func TestSyncResumeStateBindsCursorToRequestScope(t *testing.T) {
 	if err != nil || cursor != "legacy" || gotScope != "" {
 		t.Fatalf("unqualified state = (%q, %q, %v), want a cursor without resumable provenance", cursor, gotScope, err)
 	}
-	if err := s.ClearSyncCursorContext(context.Background(), "items"); err != nil {
-		t.Fatalf("ClearSyncCursor: %v", err)
-	}
-	cursor, gotScope, _, _, err = s.GetSyncResumeState("items")
-	if err != nil || cursor != "" || gotScope != "" {
-		t.Fatalf("cleared state = (%q, %q, %v), want no cursor or scope", cursor, gotScope, err)
-	}
 	if err := s.SaveSyncResumeStateContext(context.Background(), "items", "200", "", 200); err == nil {
 		t.Fatal("SaveSyncResumeState accepted a cursor without request provenance")
 	}

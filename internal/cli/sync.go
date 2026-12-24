@@ -125,26 +125,43 @@ func processDequeuedSyncResource(ctx context.Context, resource string, results c
 	return true
 }
 
-// reportUnrunSyncResources completes the result set after the workers stop.
-// Cancellation leaves two kinds of orphan: resources still sitting in the work
-// channel, and resources the enqueue loop never sent at all. Both must yield a
-// result, or a cancelled sync silently reports fewer resources than it was
-// given.
-func reportUnrunSyncResources(ctx context.Context, work <-chan string, notEnqueued []string, results chan<- syncResult) {
+// reportUnrunSyncResources completes the result set after the workers stop on
+// cancellation: a resource still in the work channel must yield a result, or a
+// cancelled sync silently reports fewer resources than it was given.
+func reportUnrunSyncResources(ctx context.Context, work <-chan string, results chan<- syncResult) {
 	err := ctx.Err()
 	if err == nil {
 		err = errSyncNotRun
 	}
-	report := func(resource string) {
+	for resource := range work {
 		emitSyncResourceError(ctx, resource, err)
 		results <- syncResult{Resource: resource, Err: err}
 	}
-	for resource := range work {
-		report(resource)
+}
+
+// startSyncPool runs syncOne for each resource on concurrency workers and, once
+// they are all done, for the resource named last ("" for none). The returned
+// channel yields exactly one result per resource, cancelled or not, then closes.
+func startSyncPool(ctx context.Context, resources []string, last string, concurrency int, syncOne func(string) syncResult) <-chan syncResult {
+	work := make(chan string, len(resources))
+	for _, resource := range resources {
+		work <- resource
 	}
-	for _, resource := range notEnqueued {
-		report(resource)
+	close(work)
+	results := make(chan syncResult, len(resources)+1)
+	var wg sync.WaitGroup
+	for range concurrency {
+		wg.Go(func() { runSyncWorker(ctx, work, results, syncOne) })
 	}
+	go func() {
+		defer close(results)
+		wg.Wait()
+		reportUnrunSyncResources(ctx, work, results)
+		if last != "" {
+			processDequeuedSyncResource(ctx, last, results, syncOne)
+		}
+	}()
+	return results
 }
 
 func runSyncWorker(ctx context.Context, work <-chan string, results chan<- syncResult, syncOne func(string) syncResult) {
@@ -568,44 +585,13 @@ Exit codes & warnings:
 				}
 			}
 			ctx = context.WithValue(ctx, itemExpiryDoneKey{}, true)
-			work := make(chan string, len(resources))
-			results := make(chan syncResult, len(resources))
-
-			var wg sync.WaitGroup
-			for i := 0; i < concurrency; i++ {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					runSyncWorker(ctx, work, results, func(resource string) syncResult {
-						return syncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, concurrency == 1, headRefresh)
-					})
-				}()
+			last := ""
+			if postponeTags {
+				last = "tags"
 			}
-
-			// Enqueue all resources, stopping promptly if the command is canceled.
-			enqueued := 0
-		enqueue:
-			for _, resource := range workerResources {
-				select {
-				case <-ctx.Done():
-					break enqueue
-				case work <- resource:
-					enqueued++
-				}
-			}
-			close(work)
-
-			// Collect results in a separate goroutine
-			go func() {
-				wg.Wait()
-				defer close(results)
-				reportUnrunSyncResources(ctx, work, workerResources[enqueued:], results)
-				if postponeTags {
-					processDequeuedSyncResource(ctx, "tags", results, func(resource string) syncResult {
-						return syncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, concurrency == 1, headRefresh)
-					})
-				}
-			}()
+			results := startSyncPool(ctx, workerResources, last, concurrency, func(resource string) syncResult {
+				return syncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, concurrency == 1, headRefresh)
+			})
 
 			var totalSynced int
 			var errCount int
@@ -750,7 +736,7 @@ Exit codes & warnings:
 			}
 			if humanFriendly {
 				if fulltextErr != nil {
-					fmt.Fprintf(os.Stderr, "Sync incomplete: fulltext: %v\n", fulltextErr)
+					fmt.Fprintf(os.Stderr, "Sync incomplete: fulltext: %s\n", sanitizeErrorForTerminal(fulltextErr.Error()))
 				} else if len(degradedResources) > 0 {
 					fmt.Fprintf(os.Stderr, "Sync incomplete: %d records across %d resources (%d resource(s) degraded, %.1fs)\n",
 						totalSynced, totalResources, len(degradedResources), elapsed.Seconds())
@@ -834,13 +820,13 @@ Exit codes & warnings:
 				// The cursor is saved, so the next run resumes where this one
 				// stopped. Exiting 0 here let a truncated first sync pass for a
 				// finished mirror.
-				return degradedErr(fmt.Errorf("%d resource(s) stopped before the end: %s; rerun `zotio sync` to resume (--max-pages 0 removes the page cap)",
-					len(incompleteResources), strings.Join(incompleteResources, "; ")))
+				return degradedErr(fmt.Errorf("%d resource(s) stopped before the end: %s; rerun `%s` to resume (--max-pages 0 removes the page cap)",
+					len(incompleteResources), strings.Join(incompleteResources, "; "), syncCommandFor("zotio sync")))
 			}
 			if len(deletionIncomplete) > 0 {
 				// The checkpoints stayed, so the next run rereads the window.
-				return degradedErr(fmt.Errorf("%d resource(s) synced without their upstream deletions: %s; rerun `zotio sync` to retry",
-					len(deletionIncomplete), strings.Join(deletionIncomplete, "; ")))
+				return degradedErr(fmt.Errorf("%d resource(s) synced without their upstream deletions: %s; rerun `%s` to retry",
+					len(deletionIncomplete), strings.Join(deletionIncomplete, "; "), syncCommandFor("zotio sync")))
 			}
 			if strict && errCount > 0 {
 				return fmt.Errorf("%d resource(s) failed to sync: %s", errCount, strings.Join(failedResources, "; "))
@@ -1716,6 +1702,10 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 		clearVersions = full
 		if !clearVersions {
 			planeChanged, planeErr := db.PlaneChanged(storeResource, c.Plane())
+			if planeErr == nil && planeChanged && resource != storeResource {
+				// An alias pass stamps its own name only.
+				planeChanged, planeErr = db.PlaneChanged(resource, c.Plane())
+			}
 			if planeErr != nil {
 				return syncResult{Resource: resource, Err: fmt.Errorf("checking cursor plane for %s: %w", resource, planeErr), Duration: time.Since(started)}
 			}
@@ -2382,7 +2372,10 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			(isSchemaSyncResource(resource) || len(seenKeys) == totals.total)
 		sweepVerified := countsVerified && orderVerified && snapshotVerified
 		var keyListingErr error
-		if full && observedEverything && keyParam != "" && storeResource == resource && !sweepVerified {
+		if full && observedEverything && (itemResource || resource == "searches") && storeResource == resource && !sweepVerified {
+			// Collections stay out: an erased collection is removed only after
+			// its members are repaired (reconcileIncrementalSync).
+			//
 			// A single key response needs no offset or version proof. Use
 			// its keys instead of the walk's, not their union: a key listed
 			// on an earlier page can be gone by the time the key read runs.
@@ -2629,7 +2622,6 @@ type paginationDefaults struct {
 }
 
 // determinePaginationDefaults returns the pagination parameter names to use.
-// Values are detected from the API spec by the profiler at generation time.
 func determinePaginationDefaults() paginationDefaults {
 	return paginationDefaults{
 		cursorParam: "start",
@@ -3222,8 +3214,6 @@ func defaultSyncResources() []string {
 }
 
 // syncResourcePath maps resource names to their actual API endpoint paths.
-// For REST APIs this is typically "/<resource>". For non-REST APIs (e.g., Steam)
-// this preserves the actual endpoint path like "/ISteamApps/GetAppList/v2".
 func syncResourcePath(resource string) (string, error) {
 	if p, ok := syncResourcePaths[resource]; ok {
 		return p, nil

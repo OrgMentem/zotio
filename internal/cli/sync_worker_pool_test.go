@@ -3,51 +3,17 @@
 package cli
 
 import (
+	"bytes"
 	"context"
-	"sync"
+	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 )
 
-// runSyncPool drives the same worker-pool shape the sync command builds: N
-// workers over a buffered work channel, an enqueue loop that stops on
-// cancellation, and reportUnrunSyncResources completing the set afterwards. It
-// returns one result per resource, keyed by resource name.
-func runSyncPool(t *testing.T, ctx context.Context, resources []string, concurrency int, syncOne func(string) syncResult) map[string][]syncResult {
-	t.Helper()
-
-	work := make(chan string, len(resources))
-	results := make(chan syncResult, len(resources))
-
-	var wg sync.WaitGroup
-	for range concurrency {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			runSyncWorker(ctx, work, results, syncOne)
-		}()
-	}
-
-	enqueued := 0
-enqueue:
-	for _, resource := range resources {
-		select {
-		case <-ctx.Done():
-			break enqueue
-		case work <- resource:
-			enqueued++
-		}
-	}
-	close(work)
-
-	go func() {
-		wg.Wait()
-		reportUnrunSyncResources(ctx, work, resources[enqueued:], results)
-		close(results)
-	}()
-
+// runSyncPool collects the results of the sync command's own pool by resource.
+func runSyncPool(ctx context.Context, resources []string, last string, concurrency int, syncOne func(string) syncResult) map[string][]syncResult {
 	got := map[string][]syncResult{}
-	for res := range results {
+	for res := range startSyncPool(ctx, resources, last, concurrency, syncOne) {
 		got[res.Resource] = append(got[res.Resource], res)
 	}
 	return got
@@ -60,32 +26,35 @@ enqueue:
 // fewer resources than it was given and the missing ones were
 // indistinguishable from resources nobody asked for.
 func TestSyncPoolReportsEveryResourceWhenCancelled(t *testing.T) {
-	resources := []string{"items", "collections", "tags", "searches", "items-trash", "groups"}
-	ctx, cancel := context.WithCancel(context.Background())
-
-	// Cancel while the first resource is in flight, so the run stops with work
-	// both queued and unsent.
-	var once sync.Once
-	got := runSyncPool(t, ctx, resources, 1, func(resource string) syncResult {
-		once.Do(func() {
+	resources := []string{"items", "collections", "searches", "items-trash", "groups"}
+	for _, before := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(context.Background())
+		if before {
 			cancel()
-			// Let the enqueue loop observe the cancellation.
-			time.Sleep(20 * time.Millisecond)
+		}
+		var events bytes.Buffer
+		ctx = context.WithValue(ctx, syncEventWriterContextKey{}, &syncEventWriter{w: &events})
+		// Otherwise cancel while the first resource is in flight.
+		got := runSyncPool(ctx, resources, "tags", 1, func(resource string) syncResult {
+			cancel()
+			return syncResult{Resource: resource, Count: 1}
 		})
-		return syncResult{Resource: resource, Count: 1}
-	})
-	cancel()
-
-	if len(got) != len(resources) {
-		t.Fatalf("got results for %d resources, want %d: %v", len(got), len(resources), got)
-	}
-	for _, resource := range resources {
-		switch n := len(got[resource]); n {
-		case 1:
-		case 0:
-			t.Errorf("%s produced no result", resource)
-		default:
-			t.Errorf("%s produced %d results, want exactly 1", resource, n)
+		cancel()
+		ran := 0
+		for _, resource := range append([]string{"tags"}, resources...) {
+			if len(got[resource]) != 1 {
+				t.Errorf("cancelled before = %v: %s produced %d results, want exactly 1", before, resource, len(got[resource]))
+				continue
+			}
+			if got[resource][0].Err == nil {
+				ran++
+			}
+		}
+		if want := map[bool]int{true: 0, false: 1}[before]; ran != want {
+			t.Errorf("cancelled before = %v: %d resources ran, want %d", before, ran, want)
+		}
+		if n := strings.Count(events.String(), `"event":"sync_error"`); n != len(resources)+1-ran {
+			t.Errorf("cancelled before = %v: %d sync_error events for %d failed resources", before, n, len(resources)+1-ran)
 		}
 	}
 }
@@ -94,7 +63,13 @@ func TestSyncPoolReportsEveryResourceWhenCancelled(t *testing.T) {
 // uncancelled run must not gain phantom cancellation results from the drain.
 func TestSyncPoolReportsEveryResourceWhenComplete(t *testing.T) {
 	resources := []string{"items", "collections", "tags"}
-	got := runSyncPool(t, context.Background(), resources, 2, func(resource string) syncResult {
+	var others atomic.Int64
+	got := runSyncPool(context.Background(), resources[:2], "tags", 2, func(resource string) syncResult {
+		if resource != "tags" {
+			others.Add(1)
+		} else if n := others.Load(); n != 2 {
+			t.Errorf("the last resource started after %d of 2 others", n)
+		}
 		return syncResult{Resource: resource, Count: 7}
 	})
 

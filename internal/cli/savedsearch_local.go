@@ -1279,7 +1279,7 @@ func savedSearchLocalFallback(ctx context.Context, flags *rootFlags, db localQue
 		var unsupported *savedSearchUnsupportedError
 		switch {
 		case errors.Is(err, errSavedSearchNotMirrored):
-			return decline(fmt.Sprintf("saved search %s is not in the mirror; run 'zotio sync'", searchKey))
+			return decline(fmt.Sprintf("saved search %s is not in the mirror; run '%s'", searchKey, syncCommandFor("zotio sync")))
 		case errors.As(err, &unsupported):
 			return decline(unsupported.Error())
 		default:
