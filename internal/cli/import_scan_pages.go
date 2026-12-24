@@ -179,12 +179,25 @@ func pdfStreamKeyword(body []byte) int {
 	}
 }
 
+// read is object under the decoding budget, for objects that others can name
+// any number of times.
+func (f *pdfFile) read(number int) []byte {
+	if f.bytes <= 0 {
+		return nil
+	}
+	body := f.object(number)
+	// Finding where a body ends reads all of the object's extent.
+	extent := f.bodies[number]
+	f.bytes -= max(len(body), extent.end-extent.start)
+	return body
+}
+
 // stream returns an object's decoded payload, or nil for a filter that carries
 // no text and for a payload over the limits.
 func (f *pdfFile) stream(number int) []byte {
 	extent, ok := f.bodies[number]
-	if !ok || f.bytes <= 0 {
-		return nil
+	if !ok || f.bytes <= 0 || f.packed[number].at > extent.start {
+		return nil // an object stream cannot hold a stream
 	}
 	dict := f.object(number)
 	at := extent.start + len(dict)
@@ -193,13 +206,17 @@ func (f *pdfFile) stream(number int) []byte {
 	}
 	at = pdfPayloadStart(f.data, at+len("stream"))
 	end, ok := pdfStreamEnd(f.data, dict, at)
+	if !ok {
+		end = len(f.data)
+	}
+	// Finding the end costs as much as reading the payload.
+	f.bytes -= end - at
 	if !ok || end-at > pdfMaxFlateStreamBytes {
 		return nil
 	}
 	payload := f.data[at:end]
 	switch {
 	case !bytes.Contains(dict, []byte("/Filter")):
-		f.bytes -= len(payload)
 		return payload
 	case !bytes.Contains(dict, []byte("FlateDecode")) || bytes.Contains(dict, []byte("ASCII")) || f.streams == 0:
 		return nil
@@ -226,15 +243,15 @@ func (f *pdfFile) refs(dict []byte, key string) []int {
 			continue
 		}
 		operand := bytes.TrimLeft(value, pdfWhitespace)
-		if numbers := pdfRefArray(operand); numbers != nil {
-			return numbers
+		if len(operand) > 0 && operand[0] == '[' {
+			return pdfRefArray(operand)
 		}
 		m := pdfFirstRefRE.FindSubmatch(operand[:min(len(operand), 32)])
 		if m == nil {
 			continue
 		}
 		number, _ := strconv.Atoi(string(m[1]))
-		if numbers := pdfRefArray(bytes.TrimLeft(f.object(number), pdfWhitespace)); numbers != nil {
+		if numbers := pdfRefArray(bytes.TrimLeft(f.read(number), pdfWhitespace)); numbers != nil {
 			return numbers
 		}
 		return []int{number}
@@ -277,7 +294,7 @@ func (f *pdfFile) pages(limit int) []int {
 			return
 		}
 		seen[node] = true
-		dict := f.object(node)
+		dict := f.read(node)
 		if kids := f.refs(dict, "/Kids"); kids != nil {
 			for _, kid := range kids {
 				walk(kid, depth+1)
@@ -286,7 +303,7 @@ func (f *pdfFile) pages(limit int) []int {
 			pages = append(pages, node)
 		}
 	}
-	for _, node := range f.refs(f.object(root), "/Pages") {
+	for _, node := range f.refs(f.read(root), "/Pages") {
 		walk(node, 0)
 	}
 	return pages
@@ -296,7 +313,7 @@ func (f *pdfFile) pages(limit int) []int {
 // from one content stream to the next.
 func (f *pdfFile) pageText(page int) []byte {
 	var content []byte
-	for _, number := range f.refs(f.object(page), "/Contents") {
+	for _, number := range f.refs(f.read(page), "/Contents") {
 		content = append(append(content, f.stream(number)...), '\n')
 	}
 	return pdfLiteralText(content)
@@ -305,11 +322,11 @@ func (f *pdfFile) pageText(page int) []byte {
 // pageLinks returns the link annotations of a page.
 func (f *pdfFile) pageLinks(page int) []byte {
 	var links []byte
-	for _, annotation := range f.refs(f.object(page), "/Annots") {
-		dict := f.object(annotation)
+	for _, annotation := range f.refs(f.read(page), "/Annots") {
+		dict := f.read(annotation)
 		links = append(append(links, dict...), '\n')
 		for _, action := range f.refs(dict, "/A") {
-			links = append(append(links, f.object(action)...), '\n')
+			links = append(append(links, f.read(action)...), '\n')
 		}
 	}
 	return links
@@ -336,6 +353,10 @@ func (p *pdfDOIPicker) scanMetadata(f *pdfFile, raw, outside []byte) {
 	}
 	// The packet of a file too large to index.
 	p.scanBytes(raw, pdfDOIRankMetadata)
+	if p.own() == "" {
+		// Buttons of several articles: a thesis or an issue that contains them.
+		*p = pdfDOIPicker{seen: p.seen}
+	}
 }
 
 func (p *pdfDOIPicker) scanPacked(f *pdfFile, worst int) {
@@ -349,6 +370,7 @@ func (p *pdfDOIPicker) scanPacked(f *pdfFile, worst int) {
 // has no readable page tree. Otherwise the answer is final: a paper whose
 // first page names no DOI has none that this scan can tell from a cited one.
 func (p *pdfDOIPicker) scanFrontPage(f *pdfFile, outside []byte) bool {
+	f.allow()
 	pages := f.pages(2)
 	f.allow()
 	for _, page := range pages {

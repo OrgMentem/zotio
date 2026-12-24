@@ -33,7 +33,15 @@ import (
 
 // doiScanRE matches a DOI in a filename or raw PDF bytes; tighter than the URL
 // variant so it stops at whitespace/binary rather than over-capturing.
-var doiScanRE = regexp.MustCompile(`10\.\d{4,9}/[A-Za-z0-9._;()/:\-]+`)
+// Wiley's old SICI form holds one "<…>" group.
+var doiScanRE = regexp.MustCompile(`10\.\d{4,9}/(?:(?i:\(SICI\))[A-Za-z0-9._;()/:\-]+<[A-Za-z0-9.:\-]+>[A-Za-z0-9._;#\-]+|[A-Za-z0-9._;()/:\-]+)`)
+
+// siciEndRE is the control segment that ends a complete SICI: ";2-2", ";2-#".
+var siciEndRE = regexp.MustCompile(`;\d-[0-9A-Za-z#]$`)
+
+// doiGoesOnRE matches what follows a DOI that doiScanRE cut short: a
+// "<130:DNF>" group, or a percent-encoded parenthesis in a link.
+var doiGoesOnRE = regexp.MustCompile(`^(?:(?:<|&lt;|%3[Cc])\d+(?::|%3[Aa])|%2[89])`)
 
 // arxivFilenamePattern matches an arXiv ID in a staged filename such as
 // "arxiv-2301.08745.pdf". The literal "arxiv" token is REQUIRED: a bare
@@ -431,7 +439,10 @@ const (
 	pdfDOIRankNone
 )
 
-const pdfDOIContextBytes = 256
+const (
+	pdfDOIContextBytes = 256
+	pdfMaxDOIs         = 50_000
+)
 
 var (
 	// Info "/doi (…)", XMP prism:doi / pdfx:doi / crossmark:DOI, a
@@ -454,16 +465,19 @@ type pdfDOIPicker struct {
 	rank       int
 	init       bool
 	references bool // a reference list was seen
-	// otherLink is set when links name more than one DOI, so none of them can
-	// be told apart as the paper's own.
-	otherLink bool
+	// other is set when links, or Crossmark buttons, name more than one DOI, so
+	// none of them can be told apart as the paper's own.
+	other bool
+	// seen counts the DOIs examined; a real paper cites some hundreds.
+	seen int
 }
 
 // own returns the paper's own DOI, or "" when nothing says which one it is.
 // A DOI that only a link names is the paper's own only if it is the single
 // linked DOI and the readable text has no reference list it could belong to.
 func (p *pdfDOIPicker) own() string {
-	if p.init && p.rank == pdfDOIRankLink && (p.otherLink || p.references) {
+	if p.init && (p.rank == pdfDOIRankLink && p.references ||
+		p.other && (p.rank == pdfDOIRankLink || p.rank == pdfDOIRankCrossmark)) {
 		return ""
 	}
 	return p.best
@@ -524,25 +538,55 @@ func (p *pdfDOIPicker) scanStream(dict, data []byte) {
 	p.scanBytes(text, pdfDOIRankBare)
 }
 
-// pdfStringEscapes undoes the escapes a DOI can carry in a literal string, as
-// in "/doi (10.1016/S0140-6736\(20\)30183-5)".
-var pdfStringEscapes = strings.NewReplacer(`\(`, `(`, `\)`, `)`)
+// pdfUnescape undoes the escapes a DOI can carry in a literal string, as in
+// "/doi (10.1016/S0140-6736\(20\)30183-5)" or its octal form "\05020\051".
+func pdfUnescape(data []byte) []byte {
+	at := bytes.IndexByte(data, '\\')
+	if at < 0 {
+		return data
+	}
+	out := make([]byte, 0, len(data))
+	for ; at >= 0; at = bytes.IndexByte(data, '\\') {
+		out = append(out, data[:at]...)
+		data = data[at+1:]
+		if c, size := pdfOctal(data); size > 0 {
+			out, data = append(out, c), data[size:]
+		} else if len(data) == 0 || data[0] != '(' && data[0] != ')' {
+			out = append(out, '\\')
+		}
+	}
+	return append(out, data...)
+}
+
+// pdfOctal reads the one to three octal digits of a "\ddd" escape.
+func pdfOctal(data []byte) (c byte, size int) {
+	for size < min(len(data), 3) && data[size] >= '0' && data[size] <= '7' {
+		c = c<<3 | (data[size] - '0')
+		size++
+	}
+	return c, size
+}
 
 // scanBytes offers every DOI in data whose rank is worst or better.
 func (p *pdfDOIPicker) scanBytes(data []byte, worst int) {
 	if !p.init {
 		p.rank, p.init = pdfDOIRankNone, true
 	}
-	if bytes.Contains(data, []byte(`\(`)) {
-		data = []byte(pdfStringEscapes.Replace(string(data)))
+	data = pdfUnescape(data)
+	if p.seen >= pdfMaxDOIs {
+		return
 	}
-	for _, loc := range doiScanRE.FindAllIndex(data, -1) {
+	for _, loc := range doiScanRE.FindAllIndex(data, pdfMaxDOIs-p.seen) {
+		p.seen++
 		from := loc[0] - pdfDOIContextBytes
 		if from < 0 {
 			from = 0
 		}
 		rank := pdfDOIRankOf(data[from:loc[0]])
-		if rank > worst || rank > p.rank || rank == p.rank && rank != pdfDOIRankLink {
+		if rank > worst || rank > p.rank || rank == p.rank && rank != pdfDOIRankLink && rank != pdfDOIRankCrossmark {
+			continue
+		}
+		if doiGoesOnRE.Match(data[loc[1]:min(len(data), loc[1]+16)]) {
 			continue
 		}
 		candidate := cleanDOICandidate(string(data[loc[0]:loc[1]]))
@@ -556,9 +600,9 @@ func (p *pdfDOIPicker) scanBytes(data []byte, worst int) {
 		case candidate == "" || strings.Contains(strings.ToUpper(candidate), "/(ISSN)"):
 			// Wiley's DOI of a whole journal.
 		case rank < p.rank:
-			p.best, p.rank = candidate, rank
+			p.best, p.rank, p.other = candidate, rank, false
 		case !strings.EqualFold(candidate, p.best):
-			p.otherLink = true
+			p.other = true
 		}
 	}
 }
@@ -649,6 +693,11 @@ func pdfLiteralText(data []byte) []byte {
 			case '\\':
 				if j+1 < len(data) {
 					j++
+					if code, size := pdfOctal(data[j:]); size > 0 {
+						out = append(out, code)
+						j += size - 1
+						continue
+					}
 					switch data[j] {
 					case 'n', 'r':
 						out = append(out, '\n')
@@ -731,6 +780,9 @@ func cleanDOICandidate(m string) string {
 		}
 	}
 	doi := trimUnbalancedClosers(normalizeDOI(m))
+	if strings.Contains(strings.ToUpper(doi), "/(SICI)") && !siciEndRE.MatchString(doi) {
+		return "" // cut short
+	}
 	if slash := strings.IndexByte(doi, '/'); slash >= 0 {
 		doi = doi[:slash+1] + strings.TrimLeft(doi[slash+1:], "/")
 	}
@@ -807,19 +859,19 @@ func trimUnbalancedClosers(doi string) string {
 }
 
 func doiFromBytes(data []byte) string {
-	m := doiScanRE.Find(data)
-	if len(m) == 0 {
+	loc := doiScanRE.FindIndex(data)
+	if loc == nil || doiGoesOnRE.Match(data[loc[1]:min(len(data), loc[1]+16)]) {
 		return ""
 	}
-	return cleanDOICandidate(string(m))
+	return cleanDOICandidate(string(data[loc[0]:loc[1]]))
 }
 
 // pdfForEachStream calls visit, in file order, with every bounded stream it
 // can read: Flate streams inflated, unfiltered streams as stored. Streams in
 // other encodings (images, fonts) are skipped.
 func pdfForEachStream(data []byte, visit func(dict, content []byte)) {
-	streams := 0
-	for searchFrom := 0; searchFrom < len(data) && streams < pdfMaxFlateStreams; {
+	streams, decodedBytes := 0, 0
+	for searchFrom := 0; searchFrom < len(data) && streams < pdfMaxFlateStreams && decodedBytes < pdfMaxDecodedBytes; {
 		rel := bytes.Index(data[searchFrom:], []byte("stream"))
 		if rel < 0 {
 			break
@@ -856,6 +908,7 @@ func pdfForEachStream(data []byte, visit func(dict, content []byte)) {
 		} else {
 			streams++
 			if decoded := inflatePDFStream(data[streamStart:streamEnd]); len(decoded) > 0 {
+				decodedBytes += len(decoded)
 				visit(dict, decoded)
 			}
 		}

@@ -822,6 +822,17 @@ func TestExtractPDFDOIReadsTheFirstPage(t *testing.T) {
 		{name: "link that is not the only one", pdf: file("6 |BT <0012003400560078> Tj ET", references, "10 << /A 11 0 R >>", "11 << /S /URI /URI (https://doi.org/10.1038/nature14539) >>", "12 << /S /URI /URI (https://doi.org/10.1000/other) >>")},
 		{name: "small capitals heading", pdf: file("6 |BT " + prose + "ET BT /F1 12 Tf (R) Tj /F1 9 Tf (EFERENCES) Tj ET BT (doi:10.1038/nature14539) Tj ET")},
 		{name: "annotation text named contents", pdf: file(references, "6 |BT "+prose+"(doi:10.5555/own.article) Tj ET", "3 << /Annots [ << /Contents (note) >> ] /Contents 6 0 R >>"), want: "10.5555/own.article"},
+		{name: "crossmark links of several articles", pdf: file("6 |BT "+prose+"(doi:10.5555/thesis) Tj ET", "10 << /A << /S /URI /URI (http://crossmark.crossref.org/dialog/?doi=10.1000/a) >> >>", "11 << /A << /S /URI /URI (http://crossmark.crossref.org/dialog/?doi=10.1000/b) >> >>"), want: "10.5555/thesis"},
+		{name: "octal escapes in the info doi", pdf: file("6 |BT "+prose+"ET", `30 << /doi (10.1016/S0140-6736\05020\05130183-5) >>`), want: "10.1016/S0140-6736(20)30183-5"},
+		{name: "octal escapes on the page", pdf: file("6 |BT " + prose + `(doi:10.1016/S0140-6736\05020\05130183-5) Tj ET`), want: "10.1016/S0140-6736(20)30183-5"},
+		{name: "sici", pdf: file("6 |BT " + prose + `(doi:10.1002/\(SICI\)1097-0258\(19980815/30\)17:15/16<1661::AID-SIM968>3.0.CO;2-2) Tj ET`), want: "10.1002/(SICI)1097-0258(19980815/30)17:15/16<1661::AID-SIM968>3.0.CO;2-2"},
+		{name: "sici with a hash check character", pdf: file("6 |BT " + prose + `(doi:10.1002/\(sici\)1097-0258\(19980815/30\)17:15/16<1661::aid-sim968>3.0.co;2-#) Tj ET`), want: "10.1002/(sici)1097-0258(19980815/30)17:15/16<1661::aid-sim968>3.0.co;2-#"},
+		{name: "sici cut after its brackets", pdf: file("6 |BT " + prose + `(doi:10.1002/\(SICI\)1097-0258\(19980815/30\)17:15/16<1661::AID-SIM968>3.0.) Tj T* (CO;2-2) Tj ET`)},
+		{name: "old ams doi with brackets", pdf: file("6 |BT " + prose + `(doi:10.1175/1520-0469\(1963\)020<0130:DNF>2.0.CO;2) Tj ET`)},
+		{name: "old ams doi in xmp", pdf: "<prism:doi>10.1175/1520-0469(1963)020&lt;0130:DNF&gt;2.0.CO;2</prism:doi>"},
+		{name: "old ams doi in a link", pdf: file("6 |BT <00> Tj ET", "10 << /A << /S /URI /URI (https://doi.org/10.1175/1520-0469(1963)020%3C0130:DNF%3E2.0.CO;2) >> >>")},
+		{name: "sici cut at the line end", pdf: file("6 |BT " + prose + `(doi:10.1002/\(SICI\)1097-0258\(19980815/30\)17:15/16) Tj ET`)},
+		{name: "page content redefined in an object stream", pdf: pagedPDF(t, append(tree, "6 null", "9 /Type /ObjStm /N 1 /First 4|6 0 "+strings.Repeat(" ", 100_000))...)},
 		{name: "page tree that loops", pdf: pagedPDF(t, "1 << /Pages 2 0 R >>", "2 << /Kids [2 0 R] >>", "6 |BT (doi:10.5555/own.article) Tj ET"), want: "10.5555/own.article"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -852,11 +863,43 @@ func TestExtractPDFDOIBoundsHostileFiles(t *testing.T) {
 		fmt.Fprintf(&bare, "%d 0 obj\n", i+100)
 	}
 	text := strings.Repeat("(some words here) Tj ", 40_000)
+	var metadata, annotations, nodes, nodesHeader, annotationsHeader strings.Builder
+	for i := range 60_000 {
+		fmt.Fprintf(&metadata, "%d 0 obj <</Type/Metadata>>stream\n", i+1)
+	}
+	for i := range 40_000 {
+		fmt.Fprintf(&nodesHeader, "%d %d ", i+100, nodes.Len())
+		nodes.WriteString("<</Kids 50 0 R>> ")
+	}
+	kids := "["
+	for i := range 40_000 {
+		kids += fmt.Sprintf("%d 0 R ", i+100)
+	}
+	kids += "]"
+	for i := range 2_000 {
+		fmt.Fprintf(&annotationsHeader, "%d %d ", i+100, annotations.Len())
+		annotations.WriteString("<</A 50 0 R>> ")
+	}
+	var dois []string
+	for i := range 40 {
+		dois = append(dois, fmt.Sprintf("%d |%s", i+1, strings.Repeat("x 10.1234/( ", 600_000)))
+	}
+	annots := ""
+	for i := range 2_000 {
+		annots += fmt.Sprintf("%d 0 R ", i+100)
+	}
+	big := "50 << /S /URI /Note (" + strings.Repeat("x", 4<<20) + ") >>"
 	for name, pdf := range map[string]string{
-		"overlapping packed objects": pagedPDF(t, fmt.Sprintf("9 /Type /ObjStm /N 40000 /First %d|%s", first, overlap.String())),
-		"deep page tree":             pagedPDF(t, "1 << /Pages 100 0 R >>", fmt.Sprintf("9 /Type /ObjStm /N 60000 /First %d|%s", chainHeader.Len(), chainHeader.String()+chain.String())),
-		"objects without an end":     "%PDF-1.4\n" + bare.String(),
-		"stream keywords in a row":   "%PDF-1.4\n" + strings.Repeat("stream", 200_000),
+		"overlapping packed objects":     pagedPDF(t, fmt.Sprintf("9 /Type /ObjStm /N 40000 /First %d|%s", first, overlap.String())),
+		"deep page tree":                 pagedPDF(t, "1 << /Pages 100 0 R >>", fmt.Sprintf("9 /Type /ObjStm /N 60000 /First %d|%s", chainHeader.Len(), chainHeader.String()+chain.String())),
+		"objects without an end":         "%PDF-1.4\n" + bare.String(),
+		"stream keywords in a row":       "%PDF-1.4\n" + strings.Repeat("stream", 200_000),
+		"kids array without an end":      pagedPDF(t, "1 << /Pages 100 0 R >>", "9 /Type /ObjStm /N 1 /First 6|100 0 "+strings.Repeat("/Kids[", 1_300_000)),
+		"metadata without an end":        "%PDF-1.4\n" + metadata.String(),
+		"one kids array for many nodes":  pagedPDF(t, "1 << /Pages 100 0 R >>", "50 "+kids, fmt.Sprintf("9 /Type /ObjStm /N 40000 /First %d|%s", nodesHeader.Len(), nodesHeader.String()+nodes.String())),
+		"one action for many links":      pagedPDF(t, "1 << /Pages 2 0 R >>", "2 << /Kids [3 0 R] >>", "3 << /Contents 6 0 R /Annots ["+annots+"] >>", "6 |BT <00> Tj ET", big, fmt.Sprintf("9 /Type /ObjStm /N 2000 /First %d|%s", annotationsHeader.Len(), annotationsHeader.String()+annotations.String())),
+		"one long object for many links": pagedPDF(t, "1 << /Pages 2 0 R >>", "2 << /Kids [3 0 R] >>", "3 << /Contents 6 0 R /Annots ["+annots+"] >>", "6 |BT <00> Tj ET", "50 << /S /URI >> stream "+strings.Repeat("e", 5<<20), fmt.Sprintf("9 /Type /ObjStm /N 2000 /First %d|%s", annotationsHeader.Len(), annotationsHeader.String()+annotations.String())),
+		"streams full of dois":           strings.Replace(pagedPDF(t, dois...), "/Root 1 0 R", "", 1),
 		"one stream named often": pagedPDF(t, "1 << /Pages 2 0 R >>", "2 << /Kids [3 0 R] >>",
 			"3 << /Contents ["+strings.Repeat("6 0 R ", 5_000)+"] >>", "6 |BT "+text+"ET"),
 	} {
