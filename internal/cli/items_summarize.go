@@ -344,7 +344,9 @@ func finishItemSummary(cmd *cobra.Command, bundle summarizeBundle, flags *rootFl
 			return err
 		}
 	} else {
-		fmt.Fprint(cmd.OutOrStdout(), renderBundleMarkdown(bundle, 1, true))
+		if err := printRawTextOutput(cmd, flags, renderBundleMarkdown(bundle, 1, true)); err != nil {
+			return err
+		}
 	}
 	return summarizeWarnings(cmd, "items summarize", bundle.Warnings, flags)
 }
@@ -359,7 +361,9 @@ func finishCollectionSummary(cmd *cobra.Command, bundle summarizeCollectionBundl
 			return err
 		}
 	} else {
-		fmt.Fprint(cmd.OutOrStdout(), renderCollectionMarkdown(bundle))
+		if err := printRawTextOutput(cmd, flags, renderCollectionMarkdown(bundle)); err != nil {
+			return err
+		}
 	}
 	return summarizeWarnings(cmd, "items summarize", bundle.Warnings, flags)
 }
