@@ -71,6 +71,10 @@ func unseenKeys(listed, seen map[string]bool) []string {
 // stores them as pages. A key the plane no longer holds, or an item that left
 // this listing for the trash or came back from it, moved after the listing: its
 // version is above the checkpoint, so the next pass reads it.
+//
+// The desktop's trash listing is the exception: it also names the unflagged
+// children of trashed items, so there the listing, not the object's flag, says
+// what is in the trash.
 func storeUnseenKeys(ctx context.Context, c syncHTTPClient, db *store.Store, resource, path string, unseen []string) (int, error) {
 	storeResource := canonicalStoreResource(resource)
 	items := storeResource == "items" || storeResource == "items-trash"
@@ -79,6 +83,7 @@ func storeUnseenKeys(ctx context.Context, c syncHTTPClient, db *store.Store, res
 		// One object lives at /items/KEY whichever listing named it.
 		path, extra = "/items", map[string]string{"includeTrashed": "1"}
 	}
+	flagDecides := items && !(storeResource == "items-trash" && isLocalZoteroAPI(c.Plane()))
 	total := 0
 	for chunk := range slices.Chunk(unseen, keyedReadBatchSize) {
 		found, err := readByKey(ctx, c, path, listingKeyParam(resource), extra, chunk, 0)
@@ -88,7 +93,7 @@ func storeUnseenKeys(ctx context.Context, c syncHTTPClient, db *store.Store, res
 		rows := make([]json.RawMessage, 0, len(found))
 		for _, key := range chunk {
 			raw, ok := found[key]
-			if !ok || items && planeItemTrashed(raw) != (storeResource == "items-trash") {
+			if !ok || flagDecides && planeItemTrashed(raw) != (storeResource == "items-trash") {
 				continue
 			}
 			rows = append(rows, raw)
