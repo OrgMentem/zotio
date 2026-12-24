@@ -33,7 +33,8 @@ field.
 A display name does not say where the surname starts. Write --to as
 "Last, First" to set the split. Otherwise a record takes the split that records
 already named --to store, then keeps its own surname when --to ends with it. A
-single-field or surname-only name stays in one field. Renaming a name to itself
+single-field or surname-only name stays in one field, where a
+comma reads as "Last, First" the next time. Renaming a name to itself
 changes nothing.`,
 		Example: `  # Without --allow-destructive the preview is refused (ok:false, destructive_opt_in_required)
   zotio creators rename --from "Adam J Rock" --to "Adam J. Rock" --allow-destructive
