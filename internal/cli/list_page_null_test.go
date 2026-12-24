@@ -148,7 +148,7 @@ func TestCollectionExportRefusesNullPages(t *testing.T) {
 			return fmt.Sprintf(`{"key":"IT%06d"}`, i)
 		})}
 		var items []json.RawMessage
-		err := newCollectionWalk(context.Background(), reader, true, zoteroPageMax).collectItems("COLL0001", "", &items)
+		err := newCollectionWalk(context.Background(), reader, true, zoteroPageMax).collectItems("COLL0001", &items)
 		requireNullRefusal(t, err)
 	})
 	t.Run("subcollections", func(t *testing.T) {
