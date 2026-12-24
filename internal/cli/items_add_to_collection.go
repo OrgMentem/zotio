@@ -55,6 +55,9 @@ collection create plus an item membership change -- because two writes happen.`,
 			if err != nil {
 				return err
 			}
+			// The collection list decides whether to create: a cached copy could
+			// miss a collection another client has just made.
+			c.NoCache = true
 			itemPath := replacePathParam("/items/{itemKey}", "itemKey", args[0])
 			itemData, _, err := c.GetWithVersion(itemPath, nil)
 			if err != nil {
