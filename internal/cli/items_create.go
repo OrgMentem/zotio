@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -500,6 +501,12 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 		sent = true
 		defer invalidateAfterConnectorWrite(flags)
 		if err := conn.SaveItems(ctx, sessionID, "", payload); err != nil {
+			// A refused dial or a 4xx wrote nothing, so a same-title item
+			// in the library is not this save's result.
+			if !errors.Is(err, connector.ErrCommitted) && !errors.Is(err, connector.ErrOutcomeUnknown) {
+				fail(err)
+				return
+			}
 			// Zotero's connector can return an error AFTER having already
 			// created the items (observed: HTTP 500 with the item present at
 			// that instant; see routeCreateItemViaWithOptions). Marking the
