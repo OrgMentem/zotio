@@ -278,7 +278,10 @@ func (r *annotationReader) itemRows(ctx context.Context, ci annotationCohortItem
 			return nil, err
 		}
 	}
-	if !zoteroItemHasChildren(item) {
+	// The live child count spares a request for a childless item. The mirror's
+	// copy is stale until the item itself changes, and Zotero counts children
+	// only for regular items, so neither case is gated.
+	if r.current().dataSource != "local" && zoteroString(item, "itemType") != "attachment" && !zoteroItemHasChildren(item) {
 		return nil, nil
 	}
 	// Page through the children: an item with many attachments spans pages.
