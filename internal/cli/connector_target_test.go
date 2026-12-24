@@ -4,12 +4,17 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -464,6 +469,172 @@ func TestResolveConnectorTargetRouting(t *testing.T) {
 			}
 			if n := fake.connectorRequests.Load(); n != tc.wantConnectorReqs {
 				t.Fatalf("connector requests = %d, want %d", n, tc.wantConnectorReqs)
+			}
+		})
+	}
+}
+
+// localZoteroFake stands in for the desktop (data API and connector) and the
+// Web API. Requests for 127.0.0.1:23119 are redirected to it in-process, so a
+// test can use the local base URL that selects the connector route without
+// ever contacting a running Zotero.
+type localZoteroFake struct {
+	mu          sync.Mutex
+	webBase     string
+	saveItems   int
+	targets     []string
+	webCreates  []map[string]any
+	saveStatus  int // non-zero: saveItems commits, then answers this status
+	saved       []map[string]any
+	updateFails bool
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func startLocalZoteroFake(t *testing.T) *localZoteroFake {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTIO_DEMO", "")
+	t.Setenv("ZOTERO_BASE_URL", "")
+	t.Setenv("ZOTERO_API_KEY", "")
+	f := &localZoteroFake{}
+	srv := httptest.NewServer(http.HandlerFunc(f.handle))
+	t.Cleanup(srv.Close)
+	f.webBase = srv.URL
+	transport := http.DefaultTransport
+	http.DefaultTransport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Port() == "23119" {
+			r = r.Clone(r.Context())
+			r.URL.Host = strings.TrimPrefix(srv.URL, "http://")
+		}
+		return transport.RoundTrip(r)
+	})
+	oldWebBase, oldWindow := zoteroWebAPIBase, connectorCreateRecoveryWindow
+	zoteroWebAPIBase, connectorCreateRecoveryWindow = srv.URL, 0
+	t.Cleanup(func() {
+		http.DefaultTransport = transport
+		zoteroWebAPIBase, connectorCreateRecoveryWindow = oldWebBase, oldWindow
+	})
+	return f
+}
+
+func (f *localZoteroFake) flags(t *testing.T, via string) *rootFlags {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("base_url = \"http://127.0.0.1:23119/api/users/0\"\napi_key = \"test-key\"\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	return &rootFlags{asJSON: true, yes: true, maxChanges: -1, via: via, timeout: time.Second, configPath: path}
+}
+
+func (f *localZoteroFake) handle(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch r.URL.Path {
+	case "/connector/ping":
+	case "/connector/getSelectedCollection":
+		_, _ = w.Write([]byte(selectedCollectionJSON([]fakeConnectorTarget{
+			{id: "L1", name: "My Library"}, {id: "C1", name: "Team", level: 1}, {id: "C2", name: "Other", level: 1},
+		})))
+	case "/connector/saveItems":
+		var body struct {
+			Items []map[string]any `json:"items"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.saveItems++
+		f.saved = append(f.saved, body.Items...)
+		if f.saveStatus != 0 {
+			http.Error(w, `{"error":"save failed"}`, f.saveStatus)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	case "/connector/updateSession":
+		var body struct {
+			Target string `json:"target"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.targets = append(f.targets, body.Target)
+		if f.updateFails {
+			http.Error(w, `{"error":"no"}`, http.StatusBadRequest)
+		}
+	case "/api/users/0/collections":
+		_, _ = w.Write([]byte("[" + apiCollectionRowJSON("ABCD2345", "Team", "") + "," + apiCollectionRowJSON("EFGH2345", "Other", "") + "]"))
+	case "/api/users/0/items/top":
+		rows := make([]map[string]any, 0, len(f.saved))
+		for _, item := range f.saved {
+			rows = append(rows, map[string]any{"key": "SAVEDKEY", "data": map[string]any{
+				"key": "SAVEDKEY", "title": item["title"], "itemType": item["itemType"],
+				"dateAdded": time.Now().UTC().Format(time.RFC3339),
+			}})
+		}
+		_ = json.NewEncoder(w).Encode(rows)
+	case "/keys/current":
+		_, _ = w.Write([]byte(`{"userID":0}`))
+	case "/items/new":
+		_, _ = w.Write([]byte(`{"itemType":"book","title":"","collections":[],"tags":[]}`))
+	case "/users/0/items":
+		var items []map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&items)
+		f.webCreates = append(f.webCreates, items...)
+		_, _ = w.Write([]byte(`{"successful":{"0":{"key":"WEBKEY22"}},"success":{"0":"WEBKEY22"},"unchanged":{},"failed":{}}`))
+	default:
+		http.Error(w, "unexpected request "+r.URL.Path, http.StatusNotFound)
+	}
+}
+
+// runItemsNew runs "items new --item-type book --stdin" with body on stdin.
+func runItemsNew(flags *rootFlags, body string, args ...string) error {
+	cmd := newItemsNewCmd(flags)
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetIn(strings.NewReader(body))
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs(append([]string{"--item-type", "book", "--stdin"}, args...))
+	return cmd.ExecuteContext(context.Background())
+}
+
+// A collection named only in the item body must file the connector create too:
+// without a target the item lands in whatever collection desktop has selected,
+// while zotio reports it created in the named one.
+func TestItemsNewFilesBodyCollectionThroughConnector(t *testing.T) {
+	fake := startLocalZoteroFake(t)
+	if err := runItemsNew(fake.flags(t, "auto"), `{"title":"Body Filed","collections":["ABCD2345"]}`); err != nil {
+		t.Fatalf("items new: %v", err)
+	}
+	if fake.saveItems != 1 || !reflect.DeepEqual(fake.targets, []string{"C1"}) {
+		t.Fatalf("saveItems=%d targets=%v, want one save filed into C1", fake.saveItems, fake.targets)
+	}
+}
+
+// A connector save session has one target, so an item listing two collections
+// goes to the Web API, and an explicit --via connector is refused.
+func TestItemsNewSeveralCollectionsAvoidsConnector(t *testing.T) {
+	const body = `{"title":"Two Homes","collections":["ABCD2345","EFGH2345"]}`
+	t.Run("auto uses the Web API", func(t *testing.T) {
+		fake := startLocalZoteroFake(t)
+		if err := runItemsNew(fake.flags(t, "auto"), body); err != nil {
+			t.Fatalf("items new: %v", err)
+		}
+		if fake.saveItems != 0 || len(fake.webCreates) != 1 {
+			t.Fatalf("saveItems=%d webCreates=%d, want one Web create only", fake.saveItems, len(fake.webCreates))
+		}
+		if got := fake.webCreates[0]["collections"]; !reflect.DeepEqual(got, []any{"ABCD2345", "EFGH2345"}) {
+			t.Fatalf("collections = %v, want both", got)
+		}
+	})
+	for _, yes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("connector refused yes=%v", yes), func(t *testing.T) {
+			fake := startLocalZoteroFake(t)
+			flags := fake.flags(t, "connector")
+			flags.yes = yes
+			err := runItemsNew(flags, body)
+			if err == nil || ExitCode(err) != 2 {
+				t.Fatalf("err = %v (exit %d), want usage refusal", err, ExitCode(err))
+			}
+			if fake.saveItems != 0 || len(fake.webCreates) != 0 {
+				t.Fatalf("saveItems=%d webCreates=%d, want no write", fake.saveItems, len(fake.webCreates))
 			}
 		})
 	}

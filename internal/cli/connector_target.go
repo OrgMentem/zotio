@@ -6,6 +6,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"zotio/internal/connector"
@@ -46,6 +47,17 @@ func connectorCollectionKeyFromItem(item map[string]any) string {
 		}
 	}
 	return ""
+}
+
+// connectorDropsCollections reports whether a connector create would lose some
+// of item's collections. A save session files into one target; only
+// --connector-target replaces the item's own collections altogether.
+func connectorDropsCollections(flags *rootFlags, item map[string]any) bool {
+	if strings.TrimSpace(flags.connectorTarget) != "" {
+		return false
+	}
+	keys := importItemCollectionKeys(item)
+	return slices.ContainsFunc(keys, func(key string) bool { return key != keys[0] })
 }
 
 func resolveConnectorTargetForItem(ctx context.Context, flags *rootFlags, conn *connector.Client, item map[string]any, collectionRequested bool) (string, error) {

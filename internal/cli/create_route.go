@@ -109,6 +109,10 @@ func routeCreateItemWithOptions(ctx context.Context, flags *rootFlags, webClient
 	if err != nil {
 		return itemCreateResult{}, err
 	}
+	// An explicit --via connector is refused by the command instead.
+	if via == "connector" && flags.via != "connector" && connectorDropsCollections(flags, item) {
+		via = "web"
+	}
 	return routeCreateItemViaWithOptions(ctx, flags, via, webClient, item, sourceURI, collectionRequested, opt)
 }
 
@@ -133,6 +137,11 @@ type singleItemCreate struct {
 // so the incremental resync is a fallback for the one case it cannot cover: a
 // create whose Zotero key never resolved.
 func runSingleItemCreate(cmd *cobra.Command, flags *rootFlags, spec singleItemCreate) error {
+	if flags.via == "connector" && connectorDropsCollections(flags, spec.item) {
+		return usageErr(fmt.Errorf("--via connector cannot file one item into several collections; use --via web or --connector-target C<n>"))
+	}
+	// A collection named only in the item body needs filing like --to does.
+	collectionRequested := cmd.Flags().Changed("to") || connectorCollectionKeyFromItem(spec.item) != ""
 	var res itemCreateResult
 	ops := []mutation.Op{{
 		ID:   spec.operation,
@@ -147,7 +156,7 @@ func runSingleItemCreate(cmd *cobra.Command, flags *rootFlags, spec singleItemCr
 			if err != nil {
 				return "failed", nil, err
 			}
-			res, err = routeCreateItem(cmd.Context(), flags, c, spec.item, itemCreateSourceURI(spec.item), cmd.Flags().Changed("to"))
+			res, err = routeCreateItem(cmd.Context(), flags, c, spec.item, itemCreateSourceURI(spec.item), collectionRequested)
 			return singleItemCreateApplyResult(res, err, spec.key)
 		},
 	}}
