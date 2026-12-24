@@ -240,6 +240,7 @@ func newItemsBibcheckCmd(flags *rootFlags) *cobra.Command {
 				report.Retractions = &retractions.Summary
 				report.Skipped = retractions.Skipped
 			}
+			scopeFindingCommands(flags, report.Findings)
 			if err := printBibcheckReport(cmd, flags, report); err != nil {
 				return err
 			}

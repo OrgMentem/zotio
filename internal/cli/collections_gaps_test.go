@@ -254,7 +254,7 @@ func TestPrintCollectionGapsReportRendersHostileRemoteTextAsInertData(t *testing
 			{Rank: 2, Count: 1, DOI: hostileDOI, Title: hostileLibraryText, Action: gapImportActionPrefix + hostileDOI},
 		},
 	}
-	if err := printCollectionGapsReport(cmd, report); err != nil {
+	if err := printCollectionGapsReport(cmd, &rootFlags{group: "7"}, report); err != nil {
 		t.Fatalf("printCollectionGapsReport: %v", err)
 	}
 	body := out.String()
@@ -270,6 +270,9 @@ func TestPrintCollectionGapsReportRendersHostileRemoteTextAsInertData(t *testing
 		if strings.HasPrefix(strings.TrimSpace(line), gapImportActionPrefix) {
 			t.Fatalf("a line begins with the import command, so a row forged a pasteable line of its own:\n%q", body)
 		}
+	}
+	if got := strings.Count(body, " --group 7\n"); got != 2 {
+		t.Errorf("%d import commands name the group, want 2:\n%q", got, body)
 	}
 	if got := strings.Count(body, gapImportActionPrefix); got != 2 {
 		t.Fatalf("the ACTION column names %q %d times, want once per row:\n%q", gapImportActionPrefix, got, body)
@@ -324,7 +327,7 @@ func TestCollectionGapsReportsPartialSourceFailure(t *testing.T) {
 	cmd := &cobra.Command{}
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	if err := printCollectionGapsReport(cmd, report); err != nil {
+	if err := printCollectionGapsReport(cmd, &rootFlags{}, report); err != nil {
 		t.Fatalf("printCollectionGapsReport: %v", err)
 	}
 	if !strings.Contains(out.String(), "INCOMPLETE: 1 source item(s) could not be scanned") || !strings.Contains(out.String(), "SRC2") {

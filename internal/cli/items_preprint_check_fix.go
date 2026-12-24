@@ -348,7 +348,7 @@ func renderPreprintCheckFixMutation(cmd *cobra.Command, flags *rootFlags, env mu
 	if len(skipped) > 0 && (flags == nil || !flags.asJSON) && isTerminal(out) {
 		fmt.Fprintln(out, "Skips:")
 		for _, skip := range skipped {
-			fmt.Fprintf(out, "- %s %s (%s)\n", skip.Key, skip.Title, skip.Reason)
+			fmt.Fprintf(out, "- %s %s (%s)\n", skip.Key, sanitizeForTerminal(skip.Title), skip.Reason)
 		}
 	}
 	if runErr == nil {
