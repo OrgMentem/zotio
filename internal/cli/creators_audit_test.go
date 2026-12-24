@@ -740,6 +740,22 @@ func TestCreatorsAuditCanonicalPrefersMixedCaseThenCount(t *testing.T) {
 	}
 }
 
+// A single-field record guesses the surname at the last space; a two-part record
+// of the same name knows it, whichever comes first.
+func TestCreatorsAuditStoredSplitWinsInAnyOrder(t *testing.T) {
+	for _, keys := range [][3]string{{"K1", "K2", "K3"}, {"K2", "K1", "K3"}} {
+		creatorAuditSeedCommandStore(t,
+			creatorAuditTestItem(keys[0], "Single", "", nil, map[string]string{"creatorType": "author", "name": "Ludwig van Beethoven"}),
+			creatorAuditTestItem(keys[1], "Two-part", "", nil, map[string]string{"creatorType": "author", "firstName": "Ludwig", "lastName": "van Beethoven"}),
+			creatorAuditTestItem(keys[2], "Initial", "", nil, map[string]string{"creatorType": "author", "firstName": "L.", "lastName": "van Beethoven"}),
+		)
+		report, _ := creatorAuditRunJSONCommand(t)
+		if len(report.Groups) != 1 || report.Groups[0].Canonical != "Ludwig van Beethoven" || report.Groups[0].TotalItems != 3 {
+			t.Errorf("keys %v: groups = %+v, want one Beethoven group of 3 items", keys, report.Groups)
+		}
+	}
+}
+
 func TestCreatorsAuditOneRuneCJKGivenNameIsNotAnInitial(t *testing.T) {
 	for _, pair := range [][2]string{{"王, 伟", "王, 伟明"}, {"김, 민", "김, 민수"}, {"佐藤, あ", "佐藤, あい"}} {
 		groups := buildCreatorVariantGroups([]*creatorOccurrence{
