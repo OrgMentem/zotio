@@ -338,3 +338,67 @@ func TestItemsBibliographyCountsRenderedEntriesOnly(t *testing.T) {
 		t.Fatalf("count = %d, rendered = %v; want 1 and BOOK", report.Count, rendered)
 	}
 }
+
+func bibRows(n int) []string {
+	rows := []string{}
+	for i := range n {
+		key := fmt.Sprintf("K%03d", i)
+		rows = append(rows, bibRow(key, "book", ""), bibRow("P"+key, "attachment", key))
+	}
+	return rows
+}
+
+func TestItemsBibliographyRendersOneSortedBibliography(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope, path string
+		works             int
+		wantErr           bool
+	}{
+		{"library with children past the cap", "library", "/users/0/items/top", 120, false},
+		{"collection", "collection:ABCD2345", "/users/0/collections/ABCD2345/items/top", 53, false},
+		{"tag", "tag:x", "/users/0/items", 53, false},
+		{"too many for one request", "library", "", 151, true},
+		{"tag feed too long", "tag:x", "", 76, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateCSLTestEnv(t)
+			var requests []string
+			bibFeed(t, bibRows(tc.works), func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.URL.Path+"?itemKey="+r.URL.Query().Get("itemKey"))
+				_, _ = w.Write([]byte("<bib/>"))
+			})
+			out, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography", "--scope", tc.scope})
+			if tc.wantErr {
+				if ExitCode(err) != 2 || out.Len() != 0 || len(requests) != 0 {
+					t.Fatalf("err = %v, output = %q, requests = %v; want exit 2 and nothing rendered", err, out.String(), requests)
+				}
+				return
+			}
+			if err != nil || out.String() != "<bib/>" || !reflect.DeepEqual(requests, []string{tc.path + "?itemKey="}) {
+				t.Fatalf("err = %v, output = %q, requests = %v; want one request to %s", err, out.String(), requests, tc.path)
+			}
+		})
+	}
+}
+
+// A manuscript names its items by key, so past one itemKey batch there is no
+// single request that could sort and number them.
+func TestItemsBibliographyRefusesLargeManuscriptBib(t *testing.T) {
+	isolateCSLTestEnv(t)
+	citeKeys := map[string]string{}
+	var tex strings.Builder
+	for i := range 51 {
+		key := fmt.Sprintf("K%03d", i)
+		citeKeys[key] = "ref" + key
+		fmt.Fprintf(&tex, "\\cite{ref%s}\n", key)
+	}
+	mbSeedCiteKeys(t, citeKeys)
+	api := mbStartBibServer(t)
+	manuscript := filepath.Join(t.TempDir(), "paper.tex")
+	writeTestFile(t, manuscript, tex.String())
+
+	out, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography", "--manuscript", manuscript})
+	if ExitCode(err) != 2 || out.Len() != 0 || len(api.snapshot()) != 0 {
+		t.Fatalf("err = %v, output = %q, renders = %v; want exit 2 and nothing rendered", err, out.String(), api.snapshot())
+	}
+}

@@ -134,35 +134,6 @@ func TestMbManuscriptRefusesUnresolvedCitations(t *testing.T) {
 	}
 }
 
-func TestMbManuscriptChunksFiftyOneItemsAcrossTwoBatches(t *testing.T) {
-	isolateCSLTestEnv(t)
-	citeKeys := make(map[string]string, 51)
-	wantKeys := make([]string, 0, 51)
-	var tex strings.Builder
-	// Cite in reverse key order so the batches follow citation order, not key order.
-	for i := 51; i >= 1; i-- {
-		key := fmt.Sprintf("K%03d", i)
-		citeKeys[key] = fmt.Sprintf("ref%03d", i)
-		wantKeys = append(wantKeys, key)
-		fmt.Fprintf(&tex, "\\cite{ref%03d}\n", i)
-	}
-	mbSeedCiteKeys(t, citeKeys)
-	api := mbStartBibServer(t)
-	manuscript := filepath.Join(t.TempDir(), "paper.tex")
-	writeTestFile(t, manuscript, tex.String())
-
-	if _, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography", "--manuscript", manuscript}); err != nil {
-		t.Fatalf("items bibliography --manuscript: %v", err)
-	}
-	got := api.snapshot()
-	if len(got) != 2 || len(got[0]) != 50 || len(got[1]) != 1 {
-		t.Fatalf("batches = %v, want 50 keys then 1", got)
-	}
-	if merged := append(append([]string{}, got[0]...), got[1]...); !reflect.DeepEqual(merged, wantKeys) {
-		t.Fatalf("batched keys = %v, want citation order %v", merged, wantKeys)
-	}
-}
-
 func TestMbManuscriptAndScopeAreMutuallyExclusive(t *testing.T) {
 	isolateCSLTestEnv(t)
 	api := mbStartBibServer(t)

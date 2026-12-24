@@ -17,7 +17,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const bibliographyChunkSize = 50
+// Web API limits: itemKey names at most 50 items, and format=bib renders at
+// most 150 and cannot be paged.
+const (
+	bibliographyChunkSize = 50
+	bibliographyBibLimit  = 150
+)
 
 type bibliographyGetter interface {
 	Get(path string, params map[string]string) (json.RawMessage, error)
@@ -36,6 +41,16 @@ type bibliographySelection struct {
 	Keys      []string
 	CiteKeys  map[string]string
 	ItemTypes map[string]string
+	// Feed is the one request that renders the whole selection, for scopes
+	// the Web API can list itself; nil for key-only selections.
+	Feed     *bibliographyFeed
+	topLevel int // rows of a decoded page with no parent item
+}
+
+type bibliographyFeed struct {
+	path   string
+	params map[string]string
+	size   int // items the request covers, against bibliographyBibLimit
 }
 
 type bibliographyCiteKeyError struct {
@@ -81,7 +96,10 @@ translators. CSL-JSON ids are rewritten to unique Better BibTeX citation keys
 so Pandoc and Quarto citations resolve against the output.
 
 The Web API limits itemKey batches, so large scopes are fetched in stable
-50-key chunks and merged in scope order. Notes and attachments are not
+50-key chunks and merged in scope order. A bib bibliography is never merged,
+because the style sorts and numbers within one request: beyond 50 entries a
+library, collection, tag, or query scope renders in one request of up to 150
+items, and other selections fail. Notes and attachments are not
 entries and are not counted. When the Web API does not return a selected item
 (missing, trashed, or not yet synced to zotero.org), the command fails and
 renders nothing.
@@ -221,7 +239,14 @@ and line and exits 11.`,
 				}
 			}
 
-			bibliography, err := renderedBibliography(wc, renderKeys, format, flagStyle, selection.CiteKeys, len(flagManuscripts) > 0, flags)
+			var bibliography json.RawMessage
+			// A style sorts and numbers only within one request, so more keys
+			// than one itemKey batch must not be rendered in pieces.
+			if format == "bib" && len(renderKeys) > bibliographyChunkSize {
+				bibliography, err = renderBibliographyFeed(wc, selection.Feed, len(renderKeys), flagStyle, flags)
+			} else {
+				bibliography, err = renderedBibliography(wc, renderKeys, format, flagStyle, selection.CiteKeys, len(flagManuscripts) > 0, flags)
+			}
 			if err != nil {
 				return err
 			}
@@ -388,6 +413,7 @@ func bibliographyScopeSelection(c bibliographyGetter, spec scopeSpec, flags *roo
 		CiteKeys:  make(map[string]string),
 		ItemTypes: make(map[string]string),
 	}
+	topLevel := 0
 	for start := 0; ; {
 		pageParams := cloneStringMap(params)
 		pageParams["format"] = "json"
@@ -407,6 +433,7 @@ func bibliographyScopeSelection(c bibliographyGetter, spec scopeSpec, flags *roo
 			break
 		}
 		selection.Keys = append(selection.Keys, page.Keys...)
+		topLevel += page.topLevel
 		for key, citeKey := range page.CiteKeys {
 			selection.CiteKeys[key] = citeKey
 			selection.ItemTypes[key] = page.ItemTypes[key]
@@ -415,6 +442,13 @@ func bibliographyScopeSelection(c bibliographyGetter, spec scopeSpec, flags *roo
 			break
 		}
 		start += len(page.Keys)
+	}
+	selection.Feed = &bibliographyFeed{path: path, params: params, size: len(selection.Keys)}
+	// Regular items are never children, so the top-level listing renders the
+	// same entries for a library or collection and spends none of the bib
+	// limit on child notes and attachments. A tag or query can match a child.
+	if spec.Type == "library" || spec.Type == "collection" {
+		selection.Feed.path, selection.Feed.size = path+"/top", topLevel
 	}
 	return selection, nil
 }
@@ -459,6 +493,9 @@ func decodeBibliographySelection(data json.RawMessage) (bibliographySelection, e
 			continue
 		}
 		selection.Keys = append(selection.Keys, key)
+		if jsonStringFieldFromMap(row, "parentItem") == "" {
+			selection.topLevel++
+		}
 		selection.CiteKeys[key] = resolveCiteKey(
 			jsonStringFieldFromMap(row, "citationKey"),
 			jsonStringFieldFromMap(row, "extra"),
@@ -633,6 +670,24 @@ func renderedBibliography(c bibliographyGetter, keys []string, format, style str
 		}
 	}
 	return out.Bytes(), nil
+}
+
+// renderBibliographyFeed renders a selection too large for one itemKey batch
+// with a single request over its scope listing, or refuses.
+func renderBibliographyFeed(c bibliographyGetter, feed *bibliographyFeed, entries int, style string, flags *rootFlags) (json.RawMessage, error) {
+	if feed == nil || feed.size > bibliographyBibLimit {
+		return nil, usageErr(fmt.Errorf("cannot render %d entries as one sorted bibliography: the Zotero Web API takes %d item keys per request, and %d items only for a library, collection, tag or query scope; narrow the selection, or export with --format csljson, bibtex, biblatex or ris", entries, bibliographyChunkSize, bibliographyBibLimit))
+	}
+	params := cloneStringMap(feed.params)
+	params["format"] = "bib"
+	if style = strings.TrimSpace(style); style != "" {
+		params["style"] = style
+	}
+	data, err := c.Get(feed.path, params)
+	if err != nil {
+		return nil, classifyAPIError(err, flags)
+	}
+	return data, nil
 }
 
 func decodeBibliographyExports(data json.RawMessage, format string, keys []string) (map[string]string, error) {
