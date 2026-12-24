@@ -669,6 +669,21 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				}
 				return printHealthBadge(cmd, healthBadge{SchemaVersion: 1, Label: flagBadgeLabel, Message: "empty scope", Color: "lightgrey"})
 			}
+			// refuse prints the badge that goes with err, if this is a badge
+			// run, and returns err.
+			refuse := func(err error) error {
+				var badgeErr error
+				switch {
+				case ExitCode(err) == 3:
+					badgeErr = emptyScopeBadge()
+				case flagBadge:
+					badgeErr = refusalBadge()
+				}
+				if badgeErr != nil {
+					return badgeErr
+				}
+				return err
+			}
 			scope := scopeResult{All: true, Expr: "library"}
 			if strings.TrimSpace(flagScope) != "" {
 				spec, perr := parseScopeSpec(flagScope)
@@ -677,12 +692,7 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				}
 				scope, err = resolveScopeLive(cmd.Context(), flags, db, spec)
 				if err != nil {
-					if ExitCode(err) == 3 {
-						if badgeErr := emptyScopeBadge(); badgeErr != nil {
-							return badgeErr
-						}
-					}
-					return err
+					return refuse(err)
 				}
 				if scope.Precondition != "" {
 					out := cmd.OutOrStdout()
@@ -696,12 +706,7 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				}
 			}
 			if err := validateHealthItemScope(cmd.Context(), db, scope); err != nil {
-				if ExitCode(err) == 3 {
-					if badgeErr := emptyScopeBadge(); badgeErr != nil {
-						return badgeErr
-					}
-				}
-				return err
+				return refuse(err)
 			}
 			if !scope.All {
 				// A cohort that resolves to nothing inspects nothing: an empty
@@ -723,12 +728,12 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 			var libraryBefore string
 			if baselinePath != "" || writeBaselinePath != "" {
 				if libraryBefore, _, err = flags.readLibraryIdentityWithMirror(db); err != nil {
-					return err
+					return refuse(err)
 				}
 			}
 			report, err := assembleHealthReport(cmd.Context(), db, hc, preset, kinds, failOn, scope)
 			if err != nil {
-				return err
+				return refuse(err)
 			}
 			if healthAfterFindingsHook != nil {
 				healthAfterFindingsHook()
@@ -808,7 +813,7 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				writeLibrary := library
 				if writeBaselinePath != "" {
 					var err error
-					if writeLibrary, err = healthBaselineWriteLibrary(writeBaselinePath, library, healthObservedKinds(report)); err != nil {
+					if writeLibrary, err = healthBaselineWriteLibrary(writeBaselinePath, report.Scope.Expr, library, healthObservedKinds(report)); err != nil {
 						return err
 					}
 					if writeLibrary == "" && newGateErr == nil {

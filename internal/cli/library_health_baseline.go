@@ -29,6 +29,12 @@ type healthBaselineFile struct {
 	Identities []string `json:"identities"`
 }
 
+// otherScope reports a file whose identities were observed in a cohort other
+// than scope. A file that names no scope is taken as this one's.
+func (b healthBaselineFile) otherScope(scope string) bool {
+	return b.Scope != "" && b.Scope != scope
+}
+
 // healthBaselineReport is the JSON report block for baseline-aware health runs.
 type healthBaselineReport struct {
 	Established   bool      `json:"established"`
@@ -69,7 +75,7 @@ func applyHealthBaseline(report *healthReport, path, library string) error {
 	}
 
 	// Another cohort's identities that are absent here were not looked at.
-	otherScope := established && baseline.Scope != "" && baseline.Scope != report.Scope.Expr
+	otherScope := established && baseline.otherScope(report.Scope.Expr)
 	if otherScope {
 		report.Warnings = append(report.Warnings, fmt.Sprintf("baseline %s was written for scope %q, but this run checks scope %q: resolved findings are not counted, and --write-baseline replaces the file with this run's scope", path, baseline.Scope, report.Scope.Expr))
 	}
@@ -163,7 +169,7 @@ func checkHealthBaselineLibrary(path, recorded, current string) (string, error) 
 // or bound destination is then replaced as before), or when it would carry
 // identities forward for unobserved checks from an unbound file, which may be
 // another library's.
-func healthBaselineWriteLibrary(path, library string, observed map[string]bool) (string, error) {
+func healthBaselineWriteLibrary(path, scope, library string, observed map[string]bool) (string, error) {
 	prior, ok, err := readHealthBaseline(path)
 	if err != nil || !ok {
 		// Unreadable is replaced as before; missing is a new file.
@@ -174,7 +180,7 @@ func healthBaselineWriteLibrary(path, library string, observed map[string]bool) 
 		return "", nil
 	case prior.Library != "" && prior.Library != library:
 		return "", usageErr(fmt.Errorf("--write-baseline %s belongs to library %s, but this run checks library %s; write this library's baseline to another file, or delete %s to replace it", path, prior.Library, library, path))
-	case prior.Library == "" && healthBaselineCarriesForward(prior, observed):
+	case prior.Library == "" && !prior.otherScope(scope) && healthBaselineCarriesForward(prior, observed):
 		return "", nil
 	}
 	return library, nil
@@ -237,10 +243,9 @@ func healthObservedKinds(report healthReport) map[string]bool {
 // erase known retractions (the next full run would re-alert them as new) nor
 // count them as resolved.
 //
-// For the checks that ran, the file holds exactly this run's findings, also
-// when the replaced file had another scope. Merging the two cohorts would keep
-// identities this run cannot tell from resolved ones, and a finding that
-// regressed would then pass as known. Replacing can only report an
+// Nothing is carried over from a file of another scope. The new file names one
+// scope, so another cohort's identities in it would later count as resolved,
+// or let a finding that regressed pass as known. Replacing can only report an
 // out-of-scope finding as new again.
 //
 // library binds the file to the library the identities were observed in. The
@@ -250,7 +255,7 @@ func healthObservedKinds(report healthReport) map[string]bool {
 // carried over as a same-library rewrite would carry it.
 func writeHealthBaseline(path, preset, scope, library string, findings []Finding, observed map[string]bool) error {
 	identities := FindingIdentities(findings)
-	if prior, ok, err := readHealthBaseline(path); err == nil && ok && (prior.Library == "" || library == "" || prior.Library == library) {
+	if prior, ok, err := readHealthBaseline(path); err == nil && ok && (prior.Library == "" || library == "" || prior.Library == library) && !prior.otherScope(scope) {
 		set := make(map[string]struct{}, len(identities))
 		for _, id := range identities {
 			set[id] = struct{}{}
