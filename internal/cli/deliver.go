@@ -80,6 +80,8 @@ func parseDeliverSink(ctx context.Context, spec string) (DeliverSink, error) {
 			return DeliverSink{}, fmt.Errorf("--deliver file:<path> requires a path")
 		}
 	case "webhook":
+		// A value read from a CRLF file ends in \r; net/http rejects it.
+		target = strings.TrimSpace(target)
 		// reject private/internal
 		// webhook targets before any command output can be POSTed to them.
 		if err := validateExternalHTTPURLWithContext(ctx, target, false); err != nil {
@@ -419,7 +421,8 @@ func postDeliverWebhook(ctx context.Context, url string, body io.ReadSeeker, len
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
 	if err != nil {
-		return fmt.Errorf("building webhook request: %w", err)
+		// The cause quotes the URL, which carries the credential.
+		return errors.New("building webhook request: the URL is not valid")
 	}
 	// net/http cannot size an arbitrary reader, and a webhook receiver that
 	// rejects chunked encoding would see an empty body without this. GetBody
