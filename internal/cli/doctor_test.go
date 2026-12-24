@@ -425,3 +425,45 @@ func TestDoctorDoesNotReportReachableFromCache(t *testing.T) {
 		t.Fatalf("closed server: api = %v, err = %v; want unreachable", report["api"], err)
 	}
 }
+
+// Paths, URLs and hints are not verdicts: a home folder named "terrorin" or a
+// config below "missing-tests" must not turn a healthy setup into an error.
+func TestDoctorStatusJudgesOnlyTheChecks(t *testing.T) {
+	healthy := func() map[string]any {
+		return map[string]any{
+			"config":      "ok",
+			"config_path": "/Users/terrorin/missing-tests/config.toml",
+			"auth_hint":   "invalid is a word in a hint",
+			"env_vars":    "OK credentials available from credentials file (/Users/terrorin/credentials.toml)",
+			"api":         "reachable",
+			"cache":       map[string]any{"status": "fresh"},
+		}
+	}
+	if got := doctorOverallStatus(healthy()); got != "ok" {
+		t.Errorf("healthy report = %q, want ok", got)
+	}
+	for key, value := range map[string]any{
+		"config":      "error: parsing config",
+		"env_vars":    "ERROR missing required: ZOTERO_API_KEY",
+		"api":         "unreachable: connection refused",
+		"credentials": "invalid (HTTP 403)",
+		"cache":       map[string]any{"status": "error"},
+	} {
+		report := healthy()
+		report[key] = value
+		if got := doctorOverallStatus(report); got != "error" {
+			t.Errorf("%s = %v: status %q, want error", key, value, got)
+		}
+	}
+}
+
+func TestDoctorSyncHintNamesTheInspectedGroup(t *testing.T) {
+	saved := activeGroupIDLocked()
+	t.Cleanup(func() { setActiveGroupID(saved) })
+	t.Setenv("HOME", t.TempDir())
+	setActiveGroupID("123")
+	report := collectCacheReport(context.Background(), "")
+	if hint, _ := report["hint"].(string); !strings.Contains(hint, "zotio sync --group 123") {
+		t.Fatalf("hint = %q, want the sync of group 123", hint)
+	}
+}
