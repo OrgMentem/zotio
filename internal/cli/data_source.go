@@ -119,6 +119,12 @@ func openExistingStoreForWrite(ctx context.Context, cliName string) (*store.Stor
 	return store.OpenWithContext(ctx, dbPath)
 }
 
+// syncCommandFor renders a sync command for the library this process reads: a
+// group run must name its group, or the advice would sync the personal mirror.
+func syncCommandFor(command string) string {
+	return libraryScopedCommand(&rootFlags{group: activeGroupIDLocked()}, command)
+}
+
 // localProvenance builds a DataProvenance for local data reads.
 func localProvenance(db *store.Store, resourceType, reason string) DataProvenance {
 	return localProvenanceContext(context.Background(), db, resourceType, reason)
@@ -251,7 +257,7 @@ func resolveReadViaClient(ctx context.Context, c *client.Client, flags *rootFlag
 					return nil, DataProvenance{}, notFoundErr(fmt.Errorf("Zotero API unreachable and the requested key is not in the local mirror (%w)\n\nOriginal error: %w", fallbackErr, err))
 				}
 			}
-			return nil, DataProvenance{}, preconditionErr(fmt.Errorf("Zotero API unreachable and the local mirror cannot answer (%w). Run 'zotio sync' to enable offline access.\n\nOriginal error: %w", fallbackErr, err))
+			return nil, DataProvenance{}, preconditionErr(fmt.Errorf("Zotero API unreachable and the local mirror cannot answer (%w). Run '%s' to enable offline access.\n\nOriginal error: %w", fallbackErr, syncCommandFor("zotio sync"), err))
 		}
 		noteIncompleteMirror(flags, fallbackProv, nil)
 		if !flags.quiet {
@@ -297,16 +303,12 @@ func requireMirrorOnlySource(flags *rootFlags, cmdPath string) error {
 	return nil
 }
 
-// writeThroughCache upserts live API results into the local SQLite store so
-// FTS search covers everything the user has looked up — not just explicit syncs.
-// Best-effort: the live result already succeeded, so a cache write failure is
-// non-fatal and only emits a stderr warning (it never fails the read path).
-func writeThroughCache(ctx context.Context, resourceType string, data json.RawMessage) {
-	writeThroughCacheForPath(ctx, nil, resourceType, "", data)
-}
-
-// writeThroughCacheForPath is writeThroughCache with the endpoint path, so the
-// stored resource is derived from the endpoint instead of the caller's label.
+// writeThroughCacheForPath upserts live API results into the local SQLite store
+// so FTS search covers everything the user has looked up, not just explicit
+// syncs. It is best-effort: the live result already succeeded, so a cache write
+// failure only warns on stderr and never fails the read.
+//
+// The stored resource is derived from the endpoint path, not the caller's label.
 // Collection child endpoints (/collections/{key}/items, /collections/{key}/tags)
 // return item and tag rows while their commands label the read "collections";
 // upserting those rows under "collections" poisoned the mirror until the next
@@ -449,10 +451,10 @@ func filterWriteThroughRows(target string, candidates []json.RawMessage) []json.
 func resolveLocal(ctx context.Context, resourceType string, isList bool, path string, params map[string]string, reason string) (json.RawMessage, DataProvenance, error) {
 	db, err := openStoreForRead(ctx, "zotio")
 	if err != nil {
-		return nil, DataProvenance{}, fmt.Errorf("opening local database: %w\nRun 'zotio sync' first.", err)
+		return nil, DataProvenance{}, fmt.Errorf("opening local database: %w\nRun '%s' first.", err, syncCommandFor("zotio sync"))
 	}
 	if db == nil {
-		return nil, DataProvenance{}, preconditionErr(errors.New("no local data. Run 'zotio sync' first"))
+		return nil, DataProvenance{}, preconditionErr(fmt.Errorf("no local data. Run '%s' first", syncCommandFor("zotio sync")))
 	}
 	defer db.Close()
 
@@ -557,7 +559,7 @@ func resolveLocal(ctx context.Context, resourceType string, isList bool, path st
 				return nil, DataProvenance{}, fmt.Errorf("querying local %q sync state: %w", resourceType, err)
 			}
 			if lastSynced.IsZero() {
-				return nil, DataProvenance{}, preconditionErr(fmt.Errorf("no local data for %q. Run 'zotio sync' first", resourceType))
+				return nil, DataProvenance{}, preconditionErr(fmt.Errorf("no local data for %q. Run '%s' first", resourceType, syncCommandFor("zotio sync")))
 			}
 			return json.RawMessage("[]"), prov, nil
 		}
@@ -599,7 +601,7 @@ func resolveLocal(ctx context.Context, resourceType string, isList bool, path st
 		// resource that was never synced says nothing about the key, so the
 		// store itself is the missing precondition (exit 9).
 		if _, lastSynced, _, syncErr := db.GetSyncStateContext(ctx, resourceType); syncErr == nil && lastSynced.IsZero() {
-			return nil, DataProvenance{}, preconditionErr(fmt.Errorf("no local data for %q. Run 'zotio sync' first", resourceType))
+			return nil, DataProvenance{}, preconditionErr(fmt.Errorf("no local data for %q. Run '%s' first", resourceType, syncCommandFor("zotio sync")))
 		}
 		return nil, DataProvenance{}, notFoundErr(fmt.Errorf("resource %q with ID %q not found in local store (not in the local mirror)", resourceType, id))
 	}
@@ -640,7 +642,7 @@ func resolveLocalSchema(ctx context.Context, db *store.Store, path string, param
 		}
 	}
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, DataProvenance{}, preconditionErr(fmt.Errorf("%s is not in the local mirror for this request; run 'zotio sync --resources %s' first", path, resource))
+		return nil, DataProvenance{}, preconditionErr(fmt.Errorf("%s is not in the local mirror for this request; run '%s' first", path, syncCommandFor("zotio sync --resources "+resource)))
 	}
 	if err != nil {
 		return nil, DataProvenance{}, fmt.Errorf("querying local store: %w", err)
@@ -877,7 +879,7 @@ func requireLocalResourceHydrated(ctx context.Context, db *store.Store, resource
 		return fmt.Errorf("querying local %s sync state: %w", resourceType, err)
 	}
 	if lastSynced.IsZero() {
-		return preconditionErr(fmt.Errorf("no local data for %q. Run 'zotio sync' first", resourceType))
+		return preconditionErr(fmt.Errorf("no local data for %q. Run '%s' first", resourceType, syncCommandFor("zotio sync")))
 	}
 	return nil
 }
@@ -925,7 +927,7 @@ func requireLocalListSynced(ctx context.Context, db *store.Store, path string) (
 			return resource, nil
 		}
 	}
-	return "", preconditionErr(fmt.Errorf("no local data for %q. Run 'zotio sync' first", resource))
+	return "", preconditionErr(fmt.Errorf("no local data for %q. Run '%s' first", resource, syncCommandFor("zotio sync")))
 }
 
 // noteIncompleteMirror says on stderr that a local list answered from the
@@ -964,7 +966,7 @@ func resolveLocalTrashList(ctx context.Context, db *store.Store, resourceType st
 				return nil, true, fmt.Errorf("querying local trash sync state: %w", stateErr)
 			}
 			if lastSynced.IsZero() {
-				return nil, true, preconditionErr(fmt.Errorf("no local data for %q. Run 'zotio sync' first", resourceType))
+				return nil, true, preconditionErr(fmt.Errorf("no local data for %q. Run '%s' first", resourceType, syncCommandFor("zotio sync")))
 			}
 		}
 		return json.RawMessage("[]"), true, nil

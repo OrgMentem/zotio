@@ -545,7 +545,7 @@ func savedSearchRequireMirrored(db localQueryStore, searchKey string, keys []str
 	if len(rows) > len(shown) {
 		list += ", ..."
 	}
-	return freshnessErr(fmt.Errorf("saved search %s returns %d item(s) the local mirror does not have (%s); run 'zotio sync' and retry", searchKey, len(rows), list))
+	return freshnessErr(fmt.Errorf("saved search %s returns %d item(s) the local mirror does not have (%s); run '%s' and retry", searchKey, len(rows), list, syncCommandFor("zotio sync")))
 }
 
 // scopePreconditionErr is the shared loud refusal for a scope whose live
