@@ -96,6 +96,9 @@ func importFieldFor(itemType, base string) string {
 // stored.
 func setImportField(item map[string]any, base, value string) bool {
 	value = strings.TrimSpace(value)
+	if base == "DOI" {
+		value = normalizeDOI(value)
+	}
 	if value == "" {
 		return true
 	}
