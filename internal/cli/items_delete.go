@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"zotio/internal/client"
 	"zotio/internal/mutation"
 )
 
@@ -54,6 +55,7 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 				return clientErr
 			}
 			var applyErr error
+			links := map[string]itemLink{}
 			plan := func(key string) (mutation.Op, error) {
 				path := replacePathParam("/items/{itemKey}", "itemKey", key)
 				kind := "item_trash"
@@ -98,6 +100,9 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 				// as "no such item".
 				body, version, verErr := c.GetWithVersion(path, nil)
 				op.ExpectedVersion = max(version, 0)
+				if permanent && verErr == nil {
+					links[key] = parseItemLink(body)
+				}
 				switch {
 				case verErr != nil && strings.Contains(verErr.Error(), "HTTP 404") && flags.ignoreMissing:
 					op.Changes = nil
@@ -200,6 +205,13 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 				}
 				ops = append(ops, op)
 			}
+			if permanent {
+				ordered, err := orderDescendantsFirst(c, ops, links)
+				if err != nil {
+					return classifyAPIError(err, flags)
+				}
+				ops = ordered
+			}
 			env, runErr := runMutation(cmd.Context(), flags, "items.delete", ops)
 			if permanent && env.Mode == "preview" && !flags.quiet && wantsHumanTable(cmd.OutOrStdout(), flags) {
 				for _, op := range ops {
@@ -222,6 +234,69 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 	cmd.Flags().StringVar(&keysFrom, "keys-from", "", "Read item keys from a file or '-' for stdin (lines or JSON), instead of positional keys")
 
 	return cmd
+}
+
+// itemLink is what deletion order needs to know about an item.
+type itemLink struct{ parent, itemType string }
+
+func parseItemLink(body json.RawMessage) itemLink {
+	return itemLink{parent: jsonStringField(body, "parentItem"), itemType: jsonStringField(body, "itemType")}
+}
+
+// orderDescendantsFirst moves each permanent delete's selected descendants
+// ahead of it and otherwise keeps the order. Deleting a parent deletes its
+// children on the server, so a later child delete would answer 404 and stop
+// the run. links holds the items already read; only an annotation can sit two
+// levels down, so its attachment is read when nothing else named it.
+func orderDescendantsFirst(c *client.Client, ops []mutation.Op, links map[string]itemLink) ([]mutation.Op, error) {
+	if len(ops) < 2 {
+		return ops, nil
+	}
+	index := make(map[string]int, len(ops))
+	for i, op := range ops {
+		index[op.Key] = i
+	}
+	children := make(map[int][]int)
+	for i, op := range ops {
+		link := links[op.Key]
+		parent := link.parent
+		if _, selected := index[parent]; !selected && parent != "" && link.itemType == "annotation" {
+			if _, known := links[parent]; !known {
+				body, _, err := c.GetWithVersion(replacePathParam("/items/{itemKey}", "itemKey", parent), nil)
+				switch {
+				case err == nil:
+					links[parent] = parseItemLink(body)
+				case !strings.Contains(err.Error(), "HTTP 404"):
+					return nil, err
+				}
+			}
+		}
+		// The nearest selected ancestor; seen guards a parent cycle.
+		for seen := map[string]bool{}; parent != "" && !seen[parent]; parent = links[parent].parent {
+			seen[parent] = true
+			if ancestor, ok := index[parent]; ok {
+				children[ancestor] = append(children[ancestor], i)
+				break
+			}
+		}
+	}
+	ordered := make([]mutation.Op, 0, len(ops))
+	emitted := make([]bool, len(ops))
+	var emit func(int)
+	emit = func(i int) {
+		if emitted[i] {
+			return
+		}
+		emitted[i] = true
+		for _, child := range children[i] {
+			emit(child)
+		}
+		ordered = append(ordered, ops[i])
+	}
+	for i := range ops {
+		emit(i)
+	}
+	return ordered, nil
 }
 
 // itemAlreadyTrashed reports whether a Zotero item's own write-plane copy
