@@ -653,3 +653,49 @@ func TestDeliverFileCommitSyncsDirectoryAfterRename(t *testing.T) {
 		t.Fatalf("synced %q (target present: %v), want %q synced after the rename", synced, presentAtSync, dir)
 	}
 }
+
+// Every flag that names a file the command writes under its own lock must be
+// refused as a usage error when --deliver names the same file; otherwise the
+// command locks the path twice and blames another writer.
+func TestDeliverRejectsEveryCommandOutputFlag(t *testing.T) {
+	useUnreachableAPI(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_DATA_DIR", t.TempDir())
+	run := func(args []string, path string) error {
+		root := RootCmd()
+		root.SetArgs(append(args, path, "--deliver", "file:"+path))
+		root.SetOut(io.Discard)
+		root.SetErr(io.Discard)
+		return ExecuteRootInProcess(context.Background(), root)
+	}
+	for _, args := range [][]string{
+		{"annotations", "export", "--output"},
+		{"collections", "export", "ABCD2345", "--output"},
+		{"export", "items", "--output"},
+		{"export", "snapshot", "--output"},
+		{"collections", "bundle", "ABCD2345", "--output-dir"},
+		{"import", "discover", "--output"},
+		{"import", "monitor", "--output"},
+		{"library", "health", "--report"},
+		{"library", "health", "--write-baseline"},
+		{"library", "wrapped", "--card"},
+		{"schema", "drift", "--baseline"},
+		{"vault", "pull", "--vault"},
+		{"vault", "push", "--vault"},
+		{"vault", "resolve", "ABCD2345", "--vault"},
+		{"vault", "sync", "--vault"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "same")
+			err := run(args, path)
+			if ExitCode(err) != 2 || !strings.Contains(err.Error(), "must name different files") {
+				t.Fatalf("error = %v (exit %d), want an overlapping output usage error", err, ExitCode(err))
+			}
+		})
+	}
+	// An input-only flag takes no lock, so sharing its file is not refused.
+	err := run([]string{"library", "health", "--baseline"}, filepath.Join(t.TempDir(), "baseline.json"))
+	if err != nil && strings.Contains(err.Error(), "must name different files") {
+		t.Fatalf("input-only --baseline was refused: %v", err)
+	}
+}
