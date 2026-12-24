@@ -86,6 +86,7 @@ func runItemsMoveMutation(cmd *cobra.Command, flags *rootFlags, fromCol, toCol, 
 		pathCopy := path
 		fromCopy := fromCol
 		toCopy := toCol
+		var landed []mutation.Change
 		op := mutation.Op{
 			ID:              "items.move:" + keyCopy,
 			Key:             keyCopy,
@@ -97,8 +98,12 @@ func runItemsMoveMutation(cmd *cobra.Command, flags *rootFlags, fromCol, toCol, 
 			// has to travel with the op: a bare {"status":"no_op"} is
 			// indistinguishable from a missing item or collection.
 			NoOpReason: itemCollectionNoOpReason(fromCol, toCol),
-			Apply: func() (string, any, error) {
-				return applyItemCollectionMove(c, pathCopy, fromCopy, toCopy)
+			// Another client can change a membership between plan and apply, so
+			// the journal and mirror record what this write changed.
+			Effective: func() []mutation.Change { return landed },
+			Apply: func() (status string, reason any, err error) {
+				status, reason, landed, err = applyItemCollectionMoveLanded(c, pathCopy, fromCopy, toCopy)
+				return status, reason, err
 			},
 		}
 		ops = append(ops, op)
@@ -134,20 +139,28 @@ func collectionMutationChanges(current []string, fromCol, toCol string) []mutati
 }
 
 func applyItemCollectionMove(c *client.Client, path, fromCol, toCol string) (string, any, error) {
+	status, reason, _, err := applyItemCollectionMoveLanded(c, path, fromCol, toCol)
+	return status, reason, err
+}
+
+// applyItemCollectionMoveLanded is applyItemCollectionMove that also returns
+// the membership changes the PATCH carried (see mutation.Op.Effective).
+func applyItemCollectionMoveLanded(c *client.Client, path, fromCol, toCol string) (string, any, []mutation.Change, error) {
 	// Apply by re-reading memberships and using a version precondition.
 	currentData, currentVersion, err := c.GetWithVersion(path, nil)
 	if err != nil {
-		return "failed", err.Error(), err
+		return "failed", err.Error(), nil, err
 	}
 	currentCollections, err := itemCollections(currentData)
 	if err != nil {
-		return "failed", err.Error(), err
+		return "failed", err.Error(), nil, err
 	}
 	nextCollections, _, _ := nextItemCollections(currentCollections, fromCol, toCol)
 	if sameStringSlice(currentCollections, nextCollections) {
-		return "no_op", itemCollectionNoOpReason(fromCol, toCol), nil
+		return "no_op", itemCollectionNoOpReason(fromCol, toCol), nil, nil
 	}
-	return patchItemCollections(c, path, currentVersion, nextCollections)
+	status, reason, err := patchItemCollections(c, path, currentVersion, nextCollections)
+	return status, reason, collectionMutationChanges(currentCollections, fromCol, toCol), err
 }
 
 func patchItemCollections(c *client.Client, path string, version int, collections []string) (string, any, error) {
