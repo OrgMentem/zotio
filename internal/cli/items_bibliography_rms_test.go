@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -99,6 +100,10 @@ func TestRmsManuscriptExportsReorderAttributedRecordsAcrossChunks(t *testing.T) 
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				q := r.URL.Query()
 				keys := splitNonEmpty(q.Get("itemKey"), ",")
+				if q.Get("format") == "json" && q.Get("include") == "" {
+					_, _ = w.Write([]byte(bibliographyScopeJSON(keys)))
+					return
+				}
 				chunks = append(chunks, len(keys))
 				// This deliberately returns key order, not manuscript order.
 				slices.Sort(keys)
@@ -194,7 +199,11 @@ func TestRmsManuscriptExportRefusesUnattributableRecords(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateCSLTestEnv(t)
 			mbSeedCiteKeys(t, map[string]string{"ITEMA": "alpha", "ITEMB": "beta"})
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("include") == "" {
+					_, _ = w.Write([]byte(bibliographyScopeJSON([]string{"ITEMA", "ITEMB"})))
+					return
+				}
 				_, _ = w.Write([]byte(tc.response))
 			}))
 			defer srv.Close()
@@ -248,5 +257,84 @@ func TestItemsBibliographyTagScopeIsLiteral(t *testing.T) {
 	_, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography", "--scope", "tag:a || b"})
 	if ExitCode(err) != 2 || len(tags) != 0 {
 		t.Fatalf("err = %v, requests = %q; want exit 2 and no request", err, tags)
+	}
+}
+
+func bibFeed(t *testing.T, rows []string, render func(w http.ResponseWriter, r *http.Request)) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("format") != "json" || r.URL.Query().Get("include") != "" {
+			render(w, r)
+			return
+		}
+		wanted := splitNonEmpty(r.URL.Query().Get("itemKey"), ",")
+		out := make([]json.RawMessage, 0, len(rows))
+		for _, row := range rows {
+			if len(wanted) == 0 || slices.Contains(wanted, jsonStringField(json.RawMessage(row), "key")) {
+				out = append(out, json.RawMessage(row))
+			}
+		}
+		start, _ := strconv.Atoi(r.URL.Query().Get("start"))
+		out = out[min(start, len(out)):]
+		if limit, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil {
+			out = out[:min(limit, len(out))]
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_API_KEY", "testkey")
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+}
+
+func bibRow(key, itemType, parent string) string {
+	return fmt.Sprintf(`{"key":%q,"data":{"key":%q,"itemType":%q,"parentItem":%q}}`, key, key, itemType, parent)
+}
+
+func TestItemsBibliographyRefusesOmittedItems(t *testing.T) {
+	for _, tc := range []struct {
+		name, missing string
+		args          []string
+	}{
+		{"item scope", "ZZZZ2345", []string{"--scope", "item:ZZZZ2345"}},
+		{"manuscript", "ITEMB", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateCSLTestEnv(t)
+			args := append([]string{"bibliography"}, tc.args...)
+			if tc.args == nil {
+				mbSeedCiteKeys(t, map[string]string{"ITEMA": "alpha", "ITEMB": "beta"})
+				path := filepath.Join(t.TempDir(), "paper.md")
+				writeTestFile(t, path, "@alpha @beta\n")
+				args = append(args, "--manuscript", path)
+			}
+			bibFeed(t, []string{bibRow("ITEMA", "book", "")}, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`<div class="csl-bib-body">only A</div>`))
+			})
+			out, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, args)
+			if err == nil || !strings.Contains(err.Error(), tc.missing) || out.Len() != 0 {
+				t.Fatalf("err = %v, output = %q; want an error naming %s and no output", err, out.String(), tc.missing)
+			}
+		})
+	}
+}
+
+func TestItemsBibliographyCountsRenderedEntriesOnly(t *testing.T) {
+	isolateCSLTestEnv(t)
+	var rendered []string
+	bibFeed(t, []string{bibRow("BOOK", "book", ""), bibRow("PDF", "attachment", "BOOK"), bibRow("NOTE", "note", "BOOK")},
+		func(w http.ResponseWriter, r *http.Request) {
+			rendered = append(rendered, r.URL.Query().Get("itemKey"))
+			_, _ = w.Write([]byte("one entry"))
+		})
+	out, err := runCSLItemsCommand(t, &rootFlags{noCache: true, asJSON: true}, []string{"bibliography"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report bibliographyReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Count != 1 || !reflect.DeepEqual(rendered, []string{"BOOK"}) {
+		t.Fatalf("count = %d, rendered = %v; want 1 and BOOK", report.Count, rendered)
 	}
 }

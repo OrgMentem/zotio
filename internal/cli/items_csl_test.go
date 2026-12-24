@@ -351,6 +351,10 @@ func TestItemsBibliographyIntersectionScopeRendersOnlyIntersectionKeys(t *testin
 	})
 	var requests []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("format") == "json" {
+			_, _ = w.Write([]byte(bibliographyScopeJSON(splitNonEmpty(r.URL.Query().Get("itemKey"), ","))))
+			return
+		}
 		if r.URL.Path != "/users/0/items" || r.URL.Query().Get("format") != "bibtex" {
 			t.Errorf("unexpected request %s", r.URL.String())
 		}
@@ -663,9 +667,9 @@ func TestItemsBibliographyReadOnlyDoesNotPersistUserID(t *testing.T) {
 				_, _ = w.Write([]byte("Dune, 1965."))
 				return
 			}
-			// Scope probe before render: empty library yields empty array.
+			// Item records, read before the render.
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`[]`))
+			_, _ = w.Write([]byte(`[{"key":"KEYA2345","data":{"key":"KEYA2345","itemType":"book"}}]`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -707,9 +711,8 @@ func TestItemsBibliographyReadOnlyDoesNotPersistUserID(t *testing.T) {
 	t.Cleanup(func() { setActiveGroupID(activeGroupSave) })
 
 	flags := &rootFlags{configPath: configPath, noCache: true}
-	// Scope "item:K1" avoids the paginated scope-key loop hitting the Web API
-	// with unmocked params; the single Get for BIB is what we want to prove
-	// still succeeds after the in-memory userID is filled.
+	// Scope "item:KEY" avoids the paginated scope loop; the Web API reads are
+	// what must still succeed after the in-memory userID is filled.
 	out, err := runCSLItemsCommand(t, flags, []string{"bibliography", "--scope", "item:KEYA2345"})
 	if err != nil {
 		t.Fatalf("items bibliography: %v", err)
