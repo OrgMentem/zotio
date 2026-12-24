@@ -3,9 +3,11 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -163,6 +165,74 @@ func TestBuildImportItemFromURL_PageDOIGetsCrossRef(t *testing.T) {
 	}
 	if hits != 1 {
 		t.Errorf("CrossRef hits = %d, want 1", hits)
+	}
+}
+
+// Real pages put '>' in attribute values, serve legacy charsets, escape quotes
+// in JSON-LD, and exceed the size cap after their head.
+func TestBuildImportItemFromURL_ReadsPagesAsServed(t *testing.T) {
+	latin1 := func(s string) string {
+		var b strings.Builder
+		for _, r := range s {
+			b.WriteByte(byte(r))
+		}
+		return b.String()
+	}
+	ld := func(doc string) string { return `<script type="application/ld+json">` + doc + `</script>` }
+	person := func(last, first string) map[string]any {
+		return map[string]any{"creatorType": "author", "lastName": last, "firstName": first}
+	}
+	for _, tc := range []struct {
+		name, contentType, body, title string
+		creators                       []map[string]any
+	}{
+		{name: "markup in an attribute", body: `<meta name="citation_title" content="Genome of <i>E. coli</i> at p > 0.05"><meta name="citation_author" content='O"Neil, A > B'>`,
+			title: "Genome of <i>E. coli</i> at p > 0.05", creators: []map[string]any{person(`O"Neil`, "A > B")}},
+		{name: "charset in the header", contentType: "text/html; charset=ISO-8859-1", body: latin1(`<meta name="citation_title" content="Über Gründe"><meta name="citation_author" content="Müller, Jürgen">`),
+			title: "Über Gründe", creators: []map[string]any{person("Müller", "Jürgen")}},
+		{name: "charset in the page", body: latin1(`<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1"><meta name="citation_title" content="Über Gründe">`), title: "Über Gründe"},
+		{name: "undeclared legacy bytes", contentType: "text/html", body: latin1(`<meta name="citation_title" content="Über Gründe">`), title: "Über Gründe"},
+		{name: "UTF-8 mislabelled as latin1", contentType: "text/html; charset=iso-8859-1", body: `<meta name="citation_title" content="Über Gründe">`, title: "Über Gründe"},
+		{name: "quote entity in JSON-LD", body: ld(`{"@type":"ScholarlyArticle","headline":"On &quot;truth&quot;","author":[{"@type":"Person","name":"Vincent van Gogh","givenName":"Vincent","familyName":"van Gogh"},{"@type":"Organization","name":"World Health Organization"}]}`),
+			title: `On "truth"`, creators: []map[string]any{person("van Gogh", "Vincent"), {"creatorType": "author", "name": "World Health Organization"}}},
+		{name: "JSON-LD escaped as a whole", body: ld(`{&quot;@type&quot;:&quot;Article&quot;,&quot;headline&quot;:&quot;Escaped&quot;}`), title: "Escaped"},
+		{name: "page larger than the cap", body: `<head><meta name="citation_title" content="Long page"></head><body>` + strings.Repeat("text ", 300_000), title: "Long page"},
+		{name: "cap inside a character", body: `<head><meta name="citation_title" content="Über Gründe"></head>` + strings.Repeat("ü", 600_000), title: "Über Gründe"},
+		{name: "cap inside the other half", body: `<head><meta name="citation_title" content="Über Gründe"></head> ` + strings.Repeat("ü", 600_000), title: "Über Gründe"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			serveHTML(t, "") // allows the loopback test server
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", cmp.Or(tc.contentType, "text/html"))
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+			item, source, err := buildImportItemFromURL(t.Context(), srv.Client(), srv.URL+"/article")
+			if err != nil {
+				t.Fatalf("buildImportItemFromURL: %v", err)
+			}
+			if item["title"] != tc.title {
+				t.Errorf("title = %q (%s), want %q", item["title"], source, tc.title)
+			}
+			if tc.creators != nil && !reflect.DeepEqual(item["creators"], tc.creators) {
+				t.Errorf("creators = %v, want %v", item["creators"], tc.creators)
+			}
+		})
+	}
+}
+
+// A pasted URL often carries a trailing space or newline.
+func TestImportURLTrimsTheArgument(t *testing.T) {
+	srv := serveHTML(t, `<meta name="citation_title" content="Pasted">`)
+	out, err := runImportValidationCmd(t, newImportUrlCmd, " "+srv.URL+"/paper\n")
+	if err != nil {
+		t.Fatalf("import url: %v", err)
+	}
+	if !strings.Contains(out, `"title": "Pasted"`) && !strings.Contains(out, `"title":"Pasted"`) {
+		t.Fatalf("output lacks the page title: %s", out)
+	}
+	if strings.Contains(out, `/paper\n`) {
+		t.Fatalf("the newline reached the item: %s", out)
 	}
 }
 
