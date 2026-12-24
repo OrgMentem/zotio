@@ -63,7 +63,7 @@ func newReadingListCmd(flags *rootFlags) *cobra.Command {
 			if flagLimit > 0 {
 				params["limit"] = fmt.Sprintf("%d", flagLimit)
 			}
-			data, prov, err := resolveRead(cmd.Context(), c, flags, "items", true, "/items", params, nil)
+			data, prov, err := resolveListRead(cmd.Context(), c, flags, "items", true, "/items", params)
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}
