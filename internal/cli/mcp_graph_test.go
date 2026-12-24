@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"zotio/internal/store"
@@ -78,8 +79,8 @@ func TestMCPGraphExports(t *testing.T) {
 	if err := json.Unmarshal(childrenJSON, &children); err != nil {
 		t.Fatalf("decode item children: %v", err)
 	}
-	if len(children.Children) != 1 || children.Children[0].Key != "A1" || children.Children[0].ItemType != "attachment" {
-		t.Fatalf("item children = %#v, want A1 attachment", children.Children)
+	if len(children.Children) != 2 || children.Children[0].Key != "A1" || children.Children[0].ItemType != "attachment" || children.Children[1].Key != "N1" {
+		t.Fatalf("item children = %#v, want attachment A1 and note N1", children.Children)
 	}
 
 	attachmentsJSON, err := library.ItemAttachmentsJSON(context.Background(), "P1")
@@ -105,8 +106,18 @@ func TestMCPGraphExports(t *testing.T) {
 	if itemContext.Key != "P1" || itemContext.Title != "Parent Item" {
 		t.Fatalf("item context = %#v, want P1 Parent Item", itemContext)
 	}
-	if itemContext.AttachmentCount < 1 {
-		t.Fatalf("attachment_count = %d, want >= 1", itemContext.AttachmentCount)
+	if itemContext.AttachmentCount != 1 || itemContext.ChildCount != 2 {
+		t.Errorf("attachment_count = %d, child_count = %d; want 1 and 2", itemContext.AttachmentCount, itemContext.ChildCount)
+	}
+	if !slices.Equal(itemContext.Collections, []string{"COLL1"}) || !slices.Equal(itemContext.Tags, []string{"graph"}) {
+		t.Errorf("collections = %v, tags = %v; want COLL1 and graph", itemContext.Collections, itemContext.Tags)
+	}
+	contextJSON, err = library.ItemContextJSON(context.Background(), "A1")
+	if err != nil {
+		t.Fatalf("ItemContextJSON(A1): %v", err)
+	}
+	if err := json.Unmarshal(contextJSON, &itemContext); err != nil || itemContext.Parent != "P1" {
+		t.Errorf("attachment context = %s, %v; want parent P1", contextJSON, err)
 	}
 }
 
@@ -141,6 +152,7 @@ func seedMCPGraphStore(t *testing.T) {
 	}
 
 	items := []json.RawMessage{
+		json.RawMessage(`{"key":"N1","version":5,"data":{"key":"N1","itemType":"note","title":"Child Note","parentItem":"P1"}}`),
 		json.RawMessage(`{"key":"P1","version":3,"data":{"key":"P1","itemType":"journalArticle","title":"Parent Item","collections":["COLL1"],"tags":[{"tag":"graph"}]}}`),
 		json.RawMessage(`{"key":"A1","version":4,"data":{"key":"A1","itemType":"attachment","title":"Attachment PDF","parentItem":"P1","contentType":"application/pdf","linkMode":"imported_file"}}`),
 	}
