@@ -10,12 +10,30 @@ package store
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"modernc.org/sqlite"
 )
+
+func init() {
+	// SQLite's LIKE, lower() and NOCASE fold ASCII only. Live tag filtering
+	// folds with strings.ToLower, so the local tag query calls the same.
+	sqlite.MustRegisterDeterministicScalarFunction("zotio_lower", 1, textFunction(strings.ToLower))
+}
+
+// textFunction adapts a string transform to a one-argument SQL function. Any
+// non-text argument (NULL, number) yields the transform of "".
+func textFunction(transform func(string) string) func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
+	return func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		value, _ := args[0].(string)
+		return transform(value), nil
+	}
+}
 
 // ItemQuery describes a scoped local item query mirroring the parameters of the
 // Zotero item list endpoints.
@@ -265,14 +283,12 @@ WHERE t.resource_type = 'tags'`)
 		sb.WriteString("\nAND " + tagName + " = ?")
 		args = append(args, q.Name)
 	} else if q.Query != "" {
-		pattern := escapeTagLikeLiteral(q.Query)
+		position := " > 0"
 		if mode == "startsWith" {
-			pattern += "%"
-		} else {
-			pattern = "%" + pattern + "%"
+			position = " = 1"
 		}
-		sb.WriteString("\nAND " + tagName + ` LIKE ? ESCAPE '\' COLLATE NOCASE`)
-		args = append(args, pattern)
+		sb.WriteString("\nAND instr(zotio_lower(" + tagName + "), ?)" + position)
+		args = append(args, strings.ToLower(q.Query))
 	}
 
 	if q.Collection != "" {
@@ -318,12 +334,6 @@ AND EXISTS (
 		results = append(results, json.RawMessage(data))
 	}
 	return results, rows.Err()
-}
-
-func escapeTagLikeLiteral(value string) string {
-	value = strings.ReplaceAll(value, `\`, `\\`)
-	value = strings.ReplaceAll(value, `%`, `\%`)
-	return strings.ReplaceAll(value, `_`, `\_`)
 }
 
 // KeysWithCollections lists the ids of mirrored rows of resourceType whose
