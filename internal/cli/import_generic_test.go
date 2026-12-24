@@ -305,7 +305,6 @@ func TestGenericImportRequiresAttributableEnvelope(t *testing.T) {
 		wantReason  string
 	}{
 		{name: "success", body: `{"successful":{"0":{"key":"ABCD2345"}},"success":{"0":"ABCD2345"},"unchanged":{},"failed":{}}`, wantApplied: true},
-		{name: "unchanged", body: `{"unchanged":{"0":"ABCD2345"}}`, wantApplied: true},
 		{name: "failed", body: `{"failed":{"0":{"code":400,"message":"bad itemType"}}}`, wantReason: "bad itemType"},
 		{name: "empty", body: ``, wantReason: "not valid JSON"},
 		{name: "html", body: `<html>proxy</html>`, wantReason: "not valid JSON"},
@@ -339,5 +338,98 @@ func TestGenericImportRequiresAttributableEnvelope(t *testing.T) {
 				t.Fatalf("invalid 2xx must be journaled as a conflict: %s", raw)
 			}
 		})
+	}
+}
+
+// `import <resource>` writes through the Web API only, so a connector route is
+// refused before any request, in a preview as under --yes.
+func TestGenericImportRefusesConnectorRoute(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags rootFlags
+	}{
+		{name: "via preview", flags: rootFlags{via: "connector"}},
+		{name: "via apply", flags: rootFlags{via: "connector", yes: true}},
+		{name: "target preview", flags: rootFlags{connectorTarget: "C78"}},
+		{name: "target apply", flags: rootFlags{connectorTarget: "C78", via: "web", yes: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, requests := recordingImportServer(t)
+			filePath := writeImportGenericFixture(t, "{\"title\":\"A\"}\n")
+			flags := tc.flags
+			flags.asJSON, flags.maxChanges = true, -1
+			_, raw, _, err := runImportGeneric(t, &flags, "items", "--input", filePath)
+			if err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "--via web") {
+				t.Fatalf("err = %v (exit %d), want a usage error naming --via web (%s)", err, ExitCode(err), raw)
+			}
+			if *requests != 0 {
+				t.Fatalf("sent %d request(s), want none", *requests)
+			}
+		})
+	}
+}
+
+// A keyed update Zotero answers as unchanged wrote nothing: it is a no-op, not
+// an applied (and journaled) write.
+func TestGenericImportUnchangedUpdateIsNoOp(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":{},"unchanged":{"0":"ABCD2345"},"failed":{}}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	filePath := writeImportGenericFixture(t, "{\"key\":\"ABCD2345\",\"version\":7,\"itemType\":\"book\",\"title\":\"A\"}\n")
+	flags := &rootFlags{asJSON: true, yes: true, maxChanges: -1}
+	env, raw, _, err := runImportGeneric(t, flags, "items", "--input", filePath)
+	if err != nil || env.Succeeded != 0 || env.Failed != 0 {
+		t.Fatalf("err=%v env=%+v, want a clean run with nothing applied (%s)", err, env, raw)
+	}
+	var out struct {
+		Result struct {
+			Summary struct {
+				NoOp int `json:"no_op"`
+			} `json:"summary"`
+		} `json:"result"`
+		Journal map[string]any `json:"journal"`
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("decode %q: %v", raw, err)
+	}
+	if out.Result.Summary.NoOp != 1 || out.Journal["run_id"] != nil {
+		t.Fatalf("want one no_op and no journaled run: %s", raw)
+	}
+}
+
+// A preview that exits non-zero for a bad line says so in its envelope too.
+func TestGenericImportPreviewCountsInvalidLines(t *testing.T) {
+	filePath := writeImportGenericFixture(t, "{\"title\":\"A\"}\nnot json\n")
+	_, raw, _, err := runImportGeneric(t, &rootFlags{asJSON: true, maxChanges: -1}, "items", "--input", filePath)
+	if err == nil {
+		t.Fatalf("preview of a bad line exited 0: %s", raw)
+	}
+	var out struct {
+		OK   bool `json:"ok"`
+		Plan struct {
+			Summary struct {
+				Invalid int `json:"invalid"`
+			} `json:"summary"`
+		} `json:"plan"`
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("decode %q: %v", raw, err)
+	}
+	if out.OK || out.Plan.Summary.Invalid != 1 {
+		t.Fatalf("ok=%v invalid=%d, want false and 1: %s", out.OK, out.Plan.Summary.Invalid, raw)
+	}
+}
+
+// A UTF-8 byte order mark before the first line is not part of the record.
+func TestGenericImportAcceptsByteOrderMark(t *testing.T) {
+	_, requests := recordingImportServer(t)
+	filePath := writeImportGenericFixture(t, "\ufeff{\"title\":\"A\"}\n")
+	flags := &rootFlags{asJSON: true, yes: true, maxChanges: -1}
+	env, raw, stderr, err := runImportGeneric(t, flags, "items", "--input", filePath)
+	if err != nil || env.Succeeded != 1 || env.Failed != 0 || *requests != 1 {
+		t.Fatalf("err=%v env=%+v requests=%d stderr=%q (%s)", err, env, *requests, stderr, raw)
 	}
 }

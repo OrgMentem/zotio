@@ -398,9 +398,9 @@ func (b *importBatch) attachChunk(ops []mutation.Op, ch importChunk, number int)
 				key = rec.key
 			}
 			if key == "" {
-				return "applied", nil, nil
+				return "no_op", nil, nil
 			}
-			return "applied", map[string]any{"key": key}, nil
+			return "no_op", map[string]any{"key": key}, nil
 		}
 		key := keys[index]
 		if key == "" {
