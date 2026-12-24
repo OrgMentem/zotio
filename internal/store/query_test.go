@@ -915,6 +915,32 @@ func TestQueryTagsFiltersOrdersAndPaginates(t *testing.T) {
 	}
 }
 
+// Live tag filtering folds with strings.ToLower; SQLite's LIKE folds ASCII
+// only, which hid "Écologie" from the query "é".
+func TestQueryTagsFoldsNonASCIICase(t *testing.T) {
+	s := queryTestStore(t)
+	if _, _, err := s.UpsertBatch("tags", []json.RawMessage{
+		json.RawMessage(`{"tag":"Écologie","meta":{"type":0,"numItems":1}}`),
+		json.RawMessage(`{"tag":"economy","meta":{"type":0,"numItems":1}}`),
+		json.RawMessage(`{"tag":"ΣΟΦΙΑ","meta":{"type":0,"numItems":1}}`),
+	}); err != nil {
+		t.Fatalf("seed tags: %v", err)
+	}
+	for _, tc := range []struct{ query, mode, want string }{
+		{"é", "contains", "Écologie"},
+		{"éco", "startsWith", "Écologie"},
+		{"σοφ", "contains", "ΣΟΦΙΑ"},
+	} {
+		got, err := s.QueryTagsContext(context.Background(), TagQuery{Query: tc.query, QueryMode: tc.mode})
+		if err != nil {
+			t.Fatalf("QueryTags %q: %v", tc.query, err)
+		}
+		if len(got) != 1 || !strings.Contains(string(got[0]), tc.want) {
+			t.Errorf("q=%q mode=%s = %s, want only %s", tc.query, tc.mode, got, tc.want)
+		}
+	}
+}
+
 func TestQueryTagsCollectionScopeUsesItemTagMembership(t *testing.T) {
 	s := queryTestStore(t)
 	tags := []json.RawMessage{
