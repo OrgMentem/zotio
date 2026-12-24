@@ -28,3 +28,30 @@ func TestDuplicateResolvePreviewNamesRelationsItDoesNotCopy(t *testing.T) {
 		t.Fatalf("notes = %q, want %q", notes, want)
 	}
 }
+
+func TestDuplicateResolveMatcherFlags(t *testing.T) {
+	for _, tc := range []struct {
+		args    []string
+		wantOps int
+		usage   bool
+	}{
+		{args: []string{"resolve"}, wantOps: 1},
+		{args: []string{"resolve", "--title=false"}, wantOps: 1},
+		{args: []string{"resolve", "--doi=false"}, usage: true},
+		{args: []string{"resolve", "--doi=false", "--title=false"}, usage: true},
+	} {
+		t.Run(tc.args[len(tc.args)-1], func(t *testing.T) {
+			srv := dupMergeFixture(t, dupMergeRecords())
+			env, _, err := dupExecResolve(t, srv, &rootFlags{asJSON: true, maxChanges: -1, allowDestructive: true}, tc.args...)
+			if tc.usage {
+				if err == nil || ExitCode(err) != 2 || len(env.Plan.Operations) != 0 {
+					t.Fatalf("err = %v, ops = %d; want a usage error and no plan", err, len(env.Plan.Operations))
+				}
+				return
+			}
+			if err != nil || len(env.Plan.Operations) != tc.wantOps {
+				t.Fatalf("err = %v, ops = %d, want %d", err, len(env.Plan.Operations), tc.wantOps)
+			}
+		})
+	}
+}

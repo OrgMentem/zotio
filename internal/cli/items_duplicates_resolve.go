@@ -115,6 +115,9 @@ updates the local mirror. If it cannot, a warning tells you to run 'zotio sync'.
 
 			// Default unresolved flag state to DOI-only instead of DOI+title.
 			includeDOI, includeTitle := duplicateResolveIncludes(cmd, flagDOI, flagTitle)
+			if !includeDOI && !includeTitle {
+				return usageErr(errors.New("no matcher selected: drop --doi=false or pass --title"))
+			}
 			if includeTitle {
 				fmt.Fprintln(cmd.ErrOrStderr(), duplicateResolveTitleWarning)
 			}
@@ -204,10 +207,11 @@ updates the local mirror. If it cannot, a warning tells you to run 'zotio sync'.
 	return cmd
 }
 
-// No explicit matcher flags means safe DOI-only matching.
+// Without an explicit --doi, DOI matching is on unless --title replaces it.
+// Both results are false only when the caller turned every matcher off.
 func duplicateResolveIncludes(cmd *cobra.Command, flagDOI, flagTitle bool) (bool, bool) {
-	if !cmd.Flags().Changed("doi") && !cmd.Flags().Changed("title") {
-		return true, false
+	if !cmd.Flags().Changed("doi") {
+		return !flagTitle, flagTitle
 	}
 	return flagDOI, flagTitle
 }
@@ -465,10 +469,6 @@ func duplicateResolveSurfacePartialWarnings(env *mutation.Envelope, runErr error
 }
 
 func duplicateResolveRows(ctx context.Context, db localQueryStore, includeDOI, includeTitle bool) ([]map[string]any, error) {
-	if !includeDOI && !includeTitle {
-		// Direct callers with no selected matcher should use the same safe DOI-only default as the CLI.
-		includeDOI = true
-	}
 	rows := make([]map[string]any, 0)
 	if includeDOI {
 		doiRows, err := queryDuplicateDOIs(ctx, db)
