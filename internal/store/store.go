@@ -2144,7 +2144,8 @@ func (s *Store) SearchByTypeContext(ctx context.Context, query, resourceType str
 
 // AnnotationsForItemContext returns every annotation whose attachment parent's
 // own parent is topItemKey. Zotero nests annotations under attachments under
-// the top-level item, so this joins annotation -> attachment -> top item. The
+// the top-level item, so this joins annotation -> attachment -> top item. A
+// standalone attachment is its own top-level item, as in annotation search. The
 // trash is excluded (ItemNotTrashedSQL), as in annotation search. It is bound
 // to a request context, so a cancelled item-bundle read stops the annotation
 // join instead of running it to completion.
@@ -2157,9 +2158,10 @@ func (s *Store) AnnotationsForItemContext(ctx context.Context, topItemKey string
 	rows, err := s.queryWithBusyRetryContext(ctx,
 		`SELECT a.data FROM resources a
 		 JOIN resources att ON a.parent_key = att.id AND att.resource_type = 'items'
-		 WHERE a.resource_type = 'items' AND a.item_type = 'annotation' AND att.parent_key = ?
+		 WHERE a.resource_type = 'items' AND a.item_type = 'annotation'
+		 AND (att.parent_key = ? OR (att.id = ? AND COALESCE(att.parent_key, '') = ''))
 		 AND `+ItemNotTrashedSQL("a"),
-		topItemKey,
+		topItemKey, topItemKey,
 	)
 	if err != nil {
 		return nil, err
@@ -2178,9 +2180,11 @@ func (s *Store) AnnotationsForItemContext(ctx context.Context, topItemKey string
 }
 
 // AnnotationsForItems returns annotations grouped by their top-level item key
-// for every key in topItemKeys, trash excluded (ItemNotTrashedSQL). It batches
-// the lookup to stay below SQLite's variable limit while still avoiding a
-// per-item AnnotationsForItemContext query. Keys with no annotations are simply absent from the returned map.
+// for every key in topItemKeys, trash excluded (ItemNotTrashedSQL). A standalone
+// attachment is its own top-level item. The lookup is batched to stay below
+// SQLite's variable limit while still avoiding a per-item
+// AnnotationsForItemContext query. Keys with no annotations are simply absent
+// from the returned map.
 func (s *Store) AnnotationsForItems(topItemKeys []string) (map[string][]json.RawMessage, error) {
 	out := make(map[string][]json.RawMessage, len(topItemKeys))
 	if len(topItemKeys) == 0 {
@@ -2199,15 +2203,18 @@ func (s *Store) AnnotationsForItems(topItemKeys []string) (map[string][]json.Raw
 			placeholders[i] = "?"
 			args[i] = k
 		}
+		in := strings.Join(placeholders, ",")
+		args = append(args, args...)
 		// Pinned to resource_type 'items' on both aliases, for the reason given
 		// on AnnotationsForItemContext.
 		//
 		// #nosec G202 -- placeholder count is dynamic but values are safe questions marks
 		rows, err := s.db.Query(
-			`SELECT att.parent_key, a.data FROM resources a
+			`SELECT COALESCE(NULLIF(att.parent_key, ''), att.id), a.data FROM resources a
 			 JOIN resources att ON a.parent_key = att.id AND att.resource_type = 'items'
 			 WHERE a.resource_type = 'items' AND a.item_type = 'annotation'
-			   AND att.parent_key IN (`+strings.Join(placeholders, ",")+`)
+			   AND (att.parent_key IN (`+in+`)
+			     OR (att.id IN (`+in+`) AND COALESCE(att.parent_key, '') = ''))
 			   AND `+ItemNotTrashedSQL("a"),
 			args...,
 		)
