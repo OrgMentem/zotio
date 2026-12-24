@@ -228,6 +228,108 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **The update check no longer offers an older release** to a build from source,
   and names `brew upgrade` only for a Homebrew install.
 
+- **`import file` reads BibTeX without losing or corrupting fields.** It expands
+  `@string` macros and `#`, decodes LaTeX, reads entries in parentheses, names
+  with particles, suffixes and braces, `crossref` and `xdata`, and maps many more
+  fields and entry types. A parenthesis in a value no longer cuts the title, and
+  a missing comma is refused with its line.
+
+- **`import file` keeps the full RIS record**: volume, issue, pages, ISSN/ISBN,
+  publisher, editors, keywords, notes and full dates. Wrapped text such as
+  "Er-doped" is no longer read as a tag, and one warning names the fields that
+  are not imported.
+
+- **`import file` checks the encoding.** It refuses a BibTeX or RIS file that is
+  not UTF-8, and reads CSL JSON with a byte order mark.
+
+- **`import url` reads more pages correctly**: titles with `>` in attributes,
+  legacy character sets, JSON-LD with escaped quotes, organisation authors, and
+  pages over 1 MiB.
+
+- **DOI metadata is more complete.** Organisation authors and book editors are
+  kept, XML entities are decoded, the publisher of a dataset, software, thesis or
+  report goes to the field of its type, and a chapter gets its volume as book
+  title with the series in its own field. `import doi` accepts the `doi:` and URL
+  forms.
+
+- **`import pmid` and `import arxiv` refuse an answer about another article.** An
+  invalid arXiv ID no longer previews an item titled "Error". `import pmid` reads
+  names with three initials, suffixes and study groups.
+
+- **`import resolve` proposes one item for several PDFs of one DOI**, and marks a
+  discovered work that the library already holds as a duplicate. `import apply`
+  refuses a manifest entry with an unknown action; it was skipped without a
+  message.
+
+- **`import <resource>` reports what it does.** It refuses `--via connector` and
+  `--connector-target`, accepts a byte order mark, counts unreadable lines as
+  invalid in its preview, and reports an unchanged upsert as `no_op`.
+
+- **`import discover` and `collections gaps` accept an unknown DOI.** A DOI that a
+  registry does not hold has no references; it no longer counts as a failed
+  source. `candidates` counts what `--limit` left out.
+
+- **`items enrich` fills only fields that are still blank on the live item.** It
+  could replace an abstract or an author list added since the last sync. A
+  repeated `--missing-pdf` run with linked files reports `no_op`.
+
+- **`items enrich --missing-doi` matches authors and titles more strictly.** It no
+  longer accepts another author's work when the family name is Du, Le, Da or Al,
+  or when two organisations share their last word. Titles match regardless of
+  markup, entities and Unicode form, and OpenAlex searches with a comma find
+  their work. Two rate-limit answers for one wait no longer drop a provider.
+
+- **`items find` finds more exact matches.** `--isbn` matches any hyphenation,
+  ISBN-10 and ISBN-13, and fields with several ISBNs. `--doi` and the import
+  duplicate check read a `DOI:` line in Extra.
+
+- **Items just moved to the trash leave the work queues.** `items enrich`, `items
+  missing-pdf`, `items find`, `import discover` and the citation key checks no
+  longer include them, so near-title rows no longer have a `trashed` field.
+
+- **`desktop status --quiet` and `desktop wait --quiet` print nothing.**
+
+- **An author with one name no longer fails the import.** Zotero refuses a creator
+  that has only a last name, so a record by "Plato" was not created. Every import
+  source now writes one name as a single name, and a RIS name without a comma
+  stays whole.
+
+- **DOIs are read out of web addresses.** A resolver URL in a `doi` field and a
+  publisher PDF link with a query, a version or `.pdf` after the DOI now give the
+  DOI itself.
+
+- **A small crafted file or page can no longer stall an import.** Macros, shared
+  fields and nested or unclosed markup have limits.
+
+- **The citation check fits each item type.** `missing_citation` no longer flags
+  complete cases, statutes, emails, patents and podcasts, and does not require an
+  author on legal sources. It now requires a book title on book sections. A
+  `library health` gate can change for these reasons.
+
+- **Items just trashed through zotio leave the audits.** `items audit`, `tags
+  audit` and its fixer, `tags inventory`, `items authors`, `library stats`,
+  `collections stats`, `collections gaps` and `library prisma` still counted them
+  until the next sync.
+
+- **`tags audit` keeps the clean spelling on a tie** and counts an item once.
+  `tags inventory` has a stable order and lists the tags of unfiled items. `items
+  authors --collection` with an unknown key exits 3.
+
+- **`items audit --verify-files` runs alone.** Other checks named beside it were
+  dropped without a message; the combination is now a usage error. It honours
+  piped JSON, `--csv`, `--plain` and `--quiet`.
+
+- **Statistics read free-form dates and conference names.** `library stats` and
+  `collections stats` find the year in dates such as "19 March 1998" and count
+  conferences as venues. Both, and `collections gaps`, exit 9 on a mirror whose
+  first items sync has not finished.
+
+- **`collections gaps` treats a DOI in Extra as held**, and warns when `--limit`
+  left items unscanned.
+
+- **`schema drift` says what it compared.** It no longer reports "unchanged" when
+  the schema version changed, and `--update` keeps a deep baseline deep.
+
 - **`items related` honours its source and output flags.** It refuses
   `--data-source live`, which silently read the mirror, and `--csv`, `--plain`
   and `--quiet` no longer print the table.
