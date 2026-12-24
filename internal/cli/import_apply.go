@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -115,7 +116,7 @@ names each create's destination.`,
 				defaultCollection = strings.TrimSpace(m.Collection)
 			}
 			if fetchPDF || (attachMode == "stored" && flags.via == "connector") {
-				if err := refuseImportApplySplitSession(m, defaultCollection); err != nil {
+				if err := refuseImportApplySplitSession(flags, m, defaultCollection); err != nil {
 					return err
 				}
 			}
@@ -145,6 +146,14 @@ names each create's destination.`,
 				route, err := flags.resolveCreateRoute(cmd.Context(), false)
 				if err != nil {
 					return createRoute{}, err
+				}
+				// Under --via auto, a run without a destination sends items that
+				// list several collections to the Web API, which keeps them all.
+				if route.via == "connector" && flags.via != "connector" && slices.ContainsFunc(m.Entries, func(entry importManifestEntry) bool {
+					return importApplyCreates(entry) && importApplyEntryCollection(entry, defaultCollection) == "" && connectorDropsCollections(flags, entry.Item)
+				}) {
+					route = createRoute{via: "web", cause: webRouteCauseConnectorUnavailable,
+						detail: "an item lists several collections and a save session files into one target"}
 				}
 				pinnedCreateRoute = &route
 				cmd.SetContext(context.WithValue(cmd.Context(), importApplyCreateRouteKey{}, route))
@@ -219,7 +228,7 @@ names each create's destination.`,
 					}
 					storedCreateVia = storedCreateRoute.via
 					if storedCreateVia == "connector" {
-						if err := refuseImportApplySplitSession(m, defaultCollection); err != nil {
+						if err := refuseImportApplySplitSession(flags, m, defaultCollection); err != nil {
 							return err
 						}
 						if err := refuseImportApplySharedSessionMaxFailures(flags); err != nil {
@@ -411,7 +420,7 @@ func confirmImportApplyCollectionLive(flags *rootFlags, key string) error {
 // session has one target, and a second session is what the shared session
 // exists to avoid. Without a destination an item's own collection still picks
 // its session target, as before.
-func refuseImportApplySplitSession(m importManifest, defaultCollection string) error {
+func refuseImportApplySplitSession(flags *rootFlags, m importManifest, defaultCollection string) error {
 	for i, entry := range m.Entries {
 		if !importApplyCreates(entry) {
 			continue
@@ -426,6 +435,10 @@ func refuseImportApplySplitSession(m importManifest, defaultCollection string) e
 				i+1, importApplyEntryTitle(entry, entry.Item), key, target))
 		}
 		if key == "" {
+			if connectorDropsCollections(flags, entry.Item) {
+				return usageErr(fmt.Errorf("manifest entry %d %q item lists several collections and a connector save session files into one target; leave one collection on the item or pass --connector-target C<n>",
+					i+1, importApplyEntryTitle(entry, entry.Item)))
+			}
 			continue
 		}
 		for _, own := range importItemCollectionKeys(entry.Item) {
