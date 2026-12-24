@@ -677,7 +677,7 @@ func TestApplySearchesMaterializeCollectionAdd_FailsClosedOnZeroVersion(t *testi
 	if err != nil {
 		t.Fatalf("newWriteClient: %v", err)
 	}
-	status, reason, retErr := applySearchesMaterializeCollectionAdd(c, "/items/K1", "TARGET22")
+	status, reason, retErr := applyItemCollectionMove(c, "/items/K1", "", "TARGET22")
 	if retErr == nil || status != "failed" {
 		t.Fatalf("status=%q err=%v reason=%v, want failed when version is 0", status, retErr, reason)
 	}
