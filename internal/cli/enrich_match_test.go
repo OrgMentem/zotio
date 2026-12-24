@@ -376,3 +376,33 @@ func TestEnrichParticleWordFamilyNamesAreEvidence(t *testing.T) {
 		}
 	}
 }
+
+// Two single-field names compare in full, by compatible initials or by
+// acronym, not by their last word alone.
+func TestEnrichSingleFieldNamesCompareInFull(t *testing.T) {
+	for _, tc := range []struct {
+		item, cand string
+		agree      bool
+	}{
+		{"World Health Organization", "World Meteorological Organization", false},
+		{"Jane Smith", "John Smith", false},
+		{"World Health Organization", "World Health Organization", true},
+		{"WHO", "World Health Organization", true},
+		{"National Institutes of Health", "NIH", true},
+		{"J. Smith", "John Smith", true},
+		{"Smith, John", "J Smith", true},
+		{"Smith, JA", "John A. Smith", true},
+		{"JA Smith", "J. A. Smith", true},
+		{"Wang, Xiaoming", "Xiao-Ming Wang", true},
+		{"The World Bank", "World Bank", true},
+		{"US Environmental Protection Agency", "U.S. Environmental Protection Agency", true},
+		{"John Smith", "A. John Smith", true},
+		{"John A. Smith", "John Smith", true},
+		{"Wang, Li", "Lei Wang", false},
+	} {
+		known, agree := enrichFamiliesAgree(enrichPerson{display: tc.item}, enrichPerson{display: tc.cand})
+		if !known || agree != tc.agree {
+			t.Errorf("%q vs %q: known=%v agree=%v, want agree=%v", tc.item, tc.cand, known, agree, tc.agree)
+		}
+	}
+}

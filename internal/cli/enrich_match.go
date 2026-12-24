@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -541,25 +542,99 @@ func enrichDisplayHasFamily(display string, family []string) (known, agree bool)
 	return true, slices.Equal(tail, family)
 }
 
-// enrichDisplayFamily is the family words a display name ends with: the
-// words before a comma, else its last word; nil when that is an initial.
-func enrichDisplayFamily(display string) []string {
-	words := enrichNameWords(display)
-	if before, _, found := strings.Cut(display, ","); found {
-		words = enrichNameWords(before)
-	} else if len(words) > 0 {
-		words = words[len(words)-1:]
+// enrichDisplayName splits a single-field name into its given words and its
+// family words: the words after and before a comma, else all but the last
+// word and the last word. family is nil when there is none or only an initial.
+func enrichDisplayName(display string) (given, family []string) {
+	if before, after, found := strings.Cut(display, ","); found {
+		given, family = enrichNameWords(after), enrichNameWords(before)
+	} else if words := enrichNameWords(display); len(words) > 0 {
+		given, family = words[:len(words)-1], words[len(words)-1:]
 	}
-	if len(words) == 0 || enrichIsInitial(words) {
-		return nil
+	if len(family) == 0 || enrichIsInitial(family) {
+		return nil, nil
+	}
+	return given, family
+}
+
+// enrichGivenCompatible reports whether two given-name lists can belong to one
+// person or organisation. Spelling variants of one name count as equal
+// ("Xiao-Ming"/"Xiaoming", "U.S."/"US", "JA"/"John A.", a leading "the");
+// otherwise the written-out words must agree, and an initial agrees with a word
+// it starts.
+func enrichGivenCompatible(a, b []string) bool {
+	a, b = enrichWithoutArticle(a), enrichWithoutArticle(b)
+	joinedA, joinedB := strings.Join(a, ""), strings.Join(b, "")
+	if joinedA == joinedB ||
+		len(a) == 1 && len(b) > 1 && joinedA == enrichInitials(b) ||
+		len(b) == 1 && len(a) > 1 && joinedB == enrichInitials(a) {
+		return true
+	}
+	if fullA, fullB := enrichFullWords(a), enrichFullWords(b); len(fullA) > 0 && len(fullB) > 0 {
+		a, b = fullA, fullB
+	}
+	for i := range min(len(a), len(b)) {
+		short, long := a[i], b[i]
+		if len(short) > len(long) {
+			short, long = long, short
+		}
+		if short != long && (!enrichIsInitial([]string{short}) || !strings.HasPrefix(long, short)) {
+			return false
+		}
+	}
+	return true
+}
+
+func enrichWithoutArticle(words []string) []string {
+	if len(words) > 0 && words[0] == "the" {
+		return words[1:]
 	}
 	return words
+}
+
+func enrichInitials(words []string) string {
+	var initials strings.Builder
+	for _, word := range words {
+		initial, _ := utf8.DecodeRuneInString(word)
+		initials.WriteRune(initial)
+	}
+	return initials.String()
+}
+
+// enrichFullWords drops the initials from a name.
+func enrichFullWords(words []string) []string {
+	return slices.DeleteFunc(slices.Clone(words), func(word string) bool { return enrichIsInitial([]string{word}) })
+}
+
+// enrichAcronymStopwords are the words an organisation's acronym often skips.
+var enrichAcronymStopwords = map[string]bool{"of": true, "the": true, "and": true, "for": true, "on": true, "in": true}
+
+// enrichIsAcronymOf reports whether short is a one-word name made of the
+// initials of long's words ("WHO", "World Health Organization"), with or
+// without the words an acronym often skips.
+func enrichIsAcronymOf(short, long string) bool {
+	acronym := enrichAllNameWords(short)
+	words := enrichAllNameWords(long)
+	if len(acronym) != 1 || len(words) < 2 {
+		return false
+	}
+	var all, major []rune
+	for _, word := range words {
+		initial := []rune(word)[0]
+		all = append(all, initial)
+		if !enrichAcronymStopwords[word] && !enrichNameParticles[word] {
+			major = append(major, initial)
+		}
+	}
+	return acronym[0] == string(all) || acronym[0] == string(major)
 }
 
 // enrichFamiliesAgree compares the item's first creator with a candidate's
 // first author. Two structured family names compare whole; a display name is
 // searched for the other side's family as its last words or the words before
-// a comma. known is false when either side has no usable name.
+// a comma. Two display names must share the family and have compatible given
+// names, or one must be the other's acronym. known is false when either side
+// has no usable name.
 func enrichFamiliesAgree(item, cand enrichPerson) (known, agree bool) {
 	switch {
 	case item.family != "" && cand.family != "":
@@ -581,11 +656,15 @@ func enrichFamiliesAgree(item, cand enrichPerson) (known, agree bool) {
 		}
 		return enrichDisplayHasFamily(item.display, family)
 	case item.display != "" && cand.display != "":
-		a, b := enrichDisplayFamily(item.display), enrichDisplayFamily(cand.display)
+		if enrichIsAcronymOf(item.display, cand.display) || enrichIsAcronymOf(cand.display, item.display) {
+			return true, true
+		}
+		givenA, a := enrichDisplayName(item.display)
+		givenB, b := enrichDisplayName(cand.display)
 		if a == nil || b == nil {
 			return false, false
 		}
-		return true, slices.Equal(a, b)
+		return true, slices.Equal(a, b) && enrichGivenCompatible(givenA, givenB)
 	}
 	return false, false
 }
