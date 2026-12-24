@@ -3234,7 +3234,7 @@ func firstCreatorFamily(data map[string]any) string {
 
 func normalizeTitleForMatch(title string) string {
 	var b strings.Builder
-	for _, r := range strings.ToLower(title) {
+	for _, r := range strings.ToLower(enrichPlainTitle(title)) {
 		// Keep any Unicode letter or number so CJK/Cyrillic/Arabic titles
 		// normalize to meaningful content instead of the empty string.
 		if unicode.IsLetter(r) || unicode.IsNumber(r) {
