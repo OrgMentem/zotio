@@ -225,3 +225,102 @@ func TestWorkflowRunUnknownConnectorCreateBlocksResume(t *testing.T) {
 		t.Fatalf("create ran %d times, want 1", runs)
 	}
 }
+
+// The runner states the inherited group as an explicit flag, which outranks a
+// profile. A step's own --profile must still choose the library it writes to.
+func TestWorkflowRunStepProfileKeepsItsGroup(t *testing.T) {
+	isolateAuthHome(t)
+	saved := activeGroupIDLocked()
+	t.Cleanup(func() { setActiveGroupID(saved) })
+	if err := saveProfileStore(&profileStore{Profiles: map[string]Profile{
+		"grouped": {Name: "grouped", Values: map[string]string{"group": "42"}},
+		"plain":   {Name: "plain", Values: map[string]string{"compact": "true"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		inherited string
+		args      []string
+		want      string
+	}{
+		{"", []string{"probe", "--profile", "grouped"}, "42"},
+		{"7", []string{"probe", "--profile=grouped"}, "42"},
+		{"7", []string{"probe", "--profile", "plain"}, "7"},
+		{"7", []string{"probe", "--profile", "grouped", "--group", "9"}, "9"},
+	} {
+		got := "unset"
+		newRoot := func() *cobra.Command {
+			flags := &rootFlags{}
+			root := newRootCmd(flags)
+			root.AddCommand(&cobra.Command{Use: "probe", RunE: func(*cobra.Command, []string) error {
+				got = flags.group
+				return nil
+			}})
+			return root
+		}
+		checkpoint := workflowRunCheckpoint{}
+		execution := workflowRunExecution{
+			Mode:           workflowRunModeApply,
+			Group:          tc.inherited,
+			Checkpoint:     &checkpoint,
+			CheckpointPath: filepath.Join(t.TempDir(), "workflow.checkpoint.json"),
+		}
+		spec := workflowRunSpec{Steps: []workflowRunStepSpec{{Args: tc.args}}}
+		report, err := executeWorkflowRunSpecWithRootFactory(context.Background(), spec, execution, newRoot)
+		if err != nil || !report.OK || got != tc.want {
+			t.Errorf("inherited %q, %v: group = %q, want %q (report %+v, err %v)", tc.inherited, tc.args, got, tc.want, report, err)
+			continue
+		}
+		if target := checkpoint.Completed[0].Target; target == nil || target.Group != tc.want {
+			t.Errorf("%v: checkpoint target = %+v, want group %s", tc.args, target, tc.want)
+		}
+	}
+}
+
+// Resume reuses the output of completed steps, so it must not go on against
+// another group because a step's profile changed, or because the version that
+// ran the step ignored the profile's group.
+func TestWorkflowRunResumeRefusesAChangedProfileGroup(t *testing.T) {
+	isolateAuthHome(t)
+	storeGroup := func(group string) {
+		t.Helper()
+		if err := saveProfileStore(&profileStore{Profiles: map[string]Profile{"lab": {Name: "lab", Values: map[string]string{"group": group}}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storeGroup("42")
+	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{
+		{Args: []string{"version", "--profile", "lab"}},
+		{Args: []string{"library", "helth"}},
+	}})
+	if _, err := runWorkflowRunFile(context.Background(), path, workflowRunInvocation{Yes: true}); err == nil {
+		t.Fatal("first run succeeded, want a failed second step")
+	}
+	resume := func() error {
+		_, err := runWorkflowRunFile(context.Background(), path, workflowRunInvocation{Yes: true, Resume: true})
+		return err
+	}
+	if err := resume(); err == nil || strings.Contains(err.Error(), "--profile") {
+		t.Fatalf("resume with the same profile = %v, want only the failing step", err)
+	}
+	storeGroup("7")
+	if err := resume(); ExitCode(err) != 2 || !strings.Contains(err.Error(), "--profile lab") {
+		t.Fatalf("resume after the profile changed = %v (exit %d), want a refusal at exit 2", err, ExitCode(err))
+	}
+
+	// A version 5 checkpoint has no target for a step with --profile.
+	storeGroup("42")
+	checkpointPath := workflowRunCheckpointPath(path)
+	checkpoint, err := readWorkflowRunCheckpoint(checkpointPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint.SchemaVersion = 5
+	checkpoint.Completed[0].Target = nil
+	if err := writeWorkflowRunCheckpoint(checkpointPath, checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := resume(); ExitCode(err) != 2 || !strings.Contains(err.Error(), "the personal library") {
+		t.Fatalf("resume of a version 5 checkpoint = %v (exit %d), want a refusal that names the personal library", err, ExitCode(err))
+	}
+}
