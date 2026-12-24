@@ -54,3 +54,16 @@ func TestAttachmentsAddViaConnectorRefusesGroupBase(t *testing.T) {
 		t.Fatalf("attachments add = %v, want usage exit 2 naming the group base URL", err)
 	}
 }
+
+// The target means nothing for a file that goes under a named item. The preview
+// refuses it too.
+func TestAttachmentsAddViaConnectorRefusesTarget(t *testing.T) {
+	f := newFakeZoteroUpload(t, "PARENTAB")
+	setUploadTestEnv(t, f)
+	path := writeUploadFixture(t, "paper.pdf", []byte(uploadFixturePDF))
+	flags := &rootFlags{asJSON: true, maxChanges: -1, via: "connector", connectorTarget: "C9"}
+	_, _, err := runAttachmentsAdd(t, flags, []string{"add", "PARENTAB", path})
+	if ExitCode(err) != 2 || !strings.Contains(err.Error(), "--connector-target") {
+		t.Fatalf("preview = %v, want usage exit 2 naming --connector-target", err)
+	}
+}
