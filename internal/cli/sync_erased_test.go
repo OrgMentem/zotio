@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"zotio/internal/store"
@@ -89,5 +90,99 @@ func TestSyncFullKeepsFulltextOfNewlyTrashedAttachment(t *testing.T) {
 
 	if !erasedTestHasFulltext(t, erasedTestOpen(t, dbPath), deletedFeedChildKey) {
 		t.Errorf("full text of a trashed attachment was removed; it must survive a restore")
+	}
+}
+
+// trashedErasedTestMirror mirrors the ghost item and its attachment, then
+// syncs the item's move to the trash: the attachment stays a live row that
+// only the trashed parent above it hides.
+func trashedErasedTestMirror(t *testing.T) (*deletedFeedFake, string, string) {
+	t.Helper()
+	syncTestWithHumanFriendly(t, false)
+	fake := newDeletedFeedFake("/users/0")
+	seedDeletedFeedFake(fake)
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+	base := srv.URL + "/users/0"
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	baselineDeletedFeedMirror(t, fake, base, dbPath)
+	fake.set("items",
+		deletedFeedItem(deletedFeedChildKey, 9, `"itemType":"attachment","parentItem":"`+deletedFeedItemKey+`","title":"Ghost zebra pdf"`),
+		deletedFeedItem(deletedFeedKeepKey, 8, `"itemType":"book","title":"Kept item"`))
+	fake.set("items/trash", deletedFeedItem(deletedFeedItemKey, 11, `"itemType":"book","title":"Ghost zebra item","deleted":1`))
+	fake.version = 11
+	erasedTestSync(t, base, dbPath)
+	return fake, base, dbPath
+}
+
+func erasedTestHas(t *testing.T, db *store.Store, resource, key string) bool {
+	t.Helper()
+	ids, err := db.ResourceIDs(resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ids[key]
+}
+
+// Emptying the trash erases the item's children too. A failed check keeps the
+// trash row, and with it the children hidden, until a sync can settle them.
+func TestSyncIncrementalEmptiedTrashReapsChildren(t *testing.T) {
+	fake, base, dbPath := trashedErasedTestMirror(t)
+	fake.set("items", deletedFeedItem(deletedFeedKeepKey, 8, `"itemType":"book","title":"Kept item"`))
+	fake.set("items/trash")
+	fake.version = 12
+
+	fake.keyedStatus = 500
+	erasedTestSync(t, base, dbPath)
+	db := erasedTestOpen(t, dbPath)
+	if !erasedTestHas(t, db, "items-trash", deletedFeedItemKey) {
+		t.Errorf("trash row dropped although its children could not be checked")
+	}
+
+	fake.keyedStatus = 0
+	erasedTestSync(t, base, dbPath)
+	for _, resource := range []string{"items", "items-trash", "fulltext"} {
+		for _, key := range []string{deletedFeedItemKey, deletedFeedChildKey} {
+			if erasedTestHas(t, db, resource, key) {
+				t.Errorf("%s/%s survived the emptied trash", resource, key)
+			}
+		}
+	}
+	if hits, err := db.SearchContext(context.Background(), "zebra", -1); err != nil || len(hits) != 0 {
+		t.Errorf("search hits = %d, err %v; want none", len(hits), err)
+	}
+	if n, err := db.PendingWriteCount(); err != nil || n != 0 {
+		t.Errorf("pending writes = %d, err %v; want no deletion markers", n, err)
+	}
+}
+
+// A child that moved away before the purge, and a child zotio created that the
+// plane does not list yet, both survive it.
+func TestSyncIncrementalEmptiedTrashKeepsSurvivingChildren(t *testing.T) {
+	fake, base, dbPath := trashedErasedTestMirror(t)
+	const created = "NEWC2345"
+	db := erasedTestOpen(t, dbPath)
+	if err := db.CreateMirroredItem(created, json.RawMessage(`{"key":"`+created+`","data":{"key":"`+created+`","itemType":"note","parentItem":"`+deletedFeedItemKey+`","note":"x"}}`),
+		[]byte(`[{"field":"item","add":"note"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	// Version 9 keeps the moved child out of the items pass, so only the
+	// keyed read can report its new parent.
+	fake.set("items",
+		deletedFeedItem(deletedFeedChildKey, 9, `"itemType":"attachment","parentItem":"`+deletedFeedKeepKey+`","title":"Ghost zebra pdf"`),
+		deletedFeedItem(deletedFeedKeepKey, 8, `"itemType":"book","title":"Kept item"`))
+	fake.set("items/trash")
+	fake.version = 12
+	erasedTestSync(t, base, dbPath)
+
+	raw, err := db.Get("items", deletedFeedChildKey)
+	if err != nil || !strings.Contains(string(raw), deletedFeedKeepKey) {
+		t.Errorf("moved child = %s, err %v; want it under %s", raw, err, deletedFeedKeepKey)
+	}
+	if !erasedTestHasFulltext(t, db, deletedFeedChildKey) {
+		t.Errorf("moved attachment lost its full text")
+	}
+	if !erasedTestHas(t, db, "items", created) {
+		t.Errorf("unlisted create was reaped")
 	}
 }

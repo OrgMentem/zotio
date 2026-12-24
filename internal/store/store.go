@@ -3895,6 +3895,115 @@ func itemRowExistsTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
 type sweepOptions struct {
 	// keepText leaves all full text to a later orphan decision.
 	keepText bool
+	// textHeld names swept keys the library still holds.
+	textHeld map[string]bool
+	// before runs ahead of the sweep, in its transaction.
+	before func(tx *sql.Tx) error
+	// then runs after the sweep, in its transaction.
+	then func(tx *sql.Tx) error
+}
+
+// MirrorRow is one object the read plane returned, with the resource type it
+// belongs under.
+type MirrorRow struct {
+	ResourceType string
+	ID           string
+	Data         json.RawMessage
+}
+
+// MirroredDescendantsContext lists the keys mirrored below an item, in either
+// item state.
+func (s *Store) MirroredDescendantsContext(ctx context.Context, key string) ([]string, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	return mirroredItemDescendantsLocked(ctx, tx, key)
+}
+
+// SweepEmptiedTrashContext is SweepMissingContext for the trash, together with
+// what a purge did below the swept rows. erased keys leave both item states
+// with their full text; present rows, fetched by key, are stored as given.
+// It is one transaction: the swept trash row is what hides its mirrored
+// children, so it must not go before they are settled. No deletion marker is
+// written, because the plane itself already reports the objects gone.
+//
+// A present row filed under items must not be a key the trash still lists.
+//
+// It returns the trash rows swept, the erased keys that had an item row, and
+// the unconfirmed local writes it dropped with erased keys.
+func (s *Store) SweepEmptiedTrashContext(ctx context.Context, seen map[string]bool, erased []string, present []MirrorRow) (swept, reaped int, dropped []UpstreamDeletedWrite, err error) {
+	textHeld := make(map[string]bool, len(present))
+	for _, row := range present {
+		textHeld[row.ID] = true
+	}
+	// Read before the sweep, whose reaps drop markers.
+	before := func(tx *sql.Tx) error {
+		for _, id := range erased {
+			for _, resourceType := range []string{"items", "items-trash"} {
+				var pending bool
+				if err := tx.QueryRowContext(ctx,
+					`SELECT EXISTS(SELECT 1 FROM pending_writes WHERE resource_type = ? AND id = ? AND deleted = 0)`,
+					resourceType, id).Scan(&pending); err != nil {
+					return fmt.Errorf("reading pending write for %s/%s: %w", resourceType, id, err)
+				}
+				if pending {
+					dropped = append(dropped, UpstreamDeletedWrite{Resource: resourceType, Key: id})
+				}
+			}
+		}
+		return nil
+	}
+	swept, err = s.sweepMissing(ctx, "items-trash", seen, sweepOptions{textHeld: textHeld, before: before, then: func(tx *sql.Tx) error {
+		for _, id := range erased {
+			held, err := itemRowExistsTx(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if held {
+				reaped++
+			}
+			for _, resourceType := range []string{"items", "items-trash"} {
+				if err := reapResourceLocked(ctx, tx, resourceType, id); err != nil {
+					return err
+				}
+			}
+			if err := reapFulltextLocked(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		for _, row := range present {
+			// Trash wins an equal version, so a row that left the trash loses
+			// its trash state before it is stored.
+			if row.ResourceType == "items" {
+				if err := reapResourceLocked(ctx, tx, "items-trash", row.ID); err != nil {
+					return err
+				}
+			}
+			if err := s.storeItemRowTx(ctx, tx, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	}})
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	return swept, reaped, dropped, nil
+}
+
+// storeItemRowTx publishes one item row and settles its lifecycle state.
+func (s *Store) storeItemRowTx(ctx context.Context, tx *sql.Tx, row MirrorRow) error {
+	var obj map[string]any
+	if err := json.Unmarshal(row.Data, &obj); err != nil {
+		return fmt.Errorf("decoding %s/%s: %w", row.ResourceType, row.ID, err)
+	}
+	written, err := s.upsertGenericResourceTx(ctx, tx, row.ResourceType, row.ID, row.Data, obj)
+	if err != nil {
+		return fmt.Errorf("upserting %s/%s: %w", row.ResourceType, row.ID, err)
+	}
+	return reconcileItemLifecycleTx(ctx, tx, row.ResourceType, row.ID, written, obj)
 }
 
 func (s *Store) sweepMissing(ctx context.Context, resourceType string, seen map[string]bool, opts sweepOptions) (int, error) {
@@ -3914,6 +4023,11 @@ func (s *Store) sweepMissing(ctx context.Context, resourceType string, seen map[
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if opts.before != nil {
+		if err := opts.before(tx); err != nil {
+			return 0, err
+		}
+	}
 	existing, err := resourceIDsLockedContext(ctx, tx, resourceType)
 	if err != nil {
 		return 0, err
@@ -3967,10 +4081,15 @@ func (s *Store) sweepMissing(ctx context.Context, resourceType string, seen map[
 		if err != nil {
 			return reaped, err
 		}
-		if !held {
+		if !held && !opts.textHeld[id] {
 			if err := reapFulltextLocked(ctx, tx, id); err != nil {
 				return reaped, err
 			}
+		}
+	}
+	if opts.then != nil {
+		if err := opts.then(tx); err != nil {
+			return reaped, err
 		}
 	}
 	if err := ctx.Err(); err != nil {

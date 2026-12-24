@@ -608,9 +608,12 @@ Exit codes & warnings:
 			// reconciliation step after the resource passes. It warns and
 			// keeps the mirror on any problem, never failing the sync.
 			reconciliationIncomplete := false
+			var purgedWrites []store.UpstreamDeletedWrite
 			if !full {
 				reaped := reconcileIncrementalSync(ctx, c, db, resources, cleanSync)
-				tracker.addDeleted(reaped.collectionsReaped + reaped.trashReaped)
+				purgedWrites = reaped.deletedUpstream
+				tracker.addDeleted(reaped.collectionsReaped + reaped.trashReaped + reaped.itemsReaped)
+				recordSyncReaped(ctx, "items", "key_listing", reaped.itemsReaped)
 				recordSyncReaped(ctx, "collections", "key_listing", reaped.collectionsReaped)
 				recordSyncReaped(ctx, "items-trash", "key_listing", reaped.trashReaped)
 				reconciliationIncomplete = reaped.incomplete
@@ -632,7 +635,7 @@ Exit codes & warnings:
 				totalSynced += count
 				successCount++
 			}
-			deletedUpstream := deletions.deletedUpstream
+			deletedUpstream := append(purgedWrites, deletions.deletedUpstream...)
 			if full {
 				dropped, dropErr := dropUnlistedPendingWrites(ctx, db, fullObservation)
 				if dropErr != nil {
