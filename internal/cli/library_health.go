@@ -586,17 +586,6 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				return err
 			}
 
-			rawDB, err := openStoreForRead(cmd.Context(), "zotio")
-			if err != nil {
-				return fmt.Errorf("opening database: %w", err)
-			}
-			// badge CI must fail loudly before a local sync exists.
-			notSyncedBadge := func(detail string) error {
-				if err := printHealthBadge(cmd, healthBadge{SchemaVersion: 1, Label: flagBadgeLabel, Message: "not synced", Color: "lightgrey"}); err != nil {
-					return err
-				}
-				return preconditionErr(fmt.Errorf("library health: %s; run '%s' first", detail, libraryScopedCommand(flags, "zotio sync")))
-			}
 			// badge CI publishes stdout: a refused run must replace an earlier
 			// verdict with a badge, not with an error object.
 			refusalBadge := func() error {
@@ -624,6 +613,17 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 					return badgeErr
 				}
 				return err
+			}
+			rawDB, err := openStoreForRead(cmd.Context(), "zotio")
+			if err != nil {
+				return refuse(fmt.Errorf("opening database: %w", err))
+			}
+			// badge CI must fail loudly before a local sync exists.
+			notSyncedBadge := func(detail string) error {
+				if err := printHealthBadge(cmd, healthBadge{SchemaVersion: 1, Label: flagBadgeLabel, Message: "not synced", Color: "lightgrey"}); err != nil {
+					return err
+				}
+				return preconditionErr(fmt.Errorf("library health: %s; run '%s' first", detail, libraryScopedCommand(flags, "zotio sync")))
 			}
 			if rawDB == nil {
 				if flagBadge {
