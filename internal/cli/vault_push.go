@@ -37,6 +37,8 @@ const (
 	vaultStatePrefix  = "<!-- zotio:state "
 	vaultRenderer     = "verbatim-v1"
 	noteStateSchema   = 1
+	// vaultNoteOwnerLine is the second line of every note push writes.
+	vaultNoteOwnerLine = "Managed from the vault by zotio. Edit in Obsidian."
 )
 
 // pushState is the per-note sync baseline, stored as a hidden comment in the
@@ -1603,7 +1605,7 @@ func markdownToNoteHTML(citekey, md string) string {
 		title = "vault"
 	}
 	b.WriteString("<h1>Obsidian notes — " + html.EscapeString(title) + "</h1>")
-	b.WriteString("<p><em>Managed from the vault by zotio. Edit in Obsidian.</em></p>")
+	b.WriteString("<p><em>" + vaultNoteOwnerLine + "</em></p>")
 	for _, block := range splitParagraphs(md) {
 		b.WriteString("<p>")
 		for i, ln := range strings.Split(block, "\n") {

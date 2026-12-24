@@ -237,3 +237,10 @@ func TestVaultPullKeepsQuotesCalloutsAndAmpersands(t *testing.T) {
 		t.Fatalf("round trip = %q, want %q", got, md)
 	}
 }
+
+func TestVaultPullKeepsParagraphsThatLookLikeTheHeader(t *testing.T) {
+	const md = "Managed from the vault team meeting\n\nObsidian notes — are great\n\nrest"
+	if got := pulledMarkdown(t, markdownToNoteHTML("k", md)); got != md {
+		t.Fatalf("round trip = %q, want %q", got, md)
+	}
+}
