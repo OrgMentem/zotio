@@ -28,7 +28,8 @@ A resolve run performs that merge per duplicate, over the Web API.
    annotation under it. When the two sources disagree, the attachment moves.
    Annotations follow their attachment.
 3. **Update the kept item:** fill empty fields (same item type only), union
-   collections, tags and relations, add `dc:replaces` with the duplicate's
+   collections, tags and `dc:relation`/`dc:replaces` links (every other link
+   stays with the duplicate; preview and journal name it), add `dc:replaces` with the duplicate's
    URI (`users/<id>` or `groups/<id>`, never the desktop alias), carry older
    `dc:replaces` values over, drop relations that point at members of the
    group being merged. The duplicate's citation key is not copied.
