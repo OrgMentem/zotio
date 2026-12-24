@@ -758,6 +758,47 @@ func TestResolveReadLocalItemsQuickSearch(t *testing.T) {
 	}
 }
 
+// Live collection item and tag lists include the members' child attachments and
+// notes (not annotations); /top does not.
+func TestResolveReadLocalCollectionIncludesChildren(t *testing.T) {
+	seedLocalParityDB(t, "items",
+		`{"key":"MEMBER","data":{"key":"MEMBER","itemType":"book","collections":["COLL"],"dateModified":"2026-01-04T00:00:00Z","tags":[{"tag":"own"}]}}`,
+		`{"key":"PDF","data":{"key":"PDF","itemType":"attachment","parentItem":"MEMBER","dateModified":"2026-01-03T00:00:00Z","tags":[{"tag":"childtag"}]}}`,
+		`{"key":"ANN","data":{"key":"ANN","itemType":"annotation","parentItem":"PDF","dateModified":"2026-01-02T00:00:00Z","tags":[{"tag":"anntag"}]}}`,
+		`{"key":"GONE","data":{"key":"GONE","itemType":"note","parentItem":"MEMBER","deleted":1,"dateModified":"2026-01-01T00:00:00Z","tags":[{"tag":"gonetag"}]}}`,
+	)
+	assertLocalItemKeys(t, "/collections/COLL/items", nil, "MEMBER,PDF")
+	assertLocalItemKeys(t, "/collections/COLL/items/top", nil, "MEMBER")
+
+	dbPath := helpersTestDefaultDBPath(t, "zotio")
+	db, err := store.OpenWithContext(context.Background(), dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	var tags []json.RawMessage
+	for _, name := range []string{"own", "childtag", "anntag", "gonetag"} {
+		tags = append(tags, json.RawMessage(`{"tag":"`+name+`","meta":{"type":0,"numItems":1}}`))
+	}
+	_, _, seedErr := db.UpsertBatch("tags", tags)
+	db.Close()
+	if seedErr != nil {
+		t.Fatalf("seed tags: %v", seedErr)
+	}
+	data, _, err := resolveLocal(context.Background(), "collections", false, "/collections/COLL/tags", nil, "user_requested")
+	if err != nil {
+		t.Fatalf("collection tags: %v", err)
+	}
+	var got []struct {
+		Tag string `json:"tag"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("decode tags: %v", err)
+	}
+	if len(got) != 2 || got[0].Tag != "childtag" || got[1].Tag != "own" {
+		t.Errorf("collection tags = %v, want [childtag own]", got)
+	}
+}
+
 // A sort the mirror cannot reproduce is refused like --since-version, never
 // answered in another order.
 func TestResolveReadLocalItemsUnreproducibleSortRequiresLive(t *testing.T) {
