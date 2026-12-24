@@ -340,7 +340,7 @@ names each create's destination.`,
 // (--fetch-pdf) save files into the collection selected in desktop.
 const (
 	importApplyLibraryRoot      = "(library root)"
-	importApplyDesktopSelection = "(collection selected in Zotero desktop)"
+	importApplyDesktopSelection = "(collection selected in Zotero desktop, or My Library if a group is selected)"
 )
 
 // importApplyEntryCollection is the destination for one create entry: the

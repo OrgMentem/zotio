@@ -175,6 +175,13 @@ func personalLibraryTargets(targets []connector.SelectedTarget) []connector.Sele
 // personal library root when another library is: the connector route is for
 // the personal library only, and that is where zotio looks for the item.
 func connectorUnfiledTarget(ctx context.Context, flags *rootFlags, conn *connector.Client) (string, error) {
+	group, err := namesGroupLibrary(flags)
+	if err != nil {
+		return "", err
+	}
+	if group {
+		return "", fmt.Errorf("the desktop connector route saves into the personal library only; use --group ID --via web for a group library")
+	}
 	selected, err := conn.SelectedCollection(ctx)
 	if err != nil {
 		return "", fmt.Errorf("reading which library is selected in Zotero desktop: %w", err)
@@ -187,6 +194,29 @@ func connectorUnfiledTarget(ctx context.Context, flags *rootFlags, conn *connect
 		return "", nil
 	}
 	return root, nil
+}
+
+// refuseMoveBetweenLibraries refuses to import into desktop's selected library
+// and then file into another one: Zotero moves an item between libraries by
+// copying it, so the keys the import reported would name erased items.
+func refuseMoveBetweenLibraries(ctx context.Context, conn *connector.Client, target string) error {
+	if target == "" {
+		return nil
+	}
+	selected, err := conn.SelectedCollection(ctx)
+	if err != nil {
+		return fmt.Errorf("reading which library is selected in Zotero desktop: %w", err)
+	}
+	library := ""
+	for _, row := range selected.Targets {
+		if strings.HasPrefix(row.ID, "L") {
+			library = row.ID
+		}
+		if row.ID == target && library != "L"+strconv.Itoa(selected.LibraryID) {
+			return preconditionErr(fmt.Errorf("Zotero desktop has %q selected, but this import goes to another library; select that library in Zotero and run again", selected.LibraryName))
+		}
+	}
+	return nil
 }
 
 func resolveConnectorTarget(ctx context.Context, flags *rootFlags, conn *connector.Client, collectionKey string) (string, error) {

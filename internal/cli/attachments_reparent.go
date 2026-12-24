@@ -356,7 +356,7 @@ func runConnectorReparent(ctx context.Context, cmd *cobra.Command, flags *rootFl
 	if err != nil {
 		return out, err
 	}
-	rootTarget, err := connectorLibraryRootTarget(ctx, flags, conn)
+	rootTarget, err := connectorUnfiledTarget(ctx, flags, conn)
 	if err != nil {
 		return out, err
 	}
