@@ -131,6 +131,22 @@ func reconcileIncrementalSync(ctx context.Context, c syncHTTPClient, db *store.S
 	return out
 }
 
+// reapErasedFulltext removes full text that no item row owns and that a keyed
+// read, trashed items included, says the library no longer has. It works from
+// mirror state alone, so a run that stopped between a sweep and this step, or
+// an older binary's sweep, is repaired by the next --full.
+func reapErasedFulltext(ctx context.Context, c syncHTTPClient, db *store.Store) (int, error) {
+	orphans, err := db.OrphanFulltextKeys(ctx)
+	if err != nil || len(orphans) == 0 {
+		return 0, err
+	}
+	erased, err := confirmAbsent(ctx, c, "/items", "itemKey", map[string]string{"includeTrashed": "1"}, orphans, 0)
+	if err != nil || len(erased) == 0 {
+		return 0, err
+	}
+	return db.ReapOrphanFulltextContext(ctx, erased)
+}
+
 // sweepIncrementalResource reaps mirrored rows of one resource absent from a
 // complete key listing. It reuses SweepMissing, so deletion markers retire
 // exactly as on a full pass (ADR-0007): a marker whose key the complete

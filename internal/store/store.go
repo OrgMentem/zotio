@@ -3821,7 +3821,83 @@ func (s *Store) SweepMissing(resourceType string, seen map[string]bool) (int, er
 // honouring cancellation. The snapshot-and-reap stays one transaction under
 // the write lock; a cancelled context rolls it back, so the mirror keeps
 // every row instead of a half-reaped prefix.
+//
+// An item row that was its key's last one takes the key's full text with it:
+// no other pass would remove that text, and search would keep returning it.
+// Full text of an attachment that was never mirrored is not touched.
 func (s *Store) SweepMissingContext(ctx context.Context, resourceType string, seen map[string]bool) (int, error) {
+	return s.sweepMissing(ctx, resourceType, seen, sweepOptions{})
+}
+
+// SweepMissingKeepingTextContext is SweepMissingContext for an item resource
+// whose sibling state may not be published yet: a key absent here may only
+// have moved to or from the trash, so no full text is removed. The caller
+// owes a ReapOrphanFulltextContext decision once both states are stored.
+func (s *Store) SweepMissingKeepingTextContext(ctx context.Context, resourceType string, seen map[string]bool) (int, error) {
+	return s.sweepMissing(ctx, resourceType, seen, sweepOptions{keepText: true})
+}
+
+// OrphanFulltextKeys lists the keys that hold full text or its resume metadata
+// but no item row. Such a key is either an attachment never mirrored or one
+// that was erased; only the plane can tell which.
+func (s *Store) OrphanFulltextKeys(ctx context.Context) ([]string, error) {
+	return pendingWriteIDsLockedContext(ctx, s.db,
+		`SELECT DISTINCT t.id FROM resources t
+		 WHERE t.resource_type IN ('fulltext', 'fulltext-versions') AND NOT EXISTS (
+			SELECT 1 FROM resources i WHERE i.resource_type IN ('items', 'items-trash') AND i.id = t.id)
+		 ORDER BY t.id`)
+}
+
+// ReapOrphanFulltextContext removes the full text of keys the caller confirmed
+// erased, leaving any key that has an item row by now. It returns how many keys
+// lost their text.
+func (s *Store) ReapOrphanFulltextContext(ctx context.Context, keys []string) (int, error) {
+	release, err := s.acquireWrite(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	reaped := 0
+	for _, id := range keys {
+		held, err := itemRowExistsTx(ctx, tx, id)
+		if err != nil {
+			return 0, err
+		}
+		if held {
+			continue
+		}
+		if err := reapFulltextLocked(ctx, tx, id); err != nil {
+			return 0, err
+		}
+		reaped++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return reaped, nil
+}
+
+func itemRowExistsTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	var held bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM resources WHERE resource_type IN ('items', 'items-trash') AND id = ?)`,
+		id).Scan(&held); err != nil {
+		return false, fmt.Errorf("looking up item rows of %s: %w", id, err)
+	}
+	return held, nil
+}
+
+type sweepOptions struct {
+	// keepText leaves all full text to a later orphan decision.
+	keepText bool
+}
+
+func (s *Store) sweepMissing(ctx context.Context, resourceType string, seen map[string]bool, opts sweepOptions) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -3884,6 +3960,18 @@ func (s *Store) SweepMissingContext(ctx context.Context, resourceType string, se
 			return reaped, err
 		}
 		reaped++
+		if opts.keepText || (resourceType != "items" && resourceType != "items-trash") {
+			continue
+		}
+		held, err := itemRowExistsTx(ctx, tx, id)
+		if err != nil {
+			return reaped, err
+		}
+		if !held {
+			if err := reapFulltextLocked(ctx, tx, id); err != nil {
+				return reaped, err
+			}
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return reaped, err
