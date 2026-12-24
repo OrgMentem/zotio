@@ -181,8 +181,12 @@ func TestItemsAnnotationsReadsThroughAttachments(t *testing.T) {
 				page(nil)
 				return
 			}
-			page([]string{`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","parentItem":"PAPR2345"}}`})
+			page([]string{`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","contentType":"application/pdf","parentItem":"PAPR2345"}}`})
 		case "/users/0/items/PDFA2345/children":
+			if r.URL.Query().Get("itemType") != "annotation" {
+				page(nil)
+				return
+			}
 			page(annotations)
 		default:
 			t.Errorf("unexpected request %s", r.URL.String())
@@ -208,5 +212,42 @@ func TestItemsAnnotationsReadsThroughAttachments(t *testing.T) {
 	}
 	if data, ok := env.Results[0]["data"].(map[string]any); !ok || data["parentItem"] != "PDFA2345" {
 		t.Fatalf("results[0] = %#v, want the raw Zotero item", env.Results[0])
+	}
+}
+
+// The desktop API returns an attachment's annotations only with
+// itemType=annotation, so an attachment key must send nothing else.
+func TestItemsAnnotationsOfAnAttachment(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/users/0/items/PDFA2345":
+			_, _ = w.Write([]byte(`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","contentType":"application/pdf","linkMode":"imported_file"}}`))
+		case "/users/0/items/PDFA2345/children":
+			if r.URL.Query().Get("itemType") != "annotation" {
+				_, _ = w.Write([]byte("[]"))
+				return
+			}
+			_, _ = w.Write([]byte(`[{"key":"ANNA2345","data":{"key":"ANNA2345","itemType":"annotation","parentItem":"PDFA2345"}}]`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.String())
+			http.Error(w, "unexpected request", http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+
+	cmd := newItemsAnnotationsCmd(&rootFlags{asJSON: true, dataSource: "live", noCache: true})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"PDFA2345"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("items annotations: %v", err)
+	}
+	if env := decodeResultsArrayEnvelope(t, out.Bytes()); len(env.Results) != 1 {
+		t.Fatalf("results = %#v, want the attachment's annotation", env.Results)
 	}
 }

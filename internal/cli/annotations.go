@@ -264,21 +264,25 @@ func (r *annotationReader) cohortRows(ctx context.Context, cohort []annotationCo
 	return rows, nil
 }
 
-// childAnnotations returns every annotation of the item key. Zotero attaches an
-// annotation to the attachment (the PDF), not to the item, so this reads the
-// item's children and then the annotation children of each attachment.
-// Annotations that are direct children (the item is itself an attachment) are
-// kept as they are.
-func (r *annotationReader) childAnnotations(ctx context.Context, key string) ([]map[string]any, error) {
-	// Page through the children: an item with many attachments spans pages.
-	children, err := r.fetchAll(ctx, "/items/"+url.PathEscape(key)+"/children", nil, 0)
-	if err != nil {
-		return nil, err
+// childAnnotations returns every annotation of item. Zotero attaches an
+// annotation to the attachment (the PDF), not to the item, so for anything but
+// an attachment this lists the children and then reads the annotations of each
+// attachment. The desktop API returns an attachment's annotations only with
+// itemType=annotation.
+func (r *annotationReader) childAnnotations(ctx context.Context, key string, item map[string]any) ([]map[string]any, error) {
+	attachments := []map[string]any{item}
+	if zoteroString(item, "itemType") != "attachment" {
+		// Page through the children: an item with many attachments spans pages.
+		children, err := r.fetchAll(ctx, "/items/"+url.PathEscape(key)+"/children", nil, 0)
+		if err != nil {
+			return nil, err
+		}
+		attachments = children
 	}
-	annotations := directAnnotationChildren(children)
-	for _, child := range children {
-		attachmentKey := zoteroString(child, "key")
-		if zoteroString(child, "itemType") != "attachment" || attachmentKey == "" {
+	annotations := []map[string]any{}
+	for _, attachment := range attachments {
+		attachmentKey := zoteroString(attachment, "key")
+		if zoteroString(attachment, "itemType") != "attachment" || attachmentKey == "" {
 			continue
 		}
 		// Page through the annotations: Zotero returns one page at a time.
@@ -309,7 +313,7 @@ func (r *annotationReader) itemRows(ctx context.Context, ci annotationCohortItem
 	if r.current().dataSource != "local" && zoteroString(item, "itemType") != "attachment" && !zoteroItemHasChildren(item) {
 		return nil, nil
 	}
-	annotations, err := r.childAnnotations(ctx, ci.Key)
+	annotations, err := r.childAnnotations(ctx, ci.Key, item)
 	if err != nil {
 		return nil, err
 	}
@@ -322,17 +326,6 @@ func (r *annotationReader) itemRows(ctx context.Context, ci annotationCohortItem
 		rows = append(rows, annotationRow{Summary: summary, Owner: item})
 	}
 	return rows, nil
-}
-
-// directAnnotationChildren keeps the children that are annotations.
-func directAnnotationChildren(children []map[string]any) []map[string]any {
-	out := make([]map[string]any, 0, len(children))
-	for _, child := range children {
-		if zoteroString(child, "itemType") == "annotation" {
-			out = append(out, child)
-		}
-	}
-	return out
 }
 
 type annotationAttachmentInfo struct {
