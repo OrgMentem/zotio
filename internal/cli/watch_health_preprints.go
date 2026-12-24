@@ -96,6 +96,9 @@ type watchPreprintEntry struct {
 	Venue     string    `json:"venue,omitempty"`
 	Year      int       `json:"year,omitempty"`
 	CheckedAt time.Time `json:"checked_at"`
+	// Unreported marks a published answer no watch has delivered yet. An
+	// entry without the field, as older files hold, counts as reported.
+	Unreported bool `json:"unreported,omitempty"`
 }
 
 func (e watchPreprintEntry) fresh(now time.Time, horizon time.Duration) bool {
@@ -162,12 +165,23 @@ func (c *watchPreprintCache) get(id string) (watchPreprintEntry, bool) {
 }
 
 // merge takes over the published answers that are newer than the ones held. A
-// check stamped after now is not trusted (see fresh).
+// check stamped after now is not trusted (see fresh). A report of a
+// publication, held or saved, is final.
 func (c *watchPreprintCache) merge(published map[string]watchPreprintEntry, now time.Time) {
 	for id, entry := range published {
-		if held, ok := c.entries[id]; !ok || entry.CheckedAt.After(held.CheckedAt) && !entry.CheckedAt.After(now) {
+		held, ok := c.entries[id]
+		if !ok {
 			c.entries[id] = entry
+			continue
 		}
+		reported := held.Published && entry.Published && (!held.Unreported || !entry.Unreported)
+		if entry.CheckedAt.After(held.CheckedAt) && !entry.CheckedAt.After(now) {
+			held = entry
+		}
+		if reported {
+			held.Unreported = false
+		}
+		c.entries[id] = held
 	}
 }
 
@@ -420,6 +434,7 @@ func (p *watchPreprintMonitor) check(ctx context.Context, db localQueryStore, fl
 		entry := watchPreprintEntry{CheckedAt: at}
 		if found {
 			entry.Published, entry.DOI, entry.Venue, entry.Year = true, match.DOI, match.Venue, match.Year
+			entry.Unreported = true
 		}
 		p.cache.set(id, entry)
 	}
@@ -458,6 +473,38 @@ func (p *watchPreprintMonitor) check(ctx context.Context, db localQueryStore, fl
 		findings: preprintCheckFindings(results),
 		skip:     watchPreprintSkip(failures, notTried, deferred, notes),
 	}, nil
+}
+
+// unreported reports whether f is a publication no watch has delivered yet.
+func (p *watchPreprintMonitor) unreported(f Finding) bool {
+	if p == nil || f.Kind != watchPreprintKind {
+		return false
+	}
+	entry, ok := p.cache.get(sqlStringValue(f.Evidence["arxiv_id"]))
+	return ok && entry.Unreported
+}
+
+// markReported records that the publications among delivered were announced,
+// so no later cycle or process announces them as unreported again.
+func (p *watchPreprintMonitor) markReported(flags *rootFlags, delivered []Finding) error {
+	if p == nil {
+		return nil
+	}
+	marked := false
+	for _, f := range delivered {
+		if !p.unreported(f) {
+			continue
+		}
+		id := sqlStringValue(f.Evidence["arxiv_id"])
+		entry, _ := p.cache.get(id)
+		entry.Unreported = false
+		p.cache.set(id, entry)
+		marked = true
+	}
+	if !marked {
+		return nil
+	}
+	return p.publish(flags)
 }
 
 // publish saves this process's answers in one load-merge-save transaction.
