@@ -298,3 +298,52 @@ func TestJournalUndoCreateKeepsParentWithForeignGrandchildren(t *testing.T) {
 		})
 	}
 }
+
+// An import that created the parent and then failed to attach the file still
+// created the parent under a known key, so undo trashes it. A child stays
+// blocking unless the run's upload of it is confirmed.
+func TestJournalUndoTrashesCommittedCreateOfFailedOp(t *testing.T) {
+	const parent, attachment = "PRNT2345", "ATCH2345"
+	for _, tc := range []struct {
+		name    string
+		child   bool
+		detail  map[string]any
+		blocked bool
+	}{
+		{name: "linked file rejected"},
+		{name: "upload confirmed", child: true, detail: map[string]any{"attachment_key": attachment, "attachment_result": map[string]any{"upload": storedUploadUploaded}}},
+		{name: "registration uncertain", child: true, blocked: true, detail: map[string]any{"attachment_key": attachment, "attachment_result": map[string]any{"registered": "unknown"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setMutationCLIEndpoint(t, "")
+			installJournalIdentityRecorders(t)
+			plane := &undoBatchPlane{t: t, items: map[string]map[string]any{parent: {"version": float64(40), "itemType": "book", "deleted": float64(0)}}, children: map[string][]map[string]any{}}
+			if tc.child {
+				plane.children[parent] = []map[string]any{{"key": attachment, "data": map[string]any{"itemType": "attachment"}, "meta": map[string]any{"numChildren": 0}}}
+			}
+			server := httptest.NewServer(http.HandlerFunc(plane.serve))
+			defer server.Close()
+			reason := map[string]any{"committed": true, "key": parent, "message": "attachment failed"}
+			for k, v := range tc.detail {
+				reason[k] = v
+			}
+			writeUndoBatchEntry(t, mutation.JournalEntry{
+				RunID: "import1", Library: "user", Timestamp: time.Now(),
+				Ops: []mutation.JournalOp{{ID: "c", Key: parent, Kind: "import_create", Status: "failed", Reason: reason, Changes: []mutation.Change{{Field: "item", Add: "created"}}}},
+			})
+			out, _, err := runJournalIdentityCommand(t, "--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", "import1", "--json", "--yes")
+			want := 1
+			if tc.blocked {
+				want = 0
+				if ExitCode(err) != 1 || !strings.Contains(out, `"foreign_children"`) {
+					t.Fatalf("undo = %v, want foreign_children; out=%s", err, out)
+				}
+			} else if err != nil {
+				t.Fatalf("undo: %v; out=%s", err, out)
+			}
+			if plane.patches != want {
+				t.Fatalf("patches = %d, want %d; out=%s", plane.patches, want, out)
+			}
+		})
+	}
+}
