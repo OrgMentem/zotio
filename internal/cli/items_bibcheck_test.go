@@ -912,7 +912,7 @@ func TestBibcheckSuggestsKeysInBothExtraSpellings(t *testing.T) {
 }
 
 // Every cell in the suggestion block is text zotio did not write: the cited
-// key came out of the manuscript, where latexCitationRE captures whatever
+// key came out of the manuscript, where the TeX parser takes whatever
 // bytes sit between the braces, and the suggested key, item key and title
 // came out of the library. None of them may forge a row or reach the
 // terminal as an escape sequence.
@@ -978,6 +978,32 @@ func TestBibcheckGateCountOnlyCountsAtOrAboveThreshold(t *testing.T) {
 	for gate, want := range cases {
 		if got := bibcheckGateCount(gate, findings); got != want {
 			t.Errorf("bibcheckGateCount(%q) = %d, want %d", gate, got, want)
+		}
+	}
+}
+
+func TestBibcheckLatexCitationCommandCoverage(t *testing.T) {
+	cases := map[string][]string{
+		`\citealt{a} \citealp*{b} \citeyearpar{c} \citetitle*{d} \citenum{e}`: {"a", "b", "c", "d", "e"},
+		`\Citet{a} \Citeauthor*{b} \Textcite{c} \Parencite{d} \Autocite{e}`:   {"a", "b", "c", "d", "e"},
+		`\smartcite{a} \supercite{b} \footcitetext{c} \footfullcite{d}`:       {"a", "b", "c", "d"},
+		`\autocites{a}{b} \parencites[1]{c}[see][2]{d} {e} and {not}.`:        {"a", "b", "c", "d", "e"},
+		`\textcites(Pre)(post)[1]{a}[2]{b}`:                                   {"a", "b"},
+		"\\parencites{a}% why\n  [p.~3]% more\n  {b}":                         {"a", "b"},
+		"\\cites{a}\n\n{\\bfseries Heading}":                                  {"a"},
+		"\\citep[see][ch.\n3]{a}":                                             {"a"},
+		`\citep[see {[}1{]}][\emph{p. [2]}]{a}`:                               {"a"},
+		`\volcite{2}[15]{a} \volcites{1}{b}{2}{c}`:                            {"a", "b", "c"},
+		`\textcquote[10]{a}{quoted words}`:                                    {"a"},
+		`line\\cite{no} \citetext{priv. comm.} \citestyle{plain}`:             {},
+		"\\newcommand{\\c}[1]{\\cite{#1}}\n\\renewcommand\\cite[1]{[#1]}":     {},
+		"\\cite{a,\r\n b}\r\n\\cite\r\n[x]\r\n{c}":                            {"a", "b", "c"},
+		`\cite[unclosed {a} \cite{b}`:                                         {"b"},
+	}
+	for content, want := range cases {
+		got := citeKeysFromOccurrences(parseLatexCitationOccurrences("", content))
+		if len(got)+len(want) > 0 && !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: keys = %q, want %q", content, got, want)
 		}
 	}
 }
