@@ -27,6 +27,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 
 	"zotio/internal/cliutil"
 	"zotio/internal/config"
@@ -627,7 +629,7 @@ func syncDirectory(dir string) error {
 // vaultIndex maps a Zotero item key to the basename of this library's existing
 // managed note (and the reverse) so re-syncs update the same file and new notes
 // avoid collisions. Notes of other libraries are absent from both maps: their
-// files only block their names.
+// files only block their names. byFile is keyed by vaultNameKey.
 type vaultIndex struct {
 	byKey  map[string]string
 	byFile map[string]string
@@ -699,7 +701,7 @@ func scanVaultIndex(outDir, active string) (vaultIndex, error) {
 		case vaultNoteAdopted:
 			idx.adopted[n.name] = true
 		}
-		idx.byFile[n.name] = n.id.key
+		idx.byFile[vaultNameKey(n.name)] = n.id.key
 		if _, dup := idx.byKey[n.id.key]; !dup {
 			idx.byKey[n.id.key] = n.name // ReadDir is sorted: first file wins, deterministically
 		}
@@ -766,7 +768,7 @@ func keyFromZoteroSelect(link string) string {
 // note for the key records no library in a vault shared with another library.
 func resolveNoteFilename(meta vaultMeta, outDir string, idx vaultIndex, claimed map[string]bool) (string, string) {
 	if fn, ok := idx.byKey[meta.Key]; ok {
-		claimed[fn] = true
+		claimed[vaultNameKey(fn)] = true
 		return fn, ""
 	}
 	if fn, ok := idx.unscoped[meta.Key]; ok {
@@ -774,7 +776,7 @@ func resolveNoteFilename(meta vaultMeta, outDir string, idx vaultIndex, claimed 
 	}
 	fn := vaultFilename(meta)
 	if !filenameTaken(fn, meta.Key, outDir, idx, claimed) {
-		claimed[fn] = true
+		claimed[vaultNameKey(fn)] = true
 		return fn, ""
 	}
 	// Another library can hold the same citekey and key, so "<citekey>--<KEY>"
@@ -784,15 +786,22 @@ func resolveNoteFilename(meta vaultMeta, outDir string, idx vaultIndex, claimed 
 	for n := 2; filenameTaken(fn, meta.Key, outDir, idx, claimed); n++ {
 		fn = base + "-" + strconv.Itoa(n) + ".md"
 	}
-	claimed[fn] = true
+	claimed[vaultNameKey(fn)] = true
 	return fn, ""
 }
 
+// vaultNameKey folds a note filename the way a case-insensitive,
+// normalization-insensitive filesystem (macOS, Windows) compares names.
+func vaultNameKey(fn string) string {
+	return cases.Fold().String(norm.NFC.String(fn))
+}
+
 func filenameTaken(fn, key, outDir string, idx vaultIndex, claimed map[string]bool) bool {
-	if claimed[fn] {
+	name := vaultNameKey(fn)
+	if claimed[name] {
 		return true
 	}
-	if owner, ok := idx.byFile[fn]; ok {
+	if owner, ok := idx.byFile[name]; ok {
 		return owner != key
 	}
 	if _, err := os.Stat(filepath.Join(outDir, fn)); err == nil {

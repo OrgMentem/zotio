@@ -966,6 +966,28 @@ func TestVaultSyncDamagedAnnotationMarkersLeaveNoteAlone(t *testing.T) {
 	}
 }
 
+func TestVaultSyncCaseAndNormalisationCollidingCitekeys(t *testing.T) {
+	for name, pair := range map[string][2]string{
+		"case":          {"Smith2020", "smith2020"},
+		"normalisation": {"G\u00f6del1931", "Go\u0308del1931"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			seedVaultLibraries(t, "42", []json.RawMessage{
+				vaultLibraryItem(personalLibraryJSON, "AAAA1111", pair[0], "A first", ""),
+				vaultLibraryItem(personalLibraryJSON, "BBBB2222", pair[1], "B second", ""),
+			}, nil)
+			vault := t.TempDir()
+			report, err := syncVaultRun(t, "--vault", vault)
+			if err != nil || report.Counts["created"] != 2 {
+				t.Fatalf("first sync = %+v, %v; want two created notes", report.Results, err)
+			}
+			if got, want := report.Results[1].File, pair[1]+"--BBBB2222.md"; got != want {
+				t.Errorf("second note = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestVaultSyncLogseqTrimmedEmptyPropertyKeepsIdentity(t *testing.T) {
 	seedVaultLibraries(t, "42", []json.RawMessage{vaultLibraryItem(personalLibraryJSON, "AAAA1111", "a", "A", "")}, nil)
 	vault := t.TempDir()
