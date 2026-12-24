@@ -304,9 +304,9 @@ native streaming instead of polling.`,
 func tailPollErrorLine(err error) string {
 	var held *tailTriggerHeldError
 	if errors.As(err, &held) {
-		return "[tail] " + err.Error()
+		return "[tail] " + sanitizeErrorForTerminal(err.Error())
 	}
-	return fmt.Sprintf("[tail] poll error: %v; holding the cursor for retry", err)
+	return fmt.Sprintf("[tail] poll error: %s; holding the cursor for retry", sanitizeErrorForTerminal(err.Error()))
 }
 
 // tailStartBanner announces what this invocation will actually do.

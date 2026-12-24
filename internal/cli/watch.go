@@ -269,7 +269,7 @@ preprint-check fix.`,
 				// A follow watcher told to stop did not fail; a --once run
 				// that was stopped did not do its work.
 				if err != nil && (once || !stoppedByCancel(ctx, err)) {
-					fmt.Fprintf(cmd.ErrOrStderr(), "[watch] %s cycle error: %v\n", time.Now().UTC().Format(time.RFC3339), err)
+					fmt.Fprintf(cmd.ErrOrStderr(), "[watch] %s cycle error: %s\n", time.Now().UTC().Format(time.RFC3339), sanitizeErrorForTerminal(err.Error()))
 				}
 				return err
 			}

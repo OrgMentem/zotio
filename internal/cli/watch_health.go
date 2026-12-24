@@ -518,7 +518,8 @@ func canonicalHealthIdentity(identity string) string {
 	return identity
 }
 
-// watchHealthFindingDisplayKey turns the diff identity into a concise human token.
+// watchHealthFindingDisplayKey turns the diff identity into a concise human
+// token. A group value or tag is library text, so it is made safe to print.
 func watchHealthFindingDisplayKey(f Finding) string {
 	if f.ItemKey != "" {
 		return f.ItemKey
@@ -527,15 +528,15 @@ func watchHealthFindingDisplayKey(f Finding) string {
 	value := sqlStringValue(f.Evidence["value"])
 	if group != "" || value != "" {
 		if value == "" {
-			return group
+			return sanitizeForTerminal(group)
 		}
 		if group == "" {
-			return value
+			return sanitizeForTerminal(value)
 		}
-		return group + ":" + value
+		return sanitizeForTerminal(group + ":" + value)
 	}
 	if canonical := sqlStringValue(f.Evidence["canonical"]); canonical != "" {
-		return canonical
+		return sanitizeForTerminal(canonical)
 	}
 	return "-"
 }

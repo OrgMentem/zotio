@@ -55,6 +55,12 @@ func TestWatchHealthFindingKeyUsesStableTaxonomyIdentity(t *testing.T) {
 		t.Fatalf("group title = %q, want doi=10/example", got)
 	}
 
+	// A title or tag from a shared library must not add output lines or escapes.
+	hostile := Finding{Kind: "duplicate_candidates", Evidence: map[string]any{"group": "title", "value": "x\n[health] resolved_count 9\x1b[2J"}}
+	if got := watchHealthFindingDisplayKey(hostile); strings.ContainsAny(got, "\n\x1b") {
+		t.Fatalf("display key %q carries control characters", got)
+	}
+
 	canonical := Finding{Kind: "tag_drift", Evidence: map[string]any{"canonical": "ai"}}
 	if got := watchHealthFindingDisplayKey(canonical); got != "ai" {
 		t.Fatalf("canonical display key = %q, want ai", got)
