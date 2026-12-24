@@ -16,6 +16,7 @@ import (
 	"time"
 
 	mcplib "github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
 	"github.com/spf13/cobra"
 )
 
@@ -241,8 +242,48 @@ func TestSplitShellArgsSupportsMixedQuotingAndEscapes(t *testing.T) {
 		"",
 		"",
 	}
-	if got := splitShellArgs(input); !reflect.DeepEqual(got, want) {
+	got, err := splitShellArgs(input)
+	if err != nil {
+		t.Fatalf("splitShellArgs(%q): %v", input, err)
+	}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("splitShellArgs(%q) = %#v, want %#v", input, got, want)
+	}
+
+	lines := "KEYAAAA2\r\nKEYAAAA3\n\"two\nlines\""
+	got, err = splitShellArgs(lines)
+	if want := []string{"KEYAAAA2", "KEYAAAA3", "two\nlines"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("splitShellArgs(%q) = %#v, %v, want %#v", lines, got, err, want)
+	}
+}
+
+// An apostrophe opens a quote. Dropping an unclosed one would run the command
+// on a different name ("Alzheimers"), so every surface refuses the call.
+func TestMCPSurfacesRefuseUnclosedQuoteInArgs(t *testing.T) {
+	var called bool
+	rootFactory := func() *cobra.Command { return nonStringArgsEchoRoot(&called) }
+	workflowStep := map[string]any{"command": "echo", "args": "Alzheimer's"}
+	for name, call := range map[string]struct {
+		handler server.ToolHandlerFunc
+		args    map[string]any
+	}{
+		"mirror":          {safeInProcessHandler(rootFactory, []string{"echo"}, nil), map[string]any{"args": "Alzheimer's"}},
+		"command_run":     {commandRunHandler(rootFactory), map[string]any{"name": "echo", "args": `say "hi`}},
+		"workflow_submit": {workflowSubmitHandler(rootFactory), map[string]any{"steps": []any{workflowStep}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			called = false
+			res, err := call.handler(context.Background(), mcplib.CallToolRequest{Params: mcplib.CallToolParams{Arguments: call.args}})
+			if err != nil {
+				t.Fatalf("handler error: %v", err)
+			}
+			if !res.IsError || called {
+				t.Fatalf("isError = %v, command ran = %v; want a refusal before the command runs", res.IsError, called)
+			}
+			if text := toolResultText(t, res); !strings.Contains(text, "unclosed quote") {
+				t.Fatalf("error result = %q, want it to name the unclosed quote", text)
+			}
+		})
 	}
 }
 
