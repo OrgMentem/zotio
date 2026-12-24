@@ -130,6 +130,14 @@ func buildTagInventory(scopedRows, libraryRows []map[string]any, collection stri
 		}
 	}
 
+	// Unscoped, the inventory covers the library: a tag carried only by
+	// unfiled items is listed with no collection use.
+	if collection == "" {
+		for tag := range libraryCounts {
+			collectionCounts[tag] += 0
+		}
+	}
+
 	out := make([]tagInventoryItem, 0, len(collectionCounts))
 	for tag, count := range collectionCounts {
 		libraryCount := libraryCounts[tag]

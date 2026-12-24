@@ -109,3 +109,16 @@ func TestTagInventoryOrdersCaseVariantsDeterministically(t *testing.T) {
 		}
 	}
 }
+
+// Without --collection the inventory covers the library, so a tag carried only
+// by unfiled items appears with no collection use.
+func TestTagInventoryListsTagsOfUnfiledItems(t *testing.T) {
+	library := []map[string]any{{"item_key": "K", "tag_json": `{"tag":"loose"}`}}
+	want := []tagInventoryItem{{Tag: "loose", LibraryCount: 1}}
+	if got := buildTagInventory(nil, library, ""); !reflect.DeepEqual(got, want) {
+		t.Errorf("unscoped inventory = %+v, want %+v", got, want)
+	}
+	if got := buildTagInventory(nil, library, "CBCB2222"); len(got) != 0 {
+		t.Errorf("scoped inventory = %+v, want none", got)
+	}
+}
