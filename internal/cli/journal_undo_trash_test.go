@@ -11,9 +11,12 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"zotio/internal/mutation"
 	"zotio/internal/store"
 )
 
@@ -142,5 +145,39 @@ func TestJournalUndoReversesItemsDelete(t *testing.T) {
 	}
 	if len(p.patches) != 2 {
 		t.Fatalf("second undo sent a PATCH: %v", p.patches)
+	}
+}
+
+// Undoing a create trashes the item, so the mirror must show it trashed too.
+func TestJournalUndoOfCreateTrashesMirrorItem(t *testing.T) {
+	const key = "PRNT2345"
+	for _, extra := range [][]string{nil, {"--batch"}} {
+		t.Run("undo"+strings.Join(extra, ""), func(t *testing.T) {
+			setMutationCLIEndpoint(t, "")
+			installJournalIdentityRecorders(t)
+			seedWriteThroughItem(t, key, `{"key":"PRNT2345","version":40,"data":{"key":"PRNT2345","itemType":"book","title":"T"}}`)
+			mirrorWriteThrough = applyMirrorWriteThrough
+			t.Cleanup(func() { mirrorWriteThrough = nil })
+			plane := &undoBatchPlane{t: t, items: map[string]map[string]any{key: {"version": float64(40), "itemType": "book", "deleted": float64(0)}}}
+			server := httptest.NewServer(http.HandlerFunc(plane.serve))
+			defer server.Close()
+			writeUndoBatchEntry(t, mutation.JournalEntry{
+				RunID: "run1", Library: "user", Timestamp: time.Now(),
+				Ops: []mutation.JournalOp{{ID: "c", Key: key, Kind: "item_create", Status: "applied", Changes: []mutation.Change{{Field: "item", Add: "x"}}}},
+			})
+			out, _, err := runJournalIdentityCommand(t, append([]string{"--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", "run1", "--json", "--yes"}, extra...)...)
+			if err != nil {
+				t.Fatalf("undo: %v; out=%s", err, out)
+			}
+			db, err := openExistingStoreForWrite(t.Context(), "zotio")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			rows, err := localQueryStore{db}.QueryRaw("SELECT id FROM resources WHERE resource_type='items-trash' AND id=?", key)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("items-trash rows = %d (%v), want the trashed item", len(rows), err)
+			}
+		})
 	}
 }

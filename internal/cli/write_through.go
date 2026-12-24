@@ -1050,13 +1050,14 @@ func pendingChangesWithWas(db *store.Store, key string, changes []mutation.Chang
 	return entries
 }
 
-// undoKindToMirrorKind maps the journal-undo kinds for trash and restore to the
-// kind whose mirror replay they share; every other kind passes through.
+// undoKindToMirrorKind maps the journal-undo kinds that trash or restore an
+// item to the kind whose mirror replay they share; every other kind passes
+// through.
 func undoKindToMirrorKind(kind string) string {
 	switch kind {
 	case "undo.item_trash":
 		return "item_restore"
-	case "undo.item_restore":
+	case "undo.item_restore", "undo.item_create":
 		return "item_trash"
 	}
 	return kind
