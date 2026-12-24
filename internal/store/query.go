@@ -1179,6 +1179,19 @@ func normalizeFTSQuery(tokens []ftsQueryToken) string {
 	out := make([]string, 0, len(tokens))
 	expectOperand := true
 	depth := 0
+	term := func(text string) {
+		// FTS5 joins adjacent terms itself, but not a term after a group. It
+		// ignores a term without a letter or digit there, while an explicit
+		// AND with one matches nothing.
+		if len(out) > 0 && out[len(out)-1] == ")" {
+			if !strings.ContainsFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
+				return
+			}
+			out = append(out, "AND")
+		}
+		out = append(out, quoteFTSTerm(text))
+		expectOperand = false
+	}
 	for _, tok := range tokens {
 		text := strings.TrimSpace(tok.text)
 		if text == "" {
@@ -1222,16 +1235,14 @@ func normalizeFTSQuery(tokens []ftsQueryToken) string {
 			case n > 0 && out[n-1] == "AND":
 				out[n-1] = "NOT"
 			default:
-				out = append(out, quoteFTSTerm(text))
-				expectOperand = false
+				term(text)
 			}
 		default:
 			// Quoting is the user's explicit request for a literal term, so a
 			// quoted AND/OR/NOT is data, not syntax: it must fall through to
 			// the literal-term case even though its uppercased text matches
 			// an operator keyword when unquoted.
-			out = append(out, quoteFTSTerm(text))
-			expectOperand = false
+			term(text)
 		}
 	}
 	for len(out) > 0 && trailingFTSOperator(out[len(out)-1]) {
