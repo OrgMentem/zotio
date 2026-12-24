@@ -97,6 +97,13 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 				return classifyAPIError(fetchErr, flags)
 			}
 
+			// Parent links come from the whole listing: an unselected trashed
+			// item can sit between a selected child and its selected ancestor.
+			links := make(map[string]itemLink, len(entries))
+			for _, entry := range entries {
+				links[jsonStringField(entry, "key")] = parseItemLink(entry)
+			}
+
 			var applyErr error
 			ops := make([]mutation.Op, 0, len(entries))
 			for _, entry := range sortTrashItems(entries) {
@@ -143,6 +150,10 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 				}
 				sort.Strings(missing)
 				return usageErr(fmt.Errorf("not in the trash, nothing was planned: %s", strings.Join(missing, ", ")))
+			}
+			ops, orderErr := orderDescendantsFirst(c, ops, links)
+			if orderErr != nil {
+				return classifyAPIError(orderErr, flags)
 			}
 
 			if len(ops) == 0 {
