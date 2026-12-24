@@ -132,13 +132,17 @@ func fetchItemTemplate(ctx context.Context, flags *rootFlags, itemType string) (
 	data, err := c.Get("/items/new", map[string]string{"itemType": itemType})
 	if err != nil {
 		// A 400 is the server rejecting the client's value (for example an
-		// unknown item type): usage error. Only a missing key or the local
-		// API not serving /items/new is a precondition.
+		// unknown item type): usage error. A local base, or one without the
+		// route, is a missing precondition. Every other answer, and a failure
+		// to reach the Web API, keeps its usual exit code.
 		var apiErr *client.APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == 400 {
 			return nil, usageErr(fmt.Errorf("invalid item type %q: %s", itemType, strings.TrimSpace(apiErr.Body)))
 		}
-		return nil, preconditionErr(fmt.Errorf("schema-validated item creation needs the Zotero Web API (/items/new is not served by the local API); set an API key / run online: %w", err))
+		if isLocalZoteroAPI(c.BaseURL) || isNoEndpointError(err) {
+			return nil, preconditionErr(fmt.Errorf("schema-validated item creation needs the Zotero Web API (/items/new is not served by the local API); set an API key / run online: %w", err))
+		}
+		return nil, classifyAPIError(err, flags)
 	}
 	// Zotero's Web API GET /items/new returns a single template object.
 	var template map[string]any
