@@ -166,7 +166,7 @@ func TestAutoReadPublicationPreservesConfirmedMirrorEdit(t *testing.T) {
 
 	// Keep the pre-edit response and publish it only after the real
 	// write-through has committed the edited item and marker.
-	got, prov, err := resolveReadVia(ctx, auto, "items", false, path, nil, func() (json.RawMessage, error) {
+	got, prov, err := resolveReadViaClient(ctx, nil, auto, "items", false, path, nil, func() (json.RawMessage, error) {
 		snapshot := json.RawMessage(oldItem)
 		applyMirrorWriteThrough(&mutation.Envelope{
 			Plan: mutation.Plan{Operations: []mutation.Op{{
@@ -191,7 +191,7 @@ func TestAutoReadPublicationPreservesConfirmedMirrorEdit(t *testing.T) {
 	defer db.Close()
 	assertEdit := func() {
 		t.Helper()
-		got, _, err := resolveReadVia(ctx, local, "items", false, path, nil, nil)
+		got, _, err := resolveReadViaClient(ctx, nil, local, "items", false, path, nil, nil)
 		if err != nil || jsonStringField(got, "title") != newTitle {
 			t.Fatalf("local get = %s, %v; want title %s", got, err, newTitle)
 		}
@@ -205,7 +205,7 @@ func TestAutoReadPublicationPreservesConfirmedMirrorEdit(t *testing.T) {
 	assertEdit()
 
 	// A read of the opposite lifecycle resource cannot erase the live edit.
-	if _, _, err := resolveReadVia(ctx, auto, "items-trash", true, "/items/trash", nil, func() (json.RawMessage, error) {
+	if _, _, err := resolveReadViaClient(ctx, nil, auto, "items-trash", true, "/items/trash", nil, func() (json.RawMessage, error) {
 		return json.RawMessage(staleTrash), nil
 	}); err != nil {
 		t.Fatal(err)
@@ -213,7 +213,7 @@ func TestAutoReadPublicationPreservesConfirmedMirrorEdit(t *testing.T) {
 	assertEdit()
 
 	// Matching the pending edit on an ordinary read is not confirmation.
-	if _, _, err := resolveReadVia(ctx, auto, "items", false, path, nil, func() (json.RawMessage, error) {
+	if _, _, err := resolveReadViaClient(ctx, nil, auto, "items", false, path, nil, func() (json.RawMessage, error) {
 		return json.RawMessage(freshItem), nil
 	}); err != nil {
 		t.Fatal(err)

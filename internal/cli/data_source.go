@@ -189,13 +189,9 @@ func resolveRead(ctx context.Context, c *client.Client, flags *rootFlags, resour
 	})
 }
 
-// resolveReadVia is resolveRead with the live fetch supplied by the caller, so
-// a list read can walk pages (resolveListRead) while sharing the data-source
-// dispatch, validation, write-through cache and mirror fallback.
-func resolveReadVia(ctx context.Context, flags *rootFlags, resourceType string, isList bool, path string, params map[string]string, fetchLive func() (json.RawMessage, error)) (json.RawMessage, DataProvenance, error) {
-	return resolveReadViaClient(ctx, nil, flags, resourceType, isList, path, params, fetchLive)
-}
-
+// resolveReadViaClient is resolveRead with the live fetch supplied by the
+// caller, so a list read can walk pages (resolveListRead) while sharing the
+// data-source dispatch, validation, write-through cache and mirror fallback.
 func resolveReadViaClient(ctx context.Context, c *client.Client, flags *rootFlags, resourceType string, isList bool, path string, params map[string]string, fetchLive func() (json.RawMessage, error)) (json.RawMessage, DataProvenance, error) {
 	if raw := params["limit"]; raw != "" {
 		if n, convErr := strconv.Atoi(raw); convErr == nil {
