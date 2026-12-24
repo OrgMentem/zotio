@@ -130,7 +130,7 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 						// an ambiguous delete reconciles like items delete does.
 						_, _, status, detail, writeErr := deleteWithVersionGuard(c, path, version)
 						if writeErr != nil {
-							applyErr = writeErr
+							applyErr = classifyAPIError(writeErr, flags)
 						}
 						return status, detail, writeErr
 					},
@@ -159,10 +159,7 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 				fmt.Fprintf(cmd.ErrOrStderr(), "%d trashed item(s) selected for permanent deletion\n", len(ops))
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "items.trash.empty", ops)
-			if runErr != nil && applyErr != nil && !isJournalBarrier(runErr) {
-				runErr = classifyAPIError(applyErr, flags)
-			}
-			return renderMutationResult(cmd, flags, env, runErr, nil)
+			return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, applyErr), nil)
 		},
 	}
 	cmd.Flags().StringVar(&olderThan, "older-than", "", "Only items whose dateModified is older than this age (e.g. 30d, 720h)")

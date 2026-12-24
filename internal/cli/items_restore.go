@@ -82,7 +82,7 @@ func newItemsRestoreCmd(flags *rootFlags) *cobra.Command {
 					Apply: func() (string, any, error) {
 						status, detail, patchErr := patchWithVersionGuard(c, path, map[string]any{"deleted": 0}, version)
 						if patchErr != nil {
-							applyErr = patchErr
+							applyErr = classifyAPIError(patchErr, flags)
 						}
 						return status, detail, patchErr
 					},
@@ -91,10 +91,7 @@ func newItemsRestoreCmd(flags *rootFlags) *cobra.Command {
 			// Shared envelope, not a bespoke {action,resource,key,status,success}
 			// shape: .result.items[i] works for every other mutation.
 			env, runErr := runMutation(cmd.Context(), flags, "items.restore", ops)
-			if runErr != nil && applyErr != nil && !isJournalBarrier(runErr) {
-				runErr = classifyAPIError(applyErr, flags)
-			}
-			return renderMutationResult(cmd, flags, env, runErr, nil)
+			return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, applyErr), nil)
 		},
 	}
 	cmd.Flags().StringVar(&keysFrom, "keys-from", "", "Read item keys from a file or '-' for stdin (lines or JSON), instead of positional keys")
