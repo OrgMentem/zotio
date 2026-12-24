@@ -681,7 +681,7 @@ func enrichApplyPlane(t *testing.T, patchStatus int) {
 		case r.Method == http.MethodGet && r.URL.Path == "/items/K1":
 			w.Header().Set("Last-Modified-Version", "42")
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"key":"K1","version":42,"data":{"key":"K1"}}`))
+			_, _ = w.Write([]byte(`{"key":"K1","version":42,"data":{"key":"K1","title":"Attention Is All You Need"}}`))
 		default:
 			_, _ = w.Write([]byte("{}"))
 		}

@@ -247,7 +247,7 @@ func TestItemsEnrichMissingMeshAppliesOnlyWithYes(t *testing.T) {
 			// The live item gained tags since the last sync, one of them a
 			// term this run would otherwise propose.
 			w.Header().Set("Last-Modified-Version", "11")
-			_, _ = w.Write([]byte(`{"key":"KPMID","version":11,"data":{"key":"KPMID","itemType":"journalArticle","extra":"Citation Key: k2020","tags":[{"tag":"typed-by-hand"},{"tag":"mesh/Humans","type":1}]}}`))
+			_, _ = w.Write([]byte(`{"key":"KPMID","version":11,"data":{"key":"KPMID","itemType":"journalArticle","title":"T","PMID":"111","extra":"Citation Key: k2020","tags":[{"tag":"typed-by-hand"},{"tag":"mesh/Humans","type":1}]}}`))
 		case http.MethodPatch:
 			precondition = r.Header.Get("If-Unmodified-Since-Version")
 			var body map[string]any

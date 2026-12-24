@@ -42,7 +42,7 @@ func newEnrichUndoPlane(t *testing.T, extra string) *enrichUndoPlane {
 	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
 	t.Setenv("ZOTERO_API_KEY", "")
 	p := &enrichUndoPlane{version: 40, data: map[string]any{
-		"key": "K1", "itemType": "journalArticle",
+		"key": "K1", "itemType": "journalArticle", "title": "Attention Is All You Need", "PMID": "111",
 		"DOI": "", "abstractNote": "", "volume": "", "pages": "",
 		"extra": extra,
 		"tags":  []any{map[string]any{"tag": "typed-by-hand"}},

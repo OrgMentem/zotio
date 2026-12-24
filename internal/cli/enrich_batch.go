@@ -93,6 +93,10 @@ func enrichBatchOps(c *client.Client, proposals []enrichProposal, ops []mutation
 			}
 			continue
 		}
+		if conflict := enrichIdentityConflict(&p, liveData); conflict != nil {
+			ops[i].Apply = func() (string, any, error) { return "conflict", conflict, nil }
+			continue
+		}
 		object := enrichFieldPatchBody(&p, liveData)
 		if object == nil {
 			ops[i].Apply = func() (string, any, error) { return "no_op", enrichAlreadyFilledReason(), nil }

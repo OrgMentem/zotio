@@ -95,12 +95,56 @@ type enrichProposal struct {
 	version any               // item version for the PATCH conflict guard (not serialized)
 	extra   string            // item's current Extra so provenance appends instead of replacing (not serialized)
 	revert  []mutation.Change // inverse Apply captured from the live item, for journal undo (not serialized)
+	// identity is what the lookup identified the work by, in the mirror's copy
+	// of the item (not serialized). See enrichIdentityConflict.
+	identity enrichIdentity
 	// provenanceExtra appends the provenance line to Extra (--provenance
 	// extra); by default the journal alone records the provenance.
 	provenanceExtra bool
 	// effective is what a strip write removed from the live Extra, for the
 	// journal and the mirror (nil for every other action).
 	effective []mutation.Change
+}
+
+// enrichIdentity is the DOI, PMID or title a lookup searched for.
+type enrichIdentity struct{ doi, pmid, title string }
+
+func enrichItemDOI(data map[string]any) string {
+	return strings.ToLower(cmp.Or(normalizeDOI(stringFromMap(data, "DOI")), extraDOI(stringFromMap(data, "extra"))))
+}
+
+func newEnrichIdentity(category string, data map[string]any) enrichIdentity {
+	switch category {
+	case enrichCategoryStripProvenance:
+		return enrichIdentity{} // asks no provider
+	case "missing_doi":
+		return enrichIdentity{title: normalizeTitleForMatch(stringFromMap(data, "title"))}
+	case "missing_mesh":
+		// PubMed is asked by PMID, and by DOI only without one.
+		if pmid := pubmedIDFromItem(data); pmid != "" {
+			return enrichIdentity{pmid: pmid}
+		}
+	}
+	return enrichIdentity{doi: enrichItemDOI(data)}
+}
+
+// enrichIdentityConflict reports a live item that no longer names the work the
+// lookup answered for: someone corrected its DOI, PMID or title since the last
+// sync, and the proposal holds the metadata of the other work.
+func enrichIdentityConflict(p *enrichProposal, liveData map[string]any) map[string]any {
+	for _, field := range []struct{ name, planned, live string }{
+		{"DOI", p.identity.doi, enrichItemDOI(liveData)},
+		{"PMID", p.identity.pmid, pubmedIDFromItem(liveData)},
+		{"title", p.identity.title, normalizeTitleForMatch(stringFromMap(liveData, "title"))},
+	} {
+		if field.planned != "" && field.planned != field.live {
+			return map[string]any{
+				"code":    "identity_changed",
+				"message": fmt.Sprintf("the live item has another %s than the synced copy this metadata was looked up for; nothing written, run zotio sync and try again", field.name),
+			}
+		}
+	}
+	return nil
 }
 
 type enrichLocalReadError struct {
@@ -847,6 +891,7 @@ func buildEnrichProposals(ctx context.Context, db localQueryStore, s *enrichSess
 			version, data := enrichItemFields(raw)
 			title := stringFromMap(data, "title")
 			prop, miss, resolveErr := resolveEnrichment(ctx, s, category, key, version, data, email, useOpenAlex, useSemanticScholar, attachMode, pdfDir)
+			prop.identity = newEnrichIdentity(category, data)
 			if resolveErr != nil {
 				fallback := ""
 				if category == "missing_mesh" {
@@ -1739,6 +1784,16 @@ func applyEnrichProposalWithContext(ctx context.Context, downloader enrichPDFDow
 		// independent version space.
 		return applyEnrichFieldPatch(ctx, c, p, flags)
 	case enrichActionAttach:
+		if reader, ok := c.(writePlaneReader); ok && p.identity != (enrichIdentity{}) {
+			raw, _, err := reader.GetFromWriteBaseWithVersionContext(ctx, replacePathParam("/items/{itemKey}", "itemKey", p.Key), nil)
+			if err != nil {
+				return enrichErrorStatus(err)
+			}
+			_, liveData := enrichItemFields(raw)
+			if conflict := enrichIdentityConflict(p, liveData); conflict != nil {
+				return "conflict", conflict, nil
+			}
+		}
 		switch p.AttachMode {
 		case "", "linked-url":
 			if c == nil {
@@ -1902,6 +1957,10 @@ func applyEnrichSubjectTags(ctx context.Context, c *client.Client, p *enrichProp
 	if err != nil {
 		return "failed", err.Error(), err
 	}
+	_, liveData := enrichItemFields(currentData)
+	if conflict := enrichIdentityConflict(p, liveData); conflict != nil {
+		return "conflict", conflict, nil
+	}
 	nextTags := copyItemTags(currentTags)
 	added := make([]string, 0, len(p.Tags))
 	for _, tag := range p.Tags {
@@ -1926,7 +1985,6 @@ func applyEnrichSubjectTags(ctx context.Context, c *client.Client, p *enrichProp
 		// to Extra since the last sync, such as a Better BibTeX "Citation
 		// Key:" line.
 		live := *p
-		_, liveData := enrichItemFields(currentData)
 		live.extra = stringFromMap(liveData, "extra")
 		// Name only the terms this write added, so a term that landed on the
 		// live item since the last sync is not credited to the provider.
@@ -2057,6 +2115,9 @@ func applyEnrichFieldPatch(ctx context.Context, c apiMutator, p *enrichProposal,
 		liveData = inner
 	}
 
+	if conflict := enrichIdentityConflict(p, liveData); conflict != nil {
+		return "conflict", conflict, nil
+	}
 	body := enrichFieldPatchBody(p, liveData)
 	if body == nil {
 		return "no_op", enrichAlreadyFilledReason(), nil
