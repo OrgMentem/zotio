@@ -22,6 +22,7 @@ func TestItemsAddToCollectionAmbiguousCreateIsUnknownOutcome(t *testing.T) {
 		{"nothing listed", http.StatusInternalServerError, false, true, []string{"HTTP 500"}},
 		{"reconciliation read fails", http.StatusInternalServerError, true, true, []string{"HTTP 500", "HTTP 403"}},
 		{"explicit rejection", http.StatusBadRequest, false, false, nil},
+		{"rejected inside HTTP 200", http.StatusOK, false, false, []string{"name is too long"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fastRetryBackoff(t)
@@ -31,6 +32,10 @@ func TestItemsAddToCollectionAmbiguousCreateIsUnknownOutcome(t *testing.T) {
 				switch {
 				case r.Method == http.MethodPost:
 					posted.Store(true)
+					if tc.postStatus == http.StatusOK {
+						_, _ = fmt.Fprint(w, `{"successful":{},"success":{},"unchanged":{},"failed":{"0":{"code":400,"message":"name is too long"}}}`)
+						return
+					}
 					http.Error(w, "nope", tc.postStatus)
 				case r.URL.Path == "/users/0/collections":
 					if tc.reconcileFail && posted.Load() {
@@ -56,6 +61,9 @@ func TestItemsAddToCollectionAmbiguousCreateIsUnknownOutcome(t *testing.T) {
 				t.Fatalf("create result = %+v, want failed with unknown=%v", create, tc.wantUnknown)
 			}
 			message, _ := reason["message"].(string)
+			if reason == nil {
+				message = fmt.Sprint(create.Reason)
+			}
 			for _, want := range tc.wantMessage {
 				if !strings.Contains(message, want) {
 					t.Errorf("message %q does not carry %q", message, want)
