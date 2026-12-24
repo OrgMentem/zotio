@@ -1,6 +1,6 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  // zotio (GitHub, private) is scanned by the self-hosted Renovate on nas-vm's
+  // zotio (GitHub, public) is scanned by the self-hosted Renovate on nas-vm's
   // Forgejo Actions runner (a github-platform pass in ellis/Nieuwy.com's
   // .forgejo/workflows/renovate.yml), NOT by GitHub Actions — so scans cost no
   // GitHub minutes. Detection-only: one PR per update, each gated by ci.yml.

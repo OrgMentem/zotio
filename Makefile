@@ -54,11 +54,12 @@ tidy:
 
 # ci.yml: format
 format:
-	@out="$$(gofmt -l .)"; test -z "$$out" || { echo "gofmt needed:"; echo "$$out"; exit 1; }
+	@out="$$(gofmt -l .)" || exit 1; test -z "$$out" || { echo "gofmt needed:"; echo "$$out"; exit 1; }
 
 # ci.yml: docs-drift. Regenerates first, so it fails only on real drift.
 docs-drift: docs-gen
 	git diff --exit-code docs/reference
+	@new="$$(git ls-files --others --exclude-standard docs/reference)"; test -z "$$new" || { echo "untracked generated pages:"; echo "$$new"; exit 1; }
 
 # ci.yml: notices-drift. Regenerates the third-party attribution file first, so
 # it fails only on real drift — i.e. when a dependency was added, removed, or
@@ -75,7 +76,10 @@ notices-drift: notices
 lockstep:
 	@selected="$$(go list -m -f '{{.Version}}' modernc.org/libc)"; \
 	pinned="$$(awk '$$1=="modernc.org/libc"{print $$2; exit} $$1=="require" && $$2=="modernc.org/libc"{print $$3; exit}' "$$(go list -m -f '{{.GoMod}}' modernc.org/sqlite)")"; \
-	if [ "$$selected" != "$$pinned" ]; then \
+	if [ -z "$$selected" ] || [ -z "$$pinned" ]; then \
+		echo "modernc.org/libc lockstep: could not read the selected or the pinned version"; \
+		exit 1; \
+	elif [ "$$selected" != "$$pinned" ]; then \
 		echo "modernc.org/libc lockstep broken: selected $$selected, modernc.org/sqlite pins $$pinned"; \
 		echo "bump modernc.org/sqlite and modernc.org/libc together in one commit"; \
 		exit 1; \
@@ -115,7 +119,8 @@ registry-manifest:
 	sys.exit('registry description is %d characters; limit is %d' % (n, g.DESCRIPTION_LIMIT)) \
 	  if n > g.DESCRIPTION_LIMIT else print('registry description ok (%d/%d chars)' % (n, g.DESCRIPTION_LIMIT))"
 
-# Every ci.yml gate, in roughly ascending cost. Run before pushing.
+# Every ci.yml gate except docs-build (needs Zensical; see docs-deps), in roughly
+# ascending cost. Run before pushing.
 ci: tidy lockstep format lint test-race cross-build docs-drift notices-drift registry-manifest secrets
 
 # The full local gate: CI plus the dependency scan from vuln.yml. `vet` is not
