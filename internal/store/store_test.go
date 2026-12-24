@@ -1354,3 +1354,50 @@ func TestLocalItemReadsShareTheTrashPredicate(t *testing.T) {
 		t.Errorf("trash = %v, want [TRSH2345]", got)
 	}
 }
+
+// A swept item row takes its full text with it only when the key has no row
+// left in the other item state. Text whose attachment was never mirrored stays.
+func TestSweepMissingRemovesFulltextWithTheLastItemRow(t *testing.T) {
+	ctx := context.Background()
+	s, err := OpenWithContext(ctx, filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+	row := func(key string) json.RawMessage {
+		return json.RawMessage(`{"key":"` + key + `","version":1,"data":{"key":"` + key + `","itemType":"attachment"}}`)
+	}
+	keys := []string{"ERASED", "TRASHED", "UNMIRRORED"}
+	text := json.RawMessage(`{"content":"words"}`)
+	if _, err := s.UpsertFulltextContext(ctx, keys, []json.RawMessage{text, text, text}, "test",
+		map[string]int{"ERASED": 1, "TRASHED": 1, "UNMIRRORED": 1}); err != nil {
+		t.Fatalf("seed fulltext: %v", err)
+	}
+	if _, err := s.UpsertKeyed("items", []string{"ERASED", "TRASHED"}, []json.RawMessage{row("ERASED"), row("TRASHED")}); err != nil {
+		t.Fatalf("seed items: %v", err)
+	}
+	if _, err := s.UpsertKeyed("items-trash", []string{"TRASHED"}, []json.RawMessage{row("TRASHED")}); err != nil {
+		t.Fatalf("seed trash: %v", err)
+	}
+	stored := func(key string) bool {
+		_, ok, err := s.Fulltext(key)
+		if err != nil {
+			t.Fatalf("Fulltext(%s): %v", key, err)
+		}
+		return ok
+	}
+
+	if _, err := s.SweepMissing("items", map[string]bool{}); err != nil {
+		t.Fatalf("sweep items: %v", err)
+	}
+	if stored("ERASED") || !stored("TRASHED") || !stored("UNMIRRORED") {
+		t.Fatalf("after items sweep: ERASED=%v TRASHED=%v UNMIRRORED=%v, want false true true",
+			stored("ERASED"), stored("TRASHED"), stored("UNMIRRORED"))
+	}
+	if _, err := s.SweepMissing("items-trash", map[string]bool{}); err != nil {
+		t.Fatalf("sweep trash: %v", err)
+	}
+	if stored("TRASHED") || !stored("UNMIRRORED") {
+		t.Fatalf("after trash sweep: TRASHED=%v UNMIRRORED=%v, want false true", stored("TRASHED"), stored("UNMIRRORED"))
+	}
+}

@@ -640,6 +640,14 @@ Exit codes & warnings:
 					fmt.Fprintf(os.Stderr, "warning: could not drop pending writes for objects no longer listed: %v\n", dropErr)
 				}
 				deletedUpstream = append(deletedUpstream, dropped...)
+				if cleanSync["items"] || cleanSync["items-trash"] {
+					erased, textErr := reapErasedFulltext(ctx, c, db)
+					if textErr != nil {
+						reconciliationIncomplete = true
+						fmt.Fprintf(os.Stderr, "warning: could not remove the full text of erased attachments: %v\n", textErr)
+					}
+					tracker.addDeleted(erased)
+				}
 			}
 			if deletedUpstream == nil {
 				deletedUpstream = []store.UpstreamDeletedWrite{}
@@ -1880,6 +1888,13 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 				if restartErr := db.RestartSyncCursorContext(ctx, resource, scope); restartErr != nil {
 					return failPass(fmt.Errorf("discarding unverified resume cursor for %s: %w", resource, restartErr))
 				}
+				if itemResource && respVersion > 0 && respVersion < listingVersion {
+					// A restored library: rows of the discarded prefix can
+					// carry versions above the ones it lists now.
+					if err := db.ClearResourceVersionsContext(ctx, storeResource); err != nil {
+						return failPass(fmt.Errorf("clearing versions of the discarded %s prefix: %w", resource, err))
+					}
+				}
 				cursor = ""
 				resumed = false
 				listingVersion = 0
@@ -2367,7 +2382,14 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 		if readyToSweep && storeResource == resource {
 			// A top-level alias fetches a strict subset, so only the canonical
 			// resource can sweep. A sweep failure must not advance its checkpoint.
-			reaped, rerr := db.SweepMissingContext(ctx, storeResource, seenKeys)
+			sweep := db.SweepMissingContext
+			if itemResource {
+				// The sibling pass may not have stored a move to or from the
+				// trash yet. A --full run removes erased text once both have
+				// (reapErasedFulltext).
+				sweep = db.SweepMissingKeepingTextContext
+			}
+			reaped, rerr := sweep(ctx, storeResource, seenKeys)
 			if rerr != nil {
 				return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("reaping deleted %s rows: %w", storeResource, rerr), Duration: time.Since(started)}
 			}
