@@ -416,7 +416,16 @@ func bibliographyScopePath(spec scopeSpec) (string, map[string]string, error) {
 	case "collection":
 		return "/collections/" + url.PathEscape(spec.Value) + "/items", map[string]string{}, nil
 	case "tag":
-		return "/items", map[string]string{"tag": spec.Value}, nil
+		// The Web API reads "a || b" as OR and "-a" as NOT, while a tag scope
+		// names one literal tag. A leading hyphen has an escape; "||" has none.
+		tag := spec.Value
+		if strings.Contains(tag, "||") {
+			return "", nil, usageErr(fmt.Errorf("bibliography tag %q contains the search operator '||'; the Web API cannot match it literally", tag))
+		}
+		if strings.HasPrefix(tag, "-") {
+			tag = `\` + tag
+		}
+		return "/items", map[string]string{"tag": tag}, nil
 	case "query":
 		return "/items", map[string]string{"q": spec.Value}, nil
 	default:
