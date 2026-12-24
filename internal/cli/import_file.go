@@ -639,9 +639,6 @@ func detectImportFileFormat(path string) string {
 	}
 }
 
-// utf8BOM is the byte order mark some Windows exporters put first.
-const utf8BOM = "\ufeff"
-
 // parseImportFileItems parses a BibTeX or RIS file locally. What the parser
 // cannot map is named in warnings on warn.
 func parseImportFileItems(content, format, collection string, warn io.Writer) ([]map[string]any, error) {
