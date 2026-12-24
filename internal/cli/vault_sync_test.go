@@ -983,3 +983,31 @@ func TestVaultSyncLogseqTrimmedEmptyPropertyKeepsIdentity(t *testing.T) {
 		t.Fatalf("sync of a trimmed note = %+v, %v; want a.md reused", report.Results, err)
 	}
 }
+
+// A note saved with a byte order mark or CRLF endings stays the same note, and
+// keeps both.
+func TestVaultSyncKeepsByteOrderMarkAndCRLF(t *testing.T) {
+	for _, format := range []string{"obsidian", "logseq"} {
+		t.Run(format, func(t *testing.T) {
+			seedVaultStore(t)
+			vault := t.TempDir()
+			args := []string{"--vault", vault, "--format", format}
+			runVaultSync(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1, allowDestructive: true}, args)
+			path := filepath.Join(vault, "vaswani2017.md")
+			saved := "\ufeff" + strings.ReplaceAll(readNote(t, path), "\n", "\r\n")
+			writeFile(t, path, saved)
+
+			for _, step := range []string{"unchanged note", "stale managed line"} {
+				report, err := syncVaultRun(t, args...)
+				if err != nil || len(report.Results) != 1 || report.Results[0].File != "vaswani2017.md" || report.Results[0].Status == "created" {
+					t.Fatalf("%s: sync = %+v, %v; want vaswani2017.md reused", step, report.Results, err)
+				}
+				got := readNote(t, path)
+				if got != saved {
+					t.Fatalf("%s: note = %q, want %q", step, got, saved)
+				}
+				writeFile(t, path, strings.Replace(got, "Attention Is All", "Stale", 1))
+			}
+		})
+	}
+}
