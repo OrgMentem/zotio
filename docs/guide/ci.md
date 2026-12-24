@@ -57,6 +57,7 @@ Use a cached baseline instead: the first run records today's library, and later 
           fail-on: none
           fail-on-new: high
           baseline: "true"
+          badge-path: badge.json
 ```
 
 With the default cache enabled, that recipe is quiet when nothing changed and loud when a new finding appears; the badge reads `no new findings` in bright green even if the legacy library still has old findings below the baseline. The action can also post the sticky PR comment, open a deduplicated issue on new retractions, check a manuscript via `manuscript`, publish a shields endpoint to a gist, and persist the zotio store cache between runs.
