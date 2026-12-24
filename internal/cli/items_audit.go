@@ -1001,18 +1001,28 @@ func runVerifyAttachmentFilesWithClient(cmd *cobra.Command, db localQueryStore, 
 			"reason": reason,
 		})
 	}
-	if flags.asJSON {
-		data, err := json.Marshal(map[string]any{
-			"checked":  len(attachments),
-			"broken":   broken,
-			"findings": brokenAttachmentFindings(broken),
-		})
+	if flags.quiet {
+		return nil
+	}
+	out := cmd.OutOrStdout()
+	// Same shapes as the metadata checks: piped output and --json give the
+	// object, --csv and --plain the rows.
+	asObject := wantsJSONEnvelope(out, flags)
+	if asObject || flags.csv || flags.plain {
+		var payload any = broken
+		if asObject {
+			payload = map[string]any{
+				"checked":  len(attachments),
+				"broken":   broken,
+				"findings": brokenAttachmentFindings(broken),
+			}
+		}
+		data, err := json.Marshal(payload)
 		if err != nil {
 			return err
 		}
-		return printOutputWithFlags(cmd.OutOrStdout(), json.RawMessage(data), flags)
+		return printOutputWithFlags(out, json.RawMessage(data), flags)
 	}
-	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "Checked %d PDF attachment(s); %d missing on disk.\n", len(attachments), len(broken))
 	for _, b := range broken {
 		fmt.Fprintf(out, "  [%s] %s — %s (%s)\n", sqlStringValue(b["reason"]), sqlStringValue(b["key"]), sqlStringValue(b["name"]), sqlStringValue(b["path"]))
