@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 
 	"zotio/internal/client"
@@ -55,10 +56,8 @@ collection create plus an item membership change -- because two writes happen.`,
 			if err != nil {
 				return err
 			}
-			// The collection list decides whether to create: a cached copy could
-			// miss a collection another client has just made.
-			c.NoCache = true
 			itemPath := replacePathParam("/items/{itemKey}", "itemKey", args[0])
+			c.NoCache = true
 			itemData, _, err := c.GetWithVersion(itemPath, nil)
 			if err != nil {
 				return classifyAPIError(err, flags)
@@ -67,18 +66,14 @@ collection create plus an item membership change -- because two writes happen.`,
 			if err != nil {
 				return err
 			}
-			collections, err := topLevelCollectionsByName(c)
+			existingKey, err := topLevelCollectionKey(c, name)
+			var ambiguous *ambiguousCollectionNameError
+			if errors.As(err, &ambiguous) {
+				return usageErr(fmt.Errorf("%w; file by key with: %s", err,
+					renderFollowUpCommand(flags.group, strconv.Quote, commandText("items move "+args[0]+" --to <KEY>"))))
+			}
 			if err != nil {
 				return classifyAPIError(err, flags)
-			}
-			keys := collections[name]
-			if len(keys) > 1 {
-				return usageErr(fmt.Errorf("%d top-level collections are named %q (keys %s); file by key with: zotio items move %s --to <KEY>",
-					len(keys), name, strings.Join(keys, ", "), args[0]))
-			}
-			existingKey := ""
-			if len(keys) == 1 {
-				existingKey = keys[0]
 			}
 
 			ops, applyErr := addToCollectionOps(c, flags, itemPath, args[0], name, existingKey, current)
@@ -249,12 +244,43 @@ func createCollectionByName(c *client.Client, name string) (string, error) {
 	// Re-read for compatible local/proxy responses that omit that envelope.
 	collections, err := collectionsByName(c)
 	if err != nil {
-		return "", err
+		return "", &unconfirmedCreateError{fmt.Errorf("creating collection %q returned no key and reading the collections failed: %w", name, err)}
 	}
 	if key := collections[name]; key != "" {
 		return key, nil
 	}
-	return "", fmt.Errorf("creating collection %q did not return a collection key", name)
+	return "", &unconfirmedCreateError{fmt.Errorf("creating collection %q did not return a collection key", name)}
+}
+
+// ambiguousCollectionNameError reports a name that several top-level
+// collections share.
+type ambiguousCollectionNameError struct {
+	name string
+	keys []string
+}
+
+func (e *ambiguousCollectionNameError) Error() string {
+	return fmt.Sprintf("%d top-level collections are named %q (keys %s)", len(e.keys), e.name, strings.Join(e.keys, ", "))
+}
+
+// topLevelCollectionKey resolves a name to the one top-level collection that
+// carries it, or "" when none does. It reads uncached, because the answer
+// decides whether to create: a cached list could miss a collection another
+// client has just made.
+func topLevelCollectionKey(c *client.Client, name string) (string, error) {
+	c.NoCache = true
+	collections, err := topLevelCollectionsByName(c)
+	if err != nil {
+		return "", err
+	}
+	switch keys := collections[name]; len(keys) {
+	case 0:
+		return "", nil
+	case 1:
+		return keys[0], nil
+	default:
+		return "", &ambiguousCollectionNameError{name: name, keys: keys}
+	}
 }
 
 // collectionsByName maps each top-level collection name to its lowest key.
