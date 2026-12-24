@@ -217,7 +217,7 @@ func TestWatchHealthCheckRetractionsFailedRefreshKeepsLastKnownFinding(t *testin
 	var out, errOut bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
-	retKey := watchHealthFindingKey(Finding{Kind: "retracted_item", ItemKey: "RET"})
+	retKey := watchHealthFindingKey(Finding{Kind: "retracted_item", ItemKey: "RET", Evidence: map[string]any{"status": "retracted"}})
 
 	monitor.run(context.Background(), cmd, clock)
 	if _, ok := monitor.previous[retKey]; !ok {

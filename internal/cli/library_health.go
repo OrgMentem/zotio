@@ -1188,6 +1188,10 @@ func runDuplicateCandidates(ctx context.Context, db localQueryStore, hc *healthC
 		return nil, nil, err
 	}
 	rows := normalizeDuplicateRows(append(doiRows, titleRows...))
+	itemTypes, err := duplicateTitleItemTypes(ctx, db, rows)
+	if err != nil {
+		return nil, nil, err
+	}
 	findings := make([]Finding, 0, len(rows))
 	for _, r := range rows {
 		group := sqlStringValue(r["group"])
@@ -1196,10 +1200,15 @@ func runDuplicateCandidates(ctx context.Context, db localQueryStore, hc *healthC
 			"value": sqlStringValue(r["value"]),
 			"count": sqlIntValue(r["count"]),
 		}
+		var itemType string
 		if keys, ok := r["keys"].([]string); ok {
 			ev["keys"] = keys
+			if group == "title" && len(keys) > 0 {
+				itemType = itemTypes[keys[0]]
+			}
 		}
 		findings = append(findings, Finding{
+			identityType:      itemType,
 			Kind:              "duplicate_candidates",
 			Severity:          sevHigh,
 			Evidence:          ev,
@@ -1209,6 +1218,36 @@ func runDuplicateCandidates(ctx context.Context, db localQueryStore, hc *healthC
 		})
 	}
 	return findings, nil, nil
+}
+
+// duplicateTitleItemTypes reads the item type of one member of each title
+// group. queryDuplicateTitles groups by type and does not return it.
+func duplicateTitleItemTypes(ctx context.Context, db localQueryStore, rows []map[string]any) (map[string]string, error) {
+	members := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if keys, ok := r["keys"].([]string); ok && sqlStringValue(r["group"]) == "title" && len(keys) > 0 {
+			members = append(members, keys[0])
+		}
+	}
+	types := make(map[string]string, len(members))
+	if len(members) == 0 {
+		return types, nil
+	}
+	encoded, err := json.Marshal(members)
+	if err != nil {
+		return nil, err
+	}
+	typed, err := db.QueryRawContext(ctx, `
+SELECT id, COALESCE(json_extract(data, '$.data.itemType'), '') AS item_type
+FROM resources
+WHERE resource_type = 'items' AND id IN (SELECT value FROM json_each(?))`, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range typed {
+		types[sqlStringValue(r["id"])] = sqlStringValue(r["item_type"])
+	}
+	return types, nil
 }
 
 // runDOITitleMismatch reports DOIs carried by several items whose titles

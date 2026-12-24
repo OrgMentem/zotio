@@ -375,7 +375,10 @@ func watchHealthFindingSet(findings []Finding) map[string]Finding {
 	return out
 }
 
-// watchHealthFindingKey preserves (kind,item_key), with grouped evidence keys for aggregate findings.
+// watchHealthFindingKey preserves (kind,item_key), with grouped evidence keys
+// for aggregate findings. Identities are persisted in health baselines: a
+// change here needs canonicalHealthIdentity or watchHealthLegacyFindingKey to
+// keep matching what older releases wrote. Watch itself keeps them in memory.
 func watchHealthFindingKey(f Finding) string {
 	if f.ItemKey != "" {
 		// One item can own several broken attachments, and the finding names
@@ -386,22 +389,82 @@ func watchHealthFindingKey(f Finding) string {
 		if attachment := sqlStringValue(f.Evidence["attachment"]); attachment != "" {
 			return f.Kind + "\x00item\x00" + f.ItemKey + "\x00attachment\x00" + attachment
 		}
+		// A retraction that follows an expression of concern is news.
+		if status := sqlStringValue(f.Evidence["status"]); f.Kind == "retracted_item" && status != "" {
+			return f.Kind + "\x00item\x00" + f.ItemKey + "\x00status\x00" + status
+		}
 		return f.Kind + "\x00item\x00" + f.ItemKey
+	}
+	// A standalone attachment's path and reason change while it stays the
+	// same broken file.
+	if attachment := sqlStringValue(f.Evidence["attachment"]); attachment != "" {
+		return f.Kind + "\x00attachment\x00" + attachment
 	}
 	group := sqlStringValue(f.Evidence["group"])
 	value := sqlStringValue(f.Evidence["value"])
+	if f.Kind == "duplicate_candidates" && group == "title" {
+		// value is MIN(title), whose case follows the members.
+		return f.Kind + "\x00group\x00title\x00" + sqliteLower(value) + "\x00type\x00" + f.identityType
+	}
 	if group != "" || value != "" {
 		return f.Kind + "\x00group\x00" + group + "\x00" + value
 	}
 	canonical := sqlStringValue(f.Evidence["canonical"])
 	if canonical != "" {
-		return f.Kind + "\x00canonical\x00" + canonical
+		// canonical is the most frequent spelling, which can change.
+		return f.Kind + "\x00canonical\x00" + normalizeTagAuditName(canonical)
 	}
 	data, err := json.Marshal(f.Evidence)
 	if err == nil && len(data) > 0 {
 		return f.Kind + "\x00evidence\x00" + string(data)
 	}
 	return f.Kind
+}
+
+// sqliteLower folds case as SQLite's LOWER does (ASCII only), so two title
+// groups the duplicate query keeps apart never share an identity.
+func sqliteLower(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
+}
+
+// watchHealthLegacyFindingKey returns the coarser identity an older release
+// wrote for f, which did not record the retraction status or the item type of a
+// title group, or "" when there is none. A baseline holding it cannot tell, so
+// the finding stays known; the next write records the precise identity.
+func watchHealthLegacyFindingKey(f Finding) string {
+	switch {
+	case f.Kind == "retracted_item" && f.ItemKey != "" && sqlStringValue(f.Evidence["status"]) != "":
+		return f.Kind + "\x00item\x00" + f.ItemKey
+	case f.Kind == "duplicate_candidates" && sqlStringValue(f.Evidence["group"]) == "title":
+		return f.Kind + "\x00group\x00title\x00" + sqliteLower(sqlStringValue(f.Evidence["value"]))
+	default:
+		return ""
+	}
+}
+
+// canonicalHealthIdentity rewrites a stored identity of an older release to
+// today's spelling where the stored text alone allows it.
+func canonicalHealthIdentity(identity string) string {
+	parts := strings.Split(identity, "\x00")
+	switch {
+	case len(parts) == 3 && parts[0] == "tag_drift" && parts[1] == "canonical":
+		return parts[0] + "\x00canonical\x00" + normalizeTagAuditName(parts[2])
+	case len(parts) == 4 && parts[0] == "duplicate_candidates" && parts[1] == "group" && parts[2] == "title":
+		return strings.Join(parts[:3], "\x00") + "\x00" + sqliteLower(parts[3])
+	case len(parts) == 3 && parts[1] == "evidence":
+		var evidence struct {
+			Attachment string `json:"attachment"`
+		}
+		if json.Unmarshal([]byte(parts[2]), &evidence) == nil && evidence.Attachment != "" {
+			return parts[0] + "\x00attachment\x00" + evidence.Attachment
+		}
+	}
+	return identity
 }
 
 // watchHealthFindingDisplayKey turns the diff identity into a concise human token.
