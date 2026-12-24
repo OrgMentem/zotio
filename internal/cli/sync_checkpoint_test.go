@@ -272,6 +272,50 @@ func TestSyncMovedListingHoldsCheckpointWhenKeyedReadFails(t *testing.T) {
 	}
 }
 
+// A threshold above the checkpoint leaves a window unread, so the checkpoint
+// stays and the next plain sync reads it.
+func TestSyncSinceVersionAboveCheckpointKeepsIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "plain"},
+		{name: "full", args: []string{"--full"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plane := &checkpointPlane{path: "/users/0/items", version: 100}
+			base := startCheckpointPlane(t, plane)
+			dbPath := filepath.Join(t.TempDir(), "data.db")
+			run := func(args ...string) {
+				t.Helper()
+				if _, err := runDeletedFeedSync(t, base, dbPath, append([]string{"--resources", "items"}, args...)...); err != nil {
+					t.Fatalf("sync %v: %v", args, err)
+				}
+			}
+			plane.add(1, 100)
+			run()
+			plane.add(200, 200)
+			plane.add(300, 300)
+			plane.version = 300
+			run(append([]string{"--since-version", "250"}, tc.args...)...)
+			if got, missing := checkpointState(t, dbPath, "items", checkpointKey(300)); got != 100 || len(missing) > 0 {
+				t.Fatalf("after --since-version 250: checkpoint = %d, missing = %v; want 100 and none", got, missing)
+			}
+			run()
+			if got, missing := checkpointState(t, dbPath, "items", checkpointKey(200)); got != 300 || len(missing) > 0 {
+				t.Fatalf("after plain sync: checkpoint = %d, missing = %v; want 300 and none", got, missing)
+			}
+			// A threshold at or below the checkpoint skips nothing.
+			plane.add(400, 400)
+			plane.version = 400
+			run(append([]string{"--since-version", "300"}, tc.args...)...)
+			if got, _ := checkpointState(t, dbPath, "items"); got != 400 {
+				t.Fatalf("after --since-version 300: checkpoint = %d, want 400", got)
+			}
+		})
+	}
+}
+
 // A listed object removed before its keyed read is gone, not unread.
 func TestSyncMovedListingAcceptsKeyRemovedBeforeKeyedRead(t *testing.T) {
 	plane := &checkpointPlane{path: "/users/0/items", version: 10}

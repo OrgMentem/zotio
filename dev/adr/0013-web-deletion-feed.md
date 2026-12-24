@@ -94,3 +94,11 @@ trashed. The query that reads the trash on purpose is unchanged.
 | Trust the feed without the keyed read | A restored key would be removed and the checkpoint would move past the object that replaced it. |
 | Cascade to children of a deleted parent | It removes a live attachment that was moved before the parent was deleted. |
 | A new "baseline complete" column | With the refusal in place every new completion stamp already proves an unfiltered pass; a migration could not repair stamps written before it. |
+
+## Amendments
+
+- **2026-12-25 — a threshold above the checkpoint does not advance it.** A
+  `--since-version N` pass with N above the stored checkpoint of a resource
+  never reads the versions between them. It stores its rows and keeps that
+  checkpoint, on a plain pass, a `--full` pass and the commit with the deletion
+  feed alike. N at or below the checkpoint advances it as before.
