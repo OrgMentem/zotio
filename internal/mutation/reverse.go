@@ -70,7 +70,7 @@ type ReversalRefusal struct {
 func InverseOps(entry JournalEntry) (inverse []Op, refused []ReversalRefusal) {
 	trashed := map[string]bool{}
 	for _, op := range entry.Ops {
-		if op.Status == "applied" && IsCreateKind(op.Kind) && op.Key != "" {
+		if ConfirmedCreate(op) {
 			trashed[op.Key] = true
 		}
 	}
@@ -80,7 +80,7 @@ func InverseOps(entry JournalEntry) (inverse []Op, refused []ReversalRefusal) {
 		if op.Kind == "attachment_create" && trashed[op.Key] {
 			continue
 		}
-		if op.Status != "applied" {
+		if op.Status != "applied" && !ConfirmedCreate(op) {
 			if detail, ok := op.Reason.(map[string]any); ok && detail["committed"] == true {
 				if detail["outcome"] == "unknown" {
 					refused = append(refused, ReversalRefusal{
@@ -186,4 +186,18 @@ func InverseOps(entry JournalEntry) (inverse []Op, refused []ReversalRefusal) {
 // key, and their inverse is a guarded move to the trash.
 func IsCreateKind(kind string) bool {
 	return kind == "item_create" || kind == "import_create"
+}
+
+// ConfirmedCreate reports whether op created an item under a known Zotero key:
+// an applied create, or one whose item was committed before a later step of the
+// same op failed. A write with an unknown outcome is never confirmed.
+func ConfirmedCreate(op JournalOp) bool {
+	if !IsCreateKind(op.Kind) || op.Key == "" {
+		return false
+	}
+	if op.Status == "applied" {
+		return true
+	}
+	detail, _ := op.Reason.(map[string]any)
+	return detail["committed"] == true && detail["outcome"] != "unknown"
 }

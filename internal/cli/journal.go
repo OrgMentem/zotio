@@ -1061,7 +1061,7 @@ func newJournalChildOwnership(entry mutation.JournalEntry, c *client.Client) *jo
 		identity = journalWriteClientIdentity(c)
 	}
 	for _, op := range entry.Ops {
-		if op.Status != "applied" || (entry.LibraryIdentityMixed && op.LibraryIdentity != identity) {
+		if (op.Status != "applied" && !mutation.ConfirmedCreate(op)) || (entry.LibraryIdentityMixed && op.LibraryIdentity != identity) {
 			continue
 		}
 		if mutation.IsCreateKind(op.Kind) && op.Key != "" {
