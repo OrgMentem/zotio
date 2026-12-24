@@ -200,7 +200,7 @@ func newItemsFindCmd(flags *rootFlags) *cobra.Command {
 			// nothing. `[]` was printed whenever nothing was close, so the
 			// human half of this fix only worked when a near match existed.
 			if wantsNearMatchProse(flags) && (findLookupMissed(titleLookup) || findLookupMissed(citekeyLookup)) {
-				return printFindLookupMiss(cmd, normalizedQuery,
+				return printFindLookupMiss(cmd, flags, normalizedQuery,
 					nearTitleBlock{matches: near, total: nearTotal, lookup: titleLookup},
 					nearCiteKeyBlock{matches: nearKeys, total: nearKeysTotal, lookup: citekeyLookup})
 			}
@@ -504,11 +504,11 @@ type nearCiteKeyBlock struct {
 // Both selectors can miss in the same run (--title X --citekey Y), and each
 // block is a separate answer: a close citekey does not make the title
 // present, so neither may stand in for the other.
-func printFindLookupMiss(cmd *cobra.Command, query findItemsQuery, title nearTitleBlock, citekey nearCiteKeyBlock) error {
+func printFindLookupMiss(cmd *cobra.Command, flags *rootFlags, query findItemsQuery, title nearTitleBlock, citekey nearCiteKeyBlock) error {
 	fmt.Fprint(cmd.OutOrStdout(), "matched: none\n\n")
 	titleMissed := findLookupMissed(title.lookup)
 	if titleMissed {
-		if err := printTitleLookupMiss(cmd, query.Title, title.matches, title.total, title.lookup); err != nil {
+		if err := printTitleLookupMiss(cmd, flags, query.Title, title.matches, title.total, title.lookup); err != nil {
 			return err
 		}
 	}
@@ -518,23 +518,23 @@ func printFindLookupMiss(cmd *cobra.Command, query findItemsQuery, title nearTit
 	if titleMissed {
 		fmt.Fprintln(cmd.OutOrStdout())
 	}
-	return printCiteKeyLookupMiss(cmd, query.Citekey, citekey.matches, citekey.total, citekey.lookup)
+	return printCiteKeyLookupMiss(cmd, flags, query.Citekey, citekey.matches, citekey.total, citekey.lookup)
 }
 
 // printTitleLookupMiss explains a --title lookup that matched nothing.
-func printTitleLookupMiss(cmd *cobra.Command, title string, matches []nearTitleMatch, total int, lookup string) error {
+func printTitleLookupMiss(cmd *cobra.Command, flags *rootFlags, title string, matches []nearTitleMatch, total int, lookup string) error {
 	if len(matches) == 0 {
 		return printNoNearTitleMatches(cmd, title, lookup)
 	}
-	return printNearTitleMatches(cmd, title, matches, total)
+	return printNearTitleMatches(cmd, flags, title, matches, total)
 }
 
 // printCiteKeyLookupMiss explains a --citekey lookup that matched nothing.
-func printCiteKeyLookupMiss(cmd *cobra.Command, citekey string, matches []nearCiteKeyMatch, total int, lookup string) error {
+func printCiteKeyLookupMiss(cmd *cobra.Command, flags *rootFlags, citekey string, matches []nearCiteKeyMatch, total int, lookup string) error {
 	if len(matches) == 0 {
 		return printNoNearCiteKeyMatches(cmd, citekey, lookup)
 	}
-	return printNearCiteKeyMatches(cmd, citekey, matches, total)
+	return printNearCiteKeyMatches(cmd, flags, citekey, matches, total)
 }
 
 // printNearCiteKeyMatches renders the near-citekey block, the same shape as
@@ -548,7 +548,7 @@ func printCiteKeyLookupMiss(cmd *cobra.Command, citekey string, matches []nearCi
 // their source, and the advisory score last.
 //
 // matches is never empty: printCiteKeyLookupMiss owns that branch.
-func printNearCiteKeyMatches(cmd *cobra.Command, citekey string, matches []nearCiteKeyMatch, total int) error {
+func printNearCiteKeyMatches(cmd *cobra.Command, flags *rootFlags, citekey string, matches []nearCiteKeyMatch, total int) error {
 	out := cmd.OutOrStdout()
 	fmt.Fprint(out, "near citekeys (different keys — confirm before using):\n")
 	tw := newTabWriter(out)
@@ -570,8 +570,8 @@ func printNearCiteKeyMatches(cmd *cobra.Command, citekey string, matches []nearC
 	// reader pastes: sanitized, never truncated, because half a key is a
 	// command that fails. The queried citekey is the reader's own input and
 	// %q escapes it already.
-	fmt.Fprintf(cmd.ErrOrStderr(), "\nNo item has the citation key %q. If one above is the paper you meant, then run: zotio items get %s\n",
-		citekey, sanitizeForTerminal(matches[0].ItemKey))
+	fmt.Fprintf(cmd.ErrOrStderr(), "\nNo item has the citation key %q. If one above is the paper you meant, then run: %s\n",
+		citekey, libraryScopedCommand(flags, "zotio items get "+sanitizeForTerminal(matches[0].ItemKey)))
 	return nil
 }
 
@@ -608,7 +608,7 @@ func printNoNearCiteKeyMatches(cmd *cobra.Command, citekey, lookup string) error
 //
 // matches is never empty: printTitleLookupMiss owns that branch, because an
 // empty list is a different answer rather than a table with no rows.
-func printNearTitleMatches(cmd *cobra.Command, title string, matches []nearTitleMatch, total int) error {
+func printNearTitleMatches(cmd *cobra.Command, flags *rootFlags, title string, matches []nearTitleMatch, total int) error {
 	out := cmd.OutOrStdout()
 	fmt.Fprint(out, "near titles (different titles — confirm before using):\n")
 	tw := newTabWriter(out)
@@ -630,8 +630,8 @@ func printNearTitleMatches(cmd *cobra.Command, title string, matches []nearTitle
 	if total > len(matches) {
 		fmt.Fprintf(out, "(%d of %d shown)\n", len(matches), total)
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "\nNo item has the title %q. If one above is the paper you meant, then run: zotio items get %s\n",
-		title, sanitizeForTerminal(matches[0].Key))
+	fmt.Fprintf(cmd.ErrOrStderr(), "\nNo item has the title %q. If one above is the paper you meant, then run: %s\n",
+		title, libraryScopedCommand(flags, "zotio items get "+sanitizeForTerminal(matches[0].Key)))
 	return nil
 }
 
@@ -671,7 +671,10 @@ func (q findItemsQuery) normalized() (findItemsQuery, error) {
 	if rawArXiv != "" && q.ArXiv == "" {
 		return findItemsQuery{}, usageErr(fmt.Errorf("--arxiv must be an ID such as 2401.00001 or an arxiv.org abs/pdf URL"))
 	}
-	q.ISBN = strings.TrimSpace(q.ISBN)
+	q.ISBN = isbnLabelRE.ReplaceAllString(strings.TrimSpace(q.ISBN), "")
+	if bare := isbnSeparators.Replace(isbnDashes.Replace(q.ISBN)); q.ISBN != "" && (len(isbnKeys(q.ISBN)) == 0 || len(bare) != 10 && len(bare) != 13) {
+		return findItemsQuery{}, usageErr(fmt.Errorf("--isbn must be an ISBN of 10 or 13 digits, with or without hyphens"))
+	}
 	q.PMID = strings.TrimSpace(q.PMID)
 	q.Citekey = strings.TrimSpace(q.Citekey)
 	q.URL = normalizeFindURL(q.URL)
@@ -1021,12 +1024,19 @@ func extraDOI(extra string) string {
 
 var isbnPattern = regexp.MustCompile(`\b(?:97[89][ -]?)?(?:[0-9][ -]?){9}[0-9Xx]\b`)
 
+// isbnDashes folds the dashes that typeset text puts between ISBN groups.
+var isbnDashes = strings.NewReplacer("\u2010", "-", "\u2011", "-", "\u2012", "-", "\u2013", "-", "\u2212", "-")
+
+var isbnLabelRE = regexp.MustCompile(`(?i)^ISBN(?:-1[03])?:?\s*`)
+
+var isbnSeparators = strings.NewReplacer("-", "", " ", "")
+
 // isbnKeys returns every ISBN in value as 13 bare digits, so hyphenation and
 // the ISBN-10 form do not hide a match. Zotero's field can hold several.
 func isbnKeys(value string) []string {
 	var keys []string
-	for _, match := range isbnPattern.FindAllString(value, -1) {
-		digits := strings.NewReplacer("-", "", " ", "").Replace(match)
+	for _, match := range isbnPattern.FindAllString(isbnDashes.Replace(value), -1) {
+		digits := isbnSeparators.Replace(match)
 		if len(digits) == 10 {
 			digits = "978" + digits[:9]
 			sum := 0

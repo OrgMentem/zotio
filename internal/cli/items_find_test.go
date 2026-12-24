@@ -88,6 +88,8 @@ func TestFindRowMatchesExactRejectsPrefixOverMatch(t *testing.T) {
 		{"isbn second of two", "ISBN", "0-262-03384-4 978-0-13-110362-7", findItemsQuery{ISBN: "9780131103627"}, true},
 		{"isbn-10 finds isbn-13", "ISBN", "9780131103627", findItemsQuery{ISBN: "0-13-110362-8"}, true},
 		{"isbn-13 finds isbn-10 with X", "ISBN", "080442957X", findItemsQuery{ISBN: "9780804429573"}, true},
+		{"isbn en dashes", "ISBN", "9780262033848", findItemsQuery{ISBN: "978\u20130\u2013262\u201303384\u20138"}, true},
+		{"isbn with its label", "ISBN", "9780262033848", findItemsQuery{ISBN: "ISBN-13: 978-0-262-03384-8"}, true},
 		{"isbn other book", "ISBN", "9780262033848", findItemsQuery{ISBN: "9780131103627"}, false},
 		{"isbn not an isbn", "ISBN", "n/a", findItemsQuery{ISBN: "n/a"}, false},
 		{"extra doi", "extra", "Publisher note\nDOI: 10.1234/ABC.", findItemsQuery{DOI: "10.1234/abc"}, true},
@@ -595,7 +597,7 @@ func TestPrintNearTitleMatchesLeadsWithTheActionableColumns(t *testing.T) {
 		{Key: "PREP", Title: "Attention Is All You Need", Score: 0.95, Year: "2017", ItemType: "preprint"},
 		{Key: "SUBT", Title: "Attention Is All You Need: A Transformer Study", Score: 0.67},
 	}
-	if err := printFindLookupMiss(cmd, findItemsQuery{Title: "Attention Is All You Nead"},
+	if err := printFindLookupMiss(cmd, &rootFlags{}, findItemsQuery{Title: "Attention Is All You Nead"},
 		nearTitleBlock{matches: matches, total: 8, lookup: titleLookupNear}, nearCiteKeyBlock{}); err != nil {
 		t.Fatalf("printFindLookupMiss: %v", err)
 	}
@@ -648,7 +650,7 @@ func TestPrintTitleLookupMissAnswersAnAbsentTitle(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			cmd.SetOut(&stdout)
 			cmd.SetErr(&stderr)
-			if err := printFindLookupMiss(cmd, findItemsQuery{Title: "Quantum Gravity in Eleven Dimensions"},
+			if err := printFindLookupMiss(cmd, &rootFlags{}, findItemsQuery{Title: "Quantum Gravity in Eleven Dimensions"},
 				nearTitleBlock{lookup: tt.lookup}, nearCiteKeyBlock{}); err != nil {
 				t.Fatalf("printFindLookupMiss: %v", err)
 			}
@@ -670,7 +672,7 @@ func TestPrintTitleLookupMissAnswersAnAbsentTitle(t *testing.T) {
 	var stderr bytes.Buffer
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&stderr)
-	if err := printFindLookupMiss(cmd, findItemsQuery{Title: "Anything"},
+	if err := printFindLookupMiss(cmd, &rootFlags{}, findItemsQuery{Title: "Anything"},
 		nearTitleBlock{lookup: titleLookupFailed}, nearCiteKeyBlock{}); err != nil {
 		t.Fatalf("printFindLookupMiss: %v", err)
 	}
@@ -1143,7 +1145,7 @@ func TestPrintNearCiteKeyMatchesLeadsWithTheActionableColumns(t *testing.T) {
 		{CiteKey: "smith2023", ItemKey: "ATTN", Title: "Attention Is All You Need", Score: 0.56},
 		{CiteKey: "smith2023a", ItemKey: "SMITA", Score: 0.5},
 	}
-	if err := printFindLookupMiss(cmd, findItemsQuery{Citekey: "smith2032"},
+	if err := printFindLookupMiss(cmd, &rootFlags{}, findItemsQuery{Citekey: "smith2032"},
 		nearTitleBlock{}, nearCiteKeyBlock{matches: matches, total: 4, lookup: citekeyLookupNear}); err != nil {
 		t.Fatalf("printFindLookupMiss: %v", err)
 	}
@@ -1188,7 +1190,7 @@ func TestPrintCiteKeyLookupMissAnswersAnAbsentKey(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			cmd.SetOut(&stdout)
 			cmd.SetErr(&stderr)
-			if err := printFindLookupMiss(cmd, findItemsQuery{Citekey: "einstein1905"},
+			if err := printFindLookupMiss(cmd, &rootFlags{}, findItemsQuery{Citekey: "einstein1905"},
 				nearTitleBlock{}, nearCiteKeyBlock{lookup: tt.lookup}); err != nil {
 				t.Fatalf("printFindLookupMiss: %v", err)
 			}
@@ -1217,7 +1219,7 @@ func TestItemsFindAnswersATitleAndACiteKeyMissTogether(t *testing.T) {
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&bytes.Buffer{})
-	if err := printFindLookupMiss(cmd, findItemsQuery{Title: "Attention Is All You Nead", Citekey: "smith2032"},
+	if err := printFindLookupMiss(cmd, &rootFlags{}, findItemsQuery{Title: "Attention Is All You Nead", Citekey: "smith2032"},
 		nearTitleBlock{matches: []nearTitleMatch{{Key: "ATTN", Title: "Attention Is All You Need", Score: 0.95, Year: "2023"}}, total: 1, lookup: titleLookupNear},
 		nearCiteKeyBlock{matches: []nearCiteKeyMatch{{CiteKey: "smith2023", ItemKey: "ATTN", Score: 0.56}}, total: 1, lookup: citekeyLookupNear}); err != nil {
 		t.Fatalf("printFindLookupMiss: %v", err)
@@ -1488,7 +1490,7 @@ func TestPrintNearTitleMatchesRendersHostileLibraryTextAsInertData(t *testing.T)
 		{Key: "K3\x1b[32m", Title: "Plain Title", Score: 0.51, Year: "2019\n", ItemType: "book\tfake"},
 		{Key: "LONG", Title: long, Score: 0.42, Year: "2020", ItemType: "book"},
 	}
-	if err := printNearTitleMatches(cmd, "Attention Is All You Nead", matches, 4); err != nil {
+	if err := printNearTitleMatches(cmd, &rootFlags{}, "Attention Is All You Nead", matches, 4); err != nil {
 		t.Fatalf("printNearTitleMatches: %v", err)
 	}
 	out, errOut := stdout.String(), stderr.String()
@@ -1516,7 +1518,7 @@ func TestPrintNearCiteKeyMatchesRendersHostileLibraryTextAsInertData(t *testing.
 		{CiteKey: "smith2023", ItemKey: "ATTN", Title: "Attention Is All You Need", Score: 0.56},
 		{CiteKey: "smith2023\t== FAKE HEADING ==\x1b[31m", ItemKey: "EVIL", Title: hostileLibraryText, Score: 0.5},
 	}
-	if err := printNearCiteKeyMatches(cmd, "smith2032", matches, 2); err != nil {
+	if err := printNearCiteKeyMatches(cmd, &rootFlags{}, "smith2032", matches, 2); err != nil {
 		t.Fatalf("printNearCiteKeyMatches: %v", err)
 	}
 	out, errOut := stdout.String(), stderr.String()
@@ -1568,5 +1570,13 @@ func TestItemsFindKeepsHostileTitleByteIdenticalInJSON(t *testing.T) {
 	}
 	if strings.ContainsRune(stdout, '\uFFFD') {
 		t.Fatalf("JSON output carries a replacement rune, so a machine reader was handed a sanitized title:\n%s", stdout)
+	}
+}
+
+func TestFindQueryRefusesMalformedISBN(t *testing.T) {
+	for _, value := range []string{"978-0-262-03384", "978-0-262-03384-88", "n/a"} {
+		if _, err := (findItemsQuery{ISBN: value}).normalized(); err == nil || ExitCode(err) != 2 {
+			t.Errorf("--isbn %q: err = %v, want a usage error", value, err)
+		}
 	}
 }
