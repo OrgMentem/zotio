@@ -74,7 +74,7 @@ This transport token is separate from the Zotero API key.
 
 ## Authentication
 
-The `ZOTERO_API_KEY` env var is optional for reads and new items through the desktop app. Set it to edit items and to write to group libraries — see [Authentication](authentication.md).
+The `ZOTERO_API_KEY` env var is optional for reads and new items through the desktop app. Set it to edit items, to write to group libraries, and for Web-only reads such as `items bibliography` — see [Authentication](authentication.md).
 
 ```bash
 claude mcp add zotero zotio-mcp -e ZOTERO_API_KEY=<your-key>

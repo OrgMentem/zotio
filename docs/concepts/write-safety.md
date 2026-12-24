@@ -33,7 +33,7 @@ The contract scales from one command to a plan. `zotio workflow run` previews ev
 
 ## Where writes land
 
-Writes split by intent: new personal-library items prefer the keyless local desktop connector. `items new` is an exception: every route needs a Web API key to fetch its `/items/new` template. Edits and note write-back need a Web API key. `attachments add --via connector` saves bytes through the desktop but still needs a Web API key to move the attachment to an existing item.
+Writes split by intent: new personal-library items prefer the keyless local desktop connector. There are two exceptions. `items new` needs a Web API key on every route to fetch its `/items/new` template. `import apply` creates items through the Web API, except for `recognize` entries, `--fetch-pdf` and `--attach-mode stored`. Edits and note write-back need a Web API key. `attachments add --via connector` saves bytes through the desktop but still needs a Web API key to move the attachment to an existing item.
 
 A Web API apply that needs to write without a key fails with an exit-9 precondition. The message names `ZOTERO_API_KEY` and `zotio auth set-token --stdin`. Keyless previews can still read the local plane, and no-op applies can succeed without a key. Separate read prerequisites still apply, including the template requirement for `items new`.
 

@@ -15,7 +15,7 @@ Reads stay on your machine, except the few that render server-side and need a We
 | Plane | Backend | Needs a key? |
 |---|---|---|
 | **Read** | Local Zotero API (`localhost:23119`) + synced SQLite mirror | No (Web API-only reads such as `items bibliography` need one) |
-| **Write — new item** | Local desktop connector when personal + desktop up; else Web API | No (connector path) |
+| **Write — new item** | Local desktop connector when personal + desktop up; else Web API | No on the connector path; `items new` and most `import apply` creates need one |
 | **Write — everything else** | Zotero Web API (`api.zotero.org`) — edits, deletes, enrich, tags, moves | Yes — configured once |
 | **External** | CrossRef · OpenAlex · Semantic Scholar · Unpaywall · OpenCitations | No (feeds enrich/import) |
 | **Local-only** | Files, desktop launch, vault file sync, introspection | No |

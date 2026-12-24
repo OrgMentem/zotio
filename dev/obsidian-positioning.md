@@ -157,8 +157,8 @@ folds remote edits to that note back into the region. Neither touches
 bibliographic fields, and simultaneous edits on both sides are never
 auto-merged — they surface as a conflict.
 
-- **Reads stay local; writes go to the Web API.** Like every mutation in this
-  CLI, the local API is GET-only, so `push` auto-routes writes to `api.zotero.org`
+- **Reads stay local; writes go to the Web API.** zotio uses the local API for
+  reads only, so `push`, like every edit, auto-routes writes to `api.zotero.org`
   (an `api_key` must be configured). Personal library by default; a `--group`
   target prints a one-time warning (members can read the note).
 - **One managed child note per item.** First push **creates** it (POST, with a

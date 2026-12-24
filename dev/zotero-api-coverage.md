@@ -17,7 +17,7 @@ each page):
 - Local API contract: https://www.zotero.org/support/dev/web_api/v3/local_api
 - Web API basics (endpoint list, params): https://www.zotero.org/support/dev/web_api/v3/basics
 - Item types & fields: https://www.zotero.org/support/dev/web_api/v3/types_and_fields
-- Write requests (when local writes land): https://www.zotero.org/support/dev/web_api/v3/write_requests
+- Write requests (Web API; Zotero 10 local writes follow the same format): https://www.zotero.org/support/dev/web_api/v3/write_requests
 - Version history / release notes: https://www.zotero.org/support/changelog (current major) plus split `…/8.0_changelog`, `…/7.0_changelog`
 - Beta builds (unreleased changes): https://www.zotero.org/support/beta_builds
 - Source of truth ahead of the changelog: https://github.com/zotero/zotero/commits/ and local-API PRs (e.g. [#2842](https://github.com/zotero/zotero/pull/2842) original local API, [#5004](https://github.com/zotero/zotero/pull/5004) `/fulltext`)
@@ -178,8 +178,10 @@ Covered = exercised by an implemented command. Verify with
 2. **`/items/new`** (new-item template) — the command exists but the **local API
    does not serve this endpoint**; it works only against the Web API.
 3. **`/deleted`** (deleted-object keys) — not served by the local API, so a
-   `tail` against the default local base emits upserts only. Nothing in the CLI
-   can work around it: deletions are simply not exposed on that plane.
+   `tail` against the default local base never emits deletions, and nothing in the
+   CLI can work around it. `tail items` also refuses a desktop that sends no
+   `Last-Modified-Version` on `/items` (measured 2026-08-08); the Zotero 10.0
+   source sends it (not exercised).
 
 Resolved this session: attachment file paths (`items file`), and the generated
 `schema *` commands' library-prefix 404 (now routed through `newSchemaClient`).
@@ -204,6 +206,9 @@ Run this when a new Zotero version ships, or periodically:
 
 ## Last reviewed
 
+- **2026-12-25** — read `server_localAPI.js` at tag `10.0`, not exercised. The
+  local API accepts writes with a local key and a `Zotero-Server-ID` header.
+  zotio does not use them.
 - **2026-09-24** — against the running Zotero 7 desktop on macOS. Confirmed
   that a read-only descriptor's F_GETLK on `.parentlock` reports the Zotero PID
   while it runs, recorded the lock/WAL/connector start order under Invariants,

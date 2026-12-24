@@ -111,14 +111,14 @@ It is the tool you reach for when the GUI gets too manual: **find the problems t
 
 ## How it works
 
-Most reads stay on your machine; Web-only reads such as `items bibliography` need a Web API key. Writes split by intent: **creating a new item (with its attachments/PDFs) prefers the local desktop connector** (`localhost:23119`, no key — the same channel the browser "Save to Zotero" button uses), while **field edits, deletes, enrichment, tag ops, moves, and `collections` create/update route to the Zotero Web API** and need a configured key. `items new` always needs a key to fetch its Web-only template, even on the connector route. The connector path is a preference: `--via auto` uses it only on a personal library with the desktop running, and falls back to the Web API otherwise (group libraries always go to the cloud). For `attachments add` on an existing item, `--via connector` is an explicit desktop route that still needs a Web API key to move the file to its target. Writes are preview-first; item update reads its version from the Web write target at apply time. Supported applied changes update an existing local mirror so a follow-up read can see them without another sync.
+Most reads stay on your machine; Web-only reads such as `items bibliography` need a Web API key. Writes split by intent: **creating a new item (with its attachments/PDFs) prefers the local desktop connector** (`localhost:23119`, no key — the same channel the browser "Save to Zotero" button uses), while **field edits, deletes, enrichment, tag ops, moves, and `collections` create/update route to the Zotero Web API** and need a configured key. `items new` always needs a key to fetch its Web-only template, even on the connector route. `import apply` also creates through the Web API, except for `recognize` entries, `--fetch-pdf` and `--attach-mode stored`. The connector path is a preference: `--via auto` uses it only on a personal library with the desktop running, and falls back to the Web API otherwise (group libraries always go to the cloud). For `attachments add` on an existing item, `--via connector` is an explicit desktop route that still needs a Web API key to move the file to its target. Writes are preview-first; item update reads its version from the Web write target at apply time. Supported applied changes update an existing local mirror so a follow-up read can see them without another sync.
 
 ![zotio hybrid routing architecture](docs/assets/architecture.svg)
 
 | Plane | Backend | Needs a key? |
 |---|---|---|
 | **Read** | Local Zotero API (`localhost:23119`) + synced SQLite mirror; Web API for Web-only reads such as `items bibliography` | No, except Web-only reads |
-| **Write — new item** | Local desktop connector (`localhost:23119`) when personal + desktop up; else Web API. New items, attachments, PDFs. | No on the connector path, except `items new`, which always needs a Web API key for its template |
+| **Write — new item** | Local desktop connector (`localhost:23119`) when personal + desktop up; else Web API. New items, attachments, PDFs. | No on the connector path; `items new` and most `import apply` creates always need a Web API key |
 | **Write — other items and vault notes** | Zotero Web API (`api.zotero.org`) — edits, deletes, enrich, tags, moves, `collections` create/update, vault write-back | Yes — configured once |
 | **External** | CrossRef · OpenAlex · Semantic Scholar · Unpaywall · OpenCitations | No (feeds enrich/import) |
 | **Local-only** | Files, desktop launch, vault file sync, introspection | No |
@@ -433,7 +433,7 @@ Install the `zotio-mcp` binary and add to `~/Library/Application Support/Claude/
 
 </details>
 
-The `ZOTERO_API_KEY` is optional for reads and new items through the desktop app; set it to edit items and to write to group libraries.
+The `ZOTERO_API_KEY` is optional for reads and new items through the desktop app; set it to edit items, to write to group libraries, and for Web-only reads such as `items bibliography`.
 
 ---
 

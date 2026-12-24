@@ -88,7 +88,7 @@ zotio init
 ```
 
 !!! tip "Enable the local API"
-    Reads and keyless item creation talk to your Zotero desktop app at `localhost:23119`. Turn it on once in Zotero: **Settings → Advanced → "Allow other applications to communicate with Zotero."** (`zotio init` walks you through this.)
+    Reads, and the check that confirms a keyless create, use the local API of your Zotero desktop app at `localhost:23119`. Turn it on once in Zotero: **Settings → Advanced → "Allow other applications to communicate with Zotero."** (`zotio init` walks you through this.)
 
 ## 2. The agent skill
 
@@ -120,7 +120,7 @@ claude mcp add zotero zotio-mcp -e ZOTERO_API_KEY=<your-key>
 
 For Claude Desktop, every [release](https://github.com/OrgMentem/zotio/releases) ships per-platform [MCPB](https://github.com/modelcontextprotocol/mcpb) bundles — download the `.mcpb` for your platform, double-click it, and Claude Desktop walks you through the install.
 
-The `ZOTERO_API_KEY` is optional for reads and new items through the desktop app; set it to edit items and to write to group libraries. Full details in [MCP server](mcp-server.md).
+The `ZOTERO_API_KEY` is optional for reads and new items through the desktop app; set it to edit items, to write to group libraries, and for Web-only reads such as `items bibliography`. Full details in [MCP server](mcp-server.md).
 
 ## Verify
 
