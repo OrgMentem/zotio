@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -114,6 +115,8 @@ type creatorNameVariant struct {
 	NormLast    string
 	FirstTokens []string
 	Occurrences []*creatorOccurrence
+	// SingleField is set when every record stores the name in one field.
+	SingleField bool
 	itemKeys    map[string]bool
 }
 
@@ -454,7 +457,7 @@ func buildCreatorVariantGroups(occurrences []*creatorOccurrence) []creatorVarian
 			groups = append(groups, makeCreatorVariantGroup(creatorVariantTierExact, exact))
 		}
 		for _, component := range creatorVariantComponents(cluster, func(a, b *creatorNameVariant) bool {
-			return a.NormFull != b.NormFull && creatorFirstNamesCompatible(a.FirstTokens, b.FirstTokens)
+			return a.NormFull != b.NormFull && creatorVariantsCompatible(a, b)
 		}) {
 			if len(component) < 2 {
 				continue
@@ -499,11 +502,13 @@ func aggregateCreatorVariants(occurrences []*creatorOccurrence) []*creatorNameVa
 				NormFull:    occ.NormFull,
 				NormLast:    occ.NormLast,
 				FirstTokens: occ.FirstTokens,
+				SingleField: true,
 				itemKeys:    make(map[string]bool),
 			}
 			byName[key] = variant
 		}
 		variant.Occurrences = append(variant.Occurrences, occ)
+		variant.SingleField = variant.SingleField && occ.SingleField
 		if occ.ItemKey != "" {
 			variant.itemKeys[occ.ItemKey] = true
 		}
@@ -583,7 +588,7 @@ func creatorComponentPairwiseCompatible(component []*creatorNameVariant) bool {
 			if component[i].NormFull == component[j].NormFull {
 				continue
 			}
-			if !creatorFirstNamesCompatible(component[i].FirstTokens, component[j].FirstTokens) {
+			if !creatorVariantsCompatible(component[i], component[j]) {
 				return false
 			}
 		}
@@ -616,6 +621,18 @@ func creatorComponentCoveredByTier(groups []creatorVariantGroup, tier creatorVar
 		}
 	}
 	return false
+}
+
+// creatorVariantsCompatible applies the given-name comparison to two variants.
+// Between two single-field names, one being a word longer needs an initial to
+// count: "University of California" is not a short form of "University of
+// Southern California".
+func creatorVariantsCompatible(a, b *creatorNameVariant) bool {
+	if a.SingleField && b.SingleField && len(a.FirstTokens) != len(b.FirstTokens) &&
+		!slices.ContainsFunc(a.FirstTokens, creatorTokenIsInitial) && !slices.ContainsFunc(b.FirstTokens, creatorTokenIsInitial) {
+		return false
+	}
+	return creatorFirstNamesCompatible(a.FirstTokens, b.FirstTokens)
 }
 
 func creatorFirstNamesCompatible(a, b []string) bool {
@@ -658,7 +675,7 @@ func creatorTokenIsInitial(token string) bool {
 }
 
 func creatorVariantAmbiguousPair(a, b *creatorNameVariant, commonLastName bool) bool {
-	if a.NormFull == b.NormFull || creatorFirstNamesCompatible(a.FirstTokens, b.FirstTokens) {
+	if a.NormFull == b.NormFull || creatorVariantsCompatible(a, b) {
 		return false
 	}
 	if commonLastName {
