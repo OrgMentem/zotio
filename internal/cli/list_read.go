@@ -3,10 +3,12 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"zotio/internal/client"
 )
@@ -41,8 +43,12 @@ func fetchLiveListPages(ctx context.Context, c *client.Client, path string, para
 	if params["start"] == "" {
 		start, startErr = 0, nil
 	}
-	// Only a plain JSON array can be walked: other export formats return an
-	// opaque document or an object. A one-page window is one request.
+	if limitErr == nil && startErr == nil && (limit == 0 || limit > zoteroPageMax) &&
+		isRenderedListFormat(params["format"]) && !isLocalZoteroAPI(c.Plane()) {
+		return fetchRenderedListPages(ctx, c, path, params, start, limit)
+	}
+	// Only a plain JSON array can be walked here. The desktop API serves a
+	// rendered format whole, and a one-page window is one request.
 	if limitErr != nil || startErr != nil || (params["format"] != "" && params["format"] != "json") ||
 		(limit > 0 && limit <= zoteroPageMax) {
 		data, err := c.GetWithHeadersContext(ctx, path, params, nil)
@@ -58,6 +64,97 @@ func fetchLiveListPages(ctx context.Context, c *client.Client, path string, para
 		return data, err
 	}
 	return walkLiveListPages(ctx, c, path, params, start, limit, nil)
+}
+
+// isRenderedListFormat reports a format whose records the Web API pages. keys
+// and versions are not paged: an unlimited request returns all of them. bib
+// ignores limit and start, so one request is all there is.
+func isRenderedListFormat(format string) bool {
+	switch format {
+	case "", "json", "keys", "versions", "bib":
+		return false
+	}
+	return true
+}
+
+// fetchRenderedListPages reads a rendered listing (bibtex, ris, csljson, ...)
+// from the Web API, which returns 25 records unless asked for more and at most
+// 100. The body is opaque, so Total-Results is the only evidence of what a page
+// leaves out. Formats whose records stand alone are joined page by page; a
+// format that is one document (atom, rdf, ...) cannot be joined, so a listing
+// that does not fit one request is refused instead of printed cut off.
+func fetchRenderedListPages(ctx context.Context, c *client.Client, path string, params map[string]string, start, limit int) (json.RawMessage, error) {
+	format := params["format"]
+	var (
+		text        bytes.Buffer
+		cslItems    []json.RawMessage
+		citekeys    = map[string]bool{}
+		total       int
+		pageParams  = make(map[string]string, len(params)+2)
+		offset, end = start, start + limit
+	)
+	for key, value := range params {
+		pageParams[key] = value
+	}
+	for {
+		want := zoteroPageMax
+		if limit > 0 {
+			want = min(want, end-offset)
+		}
+		pageParams["start"], pageParams["limit"] = strconv.Itoa(offset), strconv.Itoa(want)
+		data, header, err := c.GetWithHeaderContext(ctx, path, pageParams, "Total-Results")
+		if err != nil {
+			return nil, err
+		}
+		pageTotal, present, err := parseTotalResults(header)
+		if err != nil {
+			return nil, apiErr(fmt.Errorf("%s: %w", path, err))
+		}
+		if offset == start {
+			total = pageTotal
+			if limit == 0 || end > total {
+				end = total
+			}
+			if !present || end-start <= want {
+				return data, nil
+			}
+		} else if !present || pageTotal != total {
+			return nil, apiErr(fmt.Errorf("%s changed while its pages were read (%d records, then %d); run the command again", path, total, pageTotal))
+		}
+		switch format {
+		case "csljson":
+			var page struct {
+				Items []json.RawMessage `json:"items"`
+			}
+			if err := json.Unmarshal(data, &page); err != nil {
+				return nil, apiErr(fmt.Errorf("%s returned unusable csljson at start %d: %w", path, offset, err))
+			}
+			cslItems = append(cslItems, page.Items...)
+		case "bibtex", "biblatex", "ris", "refer", "wikipedia", "coins":
+			page := strings.TrimSpace(string(data))
+			if format == "bibtex" || format == "biblatex" {
+				// Zotero keeps citation keys unique within one response only.
+				page = strings.TrimSpace(deduplicateBibTeXCitationKeys(page, citekeys))
+			}
+			if page != "" {
+				if text.Len() > 0 {
+					text.WriteString("\n\n")
+				}
+				text.WriteString(page)
+			}
+		default:
+			return nil, usageErr(fmt.Errorf("--format %s is one document of at most %d records per request, and %d match; read it in parts with --limit (1-%d) and --start", format, zoteroPageMax, end-start, zoteroPageMax))
+		}
+		offset += want
+		if offset >= end {
+			break
+		}
+	}
+	if format == "csljson" {
+		return json.Marshal(map[string][]json.RawMessage{"items": cslItems})
+	}
+	text.WriteByte('\n')
+	return text.Bytes(), nil
 }
 
 // A client-side filter limits matches, not rows fetched from the server.
