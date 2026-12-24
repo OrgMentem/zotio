@@ -282,15 +282,8 @@ func isUnpublishedArxivRecord(item map[string]any) bool {
 	if ownArxivID(item) == "" {
 		return false
 	}
-	dois := []string{zoteroString(item, "DOI")}
-	for _, line := range strings.Split(zoteroString(item, "extra"), "\n") {
-		line = strings.TrimSpace(line)
-		if len(line) > 4 && strings.EqualFold(line[:4], "doi:") {
-			dois = append(dois, line[4:])
-		}
-	}
-	for _, doi := range dois {
-		if doi = normalizeDOI(strings.TrimSpace(doi)); doi != "" && !isArxivSelfDOI(doi) {
+	for _, doi := range append(extraDOIs(zoteroString(item, "extra")), zoteroString(item, "DOI")) {
+		if doi = normalizeDOI(doi); doi != "" && !isArxivSelfDOI(doi) {
 			return false
 		}
 	}

@@ -26,7 +26,7 @@ import (
 const sqlWhitespaceCharSet = `char(32)||char(9)||char(10)||char(11)||char(12)||char(13)`
 
 func queryCollectionStatsSummary(db localQueryStore, collKey string) (total int, minYear, maxYear string, err error) {
-	total, byYear, err := queryItemYearCounts(db, statsItemsPredicate+`
+	total, byYear, err := queryItemYearCounts(db, liveTopLevelItemsPredicate+`
   AND EXISTS (
     SELECT 1 FROM json_each(json_extract(data,'$.data.collections')) c
     WHERE c.value = ?
@@ -54,7 +54,7 @@ WHERE a.resource_type='items'
   AND a.parent_key IN (
     SELECT id FROM resources
     WHERE resource_type='items'
-      AND `+statsItemsPredicate+`
+      AND `+liveTopLevelItemsPredicate+`
       AND EXISTS (
         SELECT 1 FROM json_each(json_extract(data,'$.data.collections')) c
         WHERE c.value = ?
@@ -95,7 +95,7 @@ SELECT
   COUNT(*) AS count
 FROM resources
 WHERE resource_type='items'
-  AND `+statsItemsPredicate+`
+  AND `+liveTopLevelItemsPredicate+`
   AND EXISTS (
     SELECT 1 FROM json_each(json_extract(data,'$.data.collections')) c
     WHERE c.value = ?

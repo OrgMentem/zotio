@@ -474,9 +474,9 @@ func itemsAuditFindingAction(kind string) *RecommendedAction {
 // so counting them made every denominator meaningless — a 928-item library
 // reported 4018 "missing tags", mostly PDFs.
 
-// liveTopLevelItemsPredicate is the population of every item-level audit: the
-// library's top-level items, without those zotio trashed since the last sync
-// (the mirror keeps their live row until then).
+// liveTopLevelItemsPredicate is the population of every item-level audit
+// and count: the library's top-level items, without those zotio trashed since
+// the last sync (the mirror keeps their live row until then).
 var liveTopLevelItemsPredicate = libraryTopLevelItemsPredicate + `
 	AND ` + store.ItemNotTrashedSQL("resources")
 
