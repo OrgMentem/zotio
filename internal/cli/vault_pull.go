@@ -4,17 +4,21 @@
 // but ONLY when the local region is unchanged since the last sync (a clean
 // fast-forward). If both sides changed it reports a conflict and merges nothing.
 // It only pulls notes in the managed shape this CLI writes (marker-gated), and
-// converts the note HTML back to text conservatively — the verbatim push renderer
-// round-trips losslessly; externally-added rich formatting degrades to plain text.
+// converts the note HTML back to Markdown — the verbatim push renderer
+// round-trips losslessly, formatting added in the Zotero editor becomes Markdown,
+// and a note with content Markdown cannot carry is not pulled.
 
 package cli
 
 import (
+	"encoding/xml"
 	"errors"
 	"fmt"
-	"html"
+	"io"
+	"net/url"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -240,7 +244,12 @@ func pullOne(c *client.Client, outDir, targetLib string, n *pushNote, flags *roo
 		return res
 	}
 
-	newRegion := htmlNoteToMarkdown(liveHTML)
+	newRegion, err := htmlNoteToMarkdown(liveHTML)
+	if err != nil {
+		res.Status = "skipped"
+		res.Note = err.Error() + "; not pulling"
+		return res
+	}
 	if preview {
 		res.Status = "would_pull"
 		return res
@@ -266,10 +275,25 @@ func pullOne(c *client.Client, outDir, targetLib string, n *pushNote, flags *roo
 	return res
 }
 
+// noteWrapperOpen is the element the Zotero editor saves a note inside:
+// buildToHTML in zotero/note-editor wraps the content in
+// <div data-schema-version="N">, with data-citation-items before it when the
+// note cites.
+var noteWrapperOpen = regexp.MustCompile(`^<div(?: [^<>]*)? data-schema-version="\d+"[^<>]*>`)
+
+// noteBody returns noteHTML without the editor's wrapper.
+func noteBody(noteHTML string) string {
+	body := strings.TrimSpace(noteHTML)
+	if open := noteWrapperOpen.FindString(body); open != "" && strings.HasSuffix(body, "</div>") {
+		return strings.TrimSpace(body[len(open) : len(body)-len("</div>")])
+	}
+	return body
+}
+
 // isManagedNoteHTML reports whether the note was written by this CLI (so pull
 // only ever rewrites a vault region from a note it owns, never arbitrary HTML).
 func isManagedNoteHTML(noteHTML string) bool {
-	return strings.HasPrefix(strings.TrimSpace(noteHTML), "<h1>Obsidian notes —")
+	return strings.HasPrefix(noteBody(noteHTML), "<h1>Obsidian notes —")
 }
 
 // applyPulledRegion replaces the user notes region with newRegion and updates the
@@ -311,27 +335,352 @@ func replaceNotesRegion(body, newRegion string) (string, bool) {
 	return body[:after] + "\n" + strings.Trim(newRegion, "\n") + "\n" + body[endAbs:], true
 }
 
-var managedTitle = regexp.MustCompile(`^<h1>Obsidian notes —[^<]*</h1>`)
+// noteNode is one element or, when tag is "", one run of text.
+type noteNode struct {
+	tag   string
+	attrs []xml.Attr
+	text  string
+	kids  []*noteNode
+}
 
-// htmlNoteToMarkdown converts a managed Zotero note's HTML back to safe
-// Markdown text. It reverses the paragraph-verbatim renderer (block tags ->
-// blank lines, <br> -> newline, other tags stripped to their text) and drops
-// the managed title/ownership prefix lines. Every decoded text character that
-// could start HTML or an entity is re-escaped for Markdown: remote Zotero note
-// content is never trusted to supply executable Markdown HTML.
-func htmlNoteToMarkdown(noteHTML string) string {
-	r := strings.NewReplacer(
-		"<br>", "\n", "<br/>", "\n", "<br />", "\n",
-		"</p>", "\n\n", "</h1>", "\n\n", "</h2>", "\n\n", "</h3>", "\n\n",
-		"</h4>", "\n\n", "</h5>", "\n\n", "</h6>", "\n\n",
-		"</li>", "\n", "</blockquote>", "\n\n", "</div>", "\n\n",
-	)
-	// Drop only the header push wrote, matched as HTML: a user's paragraph may
-	// start with the same words.
-	body := managedTitle.ReplaceAllString(strings.TrimSpace(noteHTML), "")
-	body = strings.TrimPrefix(strings.TrimSpace(body), "<p><em>"+vaultNoteOwnerLine+"</em></p>")
-	text := escapeMarkdownHTML(html.UnescapeString(stripHTMLTags(r.Replace(body))))
-	return strings.Join(splitParagraphs(text), "\n\n")
+func (n *noteNode) attr(name string) string {
+	for _, a := range n.attrs {
+		if a.Name.Local == name {
+			return a.Value
+		}
+	}
+	return ""
+}
+
+func (n *noteNode) textContent() string {
+	if n.tag == "br" {
+		return "\n"
+	}
+	var b strings.Builder
+	b.WriteString(n.text)
+	for _, k := range n.kids {
+		b.WriteString(k.textContent())
+	}
+	return b.String()
+}
+
+func parseNoteHTML(body string) (*noteNode, error) {
+	d := xml.NewDecoder(strings.NewReader("<body>" + body + "</body>"))
+	d.Strict = false
+	d.AutoClose = xml.HTMLAutoClose
+	d.Entity = xml.HTMLEntity
+	root := &noteNode{}
+	stack := []*noteNode{root}
+	for {
+		tok, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("parsing note HTML: %w", err)
+		}
+		parent := stack[len(stack)-1]
+		switch t := tok.(type) {
+		case xml.StartElement:
+			el := &noteNode{tag: strings.ToLower(t.Name.Local), attrs: t.Attr}
+			parent.kids = append(parent.kids, el)
+			stack = append(stack, el)
+		case xml.EndElement:
+			if len(stack) > 1 {
+				stack = stack[:len(stack)-1]
+			}
+		case xml.CharData:
+			parent.kids = append(parent.kids, &noteNode{text: string(t)})
+		}
+	}
+	return root.kids[0], nil
+}
+
+// htmlNoteToMarkdown converts a managed Zotero note back to Markdown: the
+// verbatim paragraphs push renders, plus the formatting the Zotero editor adds.
+// It drops only the managed title and ownership lines, and refuses content that
+// Markdown cannot carry. Text that could start HTML or an entity is escaped:
+// remote note content is never trusted to supply executable Markdown HTML.
+func htmlNoteToMarkdown(noteHTML string) (string, error) {
+	root, err := parseNoteHTML(noteBody(noteHTML))
+	if err != nil {
+		return "", err
+	}
+	md, err := markdownBlocks(withoutManagedHeader(root.kids))
+	if err != nil {
+		return "", err
+	}
+	return escapeMarkdownHTML(md), nil
+}
+
+func isBlankText(n *noteNode) bool {
+	return n.tag == "" && strings.Trim(n.text, " \t\r\n") == ""
+}
+
+// withoutManagedHeader drops the title heading and ownership paragraph that
+// push writes first. Look-alike paragraphs anywhere else are the user's.
+func withoutManagedHeader(nodes []*noteNode) []*noteNode {
+	next := func() *noteNode {
+		for len(nodes) > 0 && isBlankText(nodes[0]) {
+			nodes = nodes[1:]
+		}
+		if len(nodes) == 0 {
+			return nil
+		}
+		return nodes[0]
+	}
+	if n := next(); n != nil && n.tag == "h1" && strings.HasPrefix(n.textContent(), "Obsidian notes —") {
+		nodes = nodes[1:]
+	}
+	if n := next(); n != nil && n.tag == "p" && len(n.kids) == 1 && n.kids[0].tag == "em" && n.textContent() == vaultNoteOwnerLine {
+		nodes = nodes[1:]
+	}
+	return nodes
+}
+
+var errNoteNotMarkdown = errors.New("the note has content that Markdown cannot carry")
+
+func notMarkdown(n *noteNode) error {
+	return fmt.Errorf("%w (<%s>)", errNoteNotMarkdown, n.tag)
+}
+
+func isNoteBlock(n *noteNode) bool {
+	switch n.tag {
+	case "p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "blockquote", "pre", "hr", "div":
+		return true
+	}
+	return false
+}
+
+// markdownBlock is one block; list marks a list, which sits tight under the
+// text of its list item.
+type markdownBlock struct {
+	text string
+	list bool
+}
+
+func markdownBlocks(nodes []*noteNode) (string, error) {
+	blocks, err := collectMarkdownBlocks(nil, nodes)
+	if err != nil {
+		return "", err
+	}
+	return joinMarkdownBlocks(blocks, false), nil
+}
+
+// joinMarkdownBlocks separates blocks by one blank line. An empty block (an
+// empty paragraph in Zotero) adds one more.
+func joinMarkdownBlocks(blocks []markdownBlock, tightLists bool) string {
+	var b strings.Builder
+	empty := 0
+	for _, block := range blocks {
+		if block.text == "" {
+			empty++
+			continue
+		}
+		if b.Len() > 0 {
+			if tightLists && block.list && empty == 0 {
+				b.WriteString("\n")
+			} else {
+				b.WriteString("\n\n" + strings.Repeat("\n", empty))
+			}
+		}
+		empty = 0
+		b.WriteString(block.text)
+	}
+	return b.String()
+}
+
+func collectMarkdownBlocks(blocks []markdownBlock, nodes []*noteNode) ([]markdownBlock, error) {
+	var run []*noteNode // inline content outside any block element
+	flush := func() error {
+		text, err := markdownInline(run)
+		run = nil
+		if text = strings.Trim(text, "\n"); strings.TrimSpace(text) != "" {
+			blocks = append(blocks, markdownBlock{text: text})
+		}
+		return err
+	}
+	for _, n := range nodes {
+		if !isNoteBlock(n) {
+			run = append(run, n)
+			continue
+		}
+		if err := flush(); err != nil {
+			return nil, err
+		}
+		var text string
+		var err error
+		switch n.tag {
+		case "div":
+			if len(n.attrs) > 0 {
+				return nil, notMarkdown(n)
+			}
+			if blocks, err = collectMarkdownBlocks(blocks, n.kids); err != nil {
+				return nil, err
+			}
+			continue
+		case "p":
+			text, err = markdownInline(n.kids)
+			if text = strings.Trim(text, "\n"); strings.TrimSpace(text) == "" {
+				text = ""
+			}
+		case "ul", "ol":
+			text, err = markdownList(n)
+		case "blockquote":
+			if text, err = markdownBlocks(n.kids); err == nil {
+				text = strings.ReplaceAll("> "+strings.ReplaceAll(text, "\n", "\n> "), "> \n", ">\n")
+			}
+		case "pre":
+			text, err = markdownPre(n)
+		case "hr":
+			text = "---"
+		default: // h1-h6
+			text, err = markdownInline(n.kids)
+			text = strings.Repeat("#", int(n.tag[1]-'0')) + " " + strings.ReplaceAll(strings.Trim(text, "\n"), "\n", " ")
+		}
+		if err != nil {
+			return nil, err
+		}
+		blocks = append(blocks, markdownBlock{text: text, list: n.tag == "ul" || n.tag == "ol"})
+	}
+	return blocks, flush()
+}
+
+func markdownList(list *noteNode) (string, error) {
+	number := 1
+	if start, err := strconv.Atoi(list.attr("start")); err == nil {
+		number = start
+	}
+	var items []string
+	for _, li := range list.kids {
+		if isBlankText(li) {
+			continue
+		}
+		if li.tag != "li" {
+			return "", notMarkdown(list)
+		}
+		blocks, err := collectMarkdownBlocks(nil, li.kids)
+		if err != nil {
+			return "", err
+		}
+		marker := "- "
+		if list.tag == "ol" {
+			marker = strconv.Itoa(number) + ". "
+			number++
+		}
+		lines := strings.Split(joinMarkdownBlocks(blocks, true), "\n")
+		for i := 1; i < len(lines); i++ {
+			if lines[i] != "" {
+				lines[i] = strings.Repeat(" ", len(marker)) + lines[i]
+			}
+		}
+		items = append(items, strings.TrimRight(marker+strings.Join(lines, "\n"), " "))
+	}
+	return strings.Join(items, "\n"), nil
+}
+
+func markdownPre(pre *noteNode) (string, error) {
+	for _, k := range pre.kids {
+		if k.tag != "" && k.tag != "br" {
+			return "", notMarkdown(k)
+		}
+	}
+	code := strings.TrimSuffix(pre.textContent(), "\n")
+	if pre.attr("class") == "math" {
+		return code, nil // already delimited by $$
+	}
+	return strings.TrimSuffix(markdownFence("", code+"\n"), "\n"), nil
+}
+
+// The editor writes a run of spaces as space + no-break space pairs.
+var noteSpacePairs = strings.NewReplacer(" \u00a0", "  ")
+
+func markdownInline(nodes []*noteNode) (string, error) {
+	var b strings.Builder
+	for _, n := range nodes {
+		if n.tag == "" {
+			b.WriteString(noteSpacePairs.Replace(n.text))
+			continue
+		}
+		if n.tag == "br" {
+			b.WriteString("\n")
+			continue
+		}
+		inner, err := markdownInline(n.kids)
+		if err != nil {
+			return "", err
+		}
+		style := strings.TrimSuffix(strings.ReplaceAll(n.attr("style"), " ", ""), ";")
+		switch {
+		case n.tag == "strong" || n.tag == "b":
+			inner = wrapMarkdown("**", inner)
+		case n.tag == "em" || n.tag == "i":
+			inner = wrapMarkdown("*", inner)
+		case n.tag == "s" || n.tag == "del" || n.tag == "strike" ||
+			(n.tag == "span" && style == "text-decoration:line-through"):
+			inner = wrapMarkdown("~~", inner)
+		case n.tag == "code":
+			inner = markdownCodeSpan(noteSpacePairs.Replace(n.textContent()))
+		case n.tag == "a":
+			if inner, err = markdownLink(n, inner); err != nil {
+				return "", err
+			}
+		case n.tag == "span" && (len(n.attrs) == 0 || (len(n.attrs) == 1 && n.attr("class") == "math")):
+		default:
+			return "", notMarkdown(n)
+		}
+		b.WriteString(inner)
+	}
+	return b.String(), nil
+}
+
+// wrapMarkdown puts the delimiter around the text, leaving outer whitespace
+// outside: CommonMark does not open or close emphasis next to a space.
+func wrapMarkdown(delim, s string) string {
+	core := strings.TrimSpace(s)
+	if core == "" {
+		return s
+	}
+	start := strings.Index(s, core)
+	return s[:start] + delim + core + delim + s[start+len(core):]
+}
+
+func markdownCodeSpan(code string) string {
+	fence := "`"
+	for strings.Contains(code, fence) {
+		fence += "`"
+	}
+	if strings.HasPrefix(code, "`") || strings.HasSuffix(code, "`") {
+		code = " " + code + " "
+	}
+	return fence + code + fence
+}
+
+var (
+	markdownURLEscaper   = strings.NewReplacer(" ", "%20", "(", "%28", ")", "%29", "<", "%3C", ">", "%3E", "\n", "%0A")
+	markdownTitleEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", " ")
+)
+
+func markdownLink(a *noteNode, label string) (string, error) {
+	href := a.attr("href")
+	u, err := url.Parse(href)
+	if err != nil {
+		return "", notMarkdown(a)
+	}
+	switch u.Scheme {
+	case "http", "https", "mailto", "zotero", "obsidian":
+	default:
+		return "", notMarkdown(a)
+	}
+	title := a.attr("title")
+	if label == href && title == "" && !strings.ContainsAny(href, " <>") {
+		return href, nil
+	}
+	dest := markdownURLEscaper.Replace(href)
+	if title != "" {
+		dest += ` "` + markdownTitleEscaper.Replace(title) + `"`
+	}
+	return "[" + strings.NewReplacer("[", `\[`, "]", `\]`).Replace(label) + "](" + dest + ")", nil
 }
 
 // markdownHTMLStart matches the only text CommonMark can read as HTML: a "<"
@@ -357,42 +706,4 @@ var markdownHTMLEntityUnescaper = strings.NewReplacer("&amp;", "&", "&lt;", "<",
 // a vault author who wrote "&copy;" means those literal characters.
 func unescapeMarkdownHTML(s string) string {
 	return markdownHTMLEntityUnescaper.Replace(s)
-}
-
-// stripHTMLTags removes <...> spans. Safe on Zotero-sanitized note HTML, where
-// any literal '<' in content is entity-escaped (so the only raw '<' are tags).
-func stripHTMLTags(s string) string {
-	var b strings.Builder
-	depth := 0
-	var quote rune
-	for _, r := range s {
-		if depth == 0 {
-			if r == '<' {
-				depth++
-			} else {
-				b.WriteRune(r)
-			}
-			continue
-		}
-
-		if quote != 0 {
-			if r == quote {
-				quote = 0
-			}
-			continue
-		}
-
-		switch r {
-		case '<':
-			depth++
-		case '>':
-			depth--
-			if depth == 0 {
-				quote = 0
-			}
-		case '\'', '"':
-			quote = r
-		}
-	}
-	return b.String()
 }

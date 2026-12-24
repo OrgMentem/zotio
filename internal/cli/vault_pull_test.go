@@ -33,7 +33,7 @@ func TestRenderPullRoundTripPreservesTextSafely(t *testing.T) {
 		{md: "- not a list, just text\n- still text\n\n| table | row |", want: "- not a list, just text\n- still text\n\n| table | row |"},
 	}
 	for _, tc := range cases {
-		got := htmlNoteToMarkdown(markdownToNoteHTML("smith2024", tc.md))
+		got := pulledMarkdown(t, markdownToNoteHTML("smith2024", tc.md))
 		if got != tc.want {
 			t.Errorf("round-trip mismatch:\n in   %q\n got  %q\n want %q", tc.md, got, tc.want)
 		}
@@ -43,7 +43,7 @@ func TestRenderPullRoundTripPreservesTextSafely(t *testing.T) {
 func TestVaultPullPushEntityRoundTripIsIdempotent(t *testing.T) {
 	original := "<h1>Obsidian notes — paper</h1><p><em>Managed from the vault by zotio. Edit in Obsidian.</em></p>" +
 		"<p>A &amp; B</p><p>x &lt; y &gt; z</p><p>literal &amp;amp;</p>"
-	pulled := htmlNoteToMarkdown(original)
+	pulled := pulledMarkdown(t, original)
 	wantPulled := "A & B\n\nx < y > z\n\nliteral &amp;amp;"
 	if pulled != wantPulled {
 		t.Fatalf("pulled Markdown = %q, want %q", pulled, wantPulled)
@@ -53,7 +53,7 @@ func TestVaultPullPushEntityRoundTripIsIdempotent(t *testing.T) {
 	if pushed != original {
 		t.Fatalf("pushed HTML = %q, want original %q", pushed, original)
 	}
-	if pulledAgain := htmlNoteToMarkdown(pushed); pulledAgain != pulled {
+	if pulledAgain := pulledMarkdown(t, pushed); pulledAgain != pulled {
 		t.Fatalf("second pull = %q, want %q", pulledAgain, pulled)
 	}
 }
@@ -64,7 +64,7 @@ func TestHTMLNoteToMarkdownEscapesDecodedRemoteMarkup(t *testing.T) {
 		"<p>&lt;img src=x onerror=alert(1)&gt;</p>" +
 		"<p>&amp;lt;iframe src=evil&amp;gt;</p>"
 
-	got := htmlNoteToMarkdown(noteHTML)
+	got := pulledMarkdown(t, noteHTML)
 	want := "&lt;script>alert(1)&lt;/script>\n\n" +
 		"&lt;img src=x onerror=alert(1)>\n\n" +
 		"&amp;lt;iframe src=evil&amp;gt;"
@@ -82,29 +82,6 @@ func TestIsManagedNoteHTML(t *testing.T) {
 	}
 	if isManagedNoteHTML("<p>some unrelated Zotero note</p>") {
 		t.Errorf("foreign note must not be treated as managed")
-	}
-}
-
-func TestStripHTMLTags(t *testing.T) {
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{name: "quoted double attribute", in: `<a title="Click > Here">text</a>`, want: "text"},
-		{name: "quoted single attribute", in: `<span data-x='a > b'>y</span>`, want: "y"},
-		{name: "single quote within double-quoted attribute", in: `<a title="Click ' > Here">text</a>`, want: "text"},
-		{name: "double quote within single-quoted attribute", in: `<span data-x='a " > b'>y</span>`, want: "y"},
-		{name: "ordinary tags", in: "<b>bold</b>", want: "bold"},
-		{name: "bare greater-than text", in: "a > b", want: "a > b"},
-		{name: "unterminated quote", in: `<a title="Click > Here`, want: ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := stripHTMLTags(tc.in); got != tc.want {
-				t.Errorf("stripHTMLTags(%q) = %q, want %q", tc.in, got, tc.want)
-			}
-		})
 	}
 }
 
@@ -228,7 +205,11 @@ func TestVaultPullPreviewsWithoutWriting(t *testing.T) {
 // pulledMarkdown converts note HTML that the converter must accept.
 func pulledMarkdown(t *testing.T, noteHTML string) string {
 	t.Helper()
-	return htmlNoteToMarkdown(noteHTML)
+	md, err := htmlNoteToMarkdown(noteHTML)
+	if err != nil {
+		t.Fatalf("htmlNoteToMarkdown(%q): %v", noteHTML, err)
+	}
+	return md
 }
 
 func TestVaultPullKeepsQuotesCalloutsAndAmpersands(t *testing.T) {
@@ -242,5 +223,50 @@ func TestVaultPullKeepsParagraphsThatLookLikeTheHeader(t *testing.T) {
 	const md = "Managed from the vault team meeting\n\nObsidian notes — are great\n\nrest"
 	if got := pulledMarkdown(t, markdownToNoteHTML("k", md)); got != md {
 		t.Fatalf("round trip = %q, want %q", got, md)
+	}
+}
+
+// editorSavedNote has the shape zotero/note-editor serializes
+// (src/core/schema/transformer.js, buildToHTML): a schema-version wrapper,
+// newlines around blocks, and single-paragraph list items unwrapped.
+func editorSavedNote(body string) string {
+	return "<div data-schema-version=\"9\"><h1>Obsidian notes — " + vaultRecoveryCite + "</h1>\n" +
+		"<p><em>Managed from the vault by zotio. Edit in Obsidian.</em></p>\n" + body + "\n</div>"
+}
+
+func pullRecovery(t *testing.T, remoteHTML string) (pushResult, *pushNote) {
+	t.Helper()
+	n := vaultRecoveryFixture(t, "original", vaultRecoveryBaseline("original"))
+	c := vaultRecoveryClient(t, &vaultRecoveryRemote{version: 8, html: remoteHTML})
+	res := pullOne(c, filepath.Dir(n.path), "", n, &rootFlags{maxChanges: -1}, false)
+	return res, vaultRecoveryParse(t, n.path)
+}
+
+func TestVaultPullReadsEditorSavedNote(t *testing.T) {
+	res, after := pullRecovery(t, editorSavedNote(
+		"<p>Intro <strong>bold</strong> and <em>it </em><a href=\"https://example.org/a\" rel=\"noopener noreferrer nofollow\">link</a></p>\n"+
+			"<ul>\n<li>\none\n</li>\n<li>\ntwo\n<ol>\n<li>\nsub\n</li>\n</ol>\n</li>\n</ul>\n"+
+			"<p></p>\n<blockquote>\n<p>quoted</p>\n</blockquote>\n<pre>x := 1\ny := 2</pre>\n"+
+			"<p>two  \u00a0spaces <code>a*b</code> <span style=\"text-decoration: line-through\">gone</span></p>"))
+	want := "Intro **bold** and *it* [link](https://example.org/a)\n\n- one\n- two\n  1. sub\n\n\n> quoted\n\n```\nx := 1\ny := 2\n```\n\ntwo   spaces `a*b` ~~gone~~"
+	if res.Status != "pulled" || after.region != want {
+		t.Fatalf("pull = %+v\nregion %q\nwant   %q", res, after.region, want)
+	}
+}
+
+func TestVaultPullRefusesContentMarkdownCannotCarry(t *testing.T) {
+	for name, body := range map[string]string{
+		"table":    "<table>\n<tbody>\n<tr>\n<td>\n<p>cell</p>\n</td>\n</tr>\n</tbody>\n</table>",
+		"image":    "<p><img data-attachment-key=\"ABCD2345\"></p>",
+		"citation": "<p><span class=\"citation\" data-citation=\"x\">(<span class=\"citation-item\">A, 2020</span>)</span></p>",
+		"color":    "<p><span style=\"color: #ff0000\">red</span></p>",
+		"script":   "<p><a href=\"javascript:alert(1)\">x</a></p>",
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, after := pullRecovery(t, editorSavedNote(body))
+			if res.Status != "skipped" || !strings.Contains(res.Note, "cannot carry") || after.region != "original" {
+				t.Fatalf("pull = %+v, region %q; want a refusal that keeps the region", res, after.region)
+			}
+		})
 	}
 }
