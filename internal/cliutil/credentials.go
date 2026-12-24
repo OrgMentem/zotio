@@ -3,6 +3,7 @@
 package cliutil
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -47,6 +48,12 @@ func CredentialsFilePath() (string, error) {
 	return credentialsPath()
 }
 
+// UnmarshalTOML decodes a user-editable TOML file. PowerShell 5.1 and older
+// Notepad versions save UTF-8 with a byte order mark, which TOML does not allow.
+func UnmarshalTOML(data []byte, v any) error {
+	return toml.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), v)
+}
+
 func LoadCredentials() (*Credentials, bool, error) {
 	path, err := credentialsPath()
 	if err != nil {
@@ -61,7 +68,7 @@ func LoadCredentials() (*Credentials, bool, error) {
 		return nil, false, nil
 	}
 	var creds Credentials
-	if err := toml.Unmarshal(data, &creds); err != nil {
+	if err := UnmarshalTOML(data, &creds); err != nil {
 		warnCredentialsIssue(path, "parse", err)
 		return nil, false, nil
 	}

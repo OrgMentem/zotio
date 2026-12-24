@@ -280,3 +280,22 @@ func TestSetUpdateChecksEnabledFailedPersistLeavesLiveUnchanged(t *testing.T) {
 		t.Fatal("reloaded config enabled checks after persisting false")
 	}
 }
+
+// Windows editors save UTF-8 with a byte order mark.
+func TestLoadAcceptsByteOrderMark(t *testing.T) {
+	for _, name := range []string{"ZOTERO_API_KEY", "ZOTERO_BASE_URL", "ZOTERO_USER_ID", "ZOTIO_DEMO"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("HOME", t.TempDir())
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("\xef\xbb\xbfuser_id = \"42\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.UserID != "42" {
+		t.Fatalf("UserID = %q, want 42", cfg.UserID)
+	}
+}
