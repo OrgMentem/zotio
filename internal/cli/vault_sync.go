@@ -493,6 +493,7 @@ func vaultMergeRefusal(existing []byte, meta vaultMeta) string {
 		return ""
 	}
 	id := parseVaultNoteIdentity(string(existing))
+	_, _, _, annOK := annotationBlockSpan(string(existing))
 	switch {
 	case id.key == "":
 		return ""
@@ -500,6 +501,8 @@ func vaultMergeRefusal(existing []byte, meta vaultMeta) string {
 		return "note now belongs to item " + id.key + "; left unmodified"
 	case id.recordedLibrary() != "" && vaultLibrariesDiffer(id.recordedLibrary(), meta.Library):
 		return "note belongs to library " + vaultLibraryLabel(id.recordedLibrary()) + ", not " + vaultLibraryLabel(meta.Library) + "; left unmodified"
+	case !annOK:
+		return "damaged annotation markers: need one begin line followed by one end line, both outside the notes markers; left unmodified"
 	}
 	return ""
 }
@@ -1606,16 +1609,43 @@ func mergeLogseqNote(existing string, managed []fmEntry, annBlock string) (strin
 	return strings.Join(out, "\n") + "\n" + body, boundary
 }
 
-// replaceManagedBlock swaps the fenced annotations block for annBlock, or
-// appends a new one (with heading) when no managed block exists yet.
-func replaceManagedBlock(body, annBlock string) string {
-	start := strings.Index(body, vaultAnnBegin)
-	if start >= 0 {
-		rel := strings.Index(body[start:], vaultAnnEnd)
-		if rel >= 0 {
-			endAbs := start + rel + len(vaultAnnEnd)
-			return body[:start] + annBlock + body[endAbs:]
+// annotationBlockSpan locates the managed annotations block by its marker
+// lines. found is false when the note has neither marker. ok is false unless
+// the markers are absent or one well-ordered pair that encloses no notes marker:
+// otherwise no byte range is safe to replace, or to append a second block beside.
+func annotationBlockSpan(s string) (start, end int, found, ok bool) {
+	begins, ends, offset := 0, 0, 0
+	for _, ln := range strings.SplitAfter(s, "\n") {
+		switch strings.TrimSpace(ln) {
+		case vaultAnnBegin:
+			begins++
+			start = offset + strings.Index(ln, vaultAnnBegin)
+		case vaultAnnEnd:
+			ends++
+			end = offset + strings.Index(ln, vaultAnnEnd) + len(vaultAnnEnd)
 		}
+		offset += len(ln)
+	}
+	if begins == 0 && ends == 0 {
+		return 0, 0, false, true
+	}
+	if begins != 1 || ends != 1 || end < start ||
+		wholeLineCount(s[start:end], vaultNotesBegin)+wholeLineCount(s[start:end], vaultNotesEnd) > 0 {
+		return 0, 0, false, false
+	}
+	return start, end, true, true
+}
+
+// replaceManagedBlock swaps the fenced annotations block for annBlock, or
+// appends a new one (with heading) when the note has none. A body with damaged
+// markers is returned unchanged.
+func replaceManagedBlock(body, annBlock string) string {
+	start, end, found, ok := annotationBlockSpan(body)
+	switch {
+	case !ok:
+		return body
+	case found:
+		return body[:start] + annBlock + body[end:]
 	}
 	trimmed := strings.TrimRight(body, "\n")
 	if trimmed == "" {
