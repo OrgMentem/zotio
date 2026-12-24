@@ -48,12 +48,28 @@ func newItemsRestoreCmd(flags *rootFlags) *cobra.Command {
 				// here is NOT a no-op: delete's target state ("gone") is already
 				// satisfied when the item is missing, but restore's ("present and
 				// undeleted") can never be reached, so it is a genuine error.
-				_, version, verErr := c.GetWithVersion(path, nil)
+				body, version, verErr := c.GetWithVersion(path, nil)
 				if verErr != nil {
 					return classifyAPIError(verErr, flags)
 				}
 				if version <= 0 {
 					return apiErr(fmt.Errorf("reading item version for %s: response did not include a version", key))
+				}
+				// A live item must not report an applied restore: `journal undo`
+				// inverts every applied restore and would trash it. A body that
+				// does not say still gets the restore.
+				if trashed, readable := itemTrashState(body); readable && !trashed {
+					ops = append(ops, mutation.Op{
+						ID:              "items.restore:" + key,
+						Key:             key,
+						Kind:            "item_restore",
+						ExpectedVersion: version,
+						NoOpReason: map[string]any{
+							"code":    "not_trashed",
+							"message": "item is not in the trash; there is nothing to restore",
+						},
+					})
+					continue
 				}
 				ops = append(ops, mutation.Op{
 					ID:              "items.restore:" + key,
