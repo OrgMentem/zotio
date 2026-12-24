@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"zotio/internal/config"
 	"zotio/internal/store"
 )
 
@@ -33,6 +34,16 @@ func isolateLibraryIdentityEnv(t *testing.T, baseURL, userID string) {
 	saved := activeGroupIDLocked()
 	setActiveGroupID("")
 	t.Cleanup(func() { setActiveGroupID(saved) })
+}
+
+// libraryIdentityFor is the configured identity of the library a write reaches.
+func libraryIdentityFor(configPath, group string) (string, error) {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return "", configErr(err)
+	}
+	identity, _ := configuredLibrary(cfg, group, true)
+	return identity, nil
 }
 
 func TestLibraryIdentityForUsesOfflineEvidence(t *testing.T) {
@@ -83,7 +94,7 @@ func TestTargetLibraryIdentityReadsTheMirrorLibrary(t *testing.T) {
 	flags := &rootFlags{maxChanges: -1}
 	identity := func() (string, string, error) {
 		t.Helper()
-		return flags.targetLibraryIdentityOrMirror(context.Background())
+		return flags.libraryIdentityOrMirror(context.Background(), true)
 	}
 	if got, warning, err := identity(); err != nil || got != "" || warning != "" {
 		t.Fatalf("without a mirror: %q, %q, %v; want unknown", got, warning, err)
@@ -132,7 +143,7 @@ func TestMirrorLibraryIgnoresRowsWithoutALibraryType(t *testing.T) {
 	seedIdentityMirror(t,
 		`{"key":"ABCD2345","version":1,"library":{"id":7},"data":{"key":"ABCD2345","itemType":"book"}}`,
 		`{"key":"BCDE3456","version":1,"library":{"type":"user","id":555},"data":{"key":"BCDE3456","itemType":"book"}}`)
-	if got, _, err := (&rootFlags{maxChanges: -1}).targetLibraryIdentityOrMirror(context.Background()); err != nil || got != "users/555" {
+	if got, _, err := (&rootFlags{maxChanges: -1}).libraryIdentityOrMirror(context.Background(), true); err != nil || got != "users/555" {
 		t.Fatalf("identity = %q, %v; want users/555 with the untyped row ignored", got, err)
 	}
 }
