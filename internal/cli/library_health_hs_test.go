@@ -205,6 +205,11 @@ func TestLibraryHealthUnsyncedLibraryRefusesGatedRun(t *testing.T) {
 			if code := ExitCode(err); code != tc.wantCode {
 				t.Fatalf("exit = %d (%v), want %d", code, err, tc.wantCode)
 			}
+			if slices.Contains(tc.args, "--badge") {
+				if badge := decodeHealthBaselineBadge(t, out.String()); badge.Message != "not synced" {
+					t.Errorf("badge = %+v, want not synced", badge)
+				}
+			}
 			if !tc.wantEnvelope {
 				return
 			}

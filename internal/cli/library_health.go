@@ -508,7 +508,9 @@ its precondition is unmet, the command refuses loudly (exit 9) rather than passi
 On a Web-only setup (the configured API is not the Zotero desktop local API)
 there are no local attachment files to verify, so the broken-attachment check
 is reported as not applicable and does not block --fail-on or --fail-on-new.`,
-		Annotations: map[string]string{"mcp:read-only": "true", "mcp:writes-files": "true"},
+		// The store preflight runs in RunE, where a badge run can answer with a
+		// badge instead of an error object.
+		Annotations: map[string]string{"mcp:read-only": "true", "mcp:writes-files": "true", preflightAnnotationKey: preflightAnnotationSkip},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := requireMirrorOnlySource(flags, cmd.CommandPath()); err != nil {
 				return err
@@ -614,16 +616,25 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				}
 				return err
 			}
-			rawDB, err := openStoreForRead(cmd.Context(), "zotio")
-			if err != nil {
-				return refuse(fmt.Errorf("opening database: %w", err))
-			}
 			// badge CI must fail loudly before a local sync exists.
 			notSyncedBadge := func(detail string) error {
 				if err := printHealthBadge(cmd, healthBadge{SchemaVersion: 1, Label: flagBadgeLabel, Message: "not synced", Color: "lightgrey"}); err != nil {
 					return err
 				}
 				return preconditionErr(fmt.Errorf("library health: %s; run '%s' first", detail, libraryScopedCommand(flags, "zotio sync")))
+			}
+			if flagBadge {
+				if ok, detail, err := checkSyncedStorePrecondition(cmd.Context(), flags, cmd, capabilityEntry{}); err != nil {
+					return refuse(err)
+				} else if !ok {
+					return notSyncedBadge(detail)
+				}
+			} else if err := runDeclaredCapabilityPreflight(cmd, flags); err != nil {
+				return err
+			}
+			rawDB, err := openStoreForRead(cmd.Context(), "zotio")
+			if err != nil {
+				return refuse(fmt.Errorf("opening database: %w", err))
 			}
 			if rawDB == nil {
 				if flagBadge {
@@ -2148,32 +2159,39 @@ func findingKindLabel(f Finding) string {
 	return colorForSeverity(f.Severity, "["+f.Kind+"]")
 }
 
+// formatFindingLine renders one finding. Titles, tags and evidence are library
+// text, so control bytes in them are replaced: they could forge a line or move
+// the cursor. The colored label is ours and stays.
 func formatFindingLine(f Finding) string {
-	kind := findingKindLabel(f)
+	return findingKindLabel(f) + sanitizeForTerminal(formatFindingBody(f))
+}
+
+// formatFindingBody is the text after the label, with its leading space.
+func formatFindingBody(f Finding) string {
 	switch f.Kind {
 	case "duplicate_candidates":
-		return fmt.Sprintf("%s %s=%q (%v items)", kind, sqlStringValue(f.Evidence["group"]), sqlStringValue(f.Evidence["value"]), f.Evidence["count"])
+		return fmt.Sprintf(" %s=%q (%v items)", sqlStringValue(f.Evidence["group"]), sqlStringValue(f.Evidence["value"]), f.Evidence["count"])
 	case "doi_title_mismatch":
-		return fmt.Sprintf("%s doi=%q titles differ (%v items)", kind, sqlStringValue(f.Evidence["value"]), f.Evidence["count"])
+		return fmt.Sprintf(" doi=%q titles differ (%v items)", sqlStringValue(f.Evidence["value"]), f.Evidence["count"])
 	case itemInDeletedCollectionKind:
-		return itemInDeletedCollectionLine(kind, f)
+		return itemInDeletedCollectionLine(f)
 	case "doi_invalid":
-		line := fmt.Sprintf("%s %s", kind, f.ItemKey)
+		line := fmt.Sprintf(" %s", f.ItemKey)
 		if f.Title != "" {
 			line += " " + f.Title
 		}
 		return line + fmt.Sprintf(" (DOI field: %q)", sqlStringValue(f.Evidence["doi"]))
 	case duplicateAttachmentBytesKind:
-		line := fmt.Sprintf("%s md5=%s %s (%v copies)", kind, sqlStringValue(f.Evidence["value"]), sqlStringValue(f.Evidence["class"]), f.Evidence["count"])
+		line := fmt.Sprintf(" md5=%s %s (%v copies)", sqlStringValue(f.Evidence["value"]), sqlStringValue(f.Evidence["class"]), f.Evidence["count"])
 		if b, ok := f.Evidence["reclaimable_bytes"]; ok {
 			line += fmt.Sprintf(", %v bytes reclaimable", b)
 		}
 		return line
 	case "tag_drift":
-		return fmt.Sprintf("%s %q <- %v (%v items)", kind, sqlStringValue(f.Evidence["canonical"]), f.Evidence["aliases"], f.Evidence["total_items"])
+		return fmt.Sprintf(" %q <- %v (%v items)", sqlStringValue(f.Evidence["canonical"]), f.Evidence["aliases"], f.Evidence["total_items"])
 	case "retracted_item":
 		// surface CrossRef notice DOI/date in human health output.
-		line := fmt.Sprintf("%s %s", kind, f.ItemKey)
+		line := fmt.Sprintf(" %s", f.ItemKey)
 		if f.Title != "" {
 			line += " " + f.Title
 		}
@@ -2186,7 +2204,7 @@ func formatFindingLine(f Finding) string {
 		}
 		return line
 	default:
-		line := fmt.Sprintf("%s %s", kind, f.ItemKey)
+		line := fmt.Sprintf(" %s", f.ItemKey)
 		if f.Title != "" {
 			line += " " + f.Title
 		}

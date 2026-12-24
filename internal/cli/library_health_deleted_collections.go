@@ -226,8 +226,8 @@ func itemInDeletedCollectionFinding(key, title string, trashed []staleCollection
 
 // itemInDeletedCollectionLine is the human report line: the item and each
 // stale collection key with its state.
-func itemInDeletedCollectionLine(kind string, f Finding) string {
-	line := fmt.Sprintf("%s %s", kind, f.ItemKey)
+func itemInDeletedCollectionLine(f Finding) string {
+	line := " " + f.ItemKey
 	if f.Title != "" {
 		line += " " + f.Title
 	}

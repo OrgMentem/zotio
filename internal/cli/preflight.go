@@ -130,7 +130,7 @@ func runDeclaredCapabilityPreflight(cmd *cobra.Command, flags *rootFlags) error 
 
 func commandPreconditionRemediation(ctx context.Context, flags *rootFlags, cmd *cobra.Command, req string) []string {
 	if req == preconditionSyncedStore && commandNeedsItemsMirror(cmd) {
-		return importItemsMirrorRemediation()
+		return librarySyncRemediation(flags, importItemsMirrorRemediation(), "zotio sync --resources items")
 	}
 	return remediationFor(ctx, flags, req)
 }

@@ -43,3 +43,19 @@ func TestLibraryHealthCleanReportListsNoFindingsAsEmptyArray(t *testing.T) {
 		t.Fatal("findings marshals as null, want []")
 	}
 }
+
+// Library text reaches the terminal through these lines.
+func TestFormatFindingLineCleansLibraryText(t *testing.T) {
+	const hostile = "Title\x1b[2J\n  [citekey_conflict] FAKE"
+	for _, f := range []Finding{
+		{Kind: "missing_doi", ItemKey: "K1", Title: hostile},
+		{Kind: "doi_invalid", ItemKey: "K1", Title: hostile},
+		{Kind: "retracted_item", ItemKey: "K1", Title: hostile, Evidence: map[string]any{"notice_doi": hostile}},
+		{Kind: itemInDeletedCollectionKind, ItemKey: "K1", Title: hostile},
+		{Kind: "tag_drift", Evidence: map[string]any{"canonical": "a", "aliases": []string{hostile}, "total_items": 1}},
+	} {
+		if line := formatFindingLine(f); strings.ContainsAny(line, "\n\x1b") {
+			t.Errorf("%s line = %q, want no control bytes", f.Kind, line)
+		}
+	}
+}
