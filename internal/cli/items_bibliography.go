@@ -669,6 +669,12 @@ func renderedBibliography(c bibliographyGetter, keys []string, format, style str
 			out.WriteByte('\n')
 		}
 	}
+	// Zotero makes generated entry keys unique within one export run only:
+	// one request, or one record for the per-item manuscript export. Rename a
+	// repeat across runs the way Zotero does inside one, as collections export does.
+	if format == "bibtex" || format == "biblatex" {
+		return []byte(deduplicateBibTeXCitationKeys(out.String(), make(map[string]bool))), nil
+	}
 	return out.Bytes(), nil
 }
 
