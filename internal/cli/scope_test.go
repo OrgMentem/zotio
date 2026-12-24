@@ -442,6 +442,9 @@ func TestLibraryHealthScopeFiltersToCohort(t *testing.T) {
 	if report.Scope.Expr != "item:P1" {
 		t.Errorf("scope expr = %q, want item:P1", report.Scope.Expr)
 	}
+	if len(report.Findings) == 0 {
+		t.Error("the scoped run dropped P1's own findings")
+	}
 	for _, f := range report.Findings {
 		if f.ItemKey != "" && f.ItemKey != "P1" {
 			t.Errorf("scoped run leaked a finding for %q (kind %s)", f.ItemKey, f.Kind)

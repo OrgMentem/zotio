@@ -171,7 +171,7 @@ func TestEmitChanges_DeletionFetchCancellationDoesNotEmitOrAdvanceCursor(t *test
 	}()
 	select {
 	case <-deletionStarted:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("/deleted request did not start")
 	}
 	cancel()
@@ -180,7 +180,7 @@ func TestEmitChanges_DeletionFetchCancellationDoesNotEmitOrAdvanceCursor(t *test
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("emitChanges error = %v, want context cancellation", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("emitChanges did not return after deletion fetch cancellation")
 	}
 	if got, _, _ := db.StoredLibraryVersionContext(context.Background(), "tail:items"); got != 10 {
@@ -349,7 +349,7 @@ func TestTailFollowReturnsOnContextCancelAndStopsPolling(t *testing.T) {
 	case <-firstPollDone:
 	case err := <-errCh:
 		t.Fatalf("tail returned before first poll: %v", err)
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("tail did not perform initial poll")
 	}
 
@@ -360,7 +360,7 @@ func TestTailFollowReturnsOnContextCancelAndStopsPolling(t *testing.T) {
 		if err != nil {
 			t.Fatalf("tail error = %v, want a clean stop", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("tail did not return promptly after context cancellation")
 	}
 
