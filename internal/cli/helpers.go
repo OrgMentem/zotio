@@ -1681,6 +1681,9 @@ type DataProvenance struct {
 	Reason       string     `json:"reason,omitempty"`        // why local was used: "user_requested", "api_unreachable", "no_search_endpoint"
 	ResourceType string     `json:"resource_type,omitempty"` // which resource type was queried
 	Freshness    any        `json:"freshness,omitempty"`     // optional machine-owned freshness metadata for covered command paths
+	// unfinishedPass names the resource whose first sync has not finished, so
+	// the local list answered from a prefix of it.
+	unfinishedPass string
 	// true when a local read applied the request's scopes
 	// (itemType/tag/collection/sort/limit) rather than dumping all synced rows.
 	Scoped bool `json:"scoped,omitempty"`

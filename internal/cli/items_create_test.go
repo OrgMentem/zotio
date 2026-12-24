@@ -1495,6 +1495,9 @@ func TestItemsCreateMirrorsCreatedItemsForLocalReads(t *testing.T) {
 
 			// The acceptance is a local READ, not a row: drive the same
 			// resolveLocal dispatch `--data-source local` uses.
+			if err := db.SaveSyncState("items", "", 1); err != nil {
+				t.Fatalf("mark items synced: %v", err)
+			}
 			listed, _, readErr := resolveLocal(context.Background(), "items", true, "/items", nil, "test")
 			if readErr != nil {
 				t.Fatalf("local items read: %v", readErr)

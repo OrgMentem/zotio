@@ -177,6 +177,9 @@ func TestItemsFindGainsResultsWrapper(t *testing.T) {
 	if _, _, err := db.UpsertBatch("items", seed); err != nil {
 		t.Fatalf("seed items: %v", err)
 	}
+	if err := db.SaveSyncState("items", "", len(seed)); err != nil {
+		t.Fatalf("mark items synced: %v", err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
@@ -242,6 +245,9 @@ func TestLocalRecordReadsGainResultsWrapper(t *testing.T) {
 	}
 	if _, _, err := db.UpsertBatch("items", seed); err != nil {
 		t.Fatalf("seed items: %v", err)
+	}
+	if err := db.SaveSyncState("items", "", len(seed)); err != nil {
+		t.Fatalf("mark items synced: %v", err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
