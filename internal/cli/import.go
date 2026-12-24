@@ -100,6 +100,9 @@ wins over --yes. Every record that would be sent counts against --max-changes.`,
 			default:
 				return usageErr(fmt.Errorf("unsupported import resource %q; valid resources: items, collections, searches", resource))
 			}
+			if flags.via == "connector" || strings.TrimSpace(flags.connectorTarget) != "" {
+				return usageErr(fmt.Errorf("import %s writes through the Web API; --via connector and --connector-target are not supported: use --via web, or zotio import file for the desktop connector", resource))
+			}
 			path := "/" + resource
 
 			var reader io.Reader
@@ -133,7 +136,11 @@ wins over --yes. Every record that would be sent counts against --max-changes.`,
 			var skipped, lineNo int
 			for scanner.Scan() {
 				lineNo++
-				line := strings.TrimSpace(scanner.Text())
+				line := scanner.Text()
+				if lineNo == 1 {
+					line = strings.TrimPrefix(line, "\ufeff")
+				}
+				line = strings.TrimSpace(line)
 				if line == "" || line[0] == '#' {
 					skipped++
 					continue
@@ -206,6 +213,10 @@ wins over --yes. Every record that would be sent counts against --max-changes.`,
 			if env.Result == nil {
 				// Preview: show the plan, never an "Import complete" line.
 				sortImportFailures(failures)
+				if len(failures) > 0 {
+					env.OK = false
+					env.Plan.Summary.Invalid += len(failures)
+				}
 				if err := renderImportPreview(cmd, flags, env, runErr, path, batch, failures); err != nil {
 					return err
 				}
