@@ -16,6 +16,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1550,15 +1551,22 @@ func redirectConnectorDialsToFixture(t *testing.T, srv *httptest.Server) {
 // refuses to guess when two recent same-title candidates exist.
 func TestConnectorCreateAmbiguousRecovery(t *testing.T) {
 	var attachmentResolverCalls int
+	var saved atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/connector/saveItems":
+			saved.Store(true)
 			http.Error(w, `{"error":"save failed"}`, http.StatusInternalServerError)
 		case "/connector/hasAttachmentResolvers", "/connector/saveAttachmentFromResolver":
 			attachmentResolverCalls++
 			http.Error(w, `{"error":"attachment must not be attempted"}`, http.StatusInternalServerError)
 		case "/users/0/items/top":
 			w.Header().Set("Content-Type", "application/json")
+			// Both candidates appear only after the save.
+			if !saved.Load() {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
 			added := time.Now().UTC().Format(time.RFC3339)
 			_ = json.NewEncoder(w).Encode([]map[string]any{
 				{"key": "STALE1", "title": "Ambiguous", "itemType": "journalArticle", "dateAdded": added},

@@ -271,6 +271,9 @@ func (f *reparentFake) server(t *testing.T) *httptest.Server {
 			_, _ = w.Write([]byte(`[]`))
 			return
 		}
+		f.mu.Lock()
+		saved := f.createdSession != ""
+		f.mu.Unlock()
 		added := f.markedAddedAt()
 		rows := []map[string]any{{
 			"key":       f.tempParentKey,
@@ -302,6 +305,10 @@ func (f *reparentFake) server(t *testing.T) *httptest.Server {
 					"abstractNote": f.currentAbstract(), "dateAdded": added,
 				},
 			})
+		}
+		if !saved {
+			// This run's parent and its twins are the leading rows.
+			rows = rows[matches:]
 		}
 		if f.strandedParentKey != "" {
 			rows = append(rows, map[string]any{
@@ -1707,7 +1714,7 @@ func TestConnectorReparentResumesByMarkerAfterSaveReturnsNoCandidate(t *testing.
 	fake := &reparentFake{
 		tempParentKey:    "TEMP0001",
 		attachChildren:   []string{"ATTACH01"},
-		topItemsEmptyFor: 3,
+		topItemsEmptyFor: 4,
 	}
 	srv := fake.server(t)
 	flags := reparentFlags(t, srv)
@@ -1721,8 +1728,8 @@ func TestConnectorReparentResumesByMarkerAfterSaveReturnsNoCandidate(t *testing.
 	if m["temp_parent_key"] != "TEMP0001" {
 		t.Fatalf("detail = %v, want the nonce-marked parent TEMP0001", detail)
 	}
-	if gets := fake.topItemsGets.Load(); gets != 5 {
-		t.Fatalf("/items/top calls = %d, want 5: resume, empty title recovery, empty marker probe, match, abandoned-parent cleanup", gets)
+	if gets := fake.topItemsGets.Load(); gets != 6 {
+		t.Fatalf("/items/top calls = %d, want 6: resume, before-save snapshot, empty title recovery, empty marker probe, match, abandoned-parent cleanup", gets)
 	}
 	var saveItems, saveAttachments int
 	for _, call := range fake.sequence() {
@@ -1747,7 +1754,7 @@ func TestConnectorReparentRefusesAmbiguousMarkerAfterSaveReturnsNoCandidate(t *t
 
 	fake := &reparentFake{
 		tempParentKey:    "TEMP0001",
-		topItemsEmptyFor: 2,
+		topItemsEmptyFor: 3,
 		topItemsMatches:  2,
 	}
 	srv := fake.server(t)
@@ -1760,8 +1767,8 @@ func TestConnectorReparentRefusesAmbiguousMarkerAfterSaveReturnsNoCandidate(t *t
 	if err == nil || status != "conflict" || !strings.Contains(err.Error(), "refusing to guess") {
 		t.Fatalf("status=%q error=%v, want an ambiguity refusal", status, err)
 	}
-	if gets := fake.topItemsGets.Load(); gets != 4 {
-		t.Fatalf("/items/top calls = %d, want 4: resume, empty title recovery, ambiguous marker probe, abandoned-parent cleanup", gets)
+	if gets := fake.topItemsGets.Load(); gets != 5 {
+		t.Fatalf("/items/top calls = %d, want 5: resume, before-save snapshot, empty title recovery, ambiguous marker probe, abandoned-parent cleanup", gets)
 	}
 	var saveItems, saveAttachments int
 	for _, call := range fake.sequence() {
@@ -1810,7 +1817,7 @@ func TestConnectorReparentCancelsMarkerPollingAfterSaveReturnsNoCandidate(t *tes
 		done <- outcome{status: status, err: err}
 	}()
 
-	for seen := int64(0); seen < 3; {
+	for seen := int64(0); seen < 4; {
 		select {
 		case seen = <-fake.topItemsObserved:
 		case <-time.After(5 * time.Second):
@@ -1828,8 +1835,8 @@ func TestConnectorReparentCancelsMarkerPollingAfterSaveReturnsNoCandidate(t *tes
 	if got.status != "conflict" || !errors.Is(got.err, context.Canceled) {
 		t.Fatalf("status=%q error=%v, want context cancellation", got.status, got.err)
 	}
-	if gets := fake.topItemsGets.Load(); gets != 3 {
-		t.Fatalf("/items/top calls = %d, want 3 with no probe after cancellation", gets)
+	if gets := fake.topItemsGets.Load(); gets != 4 {
+		t.Fatalf("/items/top calls = %d, want 4 with no probe after cancellation", gets)
 	}
 	var saveItems, saveAttachments int
 	for _, call := range fake.sequence() {
@@ -1866,8 +1873,8 @@ func TestConnectorReparentDeadlineStopsMarkerPollingAfterSaveReturnsNoCandidate(
 	if status != "conflict" || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("status=%q error=%v, want deadline termination", status, err)
 	}
-	if gets := fake.topItemsGets.Load(); gets != 3 {
-		t.Fatalf("/items/top calls = %d, want 3 with no probe after the deadline", gets)
+	if gets := fake.topItemsGets.Load(); gets != 4 {
+		t.Fatalf("/items/top calls = %d, want 4 with no probe after the deadline", gets)
 	}
 	var saveItems, saveAttachments int
 	for _, call := range fake.sequence() {
@@ -2387,7 +2394,8 @@ func TestTempParentKeyAfterCreateErrorNeverReportsAnUnverifiedKey(t *testing.T) 
 	})
 
 	t.Run("marker lookup hit is kept", func(t *testing.T) {
-		fake := &reparentFake{tempParentKey: "TEMP0001"}
+		// createdSession: this run's save has happened, so the parent is listed.
+		fake := &reparentFake{tempParentKey: "TEMP0001", createdSession: "sess"}
 		fake.createdAbstract = connectorTempParentMarker(nonce, target)
 		srv := fake.server(t)
 		flags := reparentFlags(t, srv)

@@ -380,7 +380,8 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 		// instant). Reporting `failed` for a write that succeeded makes a
 		// retrying caller mint a duplicate on every attempt while appearing to
 		// make no progress, so confirm against the library before believing it.
-		createdAfter := time.Now().UTC().Add(-recentItemClockSkew)
+		mark := markConnectorSave(ctx, flags)
+		createdAfter := mark.after
 		defer invalidateAfterConnectorWrite(flags)
 		var recovered, connectorError string
 		saveErr := conn.SaveItems(ctx, sessionID, sourceURI, []map[string]any{item})
@@ -394,7 +395,7 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 					CreatedAfter: createdAfter, ConnectorError: saveErr.Error(),
 				}, fmt.Errorf("connector save outcome is unresolved; refusing an automatic retry: %w", saveErr)
 			}
-			key, matched, lookupErr := confirmConnectorCreate(ctx, flags, item, createdAfter)
+			key, matched, lookupErr := mark.confirm(ctx, flags, item)
 			if lookupErr != nil {
 				// The lookup never finished, so nothing proves the save did not
 				// land. Reporting saveErr alone would read as a clean failure and
@@ -425,7 +426,7 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 				// journaled and the target failure is reported separately.
 				resolved := recovered
 				if resolved == "" {
-					resolved, _, _ = confirmConnectorCreate(ctx, flags, item, createdAfter)
+					resolved, _, _ = mark.confirm(ctx, flags, item)
 				}
 				if opt.preserveUnresolvedConnectorWrite {
 					resolved = ""
@@ -441,7 +442,7 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 		// so an unresolved lookup is reported as such rather than failing a write
 		// that already succeeded.
 		if recovered == "" {
-			recovered, _, _ = confirmConnectorCreate(ctx, flags, item, createdAfter)
+			recovered, _, _ = mark.confirm(ctx, flags, item)
 		}
 		return itemCreateResult{Via: "connector", Session: sessionID, ConnKey: connectorKey, WebKey: recovered, CreatedAfter: createdAfter, ConnectorError: connectorError}, nil
 	default:
@@ -449,20 +450,45 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 	}
 }
 
-// confirmConnectorCreate asks the library whether a connector write that
-// reported an error actually landed. Best-effort: an unresolvable answer leaves
-// the original error in place.
+// connectorSaveMark is what a connector create records before SaveItems, so
+// that it can later tell its own item from one the library already had.
+type connectorSaveMark struct {
+	after time.Time
+	prior map[string]bool
+	// err is why the earlier items are unknown. The create still goes ahead,
+	// but no key is then confirmed for it.
+	err error
+}
+
+// markConnectorSave snapshots the recently added items. Call it before SaveItems.
+func markConnectorSave(ctx context.Context, flags *rootFlags) connectorSaveMark {
+	after := time.Now().UTC().Add(-recentItemClockSkew)
+	prior, err := snapshotRecentParents(ctx, flags, after)
+	return connectorSaveMark{after: after, prior: prior, err: err}
+}
+
+// confirmConnectorCreate matches on title, type and time only, so it can adopt
+// an item that predates the save; prefer markConnectorSave.
+func confirmConnectorCreate(ctx context.Context, flags *rootFlags, item map[string]any, createdAfter time.Time) (string, int, error) {
+	return connectorSaveMark{after: createdAfter}.confirm(ctx, flags, item)
+}
+
+// confirm asks the library for the item this save created. Best-effort: an
+// unresolvable answer leaves the original error in place.
 //
 // ctx bounds the whole poll, not only the HTTP probes. The inter-probe sleep
 // used context.Background(), so a cancelled run could not shorten a wait in
 // progress: on the CLI an interrupt was delayed one interval per iteration, and
 // under the MCP server a cancelled command_run still held its mirrored-command
 // slot for the rest of the recovery window.
-func confirmConnectorCreate(ctx context.Context, flags *rootFlags, item map[string]any, createdAfter time.Time) (string, int, error) {
+func (m connectorSaveMark) confirm(ctx context.Context, flags *rootFlags, item map[string]any) (string, int, error) {
 	title, _ := item["title"].(string)
 	itemType, _ := item["itemType"].(string)
 	if title == "" || itemType == "" {
 		return "", 0, fmt.Errorf("cannot confirm connector create without title and itemType")
+	}
+	if m.err != nil {
+		return "", 0, fmt.Errorf("cannot tell this save's item from earlier ones: reading the library before the save failed: %w", m.err)
 	}
 	c, err := flags.newClient()
 	if err != nil {
@@ -482,7 +508,7 @@ func confirmConnectorCreate(ctx context.Context, flags *rootFlags, item map[stri
 		deadline = ctxDeadline
 	}
 	for {
-		key, matched, err := findRecentlyAddedItemKey(c, title, itemType, createdAfter)
+		key, matched, err := findRecentlyAddedItemKey(c, title, itemType, m.after, m.prior)
 		if err != nil || key != "" || matched > 1 || time.Now().After(deadline) {
 			return key, matched, err
 		}

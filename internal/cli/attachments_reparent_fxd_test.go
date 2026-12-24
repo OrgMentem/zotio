@@ -163,10 +163,10 @@ func TestFxdConnectorReparentUnresolvedTempParentIsJournaledConflict(t *testing.
 		case "/users/0/items/top":
 			mu.Lock()
 			topReads++
-			first := topReads == 1
+			beforeSave := topReads <= 2
 			mu.Unlock()
-			if first {
-				// The resume lookup before the create finds nothing to adopt.
+			if beforeSave {
+				// The resume lookup and the before-save snapshot find nothing.
 				_, _ = w.Write([]byte(`[]`))
 				return
 			}
