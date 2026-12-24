@@ -1635,6 +1635,9 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 			versionFixed = true
 		}
 	}
+	// resumed is set while the pass reads only the suffix of an earlier
+	// process's walk.
+	resumed := resumeTotal != nil
 	if existingCursor == "" {
 		if restartErr := db.RestartSyncCursorContext(ctx, resource, ""); restartErr != nil {
 			return syncResult{Resource: resource, Err: fmt.Errorf("starting sync pass for %s: %w", resource, restartErr), Duration: time.Since(started)}
@@ -1690,8 +1693,10 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 		return syncResult{Resource: resource, Err: err, Duration: time.Since(started)}
 	}
 
-	// Keys the plane reported during an unfiltered walk; drives the sweep.
+	// Keys the walk reported: the evidence for the sweep, and what a moved
+	// listing is compared against (sync_moved.go).
 	seenKeys := map[string]bool{}
+	keyParam := listingKeyParam(resource)
 	// observedEveryObject reports whether every request in this pass could
 	// witness the resource's WHOLE key set, which is what the sweep needs and
 	// what the `full` flag does not establish. See syncRequestObservesEveryObject.
@@ -1843,6 +1848,7 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 					return failPass(fmt.Errorf("discarding unverified resume cursor for %s: %w", resource, restartErr))
 				}
 				cursor = ""
+				resumed = false
 				listingVersion = 0
 				listingVersionFixed = false
 				// Keep effectiveSince and the original watermark. No rows
@@ -2016,8 +2022,7 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 		// "primary_key_unresolved" the first time any single item
 		// fails, and the F4b "stored_count_zero_after_extraction"
 		// probe when extraction succeeded but rows still didn't land.
-		// Record the keys for a full pass or an unfiltered schema walk.
-		if full || resource == "schema" {
+		if full || resource == "schema" || keyParam != "" {
 			for _, entry := range items {
 				if key := pendingWriteID(canonicalStoreResource(resource), entry); key != "" {
 					seenKeys[key] = true
@@ -2223,7 +2228,49 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 	// defensive exits keep their scoped resume cursor instead; full defensive
 	// exits keep a zero cursor because they also lack the earlier seen-key set.
 	var deferredCheckpoint *syncDeferredCheckpoint
+	// unrecovered is set when the listing moved and its unseen objects could
+	// not be read; the checkpoint then stays.
+	var unrecovered error
 	if completedNaturally {
+		// A resumed pass knows only the keys of this process, so it also
+		// refetches the prefix an earlier process stored.
+		moved := !listingVersionStable && keyParam != ""
+		if moved && !totals.known && listingVersion <= 0 {
+			// This plane reports neither Total-Results nor a version, so no
+			// walk can be verified and holding the checkpoint would hold it
+			// for good.
+			moved = false
+			message := "the API reports neither Total-Results nor a library version, so objects that moved between pages cannot be detected; rerun `zotio sync --full` if objects are missing"
+			if humanFriendly {
+				fmt.Fprintf(os.Stderr, "warning: %s: %s\n", resource, message)
+			} else {
+				emitSyncEvent(ctx, struct {
+					Event    string `json:"event"`
+					Resource string `json:"resource"`
+					Reason   string `json:"reason"`
+					Message  string `json:"message"`
+				}{"sync_anomaly", resource, "listing_unverifiable", message})
+			}
+		}
+		var listed map[string]bool
+		if moved {
+			listed, unrecovered = readListedKeys(ctx, requestClient, path, effectiveSince)
+			if unrecovered == nil {
+				unseen := unseenKeys(listed, seenKeys)
+				keyedReads := (len(unseen) + keyedReadBatchSize - 1) / keyedReadBatchSize
+				if resumed && keyedReads > (len(listed)+pageSize.limit-1)/pageSize.limit {
+					// The next run walks from the start, which costs less.
+					unrecovered = fmt.Errorf("a resumed pass has %d unread objects, more than a new walk costs", len(unseen))
+				} else {
+					var stored int
+					stored, unrecovered = storeUnseenKeys(ctx, requestClient, db, resource, path, unseen)
+					totalCount += stored
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return syncResult{Resource: resource, Count: totalCount, Err: err, Duration: time.Since(started)}
+			}
+		}
 		// Reap rows for objects that no longer exist upstream, and retire the
 		// deletion markers this pass confirmed (store.SweepMissing does both).
 		// The whole rule, in one predicate, because it is one rule: absence is
@@ -2271,15 +2318,16 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 			// A single key response needs no offset or version proof. Use
 			// its keys instead of the walk's, not their union: a key listed
 			// on an earlier page can be gone by the time the key read runs.
-			if headerClient, ok := requestClient.(syncHeaderHTTPClient); ok {
-				var keys map[string]bool
-				keys, keyListingErr = readPlaneKeySet(ctx, headerClient, path)
+			if !moved {
+				listed, keyListingErr = readListedKeys(ctx, requestClient, path, effectiveSince)
 				if err := ctx.Err(); err != nil {
 					return syncResult{Resource: resource, Count: totalCount, Err: err, Duration: time.Since(started)}
 				}
-				if keyListingErr == nil {
-					seenKeys, sweepVerified = keys, true
-				}
+			} else if listed == nil {
+				keyListingErr = unrecovered
+			}
+			if listed != nil {
+				seenKeys, sweepVerified = listed, true
 			}
 		}
 		readyToSweep := shouldSweep && observedEverything && sweepVerified
@@ -2377,7 +2425,21 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 				}{"sync_anomaly", resource, "sweep_skipped_unverified_snapshot", message})
 			}
 		}
-		if syncDefersCheckpoint(ctx, resource, full, storedVersion) {
+		if unrecovered != nil {
+			// Start over next time: a saved offset would skip the same object.
+			if serr := db.RestartSyncCursorContext(ctx, resource, ""); serr != nil {
+				return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("restarting sync cursor for %s: %w", resource, serr), Duration: time.Since(started)}
+			}
+			incompleteReason = fmt.Sprintf("the listing moved during the walk and its unread objects were not fetched (%v); kept the previous checkpoint", unrecovered)
+			if !humanFriendly {
+				emitSyncEvent(ctx, struct {
+					Event    string `json:"event"`
+					Resource string `json:"resource"`
+					Reason   string `json:"reason"`
+					Message  string `json:"message"`
+				}{"sync_warning", resource, "moved_listing_unread", incompleteReason})
+			}
+		} else if syncDefersCheckpoint(ctx, resource, full, storedVersion) {
 			// The window this pass covered also owes its upstream deletions.
 			// Its stamp commits with them in the run's deletion step, and a
 			// feed that cannot be read keeps the checkpoint where it was.
@@ -2462,9 +2524,9 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 	}
 
 	result := syncResult{Resource: resource, Count: totalCount, Duration: time.Since(started), Deferred: deferredCheckpoint}
-	if !completedNaturally {
-		// Only an incremental pass reaches here (a full one returned above).
-		// Its cursor is saved, but the mirror holds a prefix of the resource.
+	if !completedNaturally || unrecovered != nil {
+		// A pass stopped early is incremental (a full one returned above): its
+		// cursor is saved, but the mirror holds a prefix of the resource.
 		result.Incomplete = incompleteReason
 		if result.Incomplete == "" {
 			result.Incomplete = "pagination stopped before the end of the resource"
