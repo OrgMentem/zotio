@@ -15,7 +15,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -129,14 +131,19 @@ native streaming instead of polling.`,
 				return usageErr(fmt.Errorf("resource name required (e.g., 'tail items')"))
 			}
 
+			// Only the resources with a /deleted bucket: any other listing
+			// would stream upserts and silently lose its deletions.
+			if !slices.Contains(tailKnownResources(), resource) {
+				return usageErr(fmt.Errorf("unknown tail resource %q; valid names: %s", resource, strings.Join(tailKnownResources(), ", ")))
+			}
+
 			c, err := flags.newClient()
 			if err != nil {
 				return err
 			}
 			c.NoCache = true
 
-			// Resolve the real change-feed endpoint (items -> /items, etc.)
-			// and reject non-change-feed resources.
+			// The change-feed endpoint (items -> /items, etc.).
 			path, err := syncResourcePath(resource)
 			if err != nil {
 				return err

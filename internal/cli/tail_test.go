@@ -325,6 +325,20 @@ func TestEmitChanges_DeletionsFetchFailureRetainsCursor(t *testing.T) {
 // succeeds and execution reaches the ticker exactly as the operator saw it;
 // the request counter pins that a valid invocation is rejected before any
 // work, not after a poll.
+func TestTailRejectsResourcesWithoutADeletionFeed(t *testing.T) {
+	for _, resource := range []string{"items-top", "collections-top", "nonsense"} {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1")
+		cmd := RootCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"tail", resource, "--follow=false", "--db", filepath.Join(t.TempDir(), "tail.db")})
+		if err := cmd.ExecuteContext(context.Background()); err == nil || ExitCode(err) != 2 {
+			t.Errorf("tail %s: err = %v, want a usage error", resource, err)
+		}
+	}
+}
+
 func TestTailRejectsNonPositiveIntervalInFollowMode(t *testing.T) {
 	var requests atomic.Int64
 	mux := http.NewServeMux()
