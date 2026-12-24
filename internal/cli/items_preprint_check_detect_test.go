@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,11 +28,11 @@ type preprintDetectStubGetter struct {
 
 func (s *preprintDetectStubGetter) Get(path string, params map[string]string) (json.RawMessage, error) {
 	// The fake must mirror the real query shapes: fetchPreprintCheckCandidates
-	// pages /items twice, once with itemType=preprint and once with q=arxiv.
+	// pages /items with itemType=preprint and /items/top with q=arxiv.
 	// Ignoring path and serving the arXiv page for any non-preprint query
 	// let a dropped q=arxiv or a wrong endpoint pass.
-	if path != "/items" {
-		return nil, fmt.Errorf("stub Get path = %q, want /items", path)
+	if want := map[bool]string{true: "/items/top", false: "/items"}[params["q"] != ""]; path != want {
+		return nil, fmt.Errorf("stub Get path = %q, want %s", path, want)
 	}
 	if params["start"] != "0" && params["start"] != "" {
 		return json.RawMessage(`[]`), nil
@@ -219,7 +221,7 @@ func TestCheckPreprintCandidateRejectsEmptyArxivFeed(t *testing.T) {
 func runPreprintCheckCmd(t *testing.T, providers roundTripFunc) (string, error) {
 	t.Helper()
 	zoteroServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/items") {
+		if r.Method == http.MethodGet && strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/top"), "/items") {
 			_, _ = w.Write([]byte(`[{
 				"key":"PUB1","version":3,
 				"data":{"key":"PUB1","itemType":"preprint","title":"Published paper","url":"https://arxiv.org/abs/2401.00001"}
@@ -292,5 +294,90 @@ func TestItemsPreprintCheckReportsProviderErrorsAsDegraded(t *testing.T) {
 	}
 	if len(report.Errors) != 1 || report.Errors[0].ItemKey != "PUB1" || report.Errors[0].ArxivID != "2401.00001" || !strings.Contains(report.Errors[0].Error, "500") {
 		t.Fatalf("errors = %+v, want PUB1/2401.00001 with HTTP 500", report.Errors)
+	}
+}
+
+// preprintSearchStub answers item lists the way Zotero desktop does: a q search
+// without qmode=everything looks at titles only, /items/top holds no child
+// items, and lists are paged.
+type preprintSearchStub []map[string]any
+
+func (s preprintSearchStub) Get(path string, params map[string]string) (json.RawMessage, error) {
+	matched := []map[string]any{}
+	for _, item := range s {
+		if strings.HasSuffix(path, "/top") && zoteroString(item, "parentItem") != "" {
+			continue
+		}
+		if want := params["itemType"]; want != "" && zoteroString(item, "itemType") != want {
+			continue
+		}
+		if q := params["q"]; q != "" {
+			text := zoteroString(item, "title")
+			if params["qmode"] == "everything" {
+				text += " " + zoteroString(item, "url") + " " + zoteroString(item, "extra")
+			}
+			if !strings.Contains(strings.ToLower(text), q) {
+				continue
+			}
+		}
+		matched = append(matched, item)
+	}
+	start, _ := strconv.Atoi(params["start"])
+	matched = matched[min(start, len(matched)):]
+	if limit, _ := strconv.Atoi(params["limit"]); limit > 0 {
+		matched = matched[:min(limit, len(matched))]
+	}
+	return json.Marshal(matched)
+}
+
+// A wide search hit is a candidate only when the item is itself an arXiv record
+// without a published DOI; fix would otherwise write another paper's DOI.
+func TestFetchArxivPreprintCandidatesSkipsMentionsAndPublishedItems(t *testing.T) {
+	library := preprintSearchStub{
+		{"key": "DATASET", "itemType": "dataset", "DOI": "", "extra": "Companion paper: https://arxiv.org/abs/2101.00001"},
+		{"key": "COMMENT", "itemType": "journalArticle", "DOI": "", "extra": "Comment on arXiv:2101.00001"},
+		{"key": "PUBLISHED", "itemType": "journalArticle", "DOI": "10.1000/other", "extra": "arXiv: 2101.00001 [hep-ph]"},
+		{"key": "CHAPTER", "itemType": "bookSection", "extra": "DOI: 10.2000/journal\narXiv: 2101.00001"},
+		{"key": "SELFDOI", "itemType": "journalArticle", "DOI": "10.48550/arXiv.2101.00002", "extra": "Comment on arXiv:2101.00001\narXiv: 2101.00002"},
+	}
+	for name, fetch := range map[string]func(zoteroGetter, int) ([]map[string]any, error){
+		"check": fetchArxivPreprintCandidates, "fix": fetchPreprintCheckFixCandidates,
+	} {
+		candidates, err := fetch(library, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(candidates) != 1 || zoteroString(candidates[0], "key") != "SELFDOI" {
+			t.Fatalf("%s: candidates = %v, want only SELFDOI", name, candidates)
+		}
+		if id := extractArxivID(candidates[0]); id != "2101.00002" {
+			t.Errorf("%s: arXiv ID = %q, want the item's own 2101.00002", name, id)
+		}
+	}
+}
+
+func TestFetchArxivPreprintCandidatesSelectsBibliographicItemsAcrossPages(t *testing.T) {
+	var library preprintSearchStub
+	for i := range 120 {
+		library = append(library, map[string]any{"key": fmt.Sprintf("SNAP%d", i), "itemType": "attachment", "parentItem": "ART1", "title": "arXiv.org Snapshot", "url": "http://arxiv.org/abs/2101.00001"})
+	}
+	library = append(library,
+		map[string]any{"key": "NOTE1", "itemType": "note", "extra": "arXiv:2101.00002"},
+		map[string]any{"key": "ART1", "itemType": "journalArticle", "title": "Deep nets", "extra": "arXiv:2101.00001"},
+		map[string]any{"key": "ART2", "itemType": "report", "title": "Shallow nets", "url": "https://arxiv.org/abs/2101.00003"},
+	)
+
+	for limit, want := range map[int][]string{0: {"ART1", "ART2"}, 1: {"ART1"}} {
+		candidates, err := fetchArxivPreprintCandidates(library, limit)
+		if err != nil {
+			t.Fatalf("fetchArxivPreprintCandidates: %v", err)
+		}
+		var keys []string
+		for _, item := range candidates {
+			keys = append(keys, zoteroString(item, "key"))
+		}
+		if !slices.Equal(keys, want) {
+			t.Errorf("limit %d: candidates = %v, want %v", limit, keys, want)
+		}
 	}
 }

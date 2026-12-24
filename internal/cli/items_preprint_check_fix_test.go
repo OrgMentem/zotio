@@ -27,7 +27,7 @@ type preprintFixGetter struct {
 }
 
 func (g preprintFixGetter) Get(path string, params map[string]string) (json.RawMessage, error) {
-	if path != "/items" {
+	if path != "/items" && path != "/items/top" {
 		return nil, fmt.Errorf("unexpected path %q", path)
 	}
 	if params["itemType"] == "preprint" {
@@ -491,7 +491,7 @@ func TestItemsPreprintCheckFixDefaultsToPreviewWithoutPatch(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/items") {
+		if r.Method == http.MethodGet && strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/top"), "/items") {
 			_, _ = w.Write([]byte(`[{
 				"key":"K1","version":9,
 				"data":{"key":"K1","title":"Published Now","DOI":"","extra":"ArXiv: 2401.00001"}
