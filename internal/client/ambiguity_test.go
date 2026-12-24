@@ -8,9 +8,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestMutatingRequestCanceledBeforeDispatchIsNotAmbiguous(t *testing.T) {
@@ -159,5 +161,49 @@ func TestConditionalWrite5xxIsAmbiguousButClientErrorIsNot(t *testing.T) {
 		if got := atomic.LoadInt32(&calls); got != 1 {
 			t.Errorf("HTTP %d: transport calls = %d, want 1 (a conditional write is never replayed)", tc.status, got)
 		}
+	}
+}
+
+// Zotero commits each object of a batch on its own and stores the write token
+// only after the whole request, so a replayed tokened create can duplicate.
+func TestTokenedCreateIsNotReplayedAfterServerError(t *testing.T) {
+	t.Cleanup(SetRetryBackoffBaseForTest(time.Millisecond))
+	for _, tc := range []struct {
+		name       string
+		status     int
+		retryAfter string
+	}{
+		{name: "gateway timeout", status: http.StatusGatewayTimeout},
+		{name: "503 without Retry-After", status: http.StatusServiceUnavailable},
+		{name: "gateway error with Retry-After", status: http.StatusBadGateway, retryAfter: "0"},
+		{name: "503 with Retry-After", status: http.StatusServiceUnavailable, retryAfter: "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if requests.Add(1) == 1 {
+					if tc.retryAfter != "" {
+						w.Header().Set("Retry-After", tc.retryAfter)
+					}
+					w.WriteHeader(tc.status)
+					return
+				}
+				_, _ = w.Write([]byte(`{"success":{"0":"ABCD2345","1":"ABCD2346"}}`))
+			}))
+			defer srv.Close()
+			c := clientTestNewClient(t, srv.URL)
+			c.NoCache = true
+			c.Quiet = true
+
+			_, _, err := c.PostWithHeaders("/items",
+				[]map[string]any{{"itemType": "book"}, {"itemType": "note"}},
+				map[string]string{"Zotero-Write-Token": "0123456789abcdef0123456789abcdef"})
+			if got := requests.Load(); got != 1 {
+				t.Errorf("requests = %d, want 1", got)
+			}
+			if !IsAmbiguousWriteError(err) {
+				t.Errorf("error = %v, want an ambiguous write", err)
+			}
+		})
 	}
 }

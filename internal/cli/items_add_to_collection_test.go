@@ -234,7 +234,7 @@ func TestItemsAddToCollectionDoesNotCreateForInvalidItem(t *testing.T) {
 	}
 }
 
-func TestItemsAddToCollectionReconcilesWriteTokenRetry(t *testing.T) {
+func TestItemsAddToCollectionReconcilesAnUnansweredCreate(t *testing.T) {
 	fastRetryBackoff(t)
 	srv := newCollectionFilingTestServer(t)
 	srv.ambiguousCollectionCreate = true
@@ -246,11 +246,8 @@ func TestItemsAddToCollectionReconcilesWriteTokenRetry(t *testing.T) {
 	if srv.collectionCreates != 1 || srv.itemPatchCount != 1 {
 		t.Fatalf("calls: creates=%d patches=%d", srv.collectionCreates, srv.itemPatchCount)
 	}
-	if len(srv.collectionWriteTokens) != 2 {
-		t.Fatalf("write tokens = %v, want retry with same token", srv.collectionWriteTokens)
-	}
-	if srv.collectionWriteTokens[0] == "" || srv.collectionWriteTokens[0] != srv.collectionWriteTokens[1] {
-		t.Fatalf("write tokens = %v, want non-empty deterministic token", srv.collectionWriteTokens)
+	if len(srv.collectionWriteTokens) != 1 || srv.collectionWriteTokens[0] == "" {
+		t.Fatalf("write tokens = %v, want one create with a token and no replay", srv.collectionWriteTokens)
 	}
 }
 

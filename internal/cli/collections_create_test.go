@@ -10,12 +10,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/spf13/cobra"
 
-	"zotio/internal/client"
 	"zotio/internal/mutation"
 )
 
@@ -151,109 +150,88 @@ func TestCollectionsCreatePartialBatchIsJournaled(t *testing.T) {
 
 // TestCollectionsCreateLostResponseIsNotRetryable proves a create whose
 // response is lost is not reported as "unreachable, retry". The POST carries a
-// write token derived from the body, so a replay answers 412 instead of
-// creating a second collection, and the command reports a committed-unknown
-// conflict naming the collection rather than inviting a duplicating retry.
+// write token derived from the body and is sent once: the command reports a
+// committed-unknown conflict naming the collection rather than inviting a
+// duplicating retry. A second identical run sends the same token, which Zotero
+// answers 412 once it has finished the first request.
 func TestCollectionsCreateLostResponseIsNotRetryable(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		replay  func(w http.ResponseWriter)
-		wantErr string
-	}{
-		{
-			name: "replay_answers_412",
-			replay: func(w http.ResponseWriter) {
-				w.WriteHeader(http.StatusPreconditionFailed)
-				_, _ = w.Write([]byte("Write token already submitted"))
-			},
-			wantErr: "Write token already submitted",
-		},
-		{
-			name:    "every_attempt_dropped",
-			replay:  nil,
-			wantErr: "ambiguous",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Cleanup(client.SetRetryBackoffBaseForTest(time.Millisecond))
-			// The handler can still be running a dropped attempt when the
-			// command returns, so every access to the recorded requests locks.
-			var mu sync.Mutex
-			var tokens []string
-			var bodies []string
-			recorded := func() ([]string, []string) {
-				mu.Lock()
-				defer mu.Unlock()
-				return append([]string(nil), tokens...), append([]string(nil), bodies...)
-			}
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/users/0/collections" {
-					http.NotFound(w, r)
-					return
-				}
-				raw, _ := io.ReadAll(r.Body)
-				mu.Lock()
-				tokens = append(tokens, r.Header.Get("Zotero-Write-Token"))
-				bodies = append(bodies, string(raw))
-				attempts := len(tokens)
-				mu.Unlock()
-				if attempts > 1 && tc.replay != nil {
-					tc.replay(w)
-					return
-				}
-				// The first request commits on the server in a real outage;
-				// the stub only needs to lose the response.
-				conn, _, err := w.(http.Hijacker).Hijack()
-				if err != nil {
-					t.Errorf("hijack: %v", err)
-					return
-				}
-				_ = conn.Close()
-			}))
-			defer srv.Close()
-			t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	// The handler can still be running a dropped attempt when the
+	// command returns, so every access to the recorded requests locks.
+	var mu sync.Mutex
+	var posts atomic.Int32
+	var tokens []string
+	var bodies []string
+	recorded := func() ([]string, []string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), tokens...), append([]string(nil), bodies...)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/users/0/collections" {
+			http.NotFound(w, r)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		tokens = append(tokens, r.Header.Get("Zotero-Write-Token"))
+		bodies = append(bodies, string(raw))
+		mu.Unlock()
+		if posts.Add(1) > 1 {
+			http.Error(w, "Write token already submitted", http.StatusPreconditionFailed)
+			return
+		}
+		// The first request commits on the server in a real outage;
+		// the stub only needs to lose the response.
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer srv.Close()
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
 
-			run := func() error {
-				cmd := newCollectionsCreateCmd(&rootFlags{asJSON: true, yes: true, maxChanges: -1})
-				cmd.SilenceErrors, cmd.SilenceUsage = true, true
-				cmd.SetErr(io.Discard)
-				cmd.SetOut(io.Discard)
-				cmd.SetArgs([]string{"--name", "Reading list"})
-				return cmd.Execute()
-			}
-			err := run()
-			if err == nil {
-				t.Fatal("collections create succeeded although no response was ever received")
-			}
-			sent, sentBodies := recorded()
-			if ExitCode(err) == 9 || strings.Contains(err.Error(), "network connection and retry") {
-				t.Fatalf("lost response reported as a retryable precondition: exit=%d err=%v", ExitCode(err), err)
-			}
-			for _, want := range []string{"refusing automatic retry", `"Reading list"`, "Zotero-Write-Token", tc.wantErr} {
-				if want == "Zotero-Write-Token" {
-					want = "write token " + sent[0]
-				}
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("error %q lacks %q", err, want)
-				}
-			}
-			if len(sent) == 0 || sent[0] == "" {
-				t.Fatalf("POST /collections carried no Zotero-Write-Token: %q", sent)
-			}
-			for i, token := range sent {
-				if token != sent[0] || sentBodies[i] != sentBodies[0] {
-					t.Fatalf("attempt %d changed token/body: %q vs %q", i, token, sent[0])
-				}
-			}
-			first := sent[0]
-			mu.Lock()
-			tokens, bodies = nil, nil
-			mu.Unlock()
-			_ = run()
-			again, _ := recorded()
-			if len(again) == 0 || again[0] != first {
-				t.Fatalf("a second identical run sent token %q, want the same token %q", again, first)
-			}
-		})
+	run := func() error {
+		cmd := newCollectionsCreateCmd(&rootFlags{asJSON: true, yes: true, maxChanges: -1})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetErr(io.Discard)
+		cmd.SetOut(io.Discard)
+		cmd.SetArgs([]string{"--name", "Reading list"})
+		return cmd.Execute()
+	}
+	err := run()
+	if err == nil {
+		t.Fatal("collections create succeeded although no response was ever received")
+	}
+	sent, sentBodies := recorded()
+	if ExitCode(err) == 9 || strings.Contains(err.Error(), "network connection and retry") {
+		t.Fatalf("lost response reported as a retryable precondition: exit=%d err=%v", ExitCode(err), err)
+	}
+	for _, want := range []string{"refusing automatic retry", `"Reading list"`, "Zotero-Write-Token", "ambiguous"} {
+		if want == "Zotero-Write-Token" {
+			want = "write token " + sent[0]
+		}
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q", err, want)
+		}
+	}
+	if len(sent) == 0 || sent[0] == "" {
+		t.Fatalf("POST /collections carried no Zotero-Write-Token: %q", sent)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("POST /collections count = %d (bodies %q), want exactly one dispatch", len(sent), sentBodies)
+	}
+	first := sent[0]
+	mu.Lock()
+	tokens, bodies = nil, nil
+	mu.Unlock()
+	err = run()
+	if err == nil || !strings.Contains(err.Error(), "Write token already submitted") {
+		t.Fatalf("second identical run error = %v, want the 412 refusal", err)
+	}
+	again, _ := recorded()
+	if len(again) != 1 || again[0] != first {
+		t.Fatalf("a second identical run sent token %q, want the same token %q", again, first)
 	}
 }

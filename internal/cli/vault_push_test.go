@@ -117,21 +117,17 @@ func TestVaultPushReconcilesLostCreateResponse(t *testing.T) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/items":
 			posts++
-			if posts == 1 {
-				hijacker, ok := w.(http.Hijacker)
-				if !ok {
-					t.Error("test server cannot drop the committed response")
-					return
-				}
-				conn, _, err := hijacker.Hijack()
-				if err != nil {
-					t.Errorf("hijack committed response: %v", err)
-					return
-				}
-				_ = conn.Close()
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("test server cannot drop the committed response")
 				return
 			}
-			http.Error(w, "write token already used", http.StatusPreconditionFailed)
+			conn, _, err := hijacker.Hijack()
+			if err != nil {
+				t.Errorf("hijack committed response: %v", err)
+				return
+			}
+			_ = conn.Close()
 		case r.Method == http.MethodGet && r.URL.Path == "/items/"+parentKey+"/children":
 			childReads++
 			if posts == 0 {
@@ -168,8 +164,8 @@ func TestVaultPushReconcilesLostCreateResponse(t *testing.T) {
 	if result.Status != "converged" || result.NoteKey != noteKey {
 		t.Fatalf("push result = %+v, want the committed child adopted", result)
 	}
-	if posts != 2 || childReads != 2 {
-		t.Fatalf("writes=%d child reads=%d, want one lost POST, one replay, a preflight read, and a reconciliation read", posts, childReads)
+	if posts != 1 || childReads != 2 {
+		t.Fatalf("writes=%d child reads=%d, want one lost POST, a preflight read, and a reconciliation read", posts, childReads)
 	}
 	if n.state.NoteKey != noteKey || n.state.NoteVersion != 7 {
 		t.Fatalf("persisted state = %+v, want recovered note key and version", n.state)
@@ -179,7 +175,7 @@ func TestVaultPushReconcilesLostCreateResponse(t *testing.T) {
 	}
 
 	second := applyTestVaultPush(c, dir, n, map[string]int{noteKey: 7}, &rootFlags{maxChanges: -1, allowDestructive: true})
-	if second.Status != "unchanged" || posts != 2 {
+	if second.Status != "unchanged" || posts != 1 {
 		t.Fatalf("second push = %+v, posts=%d; want no duplicate create", second, posts)
 	}
 }

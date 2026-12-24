@@ -51,10 +51,12 @@ func ambiguousCreateRefusal(operation, what string, cause error) error {
 
 // createBatchWriteToken derives a stable Zotero write token for one batch of
 // items. The token is a pure function of the operation and the exact payload,
-// so rerunning the same input replays the same token: Zotero answers 412
-// instead of committing a second copy, and the caller reconciles or refuses
-// instead of duplicating. The batch position disambiguates identical payloads
-// sent as separate batches of one larger input.
+// so rerunning the same input replays the same token: once the first request has
+// finished, Zotero answers 412 instead of committing a second copy, and the
+// caller reconciles or refuses. Zotero commits each object on its own and
+// stores the token only after the whole request, so the token does not make an
+// automatic replay of an unanswered request safe. The batch position
+// disambiguates identical payloads sent as separate batches of one larger input.
 func createBatchWriteToken(operation, batchPosition string, payload any) string {
 	raw, err := json.Marshal(payload)
 	if err != nil {

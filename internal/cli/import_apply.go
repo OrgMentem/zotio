@@ -891,8 +891,9 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 						var res itemCreateResult
 						if via == "web" {
 							// The parent goes out under the entry's write token,
-							// like every other Web create here, so a lost response
-							// replays as a refusal instead of a second parent.
+							// like every other Web create here, so a rerun after
+							// Zotero finished a lost request is refused instead of
+							// creating a second parent.
 							if writeClient == nil {
 								return "failed", nil, fmt.Errorf("missing Web API write client")
 							}
@@ -1132,8 +1133,8 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 
 // postImportApplyParent creates one manifest entry's parent item through the
 // Web API. The write token is a pure function of the manifest entry, so
-// applying the same manifest replays the same token: an entry Zotero already
-// committed is answered 412 instead of duplicated. A lost response, 5xx or
+// applying the same manifest replays the same token: an entry whose request
+// Zotero already finished is answered 412 instead of duplicated. A lost response, 5xx or
 // rejected replay returns a committed-conflict detail with the refusal as its
 // error, never a clean failure that invites another replay. A nil detail with
 // an error is an ordinary failure.

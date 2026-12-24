@@ -105,7 +105,8 @@ func (a snapshotApply) post(batch *snapshotBatch) {
 	}
 
 	// The key and version in every object guard against repeating a write.
-	// Do not use a write token: it would turn on retries of ambiguous replies.
+	// No write token: it would add nothing to those per-object guards, and a
+	// rerun would be refused as a whole.
 	data, status, err := a.client.PostVersionedObjects("/"+resource, body)
 	if err != nil {
 		message := redactedAPIError(err, err.Error(), a.secrets, "").Error()

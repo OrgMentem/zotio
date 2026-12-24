@@ -171,8 +171,8 @@ type importFileBatch struct {
 	// ambiguous marks a batch window whose outcome Zotero may have committed:
 	// the response was lost after dispatch, or the server rejected the batch's
 	// replayed write token. Every Apply in that window reports the same
-	// committed conflict instead of "applied", and a rerun replays the same
-	// token so the server refuses rather than duplicating the records.
+	// committed conflict instead of "applied". A rerun sends the same token,
+	// which Zotero refuses only if it finished the earlier request.
 	ambiguous map[int]error
 	// envelope marks a batch window whose 2xx body was not the batch envelope:
 	// no record in that window has a proven outcome, so every Apply there
@@ -233,8 +233,8 @@ func (b *importFileBatch) runBatch(start int) {
 		b.client = c
 	}
 	// The token is a pure function of the batch payload, so rerunning the
-	// same file replays the same token: a batch Zotero already committed is
-	// answered 412 instead of duplicated, and the window below reports the
+	// same file replays the same token: a batch request Zotero already finished
+	// is answered 412 instead of duplicated, and the window below reports the
 	// committed conflict instead of inviting another replay.
 	token := createBatchWriteToken("zotio.import.file", strconv.Itoa(start), b.items[start:end])
 	data, _, err := b.client.PostWithHeaders("/items", b.items[start:end], map[string]string{"Zotero-Write-Token": token})

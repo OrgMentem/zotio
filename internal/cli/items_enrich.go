@@ -1697,8 +1697,8 @@ func applyEnrichProposalWithContext(ctx context.Context, downloader enrichPDFDow
 			// command (the natural retry after a partial failure) would
 			// otherwise hang another copy of the same open-access link on the
 			// item. Reconcile against the live write plane before posting, and
-			// send a token derived from parent and URL so a response lost
-			// after Zotero committed cannot commit a second copy either.
+			// send a token derived from parent and URL, which Zotero refuses
+			// once it has finished an earlier request that carried it.
 			writer, ok := c.(linkedURLWriter)
 			if !ok {
 				err := errors.New("attaching an open-access PDF requires the Zotero write client to reconcile existing children")
@@ -1733,7 +1733,8 @@ func applyEnrichProposalWithContext(ctx context.Context, downloader enrichPDFDow
 					if rerr == nil && apiErr != nil && generation+1 < writeTokenMaxGenerations {
 						continue
 					}
-					err = fmt.Errorf("creating linked-url attachment: %w; the write token for %s under %s was already submitted but no matching attachment was found; review the item in Zotero before re-running", err, p.DownloadURL, p.Key)
+					err = fmt.Errorf("creating linked-url attachment: %w; the write for %s under %s may have been submitted but no matching attachment was found; review the item in Zotero before re-running", err, p.DownloadURL, p.Key)
+					return "conflict", unknownWriteOutcome(err.Error(), nil), err
 				}
 				return enrichErrorStatus(err)
 			}
@@ -1791,6 +1792,10 @@ func applyEnrichProposalWithContext(ctx context.Context, downloader enrichPDFDow
 					}
 				} else {
 					err = fmt.Errorf("creating linked-file attachment: %w; kept downloaded file %s because attachment creation may have succeeded", err, p.PDFPath)
+				}
+				var conflict *storedConflictError
+				if errors.As(err, &conflict) {
+					return "conflict", unknownWriteOutcome(err.Error(), nil), err
 				}
 				return "failed", err.Error(), err
 			}
