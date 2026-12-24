@@ -902,3 +902,14 @@ func nearTitleRowFingerprint(groups []nearDuplicateTitleGroup) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// The recommended command must select the matcher that found the group:
+// resolve alone merges DOI groups only.
+func TestDuplicateItemFindingsRecommendTheirMatcher(t *testing.T) {
+	for _, matcher := range []string{"doi", "title"} {
+		findings := duplicateItemFindings([]map[string]any{{"group": matcher, "value": "v", "count": 2, "keys": []string{"A", "B"}}})
+		if len(findings) != 2 || findings[0].RecommendedAction.Command != "zotio items duplicates resolve --"+matcher {
+			t.Errorf("%s findings = %+v, want resolve --%s", matcher, findings, matcher)
+		}
+	}
+}
