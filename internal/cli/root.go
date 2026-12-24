@@ -86,13 +86,6 @@ type rootFlags struct {
 	errorOutput io.Writer
 }
 
-func (flags *rootFlags) out() io.Writer {
-	if flags != nil && flags.output != nil {
-		return flags.output
-	}
-	return os.Stdout
-}
-
 func (flags *rootFlags) errOut() io.Writer {
 	if flags != nil && flags.errorOutput != nil {
 		return flags.errorOutput
@@ -489,7 +482,7 @@ See README.md or the bundled SKILL.md for recipes.`,
 	rootCmd.PersistentFlags().BoolVar(&flags.dryRun, "dry-run", false, "Preview writes without sending them; read requests still run")
 	rootCmd.PersistentFlags().BoolVar(&flags.noCache, "no-cache", false, "Bypass response cache")
 	rootCmd.PersistentFlags().BoolVar(&flags.noInput, "no-input", false, "Disable all interactive prompts (for CI/agents)")
-	rootCmd.PersistentFlags().BoolVar(&flags.idempotent, "idempotent", false, "Treat already-existing create results as a successful no-op")
+	rootCmd.PersistentFlags().BoolVar(&flags.idempotent, "idempotent", false, "Accepted for compatibility; it has no effect, because Zotero never reports that a created object already exists")
 	rootCmd.PersistentFlags().BoolVar(&flags.ignoreMissing, "ignore-missing", false, "Treat missing delete targets as a successful no-op")
 	rootCmd.PersistentFlags().StringVar(&flags.selectFields, "select", "", "Comma-separated fields to include in output (e.g. --select id,name,status)")
 	rootCmd.PersistentFlags().BoolVar(&flags.yes, "yes", false, "Apply writes instead of previewing them (no prompt exists; mutating commands preview by default)")
