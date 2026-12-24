@@ -3,15 +3,14 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 
 	"github.com/spf13/cobra"
 
-	"zotio/internal/client"
 	"zotio/internal/mutation"
 )
 
@@ -43,6 +42,15 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 			path := replacePathParam("/items/{itemKey}", "itemKey", args[0])
 			var body map[string]any
 			if stdinBody {
+				var ignored []string
+				for _, name := range []string{"title", "abstract-note", "tags", "collections", "extra"} {
+					if cmd.Flags().Changed(name) {
+						ignored = append(ignored, "--"+name)
+					}
+				}
+				if len(ignored) > 0 {
+					return usageErr(fmt.Errorf("--stdin supplies the whole request body; remove %s", strings.Join(ignored, ", ")))
+				}
 				stdinData, err := io.ReadAll(cmd.InOrStdin())
 				if err != nil {
 					return fmt.Errorf("reading stdin: %w", err)
@@ -62,6 +70,11 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 				}
 				if cmd.Flags().Changed("abstract-note") {
 					body["abstractNote"] = bodyAbstractNote
+				}
+				for name, value := range map[string]string{"tags": bodyTags, "collections": bodyCollections} {
+					if value == "" && cmd.Flags().Changed(name) {
+						return usageErr(fmt.Errorf("--%s is empty; pass [] to clear the list", name))
+					}
 				}
 				if bodyTags != "" {
 					var parsedTags any
@@ -85,7 +98,8 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 			// Keep the planning read live in both modes: a missing item still
 			// fails, and previews can show the current values of replaced lists.
 			// A preview can leave expected_version at 0 when the read has no
-			// version. An apply still needs a live version from the write plane.
+			// version. An apply needs the version: it guards the PATCH, so an edit
+			// made after this read is a conflict, not a silent overwrite.
 			writeClient, err := flags.newWriteClient()
 			if err != nil {
 				return err
@@ -117,17 +131,18 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 			}
 
 			var applyErr error
-			// Capture by value for the closure.
-			bodyCopy := body
-			pathCopy := path
+			// version is the write precondition, not a field to write.
+			delete(body, "version")
 			ops := []mutation.Op{{
 				ID:              "items.update",
 				Key:             args[0],
 				Kind:            "item_update",
 				ExpectedVersion: expectedVersion,
 				Changes:         changes,
-				Apply: func() (string, any, error) {
-					return applyItemsUpdateWithContext(cmd.Context(), writeClient, pathCopy, bodyCopy, &applyErr)
+				Apply: func() (status string, reason any, err error) {
+					status, reason, err = patchWithVersionGuard(writeClient, path, body, expectedVersion)
+					applyErr = err
+					return status, reason, err
 				},
 			}}
 			env, runErr := runMutation(cmd.Context(), flags, "items.update", ops)
@@ -188,50 +203,4 @@ func itemsUpdateChanges(body map[string]any) []mutation.Change {
 		changes = append(changes, mutation.Change{Field: field, Add: body[k]})
 	}
 	return changes
-}
-
-// applyItemsUpdateWithContext executes the PATCH under a write-plane
-// precondition. When the caller supplied an explicit body version, that
-// version is sent as If-Unmodified-Since-Version via the shared guard;
-// otherwise the version is re-read from the write plane at apply time so a
-// concurrent edit between plan and apply is detected. 412/428 maps to
-// "conflict" via classifyWriteError (called inside the helpers) rather than
-// a generic "failed".
-func applyItemsUpdateWithContext(ctx context.Context, c *client.Client, path string, body map[string]any, applyErr *error) (string, any, error) {
-	if c == nil {
-		err := fmt.Errorf("no write client")
-		if applyErr != nil {
-			*applyErr = err
-		}
-		return "failed", "no write client", err
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if v, hasVersion := body["version"]; hasVersion {
-		ver := mutationExpectedVersion(v)
-		payload := make(map[string]any, len(body))
-		for k, val := range body {
-			if k == "version" {
-				continue
-			}
-			payload[k] = val
-		}
-		status, reason, err := patchWithVersionGuard(c, path, payload, ver)
-		if applyErr != nil && err != nil {
-			*applyErr = err
-		} else if applyErr != nil && status != "applied" {
-			if e, ok := reason.(error); ok {
-				*applyErr = e
-			} else if s, ok := reason.(string); ok && s != "" {
-				*applyErr = fmt.Errorf("%s", s)
-			}
-		}
-		return status, reason, err
-	}
-	status, reason, err := patchWithWritePlaneVersion(ctx, c, path, body)
-	if applyErr != nil && err != nil {
-		*applyErr = err
-	}
-	return status, reason, err
 }

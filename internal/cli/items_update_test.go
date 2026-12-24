@@ -135,7 +135,7 @@ func TestItemsUpdateStdinUsesMutationEnvelopeAndJournalID(t *testing.T) {
 	}
 }
 
-func TestItemsUpdateUsesApplyTimeWritePlaneVersion(t *testing.T) {
+func TestItemsUpdatePatchesUnderPlannedVersion(t *testing.T) {
 	var getCount int
 	var patchHeader string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -166,11 +166,13 @@ func TestItemsUpdateUsesApplyTimeWritePlaneVersion(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("items update: %v (output %s)", err, out.String())
 	}
-	if patchHeader != "9" {
-		t.Fatalf("If-Unmodified-Since-Version = %q, want %q (apply-time); getCount=%d", patchHeader, "9", getCount)
+	// An edit after the plan read must conflict, not be overwritten under a
+	// freshly read version.
+	if patchHeader != "5" {
+		t.Fatalf("If-Unmodified-Since-Version = %q, want %q (planned); getCount=%d", patchHeader, "5", getCount)
 	}
-	if getCount != 2 {
-		t.Fatalf("GET count = %d, want 2 (plan + apply)", getCount)
+	if getCount != 1 {
+		t.Fatalf("GET count = %d, want 1 (plan only)", getCount)
 	}
 	var env mutation.Envelope
 	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
