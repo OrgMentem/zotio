@@ -127,3 +127,24 @@ func TestItemsUpdateFilesAChildThatIsDetachedOnPurpose(t *testing.T) {
 		t.Fatalf("writes = %+v, want one PATCH", got)
 	}
 }
+
+func TestCollectionsCreateStdinCannotRename(t *testing.T) {
+	for name, stdin := range map[string]string{
+		"current version":     `{"name":"x","key":"ABCD2345","version":5}`,
+		"version without key": `[{"name":"x","version":0}]`,
+		"bad key":             `{"name":"x","key":"nope"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			writes := semanticsServer(t, nil)
+			_, err := runSemanticsCmd(newCollectionsCreateCmd(semanticsFlags()), stdin, "--stdin")
+			wantRefusal(t, err, writes(), "")
+		})
+	}
+	writes := semanticsServer(t, nil)
+	if _, err := runSemanticsCmd(newCollectionsCreateCmd(semanticsFlags()), `{"name":"x","key":"ABCD2345"}`, "--stdin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := writes(); len(got) != 1 || !strings.Contains(got[0].body, `"version":0`) {
+		t.Fatalf("writes = %+v, want one POST with version 0", got)
+	}
+}

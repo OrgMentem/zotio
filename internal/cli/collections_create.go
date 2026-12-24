@@ -205,6 +205,9 @@ func collectionCreateBody(cmd *cobra.Command, name, parent string, stdinBody boo
 			if collName, _ := fields["name"].(string); strings.TrimSpace(collName) == "" {
 				return nil, usageErr(fmt.Errorf("parsing stdin JSON: element %d needs a non-empty \"name\"", i))
 			}
+			if err := prepareCollectionCreateKey(i, fields); err != nil {
+				return nil, err
+			}
 			collections = append(collections, fields)
 		}
 		return collections, nil
@@ -223,6 +226,34 @@ func collectionCreateBody(cmd *cobra.Command, name, parent string, stdinBody boo
 		collection["parentCollection"] = parent
 	}
 	return []map[string]any{collection}, nil
+}
+
+// prepareCollectionCreateKey keeps a stdin object a create. A POST with an
+// existing key and its current version renames that collection, so a keyed
+// object may only carry version zero (see prepareItemsCreateObject).
+func prepareCollectionCreateKey(index int, fields map[string]any) error {
+	rawKey, hasKey := fields["key"]
+	if hasKey {
+		key, ok := rawKey.(string)
+		if !ok {
+			return usageErr(fmt.Errorf("index %d: a Zotero collection key must be a string", index))
+		}
+		if err := validateKeyArg("collection", key); err != nil {
+			return fmt.Errorf("index %d: %w", index, err)
+		}
+	}
+	if version, present := fields["version"]; present {
+		if !hasKey {
+			return usageErr(fmt.Errorf("index %d: a collection without a key cannot specify a version (remove \"version\")", index))
+		}
+		if n, ok := version.(float64); !ok || n != 0 {
+			return usageErr(fmt.Errorf("index %d: a keyed create accepts only an absent version or numeric zero (remove \"version\" to create the collection; use collections update to change it)", index))
+		}
+	}
+	if hasKey {
+		fields["version"] = 0
+	}
+	return nil
 }
 
 // collectionCreateParents lists the distinct parent collection keys the new
