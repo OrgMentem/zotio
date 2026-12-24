@@ -2456,3 +2456,26 @@ func TestImportApplyRefusesConnectorForWebOnlyWrites(t *testing.T) {
 		}
 	}
 }
+
+// A create without metadata is left out of the run; the user must hear of it.
+func TestImportApplyWarnsAboutUnresolvedCreates(t *testing.T) {
+	m := importManifest{SchemaVersion: importManifestSchemaVersion, Entries: []importManifestEntry{
+		{Action: "skip"},
+		{Action: "create", Status: "unresolved", IdentifierType: "doi", Identifier: "10.1/a"},
+		{Action: "create", Item: map[string]any{"itemType": "book", "title": "No status"}},
+	}}
+	env, _, err := runImportApplyTestCmdWithFlags(t, &rootFlags{asJSON: true, maxChanges: -1}, []string{writeImportApplyTestManifest(t, m)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := strings.Join(env.Warnings, "\n"); !strings.Contains(text, "2 manifest create(s) are not imported") || !strings.Contains(text, "entry 2, 3") {
+		t.Fatalf("warnings = %q, want entries 2 and 3 named", text)
+	}
+}
+
+func TestReadImportManifestRefusesOtherEncodings(t *testing.T) {
+	_, err := readImportManifest("-", strings.NewReader("{\"schema_version\":2,\"entries\":[{\"action\":\"create\",\"title\":\"Caf\xe9\"}]}"))
+	if err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "UTF-8") {
+		t.Fatalf("err = %v, want a usage error about UTF-8", err)
+	}
+}

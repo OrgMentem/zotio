@@ -258,3 +258,28 @@ func TestImportMonitorFreshOnRepeatedScheduledRun(t *testing.T) {
 		t.Fatalf("second manifest = %+v, err=%v", manifest, err)
 	}
 }
+
+// Different works can share a title; the second must stay visible.
+func TestImportMonitorKeepsWorksThatShareATitle(t *testing.T) {
+	seedImportDiscoverStore(t, nil)
+	openAlex := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"meta": map[string]any{"next_cursor": ""}, "results": []map[string]string{
+			{"id": "https://openalex.org/W1", "doi": "https://doi.org/10.1000/a", "title": "Editorial", "publication_date": "2026-06-10"},
+			{"id": "https://openalex.org/W2", "doi": "https://doi.org/10.1000/b", "title": "Editorial", "publication_date": "2026-06-09"},
+		}})
+	}))
+	t.Cleanup(openAlex.Close)
+	withBase(t, &enrichOpenAlexBase, openAlex.URL)
+	path := filepath.Join(t.TempDir(), "monitor.json")
+	report, err := runImportMonitorTest(t, "--query", "x", "--since", "2026-01-01", "--output", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := readImportManifest(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Emitted != 1 || len(manifest.Entries) != 2 || manifest.Entries[1].Action != "skip" || manifest.Entries[1].Identifier != "10.1000/b" || manifest.Entries[1].Note == "" {
+		t.Fatalf("report = %+v, entries = %+v; want the second work as a skip", report, manifest.Entries)
+	}
+}
