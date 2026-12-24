@@ -31,6 +31,9 @@ func newCascadePlane(t *testing.T, items map[string]cascadeItem, hidden ...strin
 		}
 		// Newest first, so the trash listing puts each parent before its child.
 		data["dateModified"] = fmt.Sprintf("2020-01-0%dT00:00:00Z", len(order)-slices.Index(order, key))
+		if items[key].itemType == "attachment" {
+			data["contentType"] = "application/pdf"
+		}
 		return map[string]any{"key": key, "version": 1, "data": data}
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,6 +44,16 @@ func newCascadePlane(t *testing.T, items map[string]cascadeItem, hidden ...strin
 			rows := []any{}
 			for _, k := range order {
 				if _, ok := items[k]; ok && !slices.Contains(hidden, k) {
+					rows = append(rows, row(k))
+				}
+			}
+			_ = json.NewEncoder(w).Encode(rows)
+			return
+		}
+		if parent, ok := strings.CutSuffix(key, "/children"); ok {
+			rows := []any{}
+			for _, k := range order {
+				if it, ok := items[k]; ok && it.parent == parent {
 					rows = append(rows, row(k))
 				}
 			}
