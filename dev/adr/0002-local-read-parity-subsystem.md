@@ -67,7 +67,7 @@ Concretely:
 
 ## References
 
-- AGENTS.md — "Zotero API Surface" (local API is GET-only / evolving surface).
+- `dev/api-routing-contracts.md` (local API is GET-only / evolving surface).
 
 ## Amendments
 

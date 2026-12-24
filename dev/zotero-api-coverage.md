@@ -58,9 +58,10 @@ of coverage now.
   (`user_id`; override with `ZOTERO_USER_ID`). Routing is in the client (`baseURLFor`/
   `resolveWriteRoute`) with the resolver wired in `newClient`; `resolveWebWriteBase`
   lives in `write_routing.go`. A one-time stderr notice names the target. Web API
-  changes sync down to the desktop. With **no** key, writes hit the local API and the
-  read-only guidance fires. A `412` maps to a "version conflict — run sync" hint
-  (reads are local, writes cloud, so a stale local version can race).
+  changes sync down to the desktop. With **no** key, the write fails with the
+  missing-key precondition (exit 9) and nothing is sent. The version precondition is
+  read from the Web API too, so a `412` means a concurrent change: the hint says to
+  review it and re-run.
 - **Stored attachment uploads always land in Zotero's own cloud storage, and the
   connector cannot substitute for them on an existing item.** The Web API
   file-upload protocol writes into Zotero File Storage ("zfs") and bills the
@@ -74,13 +75,13 @@ of coverage now.
   `id` a same-session `saveItems` assigned — so a **real library item key is not
   addressable**: `500` for a live session, `400 SESSION_NOT_FOUND` otherwise. No
   connector endpoint (`saveItems`, `saveSnapshot`, `saveSingleFile`,
-  `saveStandaloneAttachment`, `saveAttachmentFromResolver`) accepts one. So there
-  is no local route for attaching a file to an item that already exists, and
-  zotio refuses those uploads when the desktop keeps files elsewhere rather than
+  `saveStandaloneAttachment`, `saveAttachmentFromResolver`) accepts one. So the
+  connector cannot attach a file directly to an item that already exists, and
+  zotio refuses Web API uploads when the desktop keeps files elsewhere rather than
   misrouting them (`internal/cli/file_storage_guard.go`, precondition
-  `zotero_file_storage`; `doctor` reports it under `file_storage:`). The one path
-  that reaches a WebDAV store is creating the item and its file in a **single
-  connector session** — `import apply --attach-mode stored --via connector`.
+  `zotero_file_storage`; `doctor` reports it under `file_storage:`). The paths
+  that reach a WebDAV store save the file in a **connector session**: see "Stored
+  attachment bytes" in `dev/api-routing-contracts.md`.
 - **`POST /connector/saveAttachment` requires a non-empty `url`.** Zotero's
   `Attachments.importFromNetworkStream` throws `'url' not provided` and the
   connector reports it as a bare `500` **after** the parent item has already been
@@ -162,10 +163,10 @@ Covered = exercised by an implemented command. Verify with
 | `/items/new` (new-item template — global) | ⚠️ | `schema new-item-template`: prefix stripped, but the local API doesn't implement it (Web API only) |
 | `/items/<key>/fulltext`, `/fulltext?since=` | ✅ | `sync --fulltext`, `items fulltext` (hhup) |
 | `/items/<key>/file/view/url` (on-disk attachment path — local-only) | ✅ | `items file` |
-| `/deleted?since=` (deleted-object keys) | ⚠️ | `tail` uses it to emit delete events, but the local API returns `404`, so deletions are only observable against the Web API |
+| `/deleted?since=` (deleted-object keys) | ⚠️ | `tail` uses it to emit delete events and incremental `sync` uses it to remove deleted rows, but the local API returns `404`, so deletions are only observable against the Web API |
 | `/publications/items`, `/publications/items/tags` (My Publications) | ❌ | gap (low value) |
-| `format=keys`, `format=versions` modes | ⚠️ | `format=keys` bounds the `collections export` page walk when the server omits `Total-Results` (keys stay countable for item types an export format renders as nothing); `format=versions` unused (we sync via `since=`) |
-| `/keys/<key>` | ❌ | n/a for local (no auth) |
+| `format=keys`, `format=versions` modes | ⚠️ | `format=keys` bounds the `collections export` page walk when the server omits `Total-Results` (keys stay countable for item types an export format renders as nothing); `format=keys` also verifies the mirror during `sync`; `format=versions` serves the `sync` reconciliation and `vault push` |
+| `/keys/<key>` | ⚠️ | only `/keys/current`: user ID, group access and write permissions (Web API only) |
 
 ### Known gaps worth considering
 

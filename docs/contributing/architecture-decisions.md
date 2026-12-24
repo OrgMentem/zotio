@@ -44,7 +44,7 @@ Full record: [ADR 0007 — Permanent-delete tombstones](https://github.com/OrgMe
 
 ## Opt-in batched item writes
 
-`items tags add` and `items tags remove` accept `--batch` to write up to 50 items per request. Each item retains its own outcome and version-conflict check.
+`items tags add`, `items tags remove`, `tags delete`, `tags prune`, `items enrich` and `journal undo` accept `--batch` to write up to 50 items per request. Each item retains its own outcome and version-conflict check.
 
 **What this means for you:** batching reduces requests, but cannot stop at the first failure within a batch. It continues after failures and rejects `--max-failures` and explicit `--continue-on-error=false`. Leave out `--batch` when you need fail-fast writes.
 

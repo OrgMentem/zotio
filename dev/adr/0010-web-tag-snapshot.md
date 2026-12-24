@@ -26,7 +26,8 @@ On the Web plane the tag mirror is a **snapshot**, not an incremental feed.
 
 - One unfiltered walk reads the whole listing at one `Last-Modified-Version`.
   The end is confirmed by an empty page at the next offset, never by the
-  total. A version change during the walk restarts it.
+  total. A version change during the walk fails the pass; the next sync walks
+  from the start.
 - The store applies the walk in one transaction: upsert, remove every row the
   walk did not see, and advance the checkpoint.
 - A library whose version has not changed skips the walk.

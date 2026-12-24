@@ -43,8 +43,8 @@ stays valid and verifiable.
   has one, `synced_at` on the mirror plane (the oldest completed sync among
   the archived resources).
 - `resources`: `collections` and `searches`, each with `coverage`
-  (`complete`, `unavailable` with a reason), `count`, `sha256` and the
-  objects.
+  (`complete`, `unavailable` with a reason, or `out_of_scope`), `count`,
+  `sha256` and the objects.
 
 **Three planes, one archive.** The export reads the Web API, the desktop local
 API, or the synced mirror (`--data-source local`; the default falls back to
