@@ -46,9 +46,6 @@ func readSnapshotArchive(path, assertedSource string) (snapshotArchive, error) {
 	if err != nil {
 		return archive, err
 	}
-	if lf.SchemaVersion != 2 && lf.SchemaVersion != 3 {
-		return archive, fmt.Errorf("unsupported snapshot manifest schema_version %d; use version 2 or 3", lf.SchemaVersion)
-	}
 	if lf.Format != "jsonl" {
 		return archive, fmt.Errorf("snapshot format %q cannot be imported; use export snapshot --format jsonl", lf.Format)
 	}
@@ -112,23 +109,12 @@ func requireSnapshotFile(path string) error {
 }
 
 func readSnapshotItems(path string, lf exportLockfile, needsSourceFlag *bool) (map[string]snapshotRecord, string, error) {
-	if lf.Count != len(lf.Items) {
-		return nil, "", fmt.Errorf("manifest item count %d does not match its %d item entries", lf.Count, len(lf.Items))
-	}
-	// readExportLockfile sorts entries by key. Using the observed digests to
-	// compare against these entries also makes this aggregate check independent
-	// of line order and avoids keeping a second copy of the item stream.
 	entries := make(map[string]exportLockItem, lf.Count)
-	aggregate := sha256.New()
 	for _, entry := range lf.Items {
 		if _, dup := entries[entry.Key]; dup {
 			return nil, "", fmt.Errorf("duplicate item key %q in snapshot manifest", entry.Key)
 		}
 		entries[entry.Key] = entry
-		_, _ = fmt.Fprintf(aggregate, "%s:%s\n", entry.Key, entry.ContentSHA256)
-	}
-	if hex.EncodeToString(aggregate.Sum(nil)) != lf.ContentSHA256 {
-		return nil, "", fmt.Errorf("snapshot manifest item aggregate digest does not match")
 	}
 	f, err := os.Open(path)
 	if err != nil {

@@ -4,12 +4,15 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -304,6 +307,60 @@ func TestExportSnapshotManifestRecordsLimitTruncation(t *testing.T) {
 			}
 			if lf.Truncated != tc.want {
 				t.Fatalf("manifest truncated = %v with %d items, want %v", lf.Truncated, lf.Count, tc.want)
+			}
+		})
+	}
+}
+
+// Verify must not report "no drift" for a file that is not a manifest, or for
+// a manifest whose item list no longer matches its count and digest.
+func TestExportSnapshotVerifyRefusesNonManifestAndCutItemList(t *testing.T) {
+	// Serves each recorded key, so an accepted manifest verifies clean.
+	exportVerifyTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var i int
+		if _, err := fmt.Sscanf(path.Base(r.URL.Path), "K%03d", &i); err != nil {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(snapshotFormatItem(i))
+	})
+	item := func(i int) json.RawMessage {
+		raw, err := json.Marshal(snapshotFormatItem(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	lf, err := buildExportLockfile("library", "jsonl", []json.RawMessage{item(0), item(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lf.SchemaVersion, lf.Truncated = 2, true
+	cut := lf
+	cut.Items = lf.Items[:1]
+	recounted := cut
+	recounted.Count = 1
+	encode := func(v any) string {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	for name, tc := range map[string]struct{ body, want string }{
+		"empty object":             {`{}`, "schema_version"},
+		"entry removed":            {encode(cut), "count 2"},
+		"entry removed, recounted": {encode(recounted), "digest"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeSnapshotManifestFixture(t, tc.body)
+			verify := newExportSnapshotVerifyCmd(&rootFlags{asJSON: true})
+			verify.SilenceErrors, verify.SilenceUsage = true, true
+			verify.SetArgs([]string{path, "--fail-on-drift"})
+			verify.SetOut(io.Discard)
+			err := verify.Execute()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("verify error = %v, want one naming %q", err, tc.want)
 			}
 		})
 	}
