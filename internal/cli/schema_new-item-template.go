@@ -91,6 +91,10 @@ func buildLocalItemTemplate(ctx context.Context, c *client.Client, flags *rootFl
 	if err != nil {
 		return nil, DataProvenance{}, err
 	}
+	if itemType == "note" {
+		// The schema lists no field for a note; its text is a property of its own.
+		fields = []string{"note"}
+	}
 	if len(fields) == 0 {
 		return nil, DataProvenance{}, fmt.Errorf("/itemTypeFields returned no fields for %q", itemType)
 	}

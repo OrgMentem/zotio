@@ -42,7 +42,7 @@ func TestSchemaNewItemTemplateBuildsFromLocalSchemaEndpoints(t *testing.T) {
 					{"field":"title"},{"field":"abstractNote"},{"field":"publicationTitle"},{"field":"publisher"},{"field":"place"},{"field":"date"},{"field":"volume"},{"field":"issue"},{"field":"section"},{"field":"partNumber"},{"field":"partTitle"},{"field":"pages"},{"field":"series"},{"field":"seriesTitle"},{"field":"seriesText"},{"field":"journalAbbreviation"},{"field":"DOI"},{"field":"citationKey"},{"field":"url"},{"field":"accessDate"},{"field":"PMID"},{"field":"PMCID"},{"field":"ISSN"},{"field":"archive"},{"field":"archiveLocation"},{"field":"shortTitle"},{"field":"language"},{"field":"libraryCatalog"},{"field":"callNumber"},{"field":"rights"},{"field":"extra"}
 				]`))
 			} else {
-				_, _ = w.Write([]byte(`[{"field":"note"}]`))
+				_, _ = w.Write([]byte(`[]`)) // what Zotero answers for a note
 			}
 		case "/itemTypeCreatorTypes":
 			if r.URL.Query().Get("itemType") == "journalArticle" {
