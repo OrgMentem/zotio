@@ -169,6 +169,16 @@ func parseCreatorAuditFixMaps(values []string) (map[string]string, error) {
 		}
 		mappings[alias] = canonical
 	}
+	// A cycle has no order in which its renames can be replayed one by one.
+	for alias := range mappings {
+		next, hops := mappings[alias], 0
+		for next != alias && next != "" && hops < len(mappings) {
+			next, hops = mappings[next], hops+1
+		}
+		if next == alias {
+			return nil, fmt.Errorf("--map renames %q in a circle; give every name of the circle one target", alias)
+		}
+	}
 	return mappings, nil
 }
 
@@ -368,6 +378,7 @@ func renamedItemCreators(item map[string]any, renames map[string]string) ([]any,
 	renamed := make([]any, 0, len(rawCreators))
 	changed := false
 	changedAliases := make(map[string]string)
+	becomes := make(map[string]string) // alias -> display name after the rename
 	for _, rawCreator := range rawCreators {
 		creatorObj, ok := rawCreator.(map[string]any)
 		if !ok {
@@ -381,6 +392,7 @@ func renamedItemCreators(item map[string]any, renames map[string]string) ([]any,
 			if !reflect.DeepEqual(copied, creatorObj) {
 				changed = true
 				changedAliases[display] = canonical
+				becomes[display] = creatorDisplayNameFromObject(copied)
 			}
 		}
 		renamed = append(renamed, copied)
@@ -392,7 +404,22 @@ func renamedItemCreators(item map[string]any, renames map[string]string) ([]any,
 	for alias := range changedAliases {
 		aliases = append(aliases, alias)
 	}
-	sort.Strings(aliases)
+	// The write renames every creator from its original name, but the mirror
+	// replays the changes one by one. With X -> Y and Y -> Z on one item, Y
+	// must go first or the replay turns X into Z.
+	depth := func(alias string) int {
+		n := 0
+		for next, ok := becomes[alias]; ok && n < len(becomes); next, ok = becomes[next] {
+			n++
+		}
+		return n
+	}
+	sort.Slice(aliases, func(i, j int) bool {
+		if di, dj := depth(aliases[i]), depth(aliases[j]); di != dj {
+			return di < dj
+		}
+		return aliases[i] < aliases[j]
+	})
 	changes := make([]mutation.Change, 0, len(aliases))
 	for _, alias := range aliases {
 		changes = append(changes, mutation.Change{Field: "creators", Remove: alias, Add: changedAliases[alias]})
@@ -453,32 +480,32 @@ func rewriteCreatorDisplayName(creator map[string]any, displayName string) {
 }
 
 func splitCreatorDisplayName(displayName, oldFirst, oldLast string) (first, last string) {
-	// A surname that itself holds a comma ("Smith, Jr.") makes a comma in the
-	// new name part of the surname, not a "Last, First" separator.
-	explicit := strings.Contains(displayName, ",") && !strings.Contains(oldLast, ",")
+	comma := strings.Contains(displayName, ",")
 	if oldFirst == "" && oldLast != "" {
 		// Stored as a surname only (institutions). It splits only when the
-		// comma form reorders the very same words: "John Smith" -> "Smith, John".
-		if explicit {
+		// comma form keeps that surname ("Müller" -> "Müller, Hans") or
+		// reorders the very same words ("John Smith" -> "Smith, John").
+		if comma {
 			first, last = parseCreatorSingleName(displayName)
-			if strings.EqualFold(collapseCreatorWhitespace(first+" "+last), oldLast) {
+			if strings.EqualFold(last, oldLast) || strings.EqualFold(collapseCreatorWhitespace(first+" "+last), oldLast) {
 				return first, last
 			}
 		}
 		return "", displayName
 	}
-	if explicit {
-		return parseCreatorSingleName(displayName)
-	}
 	words := strings.Fields(displayName)
-	lastWords := len(strings.Fields(oldLast))
-	if cut := len(words) - lastWords; lastWords > 0 && cut >= 0 {
-		if strings.EqualFold(strings.Join(words[cut:], " "), oldLast) {
-			return strings.Join(words[:cut], " "), strings.Join(words[cut:], " ")
-		}
-		firstWords := len(strings.Fields(oldFirst))
-		if firstWords > 0 && firstWords == cut && strings.EqualFold(strings.Join(words[:cut], " "), oldFirst) {
-			return strings.Join(words[:cut], " "), strings.Join(words[cut:], " ")
+	cut := len(words) - len(strings.Fields(oldLast))
+	if oldLast != "" && cut >= 0 {
+		given, surname := strings.Join(words[:cut], " "), strings.Join(words[cut:], " ")
+		switch {
+		case comma:
+			// "John Smith, Jr." keeps the surname "Smith Jr."; a comma before
+			// the surname, or a name that is all surname, is "Last, First".
+			if cut > 0 && !strings.Contains(given, ",") && normalizeCreatorAuditText(surname) == normalizeCreatorAuditText(oldLast) {
+				return given, surname
+			}
+		case strings.EqualFold(surname, oldLast), given != "" && strings.EqualFold(given, oldFirst):
+			return given, surname
 		}
 	}
 	return parseCreatorSingleName(displayName)
@@ -520,13 +547,18 @@ func creatorNameSplits(occurrences []*creatorOccurrence) map[string]creatorNameS
 // creatorRenameTarget is the name to rename alias to on item: canonical, or its
 // "Last, First" form when a two-part record on the item would otherwise not get
 // the split the canonical records store. The split travels inside the name so
-// that the plan shows it and the write and the mirror replay agree on it.
+// that the plan shows it and the write and the mirror replay agree on it. A
+// one-field record under the same alias would take that form literally, so the
+// item then keeps the plain name. A canonical surname that holds a comma has no
+// "Last, First" form: a record that cannot get it keeps its name (alias is
+// returned) rather than have the comma read as a separator.
 func creatorRenameTarget(item map[string]any, alias, canonical string, split creatorNameSplit) string {
-	if split.last == "" || strings.Contains(split.last, ",") {
+	if split.last == "" {
 		return canonical
 	}
 	data, _ := item["data"].(map[string]any)
 	creators, _ := data["creators"].([]any)
+	resplit, oneField := false, false
 	for _, raw := range creators {
 		creator, ok := raw.(map[string]any)
 		if !ok || creatorDisplayNameFromObject(creator) != alias {
@@ -534,17 +566,24 @@ func creatorRenameTarget(item map[string]any, alias, canonical string, split cre
 		}
 		name, _ := creator["name"].(string)
 		first, _ := creator["firstName"].(string)
-		last, _ := creator["lastName"].(string)
-		if collapseCreatorWhitespace(name) != "" || collapseCreatorWhitespace(first) == "" || strings.Contains(last, ",") {
+		if collapseCreatorWhitespace(name) != "" || collapseCreatorWhitespace(first) == "" {
+			oneField = true
 			continue
 		}
 		copied := copyCreatorObject(creator)
 		rewriteCreatorDisplayName(copied, canonical)
 		if copied["firstName"] != split.first || copied["lastName"] != split.last {
-			return split.last + ", " + split.first
+			resplit = true
 		}
 	}
-	return canonical
+	switch {
+	case resplit && strings.Contains(split.last, ","):
+		return alias
+	case resplit && !oneField:
+		return split.last + ", " + split.first
+	default:
+		return canonical
+	}
 }
 
 // applyCreatorRenameUpdate performs the rename(s) against the write plane.

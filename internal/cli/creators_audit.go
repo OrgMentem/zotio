@@ -853,8 +853,12 @@ func creatorFullnessScore(name string) int {
 
 // creatorCaseQualityScore is 0 for a name written all upper or all lower case
 // and 1 otherwise, including scripts without case. It does not count capitals:
-// "van" and "Van" are both mixed case, and item count decides between them.
+// "van" and "Van" are both mixed case, and item count decides between them. One
+// word tells nothing either: UNESCO and NASA are written in capitals.
 func creatorCaseQualityScore(name string) int {
+	if len(strings.Fields(name)) < 2 {
+		return 1
+	}
 	upper := strings.ContainsFunc(name, unicode.IsUpper)
 	lower := strings.ContainsFunc(name, unicode.IsLower)
 	if upper != lower {

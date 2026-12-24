@@ -471,6 +471,7 @@ func TestCreatorsAuditFixMapParsingErrors(t *testing.T) {
 		{"empty canonical", []string{"alias="}, "non-empty alias"},
 		{"identity mapping", []string{"alias=alias"}, "does not rename anything"},
 		{"duplicate alias", []string{"alias=one", "alias=two"}, "duplicate --map alias"},
+		{"cycle", []string{"a=b", "b=c", "c=a"}, "in a circle"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := parseCreatorAuditFixMaps(tt.maps); err == nil || !strings.Contains(err.Error(), tt.want) {
@@ -504,12 +505,56 @@ func TestRewriteCreatorDisplayNameKeepsKnownSplit(t *testing.T) {
 		{lastOnly("World Health Organization"), "World Health Organisation", lastOnly("World Health Organisation")},
 		{lastOnly("Acme Inc."), "Acme, Inc.", lastOnly("Acme, Inc.")},
 		{lastOnly("John Smith"), "Smith, John", two("John", "Smith")},
+		{lastOnly("Müller"), "Müller, Hans", two("Hans", "Müller")},
+		{two("John", "Smith Jr."), "John Smith, Jr.", two("John", "Smith, Jr.")},
+		{two("John", "Smith, Jr."), "John Smith Jr.", two("John", "Smith Jr.")},
+		{two("John", "Paul"), "Smith, John Paul", two("John Paul", "Smith")},
 	} {
 		from := creatorDisplayNameFromObject(tt.creator)
 		got := copyCreatorObject(tt.creator)
 		rewriteCreatorDisplayName(got, tt.to)
 		if !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("rename %q -> %q = %v, want %v", from, tt.to, got, tt.want)
+		}
+	}
+}
+
+func TestRenamedItemCreatorsOrdersChainsForReplay(t *testing.T) {
+	creator := func(name string) any { return map[string]any{"creatorType": "author", "name": name} }
+	item := map[string]any{"data": map[string]any{"creators": []any{creator("A"), creator("B"), creator("C")}}}
+	_, changes, _, err := renamedItemCreators(item, map[string]string{"A": "B", "B": "C", "C": "D"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []any
+	for _, change := range changes {
+		order = append(order, change.Remove)
+	}
+	if want := []any{"C", "B", "A"}; !reflect.DeepEqual(order, want) {
+		t.Fatalf("order = %v, want %v", order, want)
+	}
+}
+
+func TestCreatorRenameTarget(t *testing.T) {
+	two := func(first, last string) any {
+		return map[string]any{"creatorType": "author", "firstName": first, "lastName": last}
+	}
+	lastOnly := func(last string) any { return map[string]any{"creatorType": "author", "lastName": last} }
+	for _, tt := range []struct {
+		name             string
+		creators         []any
+		alias, canonical string
+		split            creatorNameSplit
+		want             string
+	}{
+		{"other split", []any{two("G. García", "Márquez")}, "G. García Márquez", "Gabriel García Márquez", creatorNameSplit{"Gabriel", "García Márquez"}, "García Márquez, Gabriel"},
+		{"one-field record on the item", []any{two("G. García", "Márquez"), lastOnly("G. García Márquez")}, "G. García Márquez", "Gabriel García Márquez", creatorNameSplit{"Gabriel", "García Márquez"}, "Gabriel García Márquez"},
+		{"comma surname", []any{two("John", "Smith Jr.")}, "John Smith Jr.", "John Smith, Jr.", creatorNameSplit{"John", "Smith, Jr."}, "John Smith, Jr."},
+		{"comma surname, other split", []any{two("John Smith", "Jr.")}, "John Smith Jr.", "John Smith, Jr.", creatorNameSplit{"John", "Smith, Jr."}, "John Smith Jr."},
+	} {
+		item := map[string]any{"data": map[string]any{"creators": tt.creators}}
+		if got := creatorRenameTarget(item, tt.alias, tt.canonical, tt.split); got != tt.want {
+			t.Errorf("%s: target = %q, want %q", tt.name, got, tt.want)
 		}
 	}
 }

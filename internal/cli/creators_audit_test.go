@@ -694,6 +694,7 @@ func TestCreatorsAuditCanonicalPrefersMixedCaseThenCount(t *testing.T) {
 	}{
 		{"John Smith", "JOHN SMITH", "John Smith"},
 		{"Ludwig van Beethoven", "Ludwig Van Beethoven", "Ludwig van Beethoven"},
+		{"UNESCO", "Unesco", "UNESCO"},
 	} {
 		groups := buildCreatorVariantGroups([]*creatorOccurrence{
 			creatorAuditTestOccurrence(tt.common, "K1"),
