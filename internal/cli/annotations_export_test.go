@@ -521,3 +521,20 @@ func TestAnnotationsExportQueryScopeSelectsTopLevelItems(t *testing.T) {
 		t.Fatalf("results = %+v, want PAPR2345 with its annotation", env.Results)
 	}
 }
+
+// Image and ink annotations have no text, and a note has only a comment; each
+// counted annotation must still appear with its type and page.
+func TestAnnotationsExportMarkdownKeepsTextlessAnnotations(t *testing.T) {
+	got := formatAnnotationExportMarkdown([]annotationExportItem{{
+		Key: "PAPR2345", Title: "A Paper",
+		Annotations: []annotationSummary{
+			{Type: "image", Page: "iv"},
+			{Type: "note", Page: "7", Comment: "check this"},
+		},
+	}})
+	for _, want := range []string{"[image] (p. iv)\n", "[note] (p. 7)\n*check this*\n"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("markdown lacks %q:\n%s", want, got)
+		}
+	}
+}
