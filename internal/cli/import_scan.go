@@ -387,17 +387,21 @@ func extractPDFDOI(path string) (doi, source string, err error) {
 	if err != nil {
 		return "", "none", err
 	}
-	// Streams go first: within a rank the first DOI wins, and only inside a
-	// stream are split text strings joined. The raw pass then contributes
-	// what lives outside streams: the Info dictionary, an uncompressed XMP
-	// packet, and link annotations, each ranked by its own context.
-	var picker pdfDOIPicker
-	if err := pdfForEachStream(path, picker.scanStream); err != nil {
+	data, err := readPDFHead(path)
+	if err != nil {
 		return "", "none", err
 	}
-	picker.scanText(raw)
-	if picker.best != "" {
-		return picker.best, "content", nil
+	outside := pdfOutsideStreams(raw)
+	file := indexPDF(data)
+	var picker pdfDOIPicker
+	picker.scanMetadata(file, raw, outside)
+	if picker.own() == "" && !picker.scanFrontPage(file, outside) {
+		// No readable page tree: fall back to file order.
+		pdfForEachStream(data, picker.scanStream)
+		picker.scanBytes(outside, pdfDOIRankLink)
+	}
+	if doi := picker.own(); doi != "" {
+		return doi, "content", nil
 	}
 	return "", "none", nil
 }
@@ -417,21 +421,25 @@ func springerDOIFromFilename(name string) string {
 
 // A DOI's rank by where it was found, best first. A PDF's own DOI lives in its
 // Info dictionary or XMP packet, and is printed labelled on its first page;
-// cited works appear as link annotations or bare reference-list text.
+// cited works appear in the reference list and as link annotations.
 const (
 	pdfDOIRankMetadata = iota
+	pdfDOIRankCrossmark
 	pdfDOIRankLabelled
 	pdfDOIRankBare
 	pdfDOIRankLink
 	pdfDOIRankNone
 )
 
-const pdfDOIContextBytes = 64
+const pdfDOIContextBytes = 256
 
 var (
-	// Info "/doi (…)", XMP prism:doi / pdfx:doi / crossmark:DOI, and a
-	// dc:identifier written as "doi:…".
-	pdfDOIMetadataContext = regexp.MustCompile(`(?i)(?:/doi\s*\(\s*|(?:prism|prism2_1|pdfx|crossmark):doi\s*>\s*|<rdf:li>\s*doi:\s*|<dc:identifier>\s*doi:\s*)(?:(?:https?://)?(?:dx\.)?doi\.org/)?$`)
+	// Info "/doi (…)", XMP prism:doi / pdfx:doi / crossmark:DOI, a
+	// dc:identifier written as "doi:…", Wiley's WPS-ARTICLEDOI, and an Info
+	// subject that ends in the citation ("J. Things, 12 (2020) 1. doi:…").
+	pdfDOIMetadataContext = regexp.MustCompile(`(?i)(?:/(?:doi|WPS-ARTICLEDOI)\s*\(\s*|(?:prism|prism2_1|pdfx|crossmark):(?:doi|WPS-ARTICLEDOI)\s*>\s*|<rdf:li>\s*doi:\s*|<dc:identifier>\s*doi:\s*|/Subject\s*\((?:[^()]|\([^()]*\))*\bdoi:?\s*)(?:(?:https?://)?(?:dx\.)?doi\.org/)?$`)
+	// The "check for updates" button, which names the article itself.
+	pdfDOICrossmarkContext = regexp.MustCompile(`(?i)crossmark\.crossref\.org/dialog/?\?doi=$`)
 	// A link annotation target. Publishers link every reference this way.
 	pdfDOILinkContext = regexp.MustCompile(`(?i)/uri\s*\([^)]*$`)
 	// "doi:", "DOI ", "doi.org/" printed in text.
@@ -439,11 +447,52 @@ var (
 )
 
 // pdfDOIPicker keeps the best-ranked DOI seen so far; within a rank the first
-// one wins, which in file order is the earliest page.
+// one wins. Text from a page's reference heading on is never read: a paper
+// without a DOI of its own would otherwise be filed as the first work it cites.
 type pdfDOIPicker struct {
-	best string
-	rank int
-	init bool
+	best       string
+	rank       int
+	init       bool
+	references bool // a reference list was seen
+	// otherLink is set when links name more than one DOI, so none of them can
+	// be told apart as the paper's own.
+	otherLink bool
+}
+
+// own returns the paper's own DOI, or "" when nothing says which one it is.
+// A DOI that only a link names is the paper's own only if it is the single
+// linked DOI and the readable text has no reference list it could belong to.
+func (p *pdfDOIPicker) own() string {
+	if p.init && p.rank == pdfDOIRankLink && (p.otherLink || p.references) {
+		return ""
+	}
+	return p.best
+}
+
+// pdfReferenceHeadingRE matches a reference-list heading once its spaces are
+// removed (kerned small capitals split the word). Running text also ends lines
+// on these words, but in lower case or with a full stop.
+var pdfReferenceHeadingRE = regexp.MustCompile(`^(?:\d{1,2}\.?|[IVX]+\.)?(?:R(?i:eferences(?:andnotes|cited)?|eferencelist)|N(?i:otesandreferences)|B(?i:ibliography)|L(?i:iterature?cited|iteratur|iteraturverzeichnis)|W(?i:orkscited)|F(?i:urtherreading)|(?:Referencias|REFERENCIAS)):?$`)
+
+// pdfReferenceListStart returns the offset of the reference-list heading in
+// page text, or -1.
+func pdfReferenceListStart(text []byte) int {
+	offset := 0
+	var capital []byte // a line of one capital: small capitals change the font after it
+	for line := range bytes.Lines(text) {
+		if len(line) < 80 {
+			word := bytes.Join(bytes.Fields(line), nil)
+			if pdfReferenceHeadingRE.Match(word) || pdfReferenceHeadingRE.Match(append(capital, word...)) {
+				return offset
+			}
+			capital = nil
+			if len(word) == 1 && word[0] >= 'A' && word[0] <= 'Z' {
+				capital = word
+			}
+		}
+		offset += len(line)
+	}
+	return -1
 }
 
 // pdfTextShowOperatorRE matches a text-showing operator applied to its
@@ -453,24 +502,39 @@ var pdfTextShowOperatorRE = regexp.MustCompile(`\)[ \t\r\n\f\x00]*Tj|\][ \t\r\n\
 
 // scanStream scans one stream's content. A content stream splits text into
 // literal strings ("[(DOI: 10.1002/1)-20(4651858)]TJ"), so a DOI is only whole
-// once those strings are joined. The joined text goes first, since the raw
-// bytes hold the same DOI cut short at the string boundary. Only a page
-// content stream is joined: an object stream holds dictionaries whose strings
-// (a link's /URI) must keep their context to be ranked as links.
+// once those strings are joined. Only a page content stream is joined: an
+// object stream holds dictionaries whose strings (a link's /URI) must keep
+// their context to be ranked as links.
 func (p *pdfDOIPicker) scanStream(dict, data []byte) {
 	// A page may spread one text object over several /Contents streams, so
 	// any non-object stream that shows text is joined.
 	contentStream := !bytes.Contains(dict, []byte("/ObjStm")) && !bytes.Contains(dict, []byte("/XRef")) &&
 		pdfTextShowOperatorRE.Match(data)
-	if contentStream {
-		p.scanText(pdfLiteralText(data))
+	if !contentStream {
+		p.scanBytes(data, pdfDOIRankLink)
+		return
 	}
-	p.scanText(data)
+	if p.references {
+		return // the reference list may go on
+	}
+	text := pdfLiteralText(data)
+	if start := pdfReferenceListStart(text); start >= 0 {
+		text, p.references = text[:start], true
+	}
+	p.scanBytes(text, pdfDOIRankBare)
 }
 
-func (p *pdfDOIPicker) scanText(data []byte) {
+// pdfStringEscapes undoes the escapes a DOI can carry in a literal string, as
+// in "/doi (10.1016/S0140-6736\(20\)30183-5)".
+var pdfStringEscapes = strings.NewReplacer(`\(`, `(`, `\)`, `)`)
+
+// scanBytes offers every DOI in data whose rank is worst or better.
+func (p *pdfDOIPicker) scanBytes(data []byte, worst int) {
 	if !p.init {
 		p.rank, p.init = pdfDOIRankNone, true
+	}
+	if bytes.Contains(data, []byte(`\(`)) {
+		data = []byte(pdfStringEscapes.Replace(string(data)))
 	}
 	for _, loc := range doiScanRE.FindAllIndex(data, -1) {
 		from := loc[0] - pdfDOIContextBytes
@@ -478,7 +542,7 @@ func (p *pdfDOIPicker) scanText(data []byte) {
 			from = 0
 		}
 		rank := pdfDOIRankOf(data[from:loc[0]])
-		if rank >= p.rank {
+		if rank > worst || rank > p.rank || rank == p.rank && rank != pdfDOIRankLink {
 			continue
 		}
 		candidate := cleanDOICandidate(string(data[loc[0]:loc[1]]))
@@ -488,9 +552,52 @@ func (p *pdfDOIPicker) scanText(data []byte) {
 			// DOI itself, so it is kept whole.
 			candidate = trimDOIURLSuffix(candidate)
 		}
-		if candidate != "" {
+		switch {
+		case candidate == "" || strings.Contains(strings.ToUpper(candidate), "/(ISSN)"):
+			// Wiley's DOI of a whole journal.
+		case rank < p.rank:
 			p.best, p.rank = candidate, rank
+		case !strings.EqualFold(candidate, p.best):
+			p.otherLink = true
 		}
+	}
+}
+
+// pdfPayloadStart skips the line end after a "stream" keyword.
+func pdfPayloadStart(data []byte, at int) int {
+	if at < len(data) && data[at] == '\r' {
+		at++
+	}
+	if at < len(data) && data[at] == '\n' {
+		at++
+	}
+	return at
+}
+
+// pdfOutsideStreams drops the stream payloads from raw PDF bytes; those are
+// read with their context.
+func pdfOutsideStreams(raw []byte) []byte {
+	var out []byte
+	for {
+		start := 0
+		for {
+			rel := bytes.Index(raw[start:], []byte("stream"))
+			if rel < 0 {
+				return append(out, raw...)
+			}
+			start += rel
+			if pdfEndsWithDictClose(raw[max(start-pdfDictCloseWindow, 0):start]) {
+				break
+			}
+			start += len("stream")
+		}
+		dict := raw[max(bytes.LastIndex(raw[:start], []byte("<<")), 0):start]
+		end, ok := pdfStreamEnd(raw, dict, pdfPayloadStart(raw, start+len("stream")))
+		if !ok {
+			return append(out, raw...)
+		}
+		out = append(out, raw[:start]...)
+		raw = raw[end:]
 	}
 }
 
@@ -510,6 +617,8 @@ func pdfDOIRankOf(before []byte) int {
 	switch {
 	case pdfDOIMetadataContext.Match(before):
 		return pdfDOIRankMetadata
+	case pdfDOICrossmarkContext.Match(before):
+		return pdfDOIRankCrossmark
 	case pdfDOILinkContext.Match(before):
 		return pdfDOIRankLink
 	case pdfDOILabelContext.Match(before):
@@ -529,7 +638,7 @@ func pdfLiteralText(data []byte) []byte {
 		if data[i] != '(' {
 			continue
 		}
-		if gapStart >= 0 {
+		if gapStart >= 0 && !pdfDOIContinues(out, data[i+1:]) {
 			out = append(out, pdfLiteralGapSeparator(data[gapStart:i])...)
 		}
 		depth := 1
@@ -564,6 +673,16 @@ func pdfLiteralText(data []byte) []byte {
 		gapStart = j
 	}
 	return out
+}
+
+var pdfDOIStartRE = regexp.MustCompile(`\b10\.\d{4,9}(/?)$`)
+
+// pdfDOIContinues reports whether text ends in a DOI that is cut at its slash
+// and next goes on with it. A font change there ("10.3390", "/", "math8060890")
+// puts an operator between the parts.
+func pdfDOIContinues(text, next []byte) bool {
+	m := pdfDOIStartRE.FindSubmatch(text[max(len(text)-16, 0):])
+	return m != nil && len(next) > 0 && (len(m[1]) == 0) == (next[0] == '/') && !isPDFSpace(next[0])
 }
 
 func pdfLiteralGapSeparator(gap []byte) string {
@@ -698,19 +817,7 @@ func doiFromBytes(data []byte) string {
 // pdfForEachStream calls visit, in file order, with every bounded stream it
 // can read: Flate streams inflated, unfiltered streams as stored. Streams in
 // other encodings (images, fonts) are skipped.
-func pdfForEachStream(path string, visit func(dict, content []byte)) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("opening: %w", err)
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, pdfCompressedScanBytes+1))
-	if err != nil {
-		return fmt.Errorf("reading compressed streams: %w", err)
-	}
-	if len(data) > pdfCompressedScanBytes {
-		data = data[:pdfCompressedScanBytes]
-	}
+func pdfForEachStream(data []byte, visit func(dict, content []byte)) {
 	streams := 0
 	for searchFrom := 0; searchFrom < len(data) && streams < pdfMaxFlateStreams; {
 		rel := bytes.Index(data[searchFrom:], []byte("stream"))
@@ -735,12 +842,7 @@ func pdfForEachStream(path string, visit func(dict, content []byte)) error {
 			searchFrom = streamStart
 			continue
 		}
-		if streamStart < len(data) && data[streamStart] == '\r' {
-			streamStart++
-		}
-		if streamStart < len(data) && data[streamStart] == '\n' {
-			streamStart++
-		}
+		streamStart = pdfPayloadStart(data, streamStart)
 		streamEnd, ok := pdfStreamEnd(data, dict, streamStart)
 		if !ok {
 			break
@@ -759,8 +861,25 @@ func pdfForEachStream(path string, visit func(dict, content []byte)) error {
 		}
 		searchFrom = streamEnd + len("endstream")
 	}
-	return nil
 }
+
+// readPDFHead reads a file up to pdfCompressedScanBytes.
+func readPDFHead(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("opening: %w", err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, pdfCompressedScanBytes))
+	if err != nil {
+		return nil, fmt.Errorf("reading compressed streams: %w", err)
+	}
+	return data, nil
+}
+
+// pdfDictCloseWindow is how far before a "stream" keyword its dictionary's end
+// is looked for.
+const pdfDictCloseWindow = 1024
 
 // pdfWhitespace is the PDF whitespace set, which includes NUL.
 const pdfWhitespace = " \t\r\n\f\x00"
