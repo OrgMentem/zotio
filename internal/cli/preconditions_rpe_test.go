@@ -92,7 +92,11 @@ func TestRpeCompletedEmptyItemsMirror(t *testing.T) {
 }
 
 func TestRpeItemsMirrorRefusesAbsentOrUnfinishedPass(t *testing.T) {
-	for _, capability := range []string{"import scan", "import resolve", "items duplicates resolve"} {
+	for _, capability := range []string{
+		"import scan", "import resolve", "items duplicates", "items duplicates resolve",
+		"items audit", "items authors", "items retract-check",
+		"tags audit", "tags audit fix", "tags inventory", "creators audit", "creators audit fix",
+	} {
 		for _, state := range []string{"absent", "unfinished empty", "unfinished with rows"} {
 			t.Run(capability+"/"+state, func(t *testing.T) {
 				root, _, out, _ := newPreflightTestRoot(t)
