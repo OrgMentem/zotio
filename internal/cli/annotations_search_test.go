@@ -592,3 +592,12 @@ func TestAnnotationsSearchUnknownScopeTargetIsNotFound(t *testing.T) {
 		}
 	}
 }
+
+// Zotero's magenta and gray are colors users can name.
+func TestAnnotationColorMatchesMagentaAndGray(t *testing.T) {
+	for name, hex := range map[string]string{"magenta": "#e56eee", "gray": "#aaaaaa"} {
+		if !annotationColorMatches(hex, name) {
+			t.Errorf("--color %s does not match %s", name, hex)
+		}
+	}
+}

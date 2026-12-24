@@ -75,7 +75,7 @@ func newItemsAnnotationsCmd(flags *rootFlags) *cobra.Command {
 			return printOutputWithFlags(cmd.OutOrStdout(), data, flags)
 		},
 	}
-	cmd.Flags().StringVar(&flagColor, "color", "", "Filter by annotation color (yellow, red, green, blue, purple, orange)")
+	cmd.Flags().StringVar(&flagColor, "color", "", "Filter by annotation color (yellow, red, green, blue, purple, magenta, orange, gray)")
 	cmd.Flags().StringVar(&flagType, "annotation-type", "", "Filter by annotation type (highlight, note, image)")
 
 	return cmd

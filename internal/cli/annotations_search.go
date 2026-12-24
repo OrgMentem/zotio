@@ -262,7 +262,7 @@ and annotations timeline.`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&flagColor, "color", "", "Filter by annotation color (yellow, red, green, blue, purple, orange)")
+	cmd.Flags().StringVar(&flagColor, "color", "", "Filter by annotation color (yellow, red, green, blue, purple, magenta, orange, gray)")
 	cmd.Flags().IntVar(&flagLimit, "limit", 50, "Maximum number of annotations to return (0 = no limit)")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "Search live only, skipping the local index (same as --data-source live)")
 	cmd.Flags().StringVar(&flagScope, "scope", scopeFlagDefaultLibrary, scopeFlagUsageDefaultLibrary)
@@ -477,6 +477,10 @@ func annotationColorHex(name string) string {
 		return "#a28ae5"
 	case "orange":
 		return "#f19837"
+	case "magenta":
+		return "#e56eee"
+	case "gray":
+		return "#aaaaaa"
 	default:
 		return name
 	}
