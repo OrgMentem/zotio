@@ -11,7 +11,21 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"zotio/internal/store"
 )
+
+// requireItemsMirrorPass refuses (exit 9) to count from a mirror whose items
+// never completed a sync pass: the synced_store precondition accepts a
+// checkpoint for any resource. counts names what would be wrong.
+func requireItemsMirrorPass(cmd *cobra.Command, flags *rootFlags, db *store.Store, capability, counts string) error {
+	ready, _, err := importItemsMirrorReady(cmd.Context(), db)
+	if err != nil || ready {
+		return err
+	}
+	return emitPreconditionUnmetWithRemediation(cmd.OutOrStdout(), flags, capability, preconditionSyncedStore,
+		"the items mirror has no completed sync pass; "+counts+" require a complete items mirror", importItemsMirrorRemediation())
+}
 
 type libraryPrismaReport struct {
 	SchemaVersion             int            `json:"schema_version"`
@@ -83,13 +97,8 @@ The items mirror must have a completed sync pass before this command reports cou
 				return errUnsyncedStoreFor(cmd, flags)
 			}
 			defer rawDB.Close()
-			ready, _, err := importItemsMirrorReady(cmd.Context(), rawDB)
-			if err != nil {
+			if err := requireItemsMirrorPass(cmd, flags, rawDB, "library prisma", "PRISMA counts"); err != nil {
 				return err
-			}
-			if !ready {
-				return emitPreconditionUnmetWithRemediation(cmd.OutOrStdout(), flags, "library prisma", preconditionSyncedStore,
-					"the items mirror has no completed sync pass; PRISMA counts require a complete items mirror", importItemsMirrorRemediation())
 			}
 			db := localQueryStore{Store: rawDB}
 
@@ -189,8 +198,8 @@ SELECT
 	COALESCE(NULLIF(TRIM(json_extract(data, '$.data.libraryCatalog')), ''), 'unspecified') AS source
 FROM resources
 WHERE resource_type='items'
-	AND COALESCE(json_extract(data, '$.data.itemType'), '') NOT IN ('attachment', 'annotation', 'note')%s
-ORDER BY id`, clause), args...)
+	AND %s%s
+ORDER BY id`, statsItemsPredicate, clause), args...)
 	if err != nil {
 		return nil, err
 	}

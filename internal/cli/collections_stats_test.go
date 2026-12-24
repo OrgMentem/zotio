@@ -142,13 +142,6 @@ func TestCollectionStatsPDFExcludesIneligibleParents(t *testing.T) {
 	}
 }
 
-func TestCollectionStatsEligibleItemPredicateIsShared(t *testing.T) {
-	want := "item_type NOT IN ('attachment','note','annotation')"
-	if collectionStatsEligibleItemPredicate != want {
-		t.Fatalf("predicate = %q, want %q", collectionStatsEligibleItemPredicate, want)
-	}
-}
-
 func TestLibraryPDFCoverageCountsDistinctParents(t *testing.T) {
 	items := []json.RawMessage{
 		json.RawMessage(`{"key":"P1","version":1,"data":{"key":"P1","itemType":"journalArticle","title":"P1"}}`),
@@ -236,7 +229,7 @@ func TestQueryCollectionTopVenuesFallbackAndOrdering(t *testing.T) {
 		json.RawMessage(`{"key":"VO4","version":1,"data":{"key":"VO4","itemType":"journalArticle","title":"VO4","collections":["COL2"],"publicationTitle":"Other Library Journal"}}`),
 		json.RawMessage(`{"key":"VO5","version":1,"data":{"key":"VO5","itemType":"journalArticle","title":"VO5","collections":[]}}`),
 
-		// Ineligible item types in COL1: collectionStatsEligibleItemPredicate
+		// Ineligible item types in COL1: statsItemsPredicate
 		// rejects item_type IN ('attachment','note','annotation'). Five notes,
 		// so a broken predicate would rank "Notes Digest" first.
 		json.RawMessage(`{"key":"VN1","version":1,"data":{"key":"VN1","itemType":"note","note":"n1","collections":["COL1"],"publicationTitle":"Notes Digest"}}`),

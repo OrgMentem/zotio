@@ -6,11 +6,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"zotio/internal/store"
 )
+
+// statsItemsPredicate is the item population that stats, gaps and prisma count:
+// the library's top-level items, without those in the trash. A trashed item
+// keeps its live row until the next sync.
+var statsItemsPredicate = libraryTopLevelItemsPredicate + `
+	AND ` + store.ItemNotTrashedSQL("resources")
 
 type libraryStats struct {
 	ItemsByType []libraryTypeCount  `json:"items_by_type"`
@@ -82,6 +91,9 @@ func newLibraryStatsCmd(flags *rootFlags) *cobra.Command {
 				return errUnsyncedStoreFor(cmd, flags)
 			}
 			defer rawDB.Close()
+			if err := requireItemsMirrorPass(cmd, flags, rawDB, "library stats", "library statistics"); err != nil {
+				return err
+			}
 			db := localQueryStore{rawDB}
 
 			stats, err := queryLibraryStats(db, flagTop, flagYears, addedBy)
@@ -143,7 +155,7 @@ func queryLibraryItemsByType(db localQueryStore) ([]libraryTypeCount, error) {
 	rows, err := db.QueryRaw(`
 SELECT json_extract(data,'$.data.itemType') AS item_type, COUNT(*) AS count
 FROM resources WHERE resource_type='items'
-	AND json_extract(data,'$.data.itemType') NOT IN ('attachment','note','annotation')
+	AND ` + statsItemsPredicate + `
 GROUP BY item_type ORDER BY count DESC`)
 	if err != nil {
 		return nil, err
@@ -167,24 +179,45 @@ func sqliteLimit(n int) int {
 	return n
 }
 
-func queryLibraryItemsByYear(db localQueryStore, years int) ([]libraryYearCount, error) {
+// queryItemYearCounts counts the item rows that match where, in total and by
+// publication year. Zotero dates are free text, so the year is read as `items
+// venues` reads it: meta.parsedDate, else data.date, through yearFromDate. An
+// item with no year counts in total only.
+func queryItemYearCounts(db localQueryStore, where string, args ...any) (total int, byYear map[string]int, err error) {
 	rows, err := db.QueryRaw(`
 SELECT
-	SUBSTR(COALESCE(json_extract(data,'$.data.date'),''), 1, 4) AS year,
+	COALESCE(NULLIF(json_extract(data,'$.meta.parsedDate'),''), json_extract(data,'$.data.date'),'') AS raw_date,
 	COUNT(*) AS count
 FROM resources WHERE resource_type='items'
-	AND json_extract(data,'$.data.itemType') NOT IN ('attachment','note','annotation')
-	AND year != '' AND year GLOB '[12][0-9][0-9][0-9]'
-GROUP BY year ORDER BY year DESC LIMIT ?`, sqliteLimit(years))
+	AND `+where+`
+GROUP BY raw_date`, args...)
+	if err != nil {
+		return 0, nil, err
+	}
+	byYear = make(map[string]int)
+	for _, row := range rows {
+		count := sqlIntValue(row["count"])
+		total += count
+		if year := yearFromDate(sqlStringValue(row["raw_date"])); year != "" {
+			byYear[year] += count
+		}
+	}
+	return total, byYear, nil
+}
+
+// queryLibraryItemsByYear returns the newest years first; years caps how many.
+func queryLibraryItemsByYear(db localQueryStore, years int) ([]libraryYearCount, error) {
+	_, byYear, err := queryItemYearCounts(db, statsItemsPredicate)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]libraryYearCount, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, libraryYearCount{
-			Year:  sqlStringValue(row["year"]),
-			Count: sqlIntValue(row["count"]),
-		})
+	out := make([]libraryYearCount, 0, len(byYear))
+	for year, count := range byYear {
+		out = append(out, libraryYearCount{Year: year, Count: count})
+	}
+	slices.SortFunc(out, func(a, b libraryYearCount) int { return strings.Compare(b.Year, a.Year) })
+	if years > 0 && len(out) > years {
+		out = out[:years]
 	}
 	return out, nil
 }
@@ -207,7 +240,7 @@ func queryLibraryItemsAdded(db localQueryStore, addedBy string) ([]libraryAddedC
 SELECT ` + periodExpression + ` AS period, COUNT(*) AS count
 FROM resources
 WHERE resource_type='items'
-	AND ` + libraryTopLevelItemsPredicate + `
+	AND ` + statsItemsPredicate + `
 	AND LENGTH(` + dateAddedExpression + `) = 20
 	AND strftime('%Y-%m-%dT%H:%M:%SZ', ` + dateAddedExpression + `) = ` + dateAddedExpression + `
 GROUP BY period
@@ -228,17 +261,12 @@ ORDER BY period DESC`)
 func queryLibraryTopVenues(db localQueryStore, top int) ([]libraryVenueCount, error) {
 	rows, err := db.QueryRaw(`
 SELECT
-	COALESCE(
-		NULLIF(TRIM(json_extract(data,'$.data.publicationTitle')),''),
-		NULLIF(TRIM(json_extract(data,'$.data.bookTitle')),''),
-		NULLIF(TRIM(json_extract(data,'$.data.publisher')),''),
-		'Unknown'
-	) AS venue,
+	`+itemVenueSQL+` AS venue,
 	COUNT(*) AS count
 FROM resources WHERE resource_type='items'
-	AND json_extract(data,'$.data.itemType') NOT IN ('attachment','note','annotation')
-GROUP BY venue HAVING venue != 'Unknown'
-ORDER BY count DESC LIMIT ?`, sqliteLimit(top))
+	AND `+statsItemsPredicate+`
+GROUP BY venue HAVING venue IS NOT NULL
+ORDER BY count DESC, venue LIMIT ?`, sqliteLimit(top))
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +294,10 @@ LEFT JOIN resources a ON
 	AND a.parent_key=i.id
 	AND a.item_type='attachment'
 	AND json_extract(a.data,'$.data.contentType')='application/pdf'
+	AND ` + store.ItemNotTrashedSQL("a") + `
 WHERE i.resource_type='items'
+	AND COALESCE(i.parent_key, '') = ''
+	AND ` + store.ItemNotTrashedSQL("i") + `
 	AND json_extract(i.data,'$.data.itemType') IN (
 		'journalArticle','book','bookSection','conferencePaper','report','thesis','preprint','manuscript','document'
 	)`)
