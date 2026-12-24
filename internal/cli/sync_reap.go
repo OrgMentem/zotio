@@ -941,7 +941,8 @@ const reapMemberBatchSize = 50
 // that still lists a confirmed-erased collection, so its data.collections
 // matches the plane. Probe-fetched objects are reused, and the rest are
 // fetched via /items?itemKey= in batches of up to 50, so N members cost at
-// most ceil(N/50) requests plus the earlier probes. Batches are upserted
+// most ceil(N/50) requests plus the earlier probes; the desktop adds the reads
+// readByKey needs for members its listing leaves out. Batches are upserted
 // through the normal batch path, which replays pending field writes and
 // drops rows carrying a deletion marker — a member deleted locally is
 // skipped before any request. Equal versions still land (the store guard is
@@ -956,7 +957,7 @@ const reapMemberBatchSize = 50
 // Rows the mirror cannot arbitrate are left for the normal sync: a member
 // with local trash state (the tie would kill the just-confirmed live row),
 // and a member the plane no longer returns (gone; the next full pass reaps
-// the row).
+// the row). A member the plane reports trashed is stored as trash.
 func refreshReapedCollectionMembers(ctx context.Context, c syncHTTPClient, db *store.Store, reaped []string, probes *reapProbes, out *incrementalReapOutcome) bool {
 	members, err := db.KeysWithCollections(ctx, "items", reaped)
 	if err != nil {
@@ -1020,16 +1021,28 @@ func refreshReapedCollectionMembers(ctx context.Context, c syncHTTPClient, db *s
 		fetchQueue = append(fetchQueue, key)
 	}
 	upsertRefetches := func(batch []pendingRefetch) {
-		objs := make([]json.RawMessage, 0, len(batch))
+		var live, trashed []json.RawMessage
 		for _, r := range batch {
-			objs = append(objs, r.obj)
-		}
-		if _, _, uerr := upsertResourceBatch(ctx, db, "items", objs); uerr != nil {
-			failed += len(batch)
-			if firstErr == nil {
-				firstErr = uerr
+			if planeItemTrashed(r.obj) {
+				trashed = append(trashed, r.obj)
+			} else {
+				live = append(live, r.obj)
 			}
-			return
+		}
+		for _, state := range []struct {
+			resource string
+			objs     []json.RawMessage
+		}{{"items", live}, {"items-trash", trashed}} {
+			if len(state.objs) == 0 {
+				continue
+			}
+			if _, _, uerr := upsertResourceBatch(ctx, db, state.resource, state.objs); uerr != nil {
+				failed += len(batch)
+				if firstErr == nil {
+					firstErr = uerr
+				}
+				return
+			}
 		}
 		for _, r := range batch {
 			r.probe.upserted = true
@@ -1055,53 +1068,28 @@ func refreshReapedCollectionMembers(ctx context.Context, c syncHTTPClient, db *s
 			end = len(fetchQueue)
 		}
 		chunk := fetchQueue[start:end]
-		data, _, gerr := c.GetWithVersionContext(ctx, "/items", map[string]string{"itemKey": strings.Join(chunk, ",")})
+		found, rerr := readByKey(ctx, c, "/items", "itemKey", map[string]string{"includeTrashed": "1"}, chunk, 0)
 		out.requests++
-		if gerr != nil {
+		if rerr != nil {
 			failed += len(chunk)
 			if firstErr == nil {
-				firstErr = gerr
+				firstErr = rerr
 			}
 			continue
-		}
-		// A null body is a malformed answer, not an empty batch: read as one it
-		// would mark every requested member gone and reap the collection row,
-		// the only durable repair trigger, with the members still unrepaired.
-		raws, jerr := decodeListPage[json.RawMessage](data, "batch refetch of erased-collection members")
-		if jerr != nil {
-			failed += len(chunk)
-			if firstErr == nil {
-				firstErr = jerr
-			}
-			continue
-		}
-		want := make(map[string]bool, len(chunk))
-		for _, k := range chunk {
-			want[k] = true
 		}
 		var batch []pendingRefetch
-		for _, raw := range raws {
-			id := pendingWriteID("items", raw)
-			if id == "" || !want[id] {
-				// Unattributable payload: the plane sent something
-				// unkeyable or unasked-for; it verifies nothing.
-				failed++
-				if firstErr == nil {
-					firstErr = fmt.Errorf("unattributable item in batch refetch")
-				}
+		for _, id := range chunk {
+			raw, ok := found[id]
+			if !ok {
+				// Gone on the plane; the next full pass reaps the row.
+				out.membersSkipped++
 				continue
 			}
-			delete(want, id)
 			p := probes.byKey[id]
 			p.fetched = true
 			p.obj = raw
 			p.ok = true
 			batch = append(batch, pendingRefetch{key: id, obj: raw, probe: p})
-		}
-		for range want {
-			// Requested but unreturned: gone on the plane; the next
-			// full pass reaps the row.
-			out.membersSkipped++
 		}
 		upsertRefetches(batch)
 	}

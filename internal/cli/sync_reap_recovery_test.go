@@ -113,6 +113,54 @@ func recoveryCollectionMirrored(t *testing.T, db *store.Store) bool {
 
 var recoveryClean = map[string]bool{"collections": true, "items": true}
 
+// The desktop's itemKey listing adds the members' children and leaves trashed
+// members out. Neither may stall the repair, and a trashed member must not stay
+// a live row naming the erased collection.
+func TestIncrementalCollectionReapRepairsMembersOnTheDesktopPlane(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	trashed := `{"key":"` + recoveryMemberB + `","version":6,"data":{"key":"` + recoveryMemberB + `","version":6,"itemType":"book","collections":[],"deleted":1}}`
+	child := `{"key":"NOTE2345","version":5,"data":{"key":"NOTE2345","version":5,"itemType":"note","parentItem":"` + recoveryMemberA + `"}}`
+	routeLocalAPIToHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch strings.TrimPrefix(r.URL.Path, "/api/users/0/") {
+		case "collections":
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("Total-Results", "0")
+		case "items":
+			_, _ = w.Write([]byte("[" + string(recoveryMember(recoveryMemberA)) + "," + child + "]"))
+		case "items/" + recoveryMemberA:
+			_, _ = w.Write(recoveryMember(recoveryMemberA))
+		case "items/" + recoveryMemberB:
+			_, _ = w.Write([]byte(trashed))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	db := recoverySeed(t, filepath.Join(t.TempDir(), "mirror.db"))
+	defer db.Close()
+
+	out := reconcileIncrementalSync(context.Background(), syncTestClient("http://localhost:23119/api/users/0"), db,
+		[]string{"collections", "items"}, recoveryClean)
+
+	if out.incomplete || recoveryCollectionMirrored(t, db) {
+		t.Errorf("incomplete = %v, collection mirrored = %v; want the repair to finish", out.incomplete, recoveryCollectionMirrored(t, db))
+	}
+	if got := recoveryMemberCollections(t, db, recoveryMemberA); len(got) != 0 {
+		t.Errorf("member still names %v", got)
+	}
+	live, err := db.ResourceIDs("items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trash, err := db.ResourceIDs("items-trash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live[recoveryMemberB] || !trash[recoveryMemberB] {
+		t.Errorf("trashed member: live = %v, trash = %v; want only trash", live[recoveryMemberB], trash[recoveryMemberB])
+	}
+}
+
 // Erasing a collection bumps no member version, so the mirrored collection row
 // is the only thing that makes a later sync probe it and repair its members.
 // The reap used to commit first: a process that died before the member repair
