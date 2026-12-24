@@ -1805,7 +1805,8 @@ func applyEnrichProposalWithContext(ctx context.Context, downloader enrichPDFDow
 			if err != nil {
 				return "failed", err.Error(), err
 			}
-			if _, _, err := ensureLinkedAttachment(writeClient, req, flags); err != nil {
+			key, created, err := ensureLinkedAttachment(writeClient, req, flags)
+			if err != nil {
 				if linkedAttachmentCreationConfirmedAbsent(err) {
 					if cleanupErr := os.Remove(p.PDFPath); cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
 						err = fmt.Errorf("creating linked-file attachment: %w; could not remove downloaded file %s: %w", err, p.PDFPath, cleanupErr)
@@ -1820,6 +1821,10 @@ func applyEnrichProposalWithContext(ctx context.Context, downloader enrichPDFDow
 					return "conflict", unknownWriteOutcome(err.Error(), nil), err
 				}
 				return "failed", err.Error(), err
+			}
+			if !created {
+				// No "key" entry: the engine would adopt it as the op's key.
+				return "no_op", map[string]any{"existing_attachment": key, "path": p.PDFPath}, nil
 			}
 			return "applied", map[string]any{"path": p.PDFPath}, nil
 		default:

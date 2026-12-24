@@ -4095,3 +4095,44 @@ func TestApplyEnrichProposalLinkedURLUnansweredCreateIsUnknown(t *testing.T) {
 		t.Fatalf("apply = (%q, %v, %v) after %d POSTs, want one unknown-outcome conflict", status, reason, err, posts.Load())
 	}
 }
+
+// A repeated linked-file run finds the child an earlier run created: nothing
+// is posted, so it is a no_op, and the journal holds nothing for undo to trash.
+func TestItemsEnrichLinkedFileExistingAttachmentIsNoOp(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	mutationJournalRecorder = recordMutationJournal
+	t.Cleanup(func() { mutationJournalRecorder = nil })
+	dest := filepath.Join(t.TempDir(), "ABC.pdf")
+	if err := os.WriteFile(dest, []byte("%PDF-1.7\nbody"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child, err := json.Marshal([]map[string]any{{"key": "OLD1", "data": map[string]any{"itemType": "attachment", "linkMode": "linked_file", "path": dest}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var posts atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		_, _ = w.Write(child)
+	}))
+	t.Cleanup(srv.Close)
+
+	ops := enrichPlannedOps(context.Background(), []enrichProposal{{
+		Key: "ABC", Category: "missing_pdf", Action: enrichActionAttach, Source: "Unpaywall",
+		AttachMode: "linked-file", PDFPath: dest, DownloadURL: "http://example.invalid/p.pdf",
+	}}, newEnrichWriteClient(t, srv.URL), &rootFlags{}, http.DefaultClient)
+	env, err := runMutation(context.Background(), &rootFlags{yes: true, maxChanges: -1}, "items.enrich", ops)
+	if err != nil || env.Result == nil || env.Result.Summary.NoOp != 1 || posts.Load() != 0 {
+		t.Fatalf("err=%v result=%+v posts=%d, want one no_op and no POST", err, env.Result, posts.Load())
+	}
+	if detail, _ := env.Result.Items[0].Reason.(map[string]any); detail["existing_attachment"] != "OLD1" {
+		t.Fatalf("reason = %v, want the existing key", env.Result.Items[0].Reason)
+	}
+	for _, op := range journaledOps(t) {
+		if op.Status != "no_op" || op.Key != "ABC" || len(op.Revert) != 0 {
+			t.Fatalf("journal op = %+v, want nothing for undo to reverse", op)
+		}
+	}
+}
