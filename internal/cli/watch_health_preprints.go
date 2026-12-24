@@ -19,6 +19,8 @@ import (
 
 	"zotio/internal/cliutil"
 	"zotio/internal/store"
+
+	"github.com/spf13/cobra"
 )
 
 const (
@@ -113,9 +115,9 @@ type watchPreprintCacheFile struct {
 // watchPreprintCache persists successful provider answers by lowercased
 // normalized arXiv ID under the zotio state directory. It is a regenerable
 // memo: losing it costs provider requests, never a finding, so it takes the
-// non-durable atomic write and no writer lock. Two watchers sharing one state
-// directory can overwrite each other's newer answers, which only repeats a
-// lookup. Failed lookups are never stored.
+// non-durable atomic write. Lookups run without the writer lock; publication is
+// a load-merge-save under it (ADR 0005), so watchers sharing one state directory
+// keep each other's answers. Failed lookups are never stored.
 type watchPreprintCache struct {
 	path    string
 	entries map[string]watchPreprintEntry
@@ -159,6 +161,16 @@ func (c *watchPreprintCache) get(id string) (watchPreprintEntry, bool) {
 	return entry, ok
 }
 
+// merge takes over the published answers that are newer than the ones held. A
+// check stamped after now is not trusted (see fresh).
+func (c *watchPreprintCache) merge(published map[string]watchPreprintEntry, now time.Time) {
+	for id, entry := range published {
+		if held, ok := c.entries[id]; !ok || entry.CheckedAt.After(held.CheckedAt) && !entry.CheckedAt.After(now) {
+			c.entries[id] = entry
+		}
+	}
+}
+
 // save publishes the cache atomically when it changed. A failed save keeps the
 // cache dirty so the next cycle tries again.
 func (c *watchPreprintCache) save() error {
@@ -190,6 +202,9 @@ type watchPreprintMonitor struct {
 	// a persistently failing ID rotates behind the others instead of
 	// starving them.
 	attempted map[string]time.Time
+	// cmd carries the writer locks this process already holds, so publishing
+	// reuses one instead of contending with it.
+	cmd *cobra.Command
 }
 
 type watchPreprintOutcome struct {
@@ -214,6 +229,7 @@ func (m *watchHealthMonitor) enablePreprintCheck(on bool, recheck time.Duration)
 		now:       time.Now,
 		pause:     watchPreprintLookupPause,
 		attempted: map[string]time.Time{},
+		cmd:       &cobra.Command{},
 	}
 	if loadErr != nil {
 		monitor.cacheNote = "ignored the unusable recheck cache and started empty: " + loadErr.Error()
@@ -403,7 +419,7 @@ func (p *watchPreprintMonitor) check(ctx context.Context, db localQueryStore, fl
 		}
 		p.cache.set(id, entry)
 	}
-	saveErr := p.cache.save()
+	saveErr := p.publish(flags)
 	if err := ctx.Err(); err != nil {
 		return watchPreprintOutcome{}, err
 	}
@@ -438,6 +454,25 @@ func (p *watchPreprintMonitor) check(ctx context.Context, db localQueryStore, fl
 		findings: preprintCheckFindings(results),
 		skip:     watchPreprintSkip(failures, notTried, deferred, notes),
 	}, nil
+}
+
+// publish saves this process's answers in one load-merge-save transaction.
+// When that fails, for instance because another writer holds the lock, the
+// answers stay in memory and dirty, so the next cycle tries again.
+func (p *watchPreprintMonitor) publish(flags *rootFlags) error {
+	if !p.cache.dirty {
+		return nil
+	}
+	return withInstallationWriterLock(p.cmd, flags, "watch preprint cache", func() error {
+		published, err := loadWatchPreprintCache(p.cache.path)
+		// dirty marks a file that loaded as unusable and is to be replaced; any
+		// other load failure must not overwrite what could not be read.
+		if err != nil && !published.dirty {
+			return err
+		}
+		p.cache.merge(published.entries, p.now())
+		return p.cache.save()
+	})
 }
 
 // watchPreprintSkip describes everything the cycle could not verify, or nil
