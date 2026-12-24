@@ -21,9 +21,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -35,7 +37,7 @@ import (
 const (
 	vaultConflictsDir = "_vault-zotero-conflicts"
 	vaultStatePrefix  = "<!-- zotio:state "
-	vaultRenderer     = "verbatim-v1"
+	vaultRenderer     = "verbatim-v2" // v1 let Zotero collapse indentation and repeated spaces
 	noteStateSchema   = 1
 	// vaultNoteOwnerLine is the second line of every note push writes.
 	vaultNoteOwnerLine = "Managed from the vault by zotio. Edit in Obsidian."
@@ -305,7 +307,7 @@ func planVaultPush(c *client.Client, targetLib string, n *pushNote, versions map
 			res.Note = "empty notes region; nothing to create"
 			return p
 		}
-		p.desiredHTML = markdownToNoteHTML(n.citekey, region)
+		p.desiredHTML = n.render()
 		res.Status = "would_create"
 		return p
 	}
@@ -319,7 +321,7 @@ func planVaultPush(c *client.Client, targetLib string, n *pushNote, versions map
 		res.Note = "child note missing remotely; run " + vaultResolveCommand(n, "--recreate") + " to re-create"
 		return p
 	}
-	localChanged := p.sourceHash != n.state.SourceHash
+	localChanged := !n.unchangedSince(n.state.SourceHash)
 	if localChanged || n.state.PendingRemoteHash != "" {
 		ver, liveHTML, err := getNote(c, n.state.NoteKey, n.itemKey, n.library)
 		if err != nil {
@@ -334,7 +336,7 @@ func planVaultPush(c *client.Client, targetLib string, n *pushNote, versions map
 		}
 		liveVer = ver
 		p.remoteVersion, p.remoteHTML = ver, liveHTML
-		p.desiredHTML = markdownToNoteHTML(n.citekey, region)
+		p.desiredHTML = n.render()
 		if source, ok := recoveredPushSource(n, liveHTML); ok {
 			p.recoveredSource = source
 			res.Status = "would_update"
@@ -486,13 +488,13 @@ func patchWithConflict(c *client.Client, outDir string, n *pushNote, srcHash, de
 		// was recorded as "converged" with RemoteHash pinned to the OLD remote
 		// body and SourceHash to the NEW local one. That baseline claims the
 		// remote holds content it does not hold, and no later push retries it.
-		if sha256hex(liveHTML) == sha256hex(desiredHTML) {
+		if noteDigest(liveHTML) == noteDigest(desiredHTML) {
 			return convergeNote(n, res, liveVer, liveHTML, srcHash)
 		}
 		res.Status = "failed"
 		res.Note = pushErr(rerr, flags)
 		return res
-	case sha256hex(liveHTML) == sha256hex(desiredHTML):
+	case noteDigest(liveHTML) == noteDigest(desiredHTML):
 		// Another device already wrote our exact content; fast-forward baseline.
 		return convergeNote(n, res, liveVer, liveHTML, srcHash)
 	default:
@@ -531,26 +533,94 @@ func convergeNote(n *pushNote, res pushResult, liveVer int, liveHTML, srcHash st
 	return res
 }
 
+// render is the note body push writes for the current Notes region. Unlike the
+// source hash it keeps the first line's indentation.
+func (n *pushNote) render() string {
+	return markdownToNoteHTML(n.citekey, strings.TrimRight(n.region, " \t\n"))
+}
+
+// unchangedSince reports whether the Notes region still is the text of
+// sourceHash. Baselines saved before CRLF regions were read as LF hashed the
+// CRLF bytes.
+func (n *pushNote) unchangedSince(sourceHash string) bool {
+	region := strings.TrimSpace(n.region)
+	return sha256hex(region) == sourceHash || sha256hex(strings.ReplaceAll(region, "\n", "\r\n")) == sourceHash
+}
+
+// isPendingWrite reports whether liveHTML is the body of the saved write
+// intent. Older intents hashed the sent HTML, not its cleaned form.
+func (n *pushNote) isPendingWrite(liveHTML string) bool {
+	pending := n.state.PendingRemoteHash
+	return pending != "" && (noteDigest(liveHTML) == pending || sha256hex(liveHTML) == pending)
+}
+
+// noteDigest hashes a note in the form that survives Zotero's note cleaner,
+// which the server runs on every write: it adds newlines between blocks, writes
+// <br> as <br />, decodes quote entities and collapses whitespace. A body read
+// back from Zotero never equals the sent bytes, so compare digests.
+func noteDigest(noteHTML string) string {
+	root, err := parseNoteHTML(noteBody(noteHTML))
+	if err != nil {
+		return sha256hex(noteHTML)
+	}
+	var b strings.Builder
+	writeCleanedNote(&b, root, false)
+	return sha256hex(b.String())
+}
+
+// noteCollapsible is the whitespace the cleaner collapses; no-break and em
+// spaces are not part of it.
+var noteCollapsible = regexp.MustCompile(`[ \t\r\n]+`)
+
+func writeCleanedNote(b *strings.Builder, n *noteNode, pre bool) {
+	block := n.tag == "body" || n.tag == "li" || isNoteBlock(n)
+	breaks := func(k *noteNode) bool { return k.tag == "br" || k.tag == "li" || isNoteBlock(k) }
+	for i, k := range n.kids {
+		if k.tag != "" {
+			b.WriteString("<" + k.tag)
+			for _, a := range k.attrs {
+				b.WriteString(" " + a.Name.Local + `="` + html.EscapeString(a.Value) + `"`)
+			}
+			b.WriteString(">")
+			writeCleanedNote(b, k, pre || k.tag == "pre")
+			b.WriteString("</" + k.tag + ">")
+			continue
+		}
+		text := k.text
+		if !pre {
+			text = noteCollapsible.ReplaceAllString(text, " ")
+			if (i == 0 && block) || (i > 0 && breaks(n.kids[i-1])) {
+				text = strings.TrimPrefix(text, " ")
+			}
+			if (i == len(n.kids)-1 && block) || (i+1 < len(n.kids) && breaks(n.kids[i+1])) {
+				text = strings.TrimSuffix(text, " ")
+			}
+		}
+		b.WriteString(html.EscapeString(text))
+	}
+}
+
 // recoveredPushSource recognizes a landed write even if its baseline did not
 // reach disk. Matching today's desired content also recovers older state files
 // that predate the pending intent fields.
 func recoveredPushSource(n *pushNote, liveHTML string) (string, bool) {
-	remoteHash := sha256hex(liveHTML)
-	if n.state.PendingSourceHash != "" && remoteHash == n.state.PendingRemoteHash {
+	if n.state.PendingSourceHash != "" && n.isPendingWrite(liveHTML) {
 		return n.state.PendingSourceHash, true
 	}
-	region := strings.TrimSpace(n.region)
-	if remoteHash == sha256hex(markdownToNoteHTML(n.citekey, region)) {
-		return sha256hex(region), true
+	if noteDigest(liveHTML) == noteDigest(n.render()) {
+		return sha256hex(strings.TrimSpace(n.region)), true
 	}
 	return "", false
 }
 
 func recordPendingPush(n *pushNote, srcHash, desiredHTML string) error {
 	st := n.state
-	st.Schema, st.Renderer = noteStateSchema, vaultRenderer
+	if st.NoteKey == "" {
+		// A bound note keeps the renderer of its live body until a write lands.
+		st.Schema, st.Renderer = noteStateSchema, vaultRenderer
+	}
 	st.PendingSourceHash = srcHash
-	st.PendingRemoteHash = sha256hex(desiredHTML)
+	st.PendingRemoteHash = noteDigest(desiredHTML)
 	if err := writeNoteState(n.path, st); err != nil {
 		return fmt.Errorf("saving pending note write: %w", err)
 	}
@@ -824,7 +894,7 @@ against --max-changes.`,
 
 				region := strings.TrimSpace(n.region)
 				srcHash := sha256hex(region)
-				desiredHTML := markdownToNoteHTML(n.citekey, region)
+				desiredHTML := n.render()
 
 				if n.state.NoteKey == "" || flagRecreate {
 					// A live bound note is not re-created: adopting it would
@@ -1427,8 +1497,8 @@ func bindAdoptedNote(c *client.Client, n *pushNote, noteKey string) (own bool, l
 		return false, 0, "", fmt.Errorf("reading the existing child note %s: %w", noteKey, err)
 	}
 	st := pushState{Schema: noteStateSchema, NoteKey: noteKey, Renderer: vaultRenderer}
-	if own = sha256hex(liveHTML) == n.state.PendingRemoteHash; own {
-		st.NoteVersion, st.SourceHash, st.RemoteHash = liveVer, n.state.PendingSourceHash, n.state.PendingRemoteHash
+	if own = n.isPendingWrite(liveHTML); own {
+		st.NoteVersion, st.SourceHash, st.RemoteHash = liveVer, n.state.PendingSourceHash, sha256hex(liveHTML)
 	}
 	if err := writeNoteState(n.path, st); err != nil {
 		return false, 0, "", err
@@ -1446,7 +1516,7 @@ func findChildNoteCreate(c *client.Client, parentKey, noteHTML string, createErr
 		return childNoteCreateResult{}, errors.Join(createErr, err)
 	}
 	const pageSize = 100
-	desiredHash := sha256hex(noteHTML)
+	desired := noteDigest(noteHTML)
 	var matches []string
 	diverged := false
 	for start := 0; ; start += pageSize {
@@ -1482,14 +1552,14 @@ func findChildNoteCreate(c *client.Client, parentKey, noteHTML string, createErr
 			if !isManagedNoteHTML(row.Data.Note) {
 				continue
 			}
-			if exact && sha256hex(row.Data.Note) != desiredHash {
+			if exact && noteDigest(row.Data.Note) != desired {
 				continue
 			}
 			if err := validateKeyArg("item", row.Key); err != nil {
 				continue
 			}
 			matches = append(matches, row.Key)
-			diverged = sha256hex(row.Data.Note) != desiredHash
+			diverged = noteDigest(row.Data.Note) != desired
 		}
 		if len(rows) < pageSize {
 			break
@@ -1506,7 +1576,7 @@ func findChildNoteCreate(c *client.Client, parentKey, noteHTML string, createErr
 		Evidence: pushRecoveryEvidence{
 			State:         "committed_unknown",
 			ParentKey:     parentKey,
-			ContentSHA256: desiredHash,
+			ContentSHA256: sha256hex(noteHTML),
 			CandidateKeys: matches,
 		},
 		Cause: createErr,
@@ -1678,9 +1748,58 @@ func markdownToNoteHTML(citekey, md string) string {
 			// Pull preserves characters that can form Markdown HTML/entities as
 			// entities. Decode that transport form before the single canonical
 			// HTML escape so repeated pull/push cycles cannot compound escapes.
-			b.WriteString(html.EscapeString(unescapeMarkdownHTML(ln)))
+			b.WriteString(html.EscapeString(encodeNoteSpaces(unescapeMarkdownHTML(ln))))
 		}
 		b.WriteString("</p>")
+	}
+	return b.String()
+}
+
+// The cleaner and the editor keep these forms; htmlNoteToMarkdown decodes them
+// with noteSpaceDecoder. U+2063 (invisible separator) marks a tab and a typed
+// no-break space apart from the plain space carriers.
+const (
+	noteTab  = "\u2003\u2063"
+	noteNBSP = "\u00a0\u2063"
+)
+
+var noteSpaceDecoder = strings.NewReplacer(noteTab, "\t", noteNBSP, "\u00a0", "\u00a0", " ")
+
+// encodeNoteSpaces carries the whitespace of one line through Zotero, which
+// collapses runs and trims line edges. A single space between words, the
+// common case, stays as it is.
+func encodeNoteSpaces(line string) string {
+	var b strings.Builder
+	for i := 0; i < len(line); {
+		end := i
+		for end < len(line) && (line[end] == ' ' || line[end] == '\t') {
+			end++
+		}
+		if end == i {
+			r, size := utf8.DecodeRuneInString(line[i:])
+			if r == '\u00a0' {
+				b.WriteString(noteNBSP)
+			} else {
+				b.WriteString(line[i : i+size])
+			}
+			i += size
+			continue
+		}
+		if line[i:end] == " " && i > 0 {
+			b.WriteByte(' ')
+		} else {
+			for k := i; k < end; k++ {
+				switch {
+				case line[k] == '\t':
+					b.WriteString(noteTab)
+				case k == i && i > 0 && end < len(line):
+					b.WriteByte(' ')
+				default:
+					b.WriteString("\u00a0")
+				}
+			}
+		}
+		i = end
 	}
 	return b.String()
 }

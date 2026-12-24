@@ -205,7 +205,7 @@ func TestVaultPullPreviewsWithoutWriting(t *testing.T) {
 // pulledMarkdown converts note HTML that the converter must accept.
 func pulledMarkdown(t *testing.T, noteHTML string) string {
 	t.Helper()
-	md, err := htmlNoteToMarkdown(noteHTML)
+	md, err := htmlNoteToMarkdown(zoteroCleaned(noteHTML))
 	if err != nil {
 		t.Fatalf("htmlNoteToMarkdown(%q): %v", noteHTML, err)
 	}
@@ -247,7 +247,7 @@ func TestVaultPullReadsEditorSavedNote(t *testing.T) {
 		"<p>Intro <strong>bold</strong> and <em>it </em><a href=\"https://example.org/a\" rel=\"noopener noreferrer nofollow\">link</a></p>\n"+
 			"<ul>\n<li>\none\n</li>\n<li>\ntwo\n<ol>\n<li>\nsub\n</li>\n</ol>\n</li>\n</ul>\n"+
 			"<p></p>\n<blockquote>\n<p>quoted</p>\n</blockquote>\n<pre>x := 1\ny := 2</pre>\n"+
-			"<p>two  \u00a0spaces <code>a*b</code> <span style=\"text-decoration: line-through\">gone</span></p>"))
+			"<p>two \u00a0 spaces <code>a*b</code> <span style=\"text-decoration: line-through\">gone</span></p>"))
 	want := "Intro **bold** and *it* [link](https://example.org/a)\n\n- one\n- two\n  1. sub\n\n\n> quoted\n\n```\nx := 1\ny := 2\n```\n\ntwo   spaces `a*b` ~~gone~~"
 	if res.Status != "pulled" || after.region != want {
 		t.Fatalf("pull = %+v\nregion %q\nwant   %q", res, after.region, want)
@@ -256,6 +256,9 @@ func TestVaultPullReadsEditorSavedNote(t *testing.T) {
 
 func TestVaultPullRefusesContentMarkdownCannotCarry(t *testing.T) {
 	for name, body := range map[string]string{
+		"align":    "<p style=\"text-align: center\">c</p>",
+		"indent":   "<ul>\n<li data-indent=\"1\">\ni\n</li>\n</ul>",
+		"dir":      "<h2 dir=\"rtl\">h</h2>",
 		"table":    "<table>\n<tbody>\n<tr>\n<td>\n<p>cell</p>\n</td>\n</tr>\n</tbody>\n</table>",
 		"image":    "<p><img data-attachment-key=\"ABCD2345\"></p>",
 		"citation": "<p><span class=\"citation\" data-citation=\"x\">(<span class=\"citation-item\">A, 2020</span>)</span></p>",
