@@ -365,3 +365,24 @@ func TestExportSnapshotVerifyRefusesNonManifestAndCutItemList(t *testing.T) {
 		})
 	}
 }
+
+// The preview must report the refusal the real run would make, not promise to
+// replace a path that cannot be published over.
+func TestExportSnapshotDryRunRefusesUnpublishablePaths(t *testing.T) {
+	for _, suffix := range []string{"", ".manifest.json", ".partial", ".manifest.json.partial", ".checkpoint.json.items.jsonl"} {
+		t.Run("output"+suffix, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "library.bib")
+			if err := os.Mkdir(output+suffix, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cmd := newExportSnapshotCmd(&rootFlags{asJSON: true, dryRun: true})
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			cmd.SetArgs([]string{"--output", output, "--format", "bibtex"})
+			cmd.SetOut(io.Discard)
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), "refusing") {
+				t.Fatalf("dry-run error = %v, want the publication refusal", err)
+			}
+		})
+	}
+}
