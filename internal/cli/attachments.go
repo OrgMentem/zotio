@@ -160,6 +160,9 @@ By default this previews the planned attachment; apply with --yes.`,
 				if writeGroupID(cfg, flags.group) != "" {
 					return usageErr(fmt.Errorf("--via connector cannot honor --group or a group base URL; the desktop connector has no group parameter"))
 				}
+				if strings.TrimSpace(flags.connectorTarget) != "" {
+					return usageErr(fmt.Errorf("attachments add --via connector files under the item you name; remove --connector-target"))
+				}
 			}
 
 			kind := "attachment_upload"
