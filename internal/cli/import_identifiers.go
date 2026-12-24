@@ -21,9 +21,14 @@ var importArxivBase = "https://export.arxiv.org/api"
 var importOpenLibraryBase = "https://openlibrary.org"
 
 var (
-	pmidArgPattern  = regexp.MustCompile(`^[0-9]+$`)
-	arxivNewPattern = regexp.MustCompile(`^[0-9]{4}\.[0-9]{4,5}(v[0-9]+)?$`)
-	arxivOldPattern = regexp.MustCompile(`^[a-z-]+(\.[A-Za-z]{2})?/[0-9]{7}(v[0-9]+)?$`)
+	pmidArgPattern      = regexp.MustCompile(`^[0-9]+$`)
+	arxivNewPattern     = regexp.MustCompile(`^[0-9]{4}\.[0-9]{4,5}(v[0-9]+)?$`)
+	arxivOldPattern     = regexp.MustCompile(`^[a-z-]+(\.[A-Za-z]{2})?/[0-9]{7}(v[0-9]+)?$`)
+	arxivVersionPattern = regexp.MustCompile(`v[0-9]+$`)
+	// pubmedInitialsPattern matches eSummary initials: capitals, each with at
+	// most one lowercase letter ("IuA" for a transliterated name).
+	pubmedInitialsPattern = regexp.MustCompile(`^(\p{Lu}\p{Ll}?[.-]?)+$`)
+	pubmedSuffixPattern   = regexp.MustCompile(`^(?:Jr|Sr)\.?$|^(?:2nd|3rd|[4-9]th|II|III|IV)$`)
 )
 
 // validateImportDestination checks that a --to destination is a Zotero
@@ -211,6 +216,9 @@ func fetchPubMedItem(cmd *cobra.Command, timeout time.Duration, pmid string) (ma
 		}
 		return nil, pubmedSummaryError(msg)
 	}
+	if uid := importIdentifierString(rec["uid"]); uid != pmid {
+		return nil, apiErr(fmt.Errorf("PubMed answered PMID %s with record %q; not importing another article", pmid, uid))
+	}
 	if importIdentifierString(rec["title"]) == "" {
 		return nil, apiErr(fmt.Errorf("PubMed record %s has no title; not importing an empty article", pmid))
 	}
@@ -340,18 +348,38 @@ func fetchArxivItem(cmd *cobra.Command, timeout time.Duration, id string) (map[s
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, notFoundErr(fmt.Errorf("arXiv ID not found: %s", id))
 	}
+	// arXiv reports an unusable id as a feed entry, sometimes with HTTP 400, so
+	// the body is read before the status decides.
+	var feed arxivFeed
+	parseErr := xml.Unmarshal(body, &feed)
+	if parseErr == nil && len(feed.Entries) > 0 && strings.Contains(feed.Entries[0].ID, "/api/errors") {
+		return nil, notFoundErr(fmt.Errorf("arXiv ID not found: %s (%s)", id, strings.Join(strings.Fields(feed.Entries[0].Summary), " ")))
+	}
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("arXiv request failed: HTTP %d", resp.StatusCode)
 	}
-
-	var feed arxivFeed
-	if err := xml.Unmarshal(body, &feed); err != nil {
-		return nil, fmt.Errorf("parsing arXiv response: %w", err)
+	if parseErr != nil {
+		return nil, fmt.Errorf("parsing arXiv response: %w", parseErr)
 	}
 	if len(feed.Entries) == 0 {
 		return nil, notFoundErr(fmt.Errorf("arXiv ID not found: %s", id))
 	}
-	return arxivItemFromEntry(feed.Entries[0], id), nil
+	entry := feed.Entries[0]
+	if _, returned, _ := strings.Cut(entry.ID, "/abs/"); arxivPaperID(returned) != arxivPaperID(id) {
+		return nil, apiErr(fmt.Errorf("arXiv answered %s with entry %q; not importing another paper", id, entry.ID))
+	}
+	return arxivItemFromEntry(entry, id), nil
+}
+
+// arxivPaperID reduces an arXiv id to the paper it names: no version, and no
+// subject class ("math.GT/0309136"), which arXiv drops from the ids it returns.
+func arxivPaperID(id string) string {
+	id = arxivVersionPattern.ReplaceAllString(strings.TrimSpace(id), "")
+	if archive, number, ok := strings.Cut(id, "/"); ok {
+		archive, _, _ = strings.Cut(archive, ".")
+		return archive + "/" + number
+	}
+	return id
 }
 
 // Convert an arXiv Atom entry into a Zotero preprint map.
@@ -487,7 +515,9 @@ func openLibraryItemFromData(rec map[string]any, isbn string) map[string]any {
 	return item
 }
 
-// Parse PubMed's "Last FM" author names through the existing creator parser.
+// pubmedCreators maps eSummary authors. eSummary writes a person as "Surname
+// Initials [Suffix]", which the general name parser would read backwards, and
+// marks a group author with authtype CollectiveName.
 func pubmedCreators(raw any) []map[string]any {
 	entries, ok := raw.([]any)
 	if !ok {
@@ -499,51 +529,42 @@ func pubmedCreators(raw any) []map[string]any {
 		if !ok {
 			continue
 		}
-		if creator := parseCreatorName(pubmedCreatorName(importIdentifierString(rec["name"]))); creator != nil {
-			creators = append(creators, creator)
+		name := importIdentifierString(rec["name"])
+		if name == "" {
+			continue
 		}
+		creator := map[string]any{"creatorType": "author"}
+		if last, initials, ok := splitPubmedName(name); ok && importIdentifierString(rec["authtype"]) != "CollectiveName" {
+			creator["lastName"], creator["firstName"] = last, initials
+		} else {
+			creator["name"] = name
+		}
+		creators = append(creators, creator)
 	}
 	return creators
 }
 
-// Normalize PubMed surname-initial author strings before parsing.
-func pubmedCreatorName(name string) string {
+// splitPubmedName splits "Surname Initials [Suffix]". The suffix stays with the
+// surname ("Smith, Jr."). A name without initials reports false.
+func splitPubmedName(name string) (last, initials string, ok bool) {
 	fields := strings.Fields(name)
-	if len(fields) < 2 || !pubmedInitials(fields[len(fields)-1]) {
-		return name
-	}
-	return strings.Join(fields[:len(fields)-1], " ") + ", " + fields[len(fields)-1]
-}
-
-// Detect PubMed compact initial tokens such as "J" or "J.A.". PubMed uses
-// one or two uppercase letters with optional periods after each letter
-// (J, JA, J., J.A.). Hyphens are NOT treated as initials separators
-// (so J-F is not initials). Tradeoff: a three-initial author such as
-// "Smith JAB" will now be read as a surname (no comma inserted) because
-// three- and four-letter surnames (LEE, WONG, KIM, ABC) are far more
-// common in real libraries than three-initial authors, and a wrongly
-// swapped surname corrupts citations while a missed initial split does not.
-func pubmedInitials(value string) bool {
-	if value == "" {
-		return false
-	}
-	letters := 0
-	for i, r := range value {
-		if r == '.' {
-			if i == 0 || value[i-1] == '.' {
-				return false
-			}
-			continue
+	suffix := ""
+	if n := len(fields); n > 2 && pubmedSuffixPattern.MatchString(fields[n-1]) && pubmedInitialsPattern.MatchString(fields[n-2]) {
+		suffix = fields[n-1]
+		if suffix == "Jr" || suffix == "Sr" {
+			suffix += "."
 		}
-		if r < 'A' || r > 'Z' {
-			return false
-		}
-		letters++
-		if letters > 2 {
-			return false
-		}
+		fields = fields[:n-1]
 	}
-	return letters >= 1 && letters <= 2
+	n := len(fields)
+	if n < 2 || !pubmedInitialsPattern.MatchString(fields[n-1]) {
+		return "", "", false
+	}
+	last = strings.Join(fields[:n-1], " ")
+	if suffix != "" {
+		last += ", " + suffix
+	}
+	return last, fields[n-1], true
 }
 
 // Extract creator maps from identifier provider arrays without introducing a second name convention.

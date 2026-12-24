@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,7 +143,7 @@ func TestImportPmidDryRun(t *testing.T) {
 			t.Errorf("PubMed headers Accept=%q User-Agent=%q", r.Header.Get("Accept"), r.Header.Get("User-Agent"))
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"result":{"uids":["314159"],"314159":{"title":"PubMed Dry Title","authors":[{"name":"Curie M"}],"pubdate":"1911","fulljournalname":"Journal of Radium","articleids":[{"idtype":"doi","value":"10.1000/radium"}]}}}`))
+		_, _ = w.Write([]byte(`{"result":{"uids":["314159"],"314159":{"uid":"314159","title":"PubMed Dry Title","authors":[{"name":"Curie M"}],"pubdate":"1911","fulljournalname":"Journal of Radium","articleids":[{"idtype":"doi","value":"10.1000/radium"}]}}}`))
 	}))
 	defer srv.Close()
 	withBase(t, &importPubMedBase, srv.URL)
@@ -275,7 +277,7 @@ func TestSingleItemCreatorsPreviewWithoutWriting(t *testing.T) {
 
 	pubmed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"result":{"uids":["314159"],"314159":{"title":"Gated PubMed"}}}`))
+		_, _ = w.Write([]byte(`{"result":{"uids":["314159"],"314159":{"uid":"314159","title":"Gated PubMed"}}}`))
 	}))
 	defer pubmed.Close()
 	withBase(t, &importPubMedBase, pubmed.URL)
@@ -368,7 +370,7 @@ func TestIdentifierProvidersRedirectPolicy(t *testing.T) {
 			name:     "PubMed",
 			base:     &importPubMedBase,
 			path:     "/esummary.fcgi",
-			response: `{"result":{"123":{"title":"Redirected PubMed"}}}`,
+			response: `{"result":{"123":{"uid":"123","title":"Redirected PubMed"}}}`,
 			fetch: func(cmd *cobra.Command) error {
 				_, err := fetchPubMedItem(cmd, time.Second, "123")
 				return err
@@ -378,7 +380,7 @@ func TestIdentifierProvidersRedirectPolicy(t *testing.T) {
 			name:     "arXiv",
 			base:     &importArxivBase,
 			path:     "/query",
-			response: `<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Redirected arXiv</title></entry></feed>`,
+			response: `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>http://arxiv.org/abs/2401.00001v1</id><title>Redirected arXiv</title></entry></feed>`,
 			fetch: func(cmd *cobra.Command) error {
 				_, err := fetchArxivItem(cmd, time.Second, "2401.00001")
 				return err
@@ -512,84 +514,107 @@ func assertIdentifierDryRunCreator(t *testing.T, item map[string]any) {
 	}
 }
 
-func TestPubmedInitialsShape(t *testing.T) {
-	// Genuine initials: one or two uppercase letters with optional periods.
-	// Accepted: J, J., JA/JF (two letters), J.A./J.F. (dotted). Hyphens are NOT separators.
-	for _, tok := range []string{"J", "J.", "JF", "J.F.", "JA", "J.A.", "J.A", "JA."} {
-		if !pubmedInitials(tok) {
-			t.Errorf("pubmedInitials(%q) = false, want true", tok)
-		}
+// eSummary writes every person as "Surname Initials [Suffix]" and marks group
+// authors with authtype CollectiveName.
+func TestPubmedCreators(t *testing.T) {
+	person := func(last, first string) map[string]any {
+		return map[string]any{"creatorType": "author", "lastName": last, "firstName": first}
 	}
-	// All-caps surnames (3-4 letters) or oversized/impure tokens must NOT be treated as initials.
-	// ABC/ABCD/J-F were previously asserted as initials — that was the bug (len<=4 all-caps).
-	for _, tok := range []string{"SMITH", "JOHNSON", "ABCDE", "A1", "J1", "SMITH-JONES", "hello", "", "ABC", "ABCD", "J-F", "JAB", "LEE", "WONG", "KIM", "JAB.", "ABC."} {
-		if pubmedInitials(tok) {
-			t.Errorf("pubmedInitials(%q) = true, want false", tok)
-		}
+	single := func(name string) map[string]any {
+		return map[string]any{"creatorType": "author", "name": name}
 	}
-	// Lowercase and mixed case are not initials.
-	for _, tok := range []string{"jf", "Jf", "Smith"} {
-		if pubmedInitials(tok) {
-			t.Errorf("pubmedInitials(%q) = true, want false (must be all uppercase)", tok)
-		}
-	}
-	// Hyphenated and malformed dotted tokens are not initials.
-	for _, tok := range []string{"J-F", "J-A", "J..", ".J", "J..A", "J--F"} {
-		if pubmedInitials(tok) {
-			t.Errorf("pubmedInitials(%q) = true, want false (hyphens/dots malformed)", tok)
-		}
+	for _, tc := range []struct {
+		name     string
+		authtype string
+		want     map[string]any
+	}{
+		{"Smith J", "Author", person("Smith", "J")},
+		{"Smith JA", "Author", person("Smith", "JA")},
+		{"Smith JAB", "Author", person("Smith", "JAB")},
+		{"Smith J Jr", "Author", person("Smith, Jr.", "J")},
+		{"Smith RM Sr", "Author", person("Smith, Sr.", "RM")},
+		{"Smith JA 3rd", "Author", person("Smith, 3rd", "JA")},
+		{"Smith JA 2nd", "Author", person("Smith, 2nd", "JA")},
+		{"Smith JA IV", "Author", person("Smith, IV", "JA")},
+		{"Smith III", "Author", person("Smith", "III")},
+		{"van der Berg JA", "Author", person("van der Berg", "JA")},
+		{"De La Cruz M", "Author", person("De La Cruz", "M")},
+		{"LI X", "Author", person("LI", "X")},
+		{"Xu JP", "Author", person("Xu", "JP")},
+		{"Ivanov IuA", "Author", person("Ivanov", "IuA")},
+		{"Sorensen BØ", "Author", person("Sorensen", "BØ")},
+		{"Sukarno", "Author", single("Sukarno")},
+		{"van der Berg", "Author", single("van der Berg")},
+		{"COVID-19 Study Group", "CollectiveName", single("COVID-19 Study Group")},
+		{"Study Group for HIV", "CollectiveName", single("Study Group for HIV")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := pubmedCreators([]any{map[string]any{"name": tc.name, "authtype": tc.authtype}})
+			if len(got) != 1 || !reflect.DeepEqual(got[0], tc.want) {
+				t.Errorf("pubmedCreators(%q) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
 	}
 }
 
-func TestPubmedCreatorNamePubMedScope(t *testing.T) {
-	// PubMed-style "Last FM" should normalize to "Last, FM" for parseCreatorName.
-	cases := []struct {
-		in        string
-		wantLast  string
-		wantFirst string
+// eSummary keys each record by PMID and repeats it in uid; a record that
+// names another article must not be imported under the requested PMID.
+func TestFetchPubMedItemRejectsMismatchedUID(t *testing.T) {
+	allowPrivateMetadataProviderServers(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"result":{"uids":["1"],"1":{"uid":"2","title":"Another article"}}}`))
+	}))
+	defer srv.Close()
+	withBase(t, &importPubMedBase, srv.URL)
+
+	out, err := runImportValidationCmd(t, newImportPmidCmd, "1")
+	if err == nil || ExitCode(err) != 5 || !strings.Contains(err.Error(), `"2"`) {
+		t.Fatalf("err = %v (exit %d, %s), want exit 5 naming the returned uid", err, ExitCode(err), out)
+	}
+}
+
+// arXiv reports a bad id as a feed entry, and the returned entry has to be the
+// requested paper in some version.
+func TestFetchArxivItemChecksReturnedEntry(t *testing.T) {
+	allowPrivateMetadataProviderServers(t)
+	const errorEntry = `<id>http://arxiv.org/api/errors#incorrect_id_format_for_2113.00001</id><title>Error</title><summary>incorrect id format for 2113.00001</summary><author><name>arXiv api core</name></author>`
+	paper := func(id string) string { return `<id>` + id + `</id><title>Paper</title>` }
+	for _, tc := range []struct {
+		name     string
+		id       string
+		status   int
+		entry    string
+		wantCode int
+		wantText string
 	}{
-		{"Smith J", "Smith", "J"},
-		{"Smith J.", "Smith", "J."},
-		{"Smith JF", "Smith", "JF"},
-		{"Smith J.F.", "Smith", "J.F."},
-		{"Smith JA", "Smith", "JA"},
-		{"Smith J.A.", "Smith", "J.A."},
-	}
-	for _, tc := range cases {
-		normalized := pubmedCreatorName(tc.in)
-		c := parseCreatorName(normalized)
-		if c == nil {
-			t.Fatalf("parseCreatorName(pubmedCreatorName(%q)=%q) = nil", tc.in, normalized)
-		}
-		if c["lastName"] != tc.wantLast || c["firstName"] != tc.wantFirst {
-			t.Errorf("pubmedCreatorName(%q)->%q parse = %v, want lastName=%q firstName=%q", tc.in, normalized, c, tc.wantLast, tc.wantFirst)
-		}
-	}
-	// "John SMITH" must NOT be swapped — SMITH is a surname shape, not initials.
-	noSwap := pubmedCreatorName("John SMITH")
-	if noSwap != "John SMITH" {
-		t.Errorf("pubmedCreatorName(%q) = %q, want unchanged (SMITH is not initials)", "John SMITH", noSwap)
-	}
-	c := parseCreatorName(noSwap)
-	if c == nil {
-		t.Fatalf("parseCreatorName(%q) = nil", noSwap)
-	}
-	// parseCreatorName on "John SMITH" (no comma) treats "John" as lastName via its own split;
-	// the key assertion is that pubmedCreatorName did NOT rewrite to "John, SMITH".
-	if c["lastName"] == "John" && c["firstName"] == "SMITH" {
-		t.Errorf("unexpected swap for John SMITH: %v (pubmedCreatorName should not have inserted a comma)", c)
-	}
-	// Regression: three/four-letter surnames must NOT swap.
-	for _, in := range []string{"John LEE", "John ABC", "John WONG", "Jane KIM"} {
-		got := pubmedCreatorName(in)
-		if got != in {
-			t.Errorf("pubmedCreatorName(%q) = %q, want unchanged (surname, not initials)", in, got)
-		}
-		// Deliberate tradeoff: Smith JAB (three initials) is read as surname, not initials.
-	}
-	jab := pubmedCreatorName("Smith JAB")
-	if jab != "Smith JAB" {
-		t.Errorf("pubmedCreatorName(%q) = %q, want unchanged (three initials treated as surname by design)", "Smith JAB", jab)
+		{"error entry", "2113.00001", http.StatusOK, errorEntry, 3, "incorrect id format"},
+		{"error entry with HTTP 400", "2113.00001", http.StatusBadRequest, errorEntry, 3, "incorrect id format"},
+		{"other paper", "2401.00001", http.StatusOK, paper("http://arxiv.org/abs/2401.00002v1"), 5, "2401.00002"},
+		{"entry without id", "2401.00001", http.StatusOK, `<title>Paper</title>`, 5, "2401.00001"},
+		{"later version", "2401.00001", http.StatusOK, paper("http://arxiv.org/abs/2401.00001v3"), 0, ""},
+		{"requested version", "2401.00001v2", http.StatusOK, paper("http://arxiv.org/abs/2401.00001v2"), 0, ""},
+		{"old style", "hep-th/9901001", http.StatusOK, paper("http://arxiv.org/abs/hep-th/9901001v1"), 0, ""},
+		{"old style with subject class", "math.GT/0309136", http.StatusOK, paper("http://arxiv.org/abs/math/0309136v1"), 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`<feed xmlns="http://www.w3.org/2005/Atom"><entry>` + tc.entry + `</entry></feed>`))
+			}))
+			defer srv.Close()
+			withBase(t, &importArxivBase, srv.URL)
+
+			out, err := runImportValidationCmd(t, newImportArxivCmd, tc.id)
+			if tc.wantCode == 0 {
+				if err != nil {
+					t.Fatalf("err = %v (%s)", err, out)
+				}
+				return
+			}
+			if err == nil || ExitCode(err) != tc.wantCode || !strings.Contains(err.Error(), tc.wantText) {
+				t.Fatalf("err = %v (exit %d), want exit %d mentioning %q", err, ExitCode(err), tc.wantCode, tc.wantText)
+			}
+		})
 	}
 }
 
