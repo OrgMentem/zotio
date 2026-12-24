@@ -749,3 +749,25 @@ func TestCreatorsAuditORCIDPromotionNeedsEveryAlias(t *testing.T) {
 		}
 	}
 }
+
+func TestCreatorsAuditExcludesTrashedItems(t *testing.T) {
+	dbPath := creatorAuditSeedCommandStore(t,
+		creatorAuditTestItem("K1", "Live", "", nil, creatorAuditNameCreator("John Smith")),
+		creatorAuditTestItem("K2", "Trash row", "", nil, creatorAuditNameCreator("john smith")),
+		json.RawMessage(`{"key":"K3","data":{"key":"K3","itemType":"book","deleted":1,"creators":[{"creatorType":"author","name":"JOHN SMITH"}]}}`),
+	)
+	db, err := store.OpenWithContext(context.Background(), dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if _, err := db.UpsertKeyed("items-trash", []string{"K2"}, []json.RawMessage{json.RawMessage(`{"key":"K2","data":{"key":"K2","itemType":"book"}}`)}); err != nil {
+		t.Fatalf("seed trash: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	report, _ := creatorAuditRunJSONCommand(t)
+	if report.Summary.ItemCount != 1 || len(report.Groups) != 0 {
+		t.Fatalf("summary = %+v, groups = %+v; want only the live item", report.Summary, report.Groups)
+	}
+}
