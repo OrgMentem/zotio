@@ -357,8 +357,9 @@ type healthCheck struct {
 	severity string
 	run      healthCheckRunner
 	// notApplicable, when set, returns why the check's subject does not
-	// exist on the plane in use ("" when it applies); the check then does
-	// not run and is reported under not_applicable instead of skipped.
+	// exist in this run, on the plane in use or in its scope ("" when it
+	// applies); the check then does not run and is reported under
+	// not_applicable instead of skipped.
 	notApplicable func(hc *healthContext) string
 }
 
@@ -402,7 +403,7 @@ func healthCheckRegistry() []healthCheck {
 			},
 			"missing_tags", sevInfo, true,
 			&RecommendedAction{Command: "zotio items enrich --missing-subjects --keys-from -"})},
-		{kind: "tag_drift", severity: sevHigh, run: runTagDrift},
+		{kind: "tag_drift", severity: sevHigh, run: runTagDrift, notApplicable: tagDriftNotApplicable},
 		{kind: "broken_attachment_file", severity: sevCritical, run: runBrokenAttachmentFile, notApplicable: brokenAttachmentNotApplicable},
 		// gate DOI-bearing items against CrossRef retraction notices.
 		{kind: "retracted_item", severity: sevCritical, run: runRetractedItem},
@@ -1346,6 +1347,16 @@ func runTagDrift(ctx context.Context, db localQueryStore, hc *healthContext) ([]
 		})
 	}
 	return findings, nil, nil
+}
+
+// tagDriftNotApplicable reports tag drift as not applicable to a scoped run:
+// its findings name no item, so the scope filter would drop them all and the
+// check would read as passed.
+func tagDriftNotApplicable(hc *healthContext) string {
+	if hc.scopeKeys == nil {
+		return ""
+	}
+	return "Tag drift is a property of the whole library's tag list, so a scoped run does not evaluate it."
 }
 
 // brokenAttachmentProbe names the endpoint that proves the Zotero desktop is
