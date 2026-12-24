@@ -284,7 +284,7 @@ func deletedCollectionRemediationSteps(findings []Finding) []healthRemediationPl
 				Command: f.RecommendedAction.Command,
 				Count:   1,
 				Preview: true,
-				Notes:   "Item " + f.ItemKey + " names several stale collections: run `zotio sync` and this report again, and use the new command, because it replaces the whole collection list. Add --yes only after reviewing the mutation preview.",
+				Notes:   "Item " + f.ItemKey + " names several stale collections: restore any you want to keep, run `zotio sync` and this report again, and use the new command, because it replaces the whole collection list. Add --yes only after reviewing the mutation preview.",
 			})
 			continue
 		}
