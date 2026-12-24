@@ -54,6 +54,11 @@ func newCollectionsUpdateCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if parent, ok := body["parentCollection"].(string); ok {
+				if err := checkCollectionParent(c, flags, args[0], parent); err != nil {
+					return err
+				}
+			}
 			ops := []mutation.Op{{
 				ID:              "collections.update:" + args[0],
 				Key:             args[0],
