@@ -950,3 +950,29 @@ func TestCreatorsRenameSavedSearchLocalEvaluationIsAnEnvelopeWarning(t *testing.
 		t.Fatalf("warnings = %v, want the mirror-evaluation provenance", env.Warnings)
 	}
 }
+
+// Zotero's recursive walk skips a trashed subcollection and what is below it.
+// The Web API flags only the top-most trashed collection.
+func TestSavedSearchLocalRecursiveSkipsTrashedSubcollections(t *testing.T) {
+	db := seedSavedSearchStore(t, map[string]string{
+		"RECUR":  ssConds([3]string{"collection", "is", "C1"}, [3]string{"recursive", "true", ""}),
+		"DIRECT": ssConds([3]string{"collection", "is", "C1a"}),
+	})
+	if _, _, err := db.UpsertBatch("collections", []json.RawMessage{
+		json.RawMessage(`{"key":"C1a","version":2,"data":{"key":"C1a","name":"One A","parentCollection":"C1","deleted":true}}`),
+		json.RawMessage(`{"key":"C1b","version":2,"data":{"key":"C1b","name":"Below","parentCollection":"C1a"}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{
+		ssItem("BELOW", "book", map[string]any{"title": "Below", "collections": []string{"C1b"}}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(evalSavedSearchKeys(t, db, "RECUR"), ","); got != "A1" {
+		t.Errorf("recursive C1 = %s, want A1 only", got)
+	}
+	if got := strings.Join(evalSavedSearchKeys(t, db, "DIRECT"), ","); got != "A5" {
+		t.Errorf("direct C1a = %s, want A5", got)
+	}
+}
