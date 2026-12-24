@@ -72,24 +72,29 @@ func buildExportLockfile(scope, format string, items []json.RawMessage) (exportL
 		return lockItems[i].Key < lockItems[j].Key
 	})
 
-	hash := sha256.New()
-	for _, item := range lockItems {
-		if item.ContentSHA256 == "" {
-			_, _ = fmt.Fprintf(hash, "%s:%d\n", item.Key, item.Version)
-			continue
-		}
-		_, _ = fmt.Fprintf(hash, "%s:%s\n", item.Key, item.ContentSHA256)
-	}
-
 	return exportLockfile{
 		SchemaVersion: exportLockfileSchemaVersion,
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 		Scope:         scope,
 		Format:        format,
 		Count:         len(lockItems),
-		ContentSHA256: hex.EncodeToString(hash.Sum(nil)),
+		ContentSHA256: exportLockItemsSHA256(lockItems),
 		Items:         lockItems,
 	}, nil
+}
+
+// exportLockItemsSHA256 is the manifest's aggregate digest over items sorted by
+// key. An item without a content digest contributes its version.
+func exportLockItemsSHA256(items []exportLockItem) string {
+	hash := sha256.New()
+	for _, item := range items {
+		if item.ContentSHA256 == "" {
+			_, _ = fmt.Fprintf(hash, "%s:%d\n", item.Key, item.Version)
+			continue
+		}
+		_, _ = fmt.Fprintf(hash, "%s:%s\n", item.Key, item.ContentSHA256)
+	}
+	return hex.EncodeToString(hash.Sum(nil))
 }
 
 func writeExportLockfile(w io.Writer, lf exportLockfile) error {
@@ -107,12 +112,23 @@ func readExportLockfile(path string) (exportLockfile, error) {
 	if err := json.Unmarshal(raw, &lf); err != nil {
 		return exportLockfile{}, fmt.Errorf("decoding lockfile: %w", err)
 	}
+	if lf.SchemaVersion != 2 && lf.SchemaVersion != 3 {
+		return exportLockfile{}, fmt.Errorf("unsupported snapshot manifest schema_version %d; use version 2 or 3", lf.SchemaVersion)
+	}
 	if err := lf.validateSnapshotBlocks(); err != nil {
 		return exportLockfile{}, fmt.Errorf("decoding lockfile: %w", err)
 	}
 	sort.Slice(lf.Items, func(i, j int) bool {
 		return lf.Items[i].Key < lf.Items[j].Key
 	})
+	// A cut or edited item list would otherwise verify clean: only the
+	// entries that remain are compared with the library.
+	if lf.Count != len(lf.Items) {
+		return exportLockfile{}, fmt.Errorf("manifest item count %d does not match its %d item entries", lf.Count, len(lf.Items))
+	}
+	if exportLockItemsSHA256(lf.Items) != lf.ContentSHA256 {
+		return exportLockfile{}, fmt.Errorf("snapshot manifest item aggregate digest does not match")
+	}
 	return lf, nil
 }
 

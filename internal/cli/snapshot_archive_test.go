@@ -22,7 +22,7 @@ func writeSnapshotManifestFixture(t *testing.T, body string) string {
 // decoding, with both blocks nil, so that snapshots written before version 3
 // stay verifiable.
 func TestReadExportLockfileAcceptsVersion2WithoutSnapshotBlocks(t *testing.T) {
-	path := writeSnapshotManifestFixture(t, `{"schema_version":2,"generated_at":"2026-12-06T00:00:00Z","scope":"library","format":"jsonl","count":1,"content_sha256":"aa","items":[{"key":"ABCD2345","version":7,"content_sha256":"bb"}]}`)
+	path := writeSnapshotManifestFixture(t, `{"schema_version":2,"generated_at":"2026-12-06T00:00:00Z","scope":"library","format":"jsonl","count":1,"content_sha256":"2bb79d06c0dc588877f159e46a44937bb2ffca2700d0214c5c5f9c7f6baa9ec5","items":[{"key":"ABCD2345","version":7,"content_sha256":"bb"}]}`)
 	lf, err := readExportLockfile(path)
 	if err != nil {
 		t.Fatalf("version 2 manifest refused: %v", err)
@@ -36,7 +36,7 @@ func TestReadExportLockfileAcceptsVersion2WithoutSnapshotBlocks(t *testing.T) {
 }
 
 func TestReadExportLockfileValidatesSnapshotBlocks(t *testing.T) {
-	const head = `{"schema_version":3,"generated_at":"2026-12-06T00:00:00Z","scope":"library","format":"jsonl","count":0,"content_sha256":"aa","items":[],`
+	const head = `{"schema_version":3,"generated_at":"2026-12-06T00:00:00Z","scope":"library","format":"jsonl","count":0,"content_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","items":[],`
 	cases := []struct {
 		name    string
 		blocks  string
