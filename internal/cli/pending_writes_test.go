@@ -442,7 +442,8 @@ func TestReconcilePendingWritesKeepsLaterWriteAfterCreatorRenameLanded(t *testin
 		title  string
 		change mutation.Change
 	}{
-		{"T", mutation.Change{Field: "creators", Remove: "Old", Add: "New"}},
+		{"T", mutation.Change{Field: "creators", Remove: "Old", Add: "Between"}},
+		{"T", mutation.Change{Field: "creators", Remove: "Between", Add: "New"}},
 		{"Later", mutation.Change{Field: "title", Add: "Later"}},
 	} {
 		if err := recordMirroredWrite(db, "P1", row("New", write.title), []mutation.Change{write.change}, false); err != nil {

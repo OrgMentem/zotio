@@ -779,7 +779,7 @@ func applyCreatorRenameChangeToData(data map[string]any, c mutation.Change) bool
 	}
 	rawCreators, _ := data["creators"].([]any)
 	renamed := make([]any, 0, len(rawCreators))
-	changed, alreadyNamed := false, false
+	changed := false
 	for _, rawCreator := range rawCreators {
 		creator, ok := rawCreator.(map[string]any)
 		if !ok {
@@ -787,21 +787,18 @@ func applyCreatorRenameChangeToData(data map[string]any, c mutation.Change) bool
 			continue
 		}
 		copied := copyCreatorObject(creator)
-		switch creatorDisplayNameFromObject(copied) {
-		case oldName:
+		if creatorDisplayNameFromObject(copied) == oldName {
 			rewriteCreatorDisplayName(copied, newName)
 			changed = true
-		case newName:
-			alreadyNamed = true
 		}
 		renamed = append(renamed, copied)
 	}
-	if !changed {
-		// The rename is already in place: a no-op, so that replaying a marker
-		// keeps the later writes recorded after it.
-		return alreadyNamed
+	// Without the old name the rename is already in place, or a later one
+	// replaced it. That is a no-op, not a failure, so that replaying a marker
+	// keeps the later writes recorded after it.
+	if changed {
+		data["creators"] = renamed
 	}
-	data["creators"] = renamed
 	return true
 }
 
