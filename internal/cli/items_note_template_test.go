@@ -953,6 +953,21 @@ func TestNoteTemplateUsesNativeCitationKey(t *testing.T) {
 	}
 }
 
+// The group can come from base_url or the mirror, with no --group.
+func TestNoteTemplateLinksIntoTheItemsOwnLibrary(t *testing.T) {
+	seedNoteTemplateMirror(t, []json.RawMessage{
+		vaultLibraryItem(groupLibraryJSON, "PAPER1", "p", "P", ""),
+		json.RawMessage(`{"key":"PDF1","version":1,"data":{"key":"PDF1","itemType":"attachment","parentItem":"PAPER1","contentType":"application/pdf"}}`),
+		json.RawMessage(`{"key":"ANN1","version":1,"data":{"key":"ANN1","itemType":"annotation","parentItem":"PDF1","annotationText":"t"}}`),
+	})
+	for _, format := range []string{"standard", "logseq"} {
+		out := runNoteTemplateTestCommand(t, "PAPER1", "--format", format)
+		if want := "zotero://open-pdf/groups/77/items/PDF1?annotation=ANN1"; !strings.Contains(out, want) {
+			t.Errorf("%s template missing %q:\n%s", format, want, out)
+		}
+	}
+}
+
 func TestLogseqTemplateKeepsMultiLineAbstractInItsBlock(t *testing.T) {
 	out := renderLogseqNoteTemplate(itemNoteMetadata{Abstract: "a\r\n- b\n\nc"}, nil, time.Unix(0, 0))
 	if !strings.Contains(out, "- ## Abstract\n  - a\n    - b\n    \n    c\n- ## Key Points\n") {

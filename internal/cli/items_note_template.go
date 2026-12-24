@@ -28,6 +28,8 @@ type itemNoteMetadata struct {
 	DOI      string
 	Abstract string
 	CiteKey  string
+	// Library is the "users/<id>" or "groups/<id>" that annotation links name.
+	Library string
 }
 
 func newItemsNoteTemplateCmd(flags *rootFlags) *cobra.Command {
@@ -190,6 +192,7 @@ func noteMetadataFromItem(raw json.RawMessage) (itemNoteMetadata, error) {
 		// One parser for "what is this item's citekey": resolveCiteKey reads
 		// the citationKey field first and falls back to both Extra spellings.
 		CiteKey: resolveCiteKey(jsonStringFieldFromMap(dataObj, "citationKey"), extra),
+		Library: itemRelationLibrary(raw, activeGroupIDLocked()),
 	}
 	return meta, nil
 }
@@ -254,7 +257,7 @@ func renderStandardNoteTemplate(meta itemNoteMetadata, anns []annotationSummary,
 	b.WriteString(abstract)
 	b.WriteString("\n\n## Key Points\n\n-\n\n")
 	b.WriteString("## Annotations\n\n")
-	b.WriteString(renderNoteTemplateAnnotationBlock(anns, ""))
+	b.WriteString(renderNoteTemplateAnnotationBlock(meta.Library, anns, ""))
 	b.WriteString("\n\n## Notes\n")
 	return b.String()
 }
@@ -288,16 +291,16 @@ func renderLogseqNoteTemplate(meta itemNoteMetadata, anns []annotationSummary, n
 	b.WriteString("- ## Key Points\n")
 	b.WriteString("  - \n")
 	b.WriteString("- ## Annotations\n")
-	b.WriteString(renderNoteTemplateAnnotationBlock(anns, "  "))
+	b.WriteString(renderNoteTemplateAnnotationBlock(meta.Library, anns, "  "))
 	b.WriteString("\n- ## Notes\n")
 	b.WriteString("  - \n")
 	return b.String()
 }
 
-func renderNoteTemplateAnnotationBlock(anns []annotationSummary, prefix string) string {
+func renderNoteTemplateAnnotationBlock(library string, anns []annotationSummary, prefix string) string {
 	block := vaultAnnBegin + "\n" + vaultAnnEnd
 	if len(anns) > 0 {
-		block = renderAnnotationBlock(anns)
+		block = renderAnnotationBlockIn(library, anns)
 	}
 	if prefix == "" {
 		return block

@@ -391,7 +391,7 @@ func TestMergeObsidianPreservesUserContent(t *testing.T) {
 		Authors: []string{"Vaswani, Ashish"}, Year: "2017",
 		ItemType: "journalArticle", DOI: "10.1", URL: "https://x", Collections: []string{"C1"},
 	}
-	annBlock := renderAnnotationBlock([]annotationSummary{
+	annBlock := renderAnnotationBlockIn("library", []annotationSummary{
 		{Key: "AN1", ParentItem: "ATT1", Text: "hl", Comment: "c", Page: "3"},
 	})
 	merged, _ := mergeObsidianNote(existing, meta, managedObsidianFrontmatter(meta), annBlock)
@@ -423,7 +423,7 @@ func TestMergeObsidianReplacesExistingBlock(t *testing.T) {
 		vaultAnnBegin, "- stale annotation", vaultAnnEnd,
 		"", "## Notes", "kept",
 	}, "\n")
-	annBlock := renderAnnotationBlock([]annotationSummary{{Key: "A2", ParentItem: "P2", Text: "fresh", Page: "9"}})
+	annBlock := renderAnnotationBlockIn("library", []annotationSummary{{Key: "A2", ParentItem: "P2", Text: "fresh", Page: "9"}})
 	m := vaultMeta{Key: "K", Title: "T"}
 	merged, _ := mergeObsidianNote(existing, m, managedObsidianFrontmatter(m), annBlock)
 	if strings.Contains(merged, "stale annotation") {
@@ -474,7 +474,7 @@ func TestMergeObsidianCRLFFrontmatterParsesAndStaysIdempotent(t *testing.T) {
 	}
 
 	meta := vaultMeta{Key: "K1", CiteKey: "vaswani2017", Title: "New Title"}
-	annBlock := renderAnnotationBlock([]annotationSummary{{Key: "AN1", ParentItem: "ATT1", Text: "fresh", Page: "5"}})
+	annBlock := renderAnnotationBlockIn("library", []annotationSummary{{Key: "AN1", ParentItem: "ATT1", Text: "fresh", Page: "5"}})
 	first, _ := mergeObsidianNote(existing, meta, managedObsidianFrontmatter(meta), annBlock)
 	second, _ := mergeObsidianNote(first, meta, managedObsidianFrontmatter(meta), annBlock)
 

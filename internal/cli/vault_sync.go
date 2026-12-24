@@ -1213,10 +1213,6 @@ func annotationPageNum(page string) int {
 
 // --- zotero:// backlinks ---
 
-func zoteroLibrarySegment() string {
-	return zoteroLibrarySegmentFor(activeGroupIDLocked())
-}
-
 func zoteroLibrarySegmentFor(gid string) string {
 	if gid != "" {
 		return "groups/" + gid
@@ -1236,11 +1232,8 @@ func zoteroOpenPDFLink(library, parentKey, annKey string) string {
 
 // --- annotation block (format-agnostic) ---
 
-// renderAnnotationBlock renders anns with links into the active library.
-func renderAnnotationBlock(anns []annotationSummary) string {
-	return renderAnnotationBlockIn(zoteroLibrarySegment(), anns)
-}
-
+// renderAnnotationBlockIn renders anns with links into library, which names a
+// group as "groups/<id>"; any other value is the personal library.
 func renderAnnotationBlockIn(library string, anns []annotationSummary) string {
 	var b strings.Builder
 	b.WriteString(vaultAnnBegin)
