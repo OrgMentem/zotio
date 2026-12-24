@@ -31,7 +31,9 @@ func newItemsAddToCollectionCmd(flags *rootFlags) *cobra.Command {
 		Use:   "add-to-collection <itemKey>",
 		Short: "Add an item to a named collection, creating it when needed",
 		Long: `Add an item to a top-level collection identified by name, creating the
-collection when no collection of that name exists.
+collection when no top-level collection of that name exists. Nested collections
+are ignored. When several top-level collections share the name, the command
+refuses; pick one with 'zotio items move --to <collectionKey>'.
 
 Prefer this when you know the collection by name. When you already have the
 collection key, or need to move many items at once or remove a membership, use
@@ -62,12 +64,21 @@ collection create plus an item membership change -- because two writes happen.`,
 			if err != nil {
 				return err
 			}
-			collections, err := collectionsByName(c)
+			collections, err := topLevelCollectionsByName(c)
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}
+			keys := collections[name]
+			if len(keys) > 1 {
+				return usageErr(fmt.Errorf("%d top-level collections are named %q (keys %s); file by key with: zotio items move %s --to <KEY>",
+					len(keys), name, strings.Join(keys, ", "), args[0]))
+			}
+			existingKey := ""
+			if len(keys) == 1 {
+				existingKey = keys[0]
+			}
 
-			ops, applyErr := addToCollectionOps(c, flags, itemPath, args[0], name, collections[name], current)
+			ops, applyErr := addToCollectionOps(c, flags, itemPath, args[0], name, existingKey, current)
 			env, runErr := runMutation(cmd.Context(), flags, "items.add-to-collection", ops)
 			return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, *applyErr), addToCollectionLine(name))
 		},
@@ -230,12 +241,30 @@ func createCollectionByName(c *client.Client, name string) (string, error) {
 	return "", fmt.Errorf("creating collection %q did not return a collection key", name)
 }
 
+// collectionsByName maps each top-level collection name to its lowest key.
 func collectionsByName(c *client.Client) (map[string]string, error) {
+	byName, err := topLevelCollectionsByName(c)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]string, len(byName))
+	for name, keys := range byName {
+		result[name] = keys[0]
+	}
+	return result, nil
+}
+
+// topLevelCollectionsByName maps each top-level collection name to the sorted
+// keys that carry it. Nested collections are skipped: a name alone does not
+// identify one, and creates here are always top-level.
+func topLevelCollectionsByName(c *client.Client) (map[string][]string, error) {
 	type collectionRow struct {
 		Key  string `json:"key"`
 		Name string `json:"name"`
 		Data struct {
 			Name string `json:"name"`
+			// false (or absent) at top level, else the parent's key.
+			ParentCollection any `json:"parentCollection"`
 		} `json:"data"`
 	}
 
@@ -253,6 +282,9 @@ func collectionsByName(c *client.Client) (map[string]string, error) {
 			return nil, err
 		}
 		for _, row := range rows {
+			if parent, ok := row.Data.ParentCollection.(string); ok && parent != "" {
+				continue
+			}
 			name := strings.TrimSpace(row.Data.Name)
 			if name == "" {
 				name = strings.TrimSpace(row.Name)
@@ -266,12 +298,10 @@ func collectionsByName(c *client.Client) (map[string]string, error) {
 			break
 		}
 	}
-	result := make(map[string]string, len(byName))
-	for collectionName, keys := range byName {
+	for _, keys := range byName {
 		sort.Strings(keys)
-		result[collectionName] = keys[0]
 	}
-	return result, nil
+	return byName, nil
 }
 
 func createdCollectionKey(raw json.RawMessage) string {
