@@ -39,19 +39,20 @@ wins over --yes.`,
 			if err := validateImportDestination(flagCollection); err != nil {
 				return err
 			}
-			if reason := importURLInvalidReason(args[0]); reason != "" {
+			rawURL := strings.TrimSpace(args[0])
+			if reason := importURLInvalidReason(rawURL); reason != "" {
 				ops := []mutation.Op{{
 					ID:            "import.url",
-					Key:           args[0],
+					Key:           rawURL,
 					Kind:          "item_create",
-					Changes:       []mutation.Change{{Field: "source", Add: args[0]}},
+					Changes:       []mutation.Change{{Field: "source", Add: rawURL}},
 					InvalidReason: reason,
 				}}
 				env, runErr := runMutation(cmd.Context(), flags, "import.url", ops)
 				return renderMutationResult(cmd, flags, env, runErr, nil)
 			}
 			httpClient := &http.Client{Timeout: enrichTimeout(flags.timeout)}
-			item, source, err := buildImportItemFromURL(cmd.Context(), httpClient, args[0])
+			item, source, err := buildImportItemFromURL(cmd.Context(), httpClient, rawURL)
 			if err != nil {
 				return err
 			}
@@ -59,7 +60,7 @@ wins over --yes.`,
 
 			return runSingleItemCreate(cmd, flags, singleItemCreate{
 				operation: "import.url",
-				key:       args[0],
+				key:       rawURL,
 				source:    source,
 				item:      item,
 				fetchPDF:  flagFetchPDF,
@@ -75,7 +76,7 @@ wins over --yes.`,
 // importURLInvalidReason returns why raw cannot be imported as a URL, or ""
 // when it is an absolute http(s) URL with a host.
 func importURLInvalidReason(raw string) string {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
+	parsed, err := url.Parse(raw)
 	if err != nil {
 		return fmt.Sprintf("invalid URL %q: %v", raw, err)
 	}

@@ -15,25 +15,31 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/htmlindex"
 )
 
 var (
-	doiInURLRE     = regexp.MustCompile(`10\.\d{4,9}/[^\s"'<>?#]+`)
-	doiShapeRE     = regexp.MustCompile(`^10\.\d{4,9}/\S+$`)
-	doiOrgURLRE    = regexp.MustCompile(`(?i)^(?:https?://(?:dx\.)?doi\.org/|doi:\s*|info:doi/|urn:doi:)\S+`)
-	metaTagRE      = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
+	doiInURLRE  = regexp.MustCompile(`10\.\d{4,9}/[^\s"'<>?#]+`)
+	doiShapeRE  = regexp.MustCompile(`^10\.\d{4,9}/\S+$`)
+	doiOrgURLRE = regexp.MustCompile(`(?i)^(?:https?://(?:dx\.)?doi\.org/|doi:\s*|info:doi/|urn:doi:)\S+`)
+	// A '>' inside a quoted attribute value does not end the tag.
+	metaTagRE      = regexp.MustCompile(`(?is)<meta\b(?:=\s*"[^"]*"|=\s*'[^']*'|[^>])*?>`)
+	metaCharsetRE  = regexp.MustCompile(`(?i)\bcharset\s*=\s*["']?\s*([a-z0-9_:.-]+)`)
 	titleTagRE     = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	jsonLDScriptRE = regexp.MustCompile(`(?is)<script\b[^>]*\btype\s*=\s*(?:"application/ld\+json"|'application/ld\+json'|application/ld\+json)[^>]*>(.*?)</script>`)
 	scriptBlockRE  = regexp.MustCompile(`(?is)<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->`)
 	htmlTagRE      = regexp.MustCompile(`<[^>]*>`)
-	attrContentRE  = regexp.MustCompile(`(?is)\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
-	attrNameRE     = regexp.MustCompile(`(?is)\bname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
-	attrPropRE     = regexp.MustCompile(`(?is)\bproperty\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
+	attrContentRE  = regexp.MustCompile(`(?is)\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
+	attrNameRE     = regexp.MustCompile(`(?is)\bname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
+	attrPropRE     = regexp.MustCompile(`(?is)\bproperty\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
 )
 
 // shared cap for ad-hoc external provider responses that are buffered locally.
@@ -229,12 +235,13 @@ func fetchPageMeta(ctx context.Context, httpClient *http.Client, rawURL string) 
 		}
 		return pageContent{}, false, nil
 	}
-	body, err := readCappedExternalBody(resp.Body, 1<<20)
+	body, err := readPageHead(resp.Body)
 	if err != nil {
 		return pageContent{}, false, fmt.Errorf("page fetch: %w", err)
 	}
-	metas, title := parseHTMLMeta(string(body))
-	page := pageContent{metas: metas, title: title, body: string(body), status: resp.StatusCode, headers: resp.Header}
+	text := decodeHTML(body, ct)
+	metas, title := parseHTMLMeta(text)
+	page := pageContent{metas: metas, title: title, body: text, status: resp.StatusCode, headers: resp.Header}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		// Bot walls often answer 403/429/503 with the interstitial as the
 		// body. Hand a challenge back so the caller refuses it; any other
@@ -254,6 +261,64 @@ func fetchPageMeta(ctx context.Context, httpClient *http.Client, rawURL string) 
 		return pageContent{}, false, nil
 	}
 	return page, true, nil
+}
+
+const pageMaxBytes = 1 << 20
+
+// readPageHead reads a page up to pageMaxBytes. A larger page is cut there
+// when the cut part holds the whole head, where the metadata is.
+func readPageHead(r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, pageMaxBytes+1))
+	if err != nil || len(body) <= pageMaxBytes {
+		return body, err
+	}
+	body = body[:pageMaxBytes]
+	// Drop a character that the cut split, or the page is not valid UTF-8.
+	for i := 1; i < utf8.UTFMax; i++ {
+		if last := body[len(body)-i:]; utf8.RuneStart(last[0]) {
+			if !utf8.FullRune(last) {
+				body = body[:len(body)-i]
+			}
+			break
+		}
+	}
+	if !headEndRE.Match(body) {
+		return nil, fmt.Errorf("the page head exceeds %d bytes", pageMaxBytes)
+	}
+	return body, nil
+}
+
+var headEndRE = regexp.MustCompile(`(?i)</head\s*>`)
+
+// decodeHTML returns the page as UTF-8. The charset comes from the response
+// header, then the page's meta tag; undeclared bytes that are not UTF-8 are
+// windows-1252, the default browsers use.
+func decodeHTML(body []byte, contentType string) string {
+	_, params, _ := mime.ParseMediaType(contentType)
+	charset := params["charset"]
+	if charset == "" {
+		for _, tag := range metaTagRE.FindAll(body[:min(len(body), 4096)], -1) {
+			if m := metaCharsetRE.FindSubmatch(tag); m != nil {
+				charset = string(m[1])
+				break
+			}
+		}
+	}
+	enc, err := htmlindex.Get(strings.TrimSpace(charset))
+	if err != nil {
+		if utf8.Valid(body) {
+			return string(body)
+		}
+		enc, _ = htmlindex.Get("windows-1252")
+	}
+	if name, _ := htmlindex.Name(enc); name == "utf-8" || name != "iso-2022-jp" && utf8.Valid(body) {
+		return string(body)
+	}
+	decoded, err := enc.NewDecoder().Bytes(body)
+	if err != nil {
+		return string(body)
+	}
+	return string(decoded)
 }
 
 // pageStatusIsFailure reports whether a non-2xx page status means the server
@@ -784,17 +849,38 @@ func parseJSONLDBlocks(body string) []any {
 		if len(m) < 2 {
 			continue
 		}
-		text := strings.TrimSpace(html.UnescapeString(m[1]))
+		text := strings.TrimSpace(m[1])
 		if text == "" {
 			continue
 		}
+		// Unescaping first would turn "&quot;" inside a value into a quote
+		// that ends it. Some pages do escape the whole block, though.
 		var parsed any
 		if err := json.Unmarshal([]byte(text), &parsed); err != nil {
-			continue
+			if err := json.Unmarshal([]byte(html.UnescapeString(text)), &parsed); err != nil {
+				continue
+			}
 		}
-		docs = append(docs, flattenJSONLDDoc(parsed)...)
+		docs = append(docs, flattenJSONLDDoc(unescapeJSONLD(parsed))...)
 	}
 	return docs
+}
+
+// unescapeJSONLD resolves HTML entities in every string value of v, in place.
+func unescapeJSONLD(v any) any {
+	switch t := v.(type) {
+	case string:
+		return html.UnescapeString(t)
+	case map[string]any:
+		for key, value := range t {
+			t[key] = unescapeJSONLD(value)
+		}
+	case []any:
+		for i, value := range t {
+			t[i] = unescapeJSONLD(value)
+		}
+	}
+	return v
 }
 
 func flattenJSONLDDoc(v any) []any {
@@ -986,24 +1072,24 @@ func jsonldAuthors(v any) []map[string]any {
 }
 
 func jsonldPerson(m map[string]any) map[string]any {
-	if name := jsonldString(m, "name"); name != "" {
-		return parseCreatorName(name)
-	}
+	name := jsonldString(m, "name")
 	given := jsonldString(m, "givenName")
-	family := jsonldString(m, "familyName")
-	if given == "" && family == "" {
-		return nil
-	}
-	c := map[string]any{"creatorType": "author"}
-	if family != "" {
-		c["lastName"] = family
+	if family := jsonldString(m, "familyName"); family != "" {
+		c := map[string]any{"creatorType": "author", "lastName": family}
 		if given != "" {
 			c["firstName"] = given
 		}
 		return c
 	}
-	c["name"] = given
-	return c
+	if name == "" {
+		name = given
+	} else if !strings.Contains(strings.ToLower(fmt.Sprint(m["@type"])), "organization") {
+		return parseCreatorName(name)
+	}
+	if name == "" {
+		return nil
+	}
+	return map[string]any{"creatorType": "author", "name": name}
 }
 
 // jsonldVenue reads the container name from isPartOf (object, name, or
