@@ -118,6 +118,10 @@ func fetchRecentItems(ctx context.Context, c *client.Client, flags *rootFlags, l
 		return false, len(items), nil
 	}
 
+	if limit > 0 && days == 0 {
+		// Bounds a mirror read; the live walk below sets its own page size.
+		params["limit"] = strconv.Itoa(limit)
+	}
 	// The whole walk is one live fetch, so auto mode picks one source: a page
 	// that fails falls back to the mirror for the whole result, never a mix.
 	data, prov, err := resolveReadViaClient(ctx, c, flags, "items", false, "/items", params, func() (json.RawMessage, error) {
