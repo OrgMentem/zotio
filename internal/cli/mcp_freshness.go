@@ -25,10 +25,22 @@ func (l MCPLibrary) FreshnessJSON(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 
+	// sync_state.total_count is the last pass's delta, zero after a no-op
+	// sync; the count is what the mirror holds, as doctor reports it.
+	countRows, err := qs.QueryRawContext(ctx, "SELECT resource_type, COUNT(*) AS count FROM resources GROUP BY resource_type")
+	if err != nil {
+		return nil, err
+	}
+	held := make(map[string]int, len(countRows))
+	for _, row := range countRows {
+		held[sqlStringValue(row["resource_type"])] = sqlIntValue(row["count"])
+	}
+
 	entries := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		rt := sqlStringValue(row["resource_type"])
-		_, lastSynced, count, syncErr := db.GetSyncStateContext(ctx, rt)
+		count := held[rt]
+		_, lastSynced, _, syncErr := db.GetSyncStateContext(ctx, rt)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -47,6 +59,9 @@ func (l MCPLibrary) FreshnessJSON(ctx context.Context) ([]byte, error) {
 			"last_synced_at": lastSynced.UTC().Format(time.RFC3339),
 			"age_seconds":    int(age.Seconds()),
 			"age":            durationAgo(age),
+		}
+		if age < -futureSyncClockTolerance {
+			entry["age"] = "in the future (clock changed)"
 		}
 		if lastSynced.IsZero() {
 			entry["last_synced_at"] = ""
