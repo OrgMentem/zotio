@@ -130,14 +130,9 @@ func refreshZoteroFileStorageForMutation() {
 //
 //   - --group (or ZOTERO_GROUP, or a named profile) always wins; newClient
 //     rewrites the base and resolveWebWriteBase routes to /groups/<id>.
-//   - Otherwise a LOCAL base URL is always personal. newClient installs hybrid
-//     write routing for any local base and captures only flags.group, so with
-//     the flag empty resolveWebWriteBase returns /users/<id> no matter which
-//     library the local read base names. Trusting the local path here would
-//     read a group and skip the refusal while the bytes go to the personal
-//     library — the exact silent misroute this guard exists to prevent.
-//   - Only a remote base is classified by its own library prefix, because
-//     those writes go to that URL unchanged.
+//   - Otherwise the base URL's own library prefix decides, for a remote base
+//     (writes go to that URL unchanged) and for a local one (resolveWebWriteBase
+//     maps a local /groups/<id> base to the same group on the Web API).
 func storedUploadTargetsGroup(flags *rootFlags) bool {
 	if flags == nil {
 		return false
@@ -149,13 +144,10 @@ func storedUploadTargetsGroup(flags *rootFlags) bool {
 	if err != nil || cfg == nil {
 		return false
 	}
-	if isLocalZoteroAPI(cfg.BaseURL) {
-		return false
-	}
 	return baseURLTargetsGroup(cfg.BaseURL)
 }
 
-// baseURLTargetsGroup reports whether a remote base URL's library prefix names
+// baseURLTargetsGroup reports whether a base URL's library prefix names
 // a group.
 //
 // The library prefix is the TAIL of a Zotero base URL, and this enforces that

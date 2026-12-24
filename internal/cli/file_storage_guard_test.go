@@ -769,9 +769,8 @@ func TestImportApplyStoredCreateViaWebRefusedAtPreview(t *testing.T) {
 	assertPreconditionExitCode(t, err, 9)
 }
 
-// newClient only installs hybrid write routing for a LOCAL base URL, so a
-// configured base_url that already points at /groups/<id> writes to that group
-// with --group unset. Reading the flag alone would call that the personal
+// A configured base_url that already points at /groups/<id>, local or remote,
+// writes to that group with --group unset. Reading the flag alone would call that the personal
 // library and refuse a correct group upload.
 func TestGroupScopeComesFromTheResolvedWriteTargetNotJustTheFlag(t *testing.T) {
 	tests := []struct {
@@ -784,10 +783,8 @@ func TestGroupScopeComesFromTheResolvedWriteTargetNotJustTheFlag(t *testing.T) {
 		{name: "configured group base", baseURL: "https://api.zotero.org/groups/12345", wantGroup: true},
 		{name: "configured user base", baseURL: "https://api.zotero.org/users/999", wantGroup: false},
 		{name: "local user base", baseURL: "http://localhost:23119/api/users/0", wantGroup: false},
-		// The exact silent-misroute trigger: newClient installs hybrid routing
-		// for any local base capturing only flags.group, so writes go to
-		// /users/<id> even when the local base names a group.
-		{name: "local group base writes personal", baseURL: "http://localhost:23119/api/groups/12345", wantGroup: false},
+		// resolveWebWriteBase sends these writes to the same group.
+		{name: "local group base", baseURL: "http://localhost:23119/api/groups/12345", wantGroup: true},
 		// The library prefix is the TAIL of the URL; a query string, a host,
 		// or a deployment prefix must not be mistaken for it. The non-tail
 		// cases are the ones a scan-for-the-last-match implementation got
