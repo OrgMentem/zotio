@@ -23,6 +23,17 @@ func (l MCPLibrary) HealthJSON(ctx context.Context, scopeExpr string) ([]byte, e
 		}, "", "  ")
 	}
 	defer db.Close()
+	// A report over part of the library reads as a clean one.
+	ready, _, err := importItemsMirrorReady(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if !ready {
+		return json.MarshalIndent(map[string]any{
+			"synced": false,
+			"note":   "the items mirror has no completed sync pass, so a report would cover only part of the library; run sync",
+		}, "", "  ")
+	}
 	qs := localQueryStore{db}
 	flags := l.scopeFlags(ctx)
 

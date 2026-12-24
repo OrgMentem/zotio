@@ -186,6 +186,7 @@ func TestLibraryHealthUnsyncedLibraryRefusesGatedRun(t *testing.T) {
 		{name: "items never synced, explicit fail-on json", collectionsOnly: true, args: []string{"--json", "library", "health", "--fail-on", "high"}, wantCode: 9, wantEnvelope: true},
 		{name: "items never synced, preset default gate", collectionsOnly: true, args: []string{"library", "health", "--for", "citation"}, wantCode: 9},
 		{name: "items never synced, new-finding gate", collectionsOnly: true, args: []string{"library", "health", "--fail-on", "none", "--baseline", "{tmp}/baseline.json", "--fail-on-new", "high"}, wantCode: 9},
+		{name: "items never synced, baseline write", collectionsOnly: true, args: []string{"library", "health", "--write-baseline", "{tmp}/baseline.json"}, wantCode: 9},
 		{name: "items never synced, badge", collectionsOnly: true, args: []string{"library", "health", "--badge"}, wantCode: 9},
 		{name: "items never synced, require-fresh", collectionsOnly: true, args: []string{"--json", "library", "health", "--fail-on", "high", "--require-fresh", "24h"}, wantCode: 12},
 	} {
