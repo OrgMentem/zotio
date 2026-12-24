@@ -952,3 +952,10 @@ func TestNoteTemplateUsesNativeCitationKey(t *testing.T) {
 		t.Fatalf("cite key = %q, %v; want a2026", meta.CiteKey, err)
 	}
 }
+
+func TestLogseqTemplateKeepsMultiLineAbstractInItsBlock(t *testing.T) {
+	out := renderLogseqNoteTemplate(itemNoteMetadata{Abstract: "a\r\n- b\n\nc"}, nil, time.Unix(0, 0))
+	if !strings.Contains(out, "- ## Abstract\n  - a\n    - b\n    \n    c\n- ## Key Points\n") {
+		t.Fatalf("abstract left its block:\n%q", out)
+	}
+}
