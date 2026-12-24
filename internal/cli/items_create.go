@@ -94,7 +94,7 @@ governs only Web API requests and does not pace connector calls.`,
 						case webRouteCauseExplicitWeb:
 							reason = "--via web was given"
 						case webRouteCauseGroup:
-							reason = "--group targets a group library"
+							reason = "the target is a group library"
 						case webRouteCauseConnectorUnavailable:
 							reason = route.detail
 						default:

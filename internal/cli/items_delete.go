@@ -34,7 +34,7 @@ Positional keys and --keys-from cannot be combined.
 The '--permanent' flag instead destroys the items and their child attachments
 outright. That cannot be undone by 'items restore' and requires --allow-destructive.`,
 		// Use an item key placeholder, not a token.
-		Example:     "  zotio items delete ABCD2345\n  zotio items delete ABCD2345 DEF67890 --yes\n  zotio items delete --keys-from dead-imports.txt --yes",
+		Example:     "  zotio items delete ABCD2345\n  zotio items delete ABCD2345 EFGH6789 --yes\n  zotio items delete --keys-from dead-imports.txt --yes",
 		Annotations: map[string]string{"zotio:endpoint": "items.delete", "zotio:method": "PATCH", "zotio:path": "/items/{itemKey}"},
 		// Positional keys or --keys-from, never both and never none: resolveKeys
 		// refuses the mix and an empty list as usage errors, so a run cannot
