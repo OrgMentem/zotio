@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"zotio/internal/client"
 	"zotio/internal/cliutil"
+	"zotio/internal/store"
 )
 
 func newAnnotationsCmd(flags *rootFlags) *cobra.Command {
@@ -542,9 +544,51 @@ func (r *annotationReader) mirrorCohort(ctx context.Context, arm scopeSpec) ([]a
 	if result.Precondition != "" {
 		return nil, scopePreconditionErr(ctx, r.cmd.OutOrStdout(), r.flags, commandRegistryPath(r.cmd), result)
 	}
-	out := make([]annotationCohortItem, 0, len(result.Keys))
-	for _, key := range result.Keys {
+	keys := result.Keys
+	if arm.Type == "query" {
+		if keys, err = topLevelItemKeys(ctx, db, keys); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]annotationCohortItem, 0, len(keys))
+	for _, key := range keys {
 		out = append(out, annotationCohortItem{Key: key})
+	}
+	return out, nil
+}
+
+// topLevelItemKeys turns the keys of a full-text match into top-level item
+// keys. The index covers every resource type, so a key that is no mirrored item
+// (a collection, say) is dropped, and a child hit counts for the item that owns
+// it.
+func topLevelItemKeys(ctx context.Context, db *store.Store, keys []string) ([]string, error) {
+	seen := make(map[string]bool, len(keys))
+	out := make([]string, 0, len(keys))
+	for _, key := range keys {
+		// Zotero nests at most item, attachment, annotation.
+		for range 3 {
+			raw, err := db.GetContext(ctx, "items", key)
+			if errors.Is(err, store.ErrNotFound) {
+				key = ""
+				break
+			}
+			if err != nil {
+				return nil, fmt.Errorf("reading local item %s: %w", key, err)
+			}
+			item, err := decodeZoteroItem(raw)
+			if err != nil {
+				return nil, err
+			}
+			parent := zoteroString(item, "parentItem")
+			if parent == "" {
+				break
+			}
+			key = parent
+		}
+		if key != "" && !seen[key] {
+			seen[key] = true
+			out = append(out, key)
+		}
 	}
 	return out, nil
 }

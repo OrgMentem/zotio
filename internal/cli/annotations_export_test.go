@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"zotio/internal/store"
 )
 
 // TestZoteroItemHasChildren pins the prefetch eligibility gate consulted by
@@ -483,5 +485,39 @@ func TestAnnotationsExportReadsStandaloneAttachment(t *testing.T) {
 	}
 	if !strings.Contains(out, "solo highlight") {
 		t.Fatalf("output = %s, want the standalone PDF's annotation", out)
+	}
+}
+
+// query: scope searches every mirrored resource type. A matching collection
+// used to enter the item cohort and fail the run with "not found", and a
+// matching attachment grouped its annotations under the PDF.
+func TestAnnotationsExportQueryScopeSelectsTopLevelItems(t *testing.T) {
+	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1")
+	seedAnnotationSearchStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"PAPR2345","data":{"key":"PAPR2345","itemType":"journalArticle","title":"A Paper"}}`),
+		json.RawMessage(`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","parentItem":"PAPR2345","title":"psychology.pdf"}}`),
+		json.RawMessage(`{"key":"ANNA2345","data":{"key":"ANNA2345","itemType":"annotation","parentItem":"PDFA2345","annotationText":"highlight"}}`),
+	})
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	_, _, err = db.UpsertBatch("collections", []json.RawMessage{json.RawMessage(`{"key":"CDEF2345","data":{"key":"CDEF2345","name":"Psychology"}}`)})
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatalf("seed collections: %v / %v", err, closeErr)
+	}
+
+	out, err := runAnnotationsExportTest(t, &rootFlags{asJSON: true, dataSource: "local"}, "--scope", "query:psychology")
+	if err != nil {
+		t.Fatalf("annotations export: %v", err)
+	}
+	var env struct {
+		Results []annotationExportItem `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("decode envelope: %v; output=%q", err, out)
+	}
+	if len(env.Results) != 1 || env.Results[0].Key != "PAPR2345" || len(env.Results[0].Annotations) != 1 {
+		t.Fatalf("results = %+v, want PAPR2345 with its annotation", env.Results)
 	}
 }
