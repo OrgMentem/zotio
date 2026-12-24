@@ -907,9 +907,47 @@ func nearTitleRowFingerprint(groups []nearDuplicateTitleGroup) string {
 // resolve alone merges DOI groups only.
 func TestDuplicateItemFindingsRecommendTheirMatcher(t *testing.T) {
 	for _, matcher := range []string{"doi", "title"} {
-		findings := duplicateItemFindings([]map[string]any{{"group": matcher, "value": "v", "count": 2, "keys": []string{"A", "B"}}})
-		if len(findings) != 2 || findings[0].RecommendedAction.Command != "zotio items duplicates resolve --"+matcher {
+		findings := duplicateItemFindings(&rootFlags{group: "123"}, []map[string]any{{"group": matcher, "value": "v", "count": 2, "keys": []string{"A", "B"}}})
+		if len(findings) != 2 || findings[0].RecommendedAction.Command != "zotio items duplicates resolve --"+matcher+" --group 123" {
 			t.Errorf("%s findings = %+v, want resolve --%s", matcher, findings, matcher)
 		}
+	}
+}
+
+// A group whose other members are in the trash is resolved. The mirror keeps
+// the live row of an item zotio trashed next to its trash row.
+func TestDuplicateReportsIgnoreTrashedMembers(t *testing.T) {
+	db, err := store.OpenWithContext(context.Background(), filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	row := func(key string) json.RawMessage {
+		return json.RawMessage(`{"key":"` + key + `","version":1,"data":{"key":"` + key + `","itemType":"book","title":"Same","DOI":"10.1/x"}}`)
+	}
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{row("LIVEAA22"), row("GNEAAA22")}); err != nil {
+		t.Fatal(err)
+	}
+	qs := localQueryStore{db}
+	groups := func() int {
+		t.Helper()
+		dois, err := queryDuplicateDOIs(context.Background(), qs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		titles, err := queryDuplicateTitles(context.Background(), qs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(dois) + len(titles)
+	}
+	if got := groups(); got != 2 {
+		t.Fatalf("live pair: %d groups, want one by DOI and one by title", got)
+	}
+	if _, err := db.UpsertKeyed("items-trash", []string{"GNEAAA22"}, []json.RawMessage{row("GNEAAA22")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := groups(); got != 0 {
+		t.Errorf("after trashing one member: %d groups, want none", got)
 	}
 }

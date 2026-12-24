@@ -202,7 +202,7 @@ func newItemsDuplicatesCmd(flags *rootFlags) *cobra.Command {
 				}
 				data, err := duplicateReportPayload(map[string]any{
 					"groups":   groups,
-					"findings": duplicateItemFindings(groups),
+					"findings": duplicateItemFindings(flags, groups),
 				}, siblings, flags)
 				if err != nil {
 					return err
@@ -330,7 +330,6 @@ type doiFieldItem struct {
 	Title    string `json:"title"`
 	ItemType string `json:"item_type"`
 	DOI      string `json:"doi"`
-	Trashed  bool   `json:"trashed,omitempty"`
 }
 
 // doiFieldScan sorts every non-empty DOI field into exactly one of three
@@ -357,17 +356,15 @@ type doiFieldScan struct {
 // nothing: an import that writes "Article" or "10/10/2020" into the column
 // repeats that text across unrelated works.
 //
-// A shared DOI is a duplicate only when every live item carrying it has the
+// A shared DOI is a duplicate only when every item carrying it has the
 // same title under normalizeExactTitle, the repo's "same title, written
 // differently" fold. A DOI identifies a work, but a record can carry a DOI that
 // is not its own, and merging on the DOI alone trashed the record that owned it.
 // The whole DOI is then held back rather than split by title: a split would give
 // two groups one DOI, and every consumer identifies a group by its DOI.
 //
-// Trashed items stay in their group, as they did when the SQL grouped, but take
-// no part in the title decision: resolve sets a trashed copy aside before it
-// merges, so a trashed record with another title must not block the live pair.
-// For the same reason a trashed item's malformed DOI is not reported as invalid.
+// Items in the trash take no part: they are already set aside, so they are
+// neither a duplicate to report nor a reason to hold a live pair back.
 func scanDOIFields(ctx context.Context, db localQueryStore, scopes ...map[string]struct{}) (doiFieldScan, error) {
 	clause, args, err := duplicateQueryScopeClause(scopes)
 	if err != nil {
@@ -378,16 +375,12 @@ SELECT
 	id AS key,
 	TRIM(json_extract(data, '$.data.DOI')) AS doi,
 	COALESCE(TRIM(json_extract(data, '$.data.title')), '') AS title,
-	COALESCE(json_extract(data, '$.data.itemType'), '') AS item_type,
-	CASE
-		WHEN COALESCE(json_extract(data, '$.data.deleted'), json_extract(data, '$.deleted'), 0) IN (1, '1', 'true') THEN 1
-		WHEN EXISTS (SELECT 1 FROM resources t WHERE t.resource_type = 'items-trash' AND t.id = resources.id) THEN 1
-		ELSE 0
-	END AS trashed
+	COALESCE(json_extract(data, '$.data.itemType'), '') AS item_type
 FROM resources
 WHERE resource_type = 'items'
 	AND COALESCE(TRIM(json_extract(data, '$.data.DOI')), '') != ''%s
-ORDER BY id`, clause), args...)
+	AND %s
+ORDER BY id`, clause, store.ItemNotTrashedSQL("resources")), args...)
 	if err != nil {
 		return doiFieldScan{}, err
 	}
@@ -399,13 +392,10 @@ ORDER BY id`, clause), args...)
 			Title:    sqlStringValue(row["title"]),
 			ItemType: sqlStringValue(row["item_type"]),
 			DOI:      sqlStringValue(row["doi"]),
-			Trashed:  sqlIntValue(row["trashed"]) == 1,
 		}
 		doi := strings.ToLower(normalizeDOI(item.DOI))
 		if !doiArgPattern.MatchString(doi) {
-			if !item.Trashed {
-				scan.invalid = append(scan.invalid, item)
-			}
+			scan.invalid = append(scan.invalid, item)
 			continue
 		}
 		byDOI[doi] = append(byDOI[doi], item)
@@ -415,15 +405,13 @@ ORDER BY id`, clause), args...)
 			continue
 		}
 		keys := make([]string, len(items))
-		liveTitles := make(map[string]struct{}, 1)
+		titles := make(map[string]struct{}, 1)
 		for i, item := range items {
 			keys[i] = item.Key
-			if !item.Trashed {
-				liveTitles[normalizeExactTitle(item.Title)] = struct{}{}
-			}
+			titles[normalizeExactTitle(item.Title)] = struct{}{}
 		}
 		row := map[string]any{"group": "doi", "value": doi, "count": len(items), "keys": keys}
-		if len(liveTitles) <= 1 {
+		if len(titles) <= 1 {
 			scan.duplicates = append(scan.duplicates, row)
 			continue
 		}
@@ -480,10 +468,11 @@ FROM (
 	WHERE resource_type = 'items'
 		AND COALESCE(TRIM(json_extract(data, '$.data.title')), '') != ''%s
 		AND COALESCE(item_type, '') NOT IN ('attachment', 'annotation', 'note')
+		AND %s
 )
 GROUP BY normalized_title, item_type
 HAVING COUNT(*) > 1
-ORDER BY count DESC, value`, clause), args...)
+ORDER BY count DESC, value`, clause, store.ItemNotTrashedSQL("resources")), args...)
 }
 
 // duplicateQueryScopeClause keeps legacy duplicate calls unscoped while letting
@@ -529,7 +518,7 @@ func normalizeDuplicateRows(rows []map[string]any) []map[string]any {
 	return out
 }
 
-func duplicateItemFindings(groups []map[string]any) []Finding {
+func duplicateItemFindings(flags *rootFlags, groups []map[string]any) []Finding {
 	findings := make([]Finding, 0)
 	for _, group := range groups {
 		keys, ok := group["keys"].([]string)
@@ -551,7 +540,7 @@ func duplicateItemFindings(groups []map[string]any) []Finding {
 				Evidence:          evidence,
 				Source:            FindingSource{Kind: "local"},
 				Autofixable:       true,
-				RecommendedAction: &RecommendedAction{Command: "zotio items duplicates resolve --" + matcher},
+				RecommendedAction: &RecommendedAction{Command: libraryScopedCommand(flags, "zotio items duplicates resolve --"+matcher)},
 			})
 		}
 	}
@@ -762,6 +751,7 @@ FROM (
 	WHERE resource_type = 'items'
 		AND COALESCE(TRIM(json_extract(data, '$.data.title')), '') != ''
 		AND COALESCE(item_type, '') NOT IN ('attachment', 'annotation', 'note')
+		AND `+store.ItemNotTrashedSQL("resources")+`
 )
 GROUP BY normalized_title, item_type
 ORDER BY normalized_title, item_type`)
