@@ -20,6 +20,9 @@ func TestFTSMatchQueryPreservesBooleanSyntax(t *testing.T) {
 		`"trust in automation" OR robots`: `"trust in automation" OR "robots"`,
 		`trust NOT robots`:                `"trust" NOT "robots"`,
 		`trust AND NOT robots`:            `"trust" NOT "robots"`,
+		`(trust OR faith) robots`:         `( "trust" OR "faith" ) AND "robots"`,
+		`(trust OR faith) &`:              `( "trust" OR "faith" )`,
+		`(trust) (faith)`:                 `( "trust" ) AND ( "faith" )`,
 		// NOT needs a left operand; without one it is the literal word.
 		`NOT robots`:          `"NOT" "robots"`,
 		`trust OR NOT robots`: `"trust" OR "NOT" "robots"`,
