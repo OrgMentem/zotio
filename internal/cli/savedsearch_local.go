@@ -252,7 +252,8 @@ type savedSearchEnv struct {
 	byKey map[string]*savedSearchItem
 	// collectionParent maps each mirrored collection key to its parent
 	// collection key ("" for a top-level collection).
-	collectionParent map[string]string
+	collectionParent  map[string]string
+	collectionTrashed map[string]bool // rows flagged deleted; the desktop API lists none
 }
 
 func loadSavedSearchEnv(ctx context.Context, db *store.Store) (*savedSearchEnv, error) {
@@ -294,9 +295,10 @@ func loadSavedSearchEnv(ctx context.Context, db *store.Store) (*savedSearchEnv, 
 	}
 
 	env := &savedSearchEnv{
-		items:            make([]*savedSearchItem, 0, len(order)),
-		byKey:            make(map[string]*savedSearchItem, len(order)),
-		collectionParent: make(map[string]string, len(rawCollections)),
+		items:             make([]*savedSearchItem, 0, len(order)),
+		byKey:             make(map[string]*savedSearchItem, len(order)),
+		collectionParent:  make(map[string]string, len(rawCollections)),
+		collectionTrashed: map[string]bool{},
 	}
 	for _, it := range order {
 		if savedSearchTrashed(it, all, trashed) {
@@ -311,6 +313,7 @@ func loadSavedSearchEnv(ctx context.Context, db *store.Store) (*savedSearchEnv, 
 			Key  string `json:"key"`
 			Data struct {
 				ParentCollection any `json:"parentCollection"`
+				Deleted          any `json:"deleted"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(raw, &row); err != nil || row.Key == "" {
@@ -318,6 +321,11 @@ func loadSavedSearchEnv(ctx context.Context, db *store.Store) (*savedSearchEnv, 
 		}
 		parent, _ := row.Data.ParentCollection.(string)
 		env.collectionParent[row.Key] = parent
+		switch row.Data.Deleted {
+		case nil, false, 0.0:
+		default:
+			env.collectionTrashed[row.Key] = true
+		}
 	}
 	return env, nil
 }
@@ -818,7 +826,9 @@ func (p *savedSearchPlan) addCollection(op, value string) {
 				for changed := true; changed; {
 					changed = false
 					for key, parent := range env.collectionParent {
-						if !members[key] && members[parent] {
+						// Zotero's descendant walk leaves out trashed
+						// subcollections and everything below them.
+						if !members[key] && members[parent] && !env.collectionTrashed[key] {
 							members[key] = true
 							changed = true
 						}
