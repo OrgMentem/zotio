@@ -256,7 +256,7 @@ func TestCreateChildNoteRefusesNullDiscoveryPage(t *testing.T) {
 		}
 		_, _ = w.Write([]byte("null"))
 	})
-	_, err := createChildNote(c, parentKey, "<p>body</p>", "")
+	_, err := createChildNote(c, parentKey, "<p>body</p>", "", nil)
 	if err == nil {
 		t.Fatal("createChildNote succeeded although discovery could not prove no managed child exists")
 	}

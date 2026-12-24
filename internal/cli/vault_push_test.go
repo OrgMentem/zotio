@@ -1388,12 +1388,12 @@ func TestCreateChildNoteRecreateAfterDeleteUsesANewToken(t *testing.T) {
 	c := client.New(&config.Config{BaseURL: srv.URL}, time.Second, 0)
 	c.NoCache = true
 
-	first, err := createChildNote(c, parentKey, noteHTML, "")
+	first, err := createChildNote(c, parentKey, noteHTML, "", nil)
 	if err != nil || first.Key != "NOTEKEY1" {
 		t.Fatalf("first create = %+v, %v", first, err)
 	}
 	// The note is deleted in Zotero; vault resolve --recreate names its key.
-	recreated, err := createChildNote(c, parentKey, noteHTML, "NOTEKEY1")
+	recreated, err := createChildNote(c, parentKey, noteHTML, "NOTEKEY1", nil)
 	if err != nil || recreated.Key != "NOTEKEY2" {
 		t.Fatalf("re-create after delete = %+v, %v; want a fresh create under a new token", recreated, err)
 	}
@@ -1402,7 +1402,7 @@ func TestCreateChildNoteRecreateAfterDeleteUsesANewToken(t *testing.T) {
 	}
 	// A retry of that same re-create replays its token and is refused, not
 	// duplicated, with an accurate account of why.
-	_, err = createChildNote(c, parentKey, noteHTML, "NOTEKEY1")
+	_, err = createChildNote(c, parentKey, noteHTML, "NOTEKEY1", nil)
 	var conflict *childNoteCreateConflict
 	if !errors.As(err, &conflict) {
 		t.Fatalf("replayed re-create error = %v, want a committed-create conflict", err)

@@ -549,6 +549,8 @@ func TestVltVaultResolveRecreateAfterDeleteUsesAFreshWriteToken(t *testing.T) {
 				"key": "NTKEYAB9", "version": 9,
 				"data": map[string]string{"itemType": "note", "parentItem": vltItemKey, "note": desired},
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/users/0/items":
+			_, _ = w.Write([]byte(`{}`)) // no live version for the deleted note
 		case r.Method == http.MethodGet:
 			// The deleted note, and any child listing, are gone.
 			if strings.HasSuffix(r.URL.Path, "/children") {

@@ -368,7 +368,7 @@ func (p vaultPushPlan) apply(c *client.Client, outDir string, flags *rootFlags) 
 	res.Note = ""
 	switch res.Status {
 	case "would_create":
-		return applyVaultPushCreate(c, n, res, p.sourceHash, p.desiredHTML, flags)
+		return applyVaultPushCreate(c, outDir, n, res, p.sourceHash, p.desiredHTML, flags)
 	case "would_conflict":
 		return vaultPushConflict(outDir, n, res, p.remoteVersion, p.remoteHTML)
 	}
@@ -381,8 +381,8 @@ func (p vaultPushPlan) apply(c *client.Client, outDir string, flags *rootFlags) 
 	return patchWithConflict(c, outDir, n, p.sourceHash, p.desiredHTML, p.remoteVersion, flags)
 }
 
-func applyVaultPushCreate(c *client.Client, n *pushNote, res pushResult, srcHash, desiredHTML string, flags *rootFlags) pushResult {
-	created, err := createChildNote(c, n.itemKey, desiredHTML, "")
+func applyVaultPushCreate(c *client.Client, outDir string, n *pushNote, res pushResult, srcHash, desiredHTML string, flags *rootFlags) pushResult {
+	created, err := createManagedNote(c, n, srcHash, desiredHTML)
 	if err != nil {
 		res.Status = "failed"
 		res.Note = pushErr(err, flags)
@@ -402,17 +402,23 @@ func applyVaultPushCreate(c *client.Client, n *pushNote, res pushResult, srcHash
 			CandidateKeys: []string{created.Key},
 		}
 	}
-	if created.SourceHash != "" {
-		srcHash = created.SourceHash
+	if created.Diverged {
+		own, liveVer, liveHTML, err := bindAdoptedNote(c, n, created.Key)
+		switch {
+		case err != nil:
+			res.Status = "failed"
+			res.Note = pushErr(err, flags)
+		case !own:
+			return vaultPushConflict(outDir, n, res, liveVer, liveHTML)
+		default:
+			res.Status = "reconciled"
+			res.Note = "existing managed child bound; local notes remain unchanged; run vault push --yes to send local edits"
+		}
+		return res
 	}
 	if err := finalizeState(n, created.Key, srcHash, c); err != nil {
 		res.Status = "failed"
 		res.Note = err.Error()
-		return res
-	}
-	if created.SourceHash != "" {
-		res.Status = "reconciled"
-		res.Note = "existing managed child bound; local notes remain unchanged; run vault push --yes to send local edits"
 		return res
 	}
 	if created.Reconciled {
@@ -542,6 +548,7 @@ func recoveredPushSource(n *pushNote, liveHTML string) (string, bool) {
 
 func recordPendingPush(n *pushNote, srcHash, desiredHTML string) error {
 	st := n.state
+	st.Schema, st.Renderer = noteStateSchema, vaultRenderer
 	st.PendingSourceHash = srcHash
 	st.PendingRemoteHash = sha256hex(desiredHTML)
 	if err := writeNoteState(n.path, st); err != nil {
@@ -820,30 +827,49 @@ against --max-changes.`,
 				desiredHTML := markdownToNoteHTML(n.citekey, region)
 
 				if n.state.NoteKey == "" || flagRecreate {
+					// A live bound note is not re-created: adopting it would
+					// bypass the --allow-destructive consent of --keep-vault.
+					if n.state.NoteKey != "" {
+						versions, verr := fetchNoteVersions(c, []string{n.state.NoteKey})
+						if verr != nil {
+							return classifyAPIError(verr, flags)
+						}
+						if _, alive := versions[n.state.NoteKey]; alive {
+							return preconditionErr(fmt.Errorf("child note %s still exists; --recreate only re-creates a deleted note (use --keep-vault or --keep-remote with --allow-destructive)", n.state.NoteKey))
+						}
+					}
 					if gateErr := gate(false); gateErr != nil {
 						return gateErr
 					}
 					if preview {
 						return emit("would_resolve", fmt.Sprintf("Would resolve %s: child note would be (re)created under item %s", n.citekey, n.itemKey))
 					}
-					created, cerr := createChildNote(c, n.itemKey, desiredHTML, n.state.NoteKey)
+					created, cerr := createManagedNote(c, n, srcHash, desiredHTML)
 					if cerr != nil {
 						return classifyAPIError(cerr, flags)
 					}
-					if created.SourceHash != "" {
-						srcHash = created.SourceHash
+					row.NoteKey = created.Key
+					if created.Diverged {
+						own, liveVer, liveHTML, berr := bindAdoptedNote(c, n, created.Key)
+						if berr != nil {
+							return vaultNoteReadErr(berr, flags)
+						}
+						if !own {
+							if eerr := emit("conflict", vaultPushConflict(outDir, n, row, liveVer, liveHTML).Note); eerr != nil {
+								return eerr
+							}
+							return vaultReportExit("resolve", map[string]int{"conflict": 1}, 0)
+						}
+						kept = removeConflictArtifacts(outDir, n)
+						return emit("reconciled", fmt.Sprintf("Bound existing child note %s for %s; local notes remain unchanged; run vault push --yes to send local edits", created.Key, n.citekey))
 					}
 					if ferr := finalizeState(n, created.Key, srcHash, c); ferr != nil {
 						return ferr
 					}
 					kept = removeConflictArtifacts(outDir, n)
-					row.NoteKey = created.Key
 					verb, status := "Recreated", "recreated"
 					if created.Reconciled {
 						verb, status = "Reconciled", "reconciled"
-					}
-					if created.SourceHash != "" {
-						return emit(status, fmt.Sprintf("Bound existing child note %s for %s; local notes remain unchanged; run vault push --yes to send local edits", created.Key, n.citekey))
 					}
 					return emit(status, fmt.Sprintf("%s child note %s for %s", verb, created.Key, n.citekey))
 				}
@@ -1302,7 +1328,7 @@ func legacyConflictRecordOwner(path string, n *pushNote) (owned bool, unclear st
 type childNoteCreateResult struct {
 	Key        string
 	Reconciled bool
-	SourceHash string // Baseline of an adopted child, not necessarily today's vault text.
+	Diverged   bool // the adopted child's body is not the one that was to be written
 }
 
 type childNoteCreateConflict struct {
@@ -1336,10 +1362,16 @@ func (e *childNoteCreateConflict) Unwrap() error {
 // re-create reuses the same key and so the same token.
 // Before a fresh POST, discover any existing managed child independently of its
 // content: a previous create may have landed before its local binding was saved.
-func createChildNote(c *client.Client, parentKey, noteHTML, replaces string) (childNoteCreateResult, error) {
+// beforePost, when set, runs only when a create is about to be sent.
+func createChildNote(c *client.Client, parentKey, noteHTML, replaces string, beforePost func() error) (childNoteCreateResult, error) {
 	existing, err := findChildNoteCreate(c, parentKey, noteHTML, nil, false)
 	if err != nil || existing.Key != "" {
 		return existing, err
+	}
+	if beforePost != nil {
+		if err := beforePost(); err != nil {
+			return childNoteCreateResult{}, err
+		}
 	}
 	body := []map[string]any{{
 		"itemType":   "note",
@@ -1375,6 +1407,35 @@ func createChildNote(c *client.Client, parentKey, noteHTML, replaces string) (ch
 	return childNoteCreateResult{Key: key}, nil
 }
 
+// createManagedNote creates n's child note, or finds the managed child already
+// there. It saves the create intent first, so a lost binding can later be proven
+// to be this file's own write.
+func createManagedNote(c *client.Client, n *pushNote, srcHash, desiredHTML string) (childNoteCreateResult, error) {
+	return createChildNote(c, n.itemKey, desiredHTML, n.state.NoteKey, func() error {
+		return recordPendingPush(n, srcHash, desiredHTML)
+	})
+}
+
+// bindAdoptedNote binds n to a managed child whose body is not what n would
+// write now. Only the saved create intent proves that the body is n's own; the
+// baseline is then clean. Any other body gets a baseline that matches neither
+// side, so push and pull report a conflict until the user resolves it.
+func bindAdoptedNote(c *client.Client, n *pushNote, noteKey string) (own bool, liveVer int, liveHTML string, err error) {
+	liveVer, liveHTML, err = getNote(c, noteKey, n.itemKey, n.library)
+	if err != nil {
+		return false, 0, "", fmt.Errorf("reading the existing child note %s: %w", noteKey, err)
+	}
+	st := pushState{Schema: noteStateSchema, NoteKey: noteKey, Renderer: vaultRenderer}
+	if own = sha256hex(liveHTML) == n.state.PendingRemoteHash; own {
+		st.NoteVersion, st.SourceHash, st.RemoteHash = liveVer, n.state.PendingSourceHash, n.state.PendingRemoteHash
+	}
+	if err := writeNoteState(n.path, st); err != nil {
+		return false, 0, "", err
+	}
+	n.state = st
+	return own, liveVer, liveHTML, nil
+}
+
 func reconcileChildNoteCreate(c *client.Client, parentKey, noteHTML string, createErr error) (childNoteCreateResult, error) {
 	return findChildNoteCreate(c, parentKey, noteHTML, createErr, true)
 }
@@ -1386,7 +1447,7 @@ func findChildNoteCreate(c *client.Client, parentKey, noteHTML string, createErr
 	const pageSize = 100
 	desiredHash := sha256hex(noteHTML)
 	var matches []string
-	var adoptedSource string
+	diverged := false
 	for start := 0; ; start += pageSize {
 		data, _, err := c.GetFromWriteBaseWithVersion(
 			"/items/"+url.PathEscape(parentKey)+"/children",
@@ -1427,13 +1488,7 @@ func findChildNoteCreate(c *client.Client, parentKey, noteHTML string, createErr
 				continue
 			}
 			matches = append(matches, row.Key)
-			if !exact && sha256hex(row.Data.Note) != desiredHash {
-				md, err := htmlNoteToMarkdown(row.Data.Note)
-				if err != nil {
-					return childNoteCreateResult{}, fmt.Errorf("child note %s: %w", row.Key, err)
-				}
-				adoptedSource = sha256hex(strings.TrimSpace(md))
-			}
+			diverged = sha256hex(row.Data.Note) != desiredHash
 		}
 		if len(rows) < pageSize {
 			break
@@ -1441,7 +1496,7 @@ func findChildNoteCreate(c *client.Client, parentKey, noteHTML string, createErr
 	}
 	sort.Strings(matches)
 	if len(matches) == 1 {
-		return childNoteCreateResult{Key: matches[0], Reconciled: true, SourceHash: adoptedSource}, nil
+		return childNoteCreateResult{Key: matches[0], Reconciled: true, Diverged: diverged}, nil
 	}
 	if !exact && len(matches) == 0 {
 		return childNoteCreateResult{}, nil
