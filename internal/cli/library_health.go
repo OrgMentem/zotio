@@ -1763,13 +1763,15 @@ const libraryTopLevelItemsPredicate = `COALESCE(parent_key, '') = ''
 	AND item_type NOT IN ('attachment', 'note', 'annotation')`
 
 // countCiteableItems reports the library-wide top-level item count — the
-// canonical "how many items does this library have" answer.
+// canonical "how many items does this library have" answer. An item zotio just
+// trashed keeps its row until the next sync and is not counted.
 func countCiteableItems(ctx context.Context, db localQueryStore) (int, error) {
 	rows, err := db.QueryRawContext(ctx, `
 SELECT COUNT(*) AS count
 FROM resources
 WHERE resource_type = 'items'
-	AND `+libraryTopLevelItemsPredicate)
+	AND `+libraryTopLevelItemsPredicate+`
+	AND `+store.ItemNotTrashedSQL("resources"))
 	if err != nil {
 		return 0, err
 	}
