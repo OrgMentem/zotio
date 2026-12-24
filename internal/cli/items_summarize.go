@@ -318,7 +318,7 @@ func summarizeCohort(ctx context.Context, cmd *cobra.Command, db *store.Store, s
 		}
 	}
 
-	cb := summarizeCollectionBundle{Scope: sel.Expr, ItemCount: len(items), Warnings: warnings}
+	cb := summarizeCollectionBundle{Scope: sel.Expr, ItemCount: len(items), Items: make([]summarizeBundle, 0, len(items)), Warnings: warnings}
 	if sel.Type == "collection" {
 		cb.Collection = sel.Value
 	}

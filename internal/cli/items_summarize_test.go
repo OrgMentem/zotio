@@ -460,3 +460,18 @@ func TestSummarizeQuietPrintsNothing(t *testing.T) {
 		}
 	}
 }
+
+func TestSummarizeEmptyCohortItemsIsArray(t *testing.T) {
+	seedSummarizeStore(t, []string{`{"key":"PAPER234","version":1,"data":{"key":"PAPER234","itemType":"book"}}`}, nil)
+	out, err := runRootCommandOffline(t, "items", "summarize", "--scope", "tag:absent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if string(got["items"]) != "[]" {
+		t.Fatalf("items = %s, want []", got["items"])
+	}
+}
