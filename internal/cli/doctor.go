@@ -320,15 +320,7 @@ releases feed at most once a day.`,
 
 			// Human-readable output with color
 			w := cmd.OutOrStdout()
-			checkKeys := []struct{ key, label string }{
-				{"config", "Config"},
-				{"auth", "Auth"},
-				{"env_vars", "Env Vars"},
-				{"api", "API"},
-				{"credentials", "Credentials"},
-				{"updates", "Updates"},
-			}
-			for _, ck := range checkKeys {
+			for _, ck := range doctorChecks {
 				v, ok := report[ck.key]
 				if !ok {
 					continue
@@ -340,12 +332,12 @@ releases feed at most once a day.`,
 					indicator = yellow("INFO")
 				case strings.HasPrefix(s, "WARN"):
 					indicator = yellow("WARN")
-				case strings.HasPrefix(s, "ERROR"):
-					indicator = red("FAIL")
+				case strings.HasPrefix(s, "OK"):
+					// The rest of the line can hold paths, which are not verdicts.
 				case strings.HasPrefix(s, "optional"):
 					// Optional-auth CLI with no key set — informational, not a failure.
 					indicator = yellow("INFO")
-				case strings.Contains(s, "error") || strings.Contains(s, "not configured") || strings.Contains(s, "unreachable") || strings.Contains(s, "invalid") || strings.Contains(s, "missing"):
+				case doctorCheckFailed(s) || strings.Contains(s, "not configured"):
 					indicator = red("FAIL")
 				case s == "not required":
 					// Public APIs: no auth needed is a healthy state, not a warning.
@@ -484,21 +476,53 @@ func updateReport(ctx context.Context, cfg *config.Config, checker *update.Check
 	return fmt.Sprintf("OK current (%s)", currentVersion)
 }
 
+// doctorChecks are the report keys whose value is a verdict. Every other string
+// (a path, a URL, a profile name, a hint) is information.
+var doctorChecks = []struct{ key, label string }{
+	{"config", "Config"},
+	{"auth", "Auth"},
+	{"env_vars", "Env Vars"},
+	{"api", "API"},
+	{"credentials", "Credentials"},
+	{"updates", "Updates"},
+}
+
+// doctorCheckFailed reports whether a check's value is an error. A value that
+// names its own level is taken at its word: the text after it can hold a path.
+func doctorCheckFailed(value string) bool {
+	if strings.HasPrefix(value, "ERROR") {
+		return true
+	}
+	for _, level := range []string{"OK", "INFO", "WARN"} {
+		if strings.HasPrefix(value, level) {
+			return false
+		}
+	}
+	for _, word := range []string{"error", "unreachable", "invalid", "missing"} {
+		if strings.Contains(value, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// doctorSyncCommand is the sync that refreshes the store this run inspected.
+func doctorSyncCommand() string {
+	return libraryScopedCommand(&rootFlags{group: activeGroupIDLocked()}, "zotio sync")
+}
+
 // doctorOverallStatus reduces the report to its worst status: "error" when any
 // section reports an error, "stale" when the cache section is stale, "ok"
 // otherwise.
 func doctorOverallStatus(report map[string]any) string {
 	worstError := false
 	worstStale := false
-	for key, v := range report {
-		if key == "status" {
-			continue
+	for _, check := range doctorChecks {
+		if s, ok := report[check.key].(string); ok && doctorCheckFailed(s) {
+			worstError = true
 		}
-		if s, ok := v.(string); ok {
-			if strings.Contains(s, "error") || strings.Contains(s, "unreachable") || strings.Contains(s, "invalid") || strings.Contains(s, "missing") {
-				worstError = true
-			}
-		}
+	}
+	for _, v := range report {
 		if m, ok := v.(map[string]any); ok {
 			if st, _ := m["status"].(string); st == "error" {
 				worstError = true
@@ -578,7 +602,7 @@ func collectCacheReport(ctx context.Context, staleAfterSpec string) map[string]a
 	if err != nil {
 		if os.IsNotExist(err) {
 			report["status"] = "unknown"
-			report["hint"] = "Database not created yet; run 'zotio sync' to hydrate."
+			report["hint"] = "Database not created yet; run '" + doctorSyncCommand() + "' to hydrate."
 			return report
 		}
 		report["status"] = "error"
@@ -740,13 +764,13 @@ func collectCacheReport(ctx context.Context, staleAfterSpec string) map[string]a
 	switch {
 	case !haveAny && len(resources) == 0:
 		report["status"] = "unknown"
-		report["hint"] = "sync_state is empty; run 'zotio sync' to hydrate."
+		report["hint"] = "sync_state is empty; run '" + doctorSyncCommand() + "' to hydrate."
 	case fresh:
 		report["status"] = "fresh"
 	default:
 		report["status"] = "stale"
 		report["oldest_age"] = oldest.Round(time.Minute).String()
-		report["hint"] = "Some resources are older than stale_after; run 'zotio sync' to refresh."
+		report["hint"] = "Some resources are older than stale_after; run '" + doctorSyncCommand() + "' to refresh."
 	}
 	return report
 }
