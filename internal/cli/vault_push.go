@@ -920,7 +920,10 @@ func keepRemoteResolve(outDir string, n *pushNote, liveVer int, liveHTML string)
 	if !isManagedNoteHTML(liveHTML) {
 		return nil, fmt.Errorf("remote note %s is not in the managed shape; refusing to import foreign HTML — resolve by hand", n.state.NoteKey)
 	}
-	newRegion := htmlNoteToMarkdown(liveHTML)
+	newRegion, err := htmlNoteToMarkdown(liveHTML)
+	if err != nil {
+		return nil, fmt.Errorf("remote note %s: %w; refusing to import it — resolve by hand", n.state.NoteKey, err)
+	}
 	st := pushState{
 		Schema:      noteStateSchema,
 		NoteKey:     n.state.NoteKey,
@@ -1425,7 +1428,11 @@ func findChildNoteCreate(c *client.Client, parentKey, noteHTML string, createErr
 			}
 			matches = append(matches, row.Key)
 			if !exact && sha256hex(row.Data.Note) != desiredHash {
-				adoptedSource = sha256hex(strings.TrimSpace(htmlNoteToMarkdown(row.Data.Note)))
+				md, err := htmlNoteToMarkdown(row.Data.Note)
+				if err != nil {
+					return childNoteCreateResult{}, fmt.Errorf("child note %s: %w", row.Key, err)
+				}
+				adoptedSource = sha256hex(strings.TrimSpace(md))
 			}
 		}
 		if len(rows) < pageSize {
