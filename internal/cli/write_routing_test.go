@@ -588,3 +588,24 @@ func TestRouteResolutionErrClassifiesFailures(t *testing.T) {
 		t.Fatalf("transport exit = %d (%v), want 9 with hint", got, net)
 	}
 }
+
+// Demo mode points at the default local base, where the real desktop answers.
+// No route may reach it.
+func TestDemoModeRefusesConnector(t *testing.T) {
+	oldPing := connectorPing
+	t.Cleanup(func() { connectorPing = oldPing })
+	connectorPing = func(context.Context, *connector.Client) error {
+		t.Error("demo mode pinged the desktop connector")
+		return nil
+	}
+	t.Setenv("ZOTIO_DEMO", "1")
+	for _, via := range []string{"auto", "connector"} {
+		flags := rootFlags{via: via, timeout: time.Second}
+		if got, err := flags.resolveCreateVia(context.Background(), false); ExitCode(err) != 9 || got != "" || !strings.Contains(err.Error(), "ZOTIO_DEMO") {
+			t.Errorf("--via %s = (%q, %v), want exit 9 naming ZOTIO_DEMO", via, got, err)
+		}
+	}
+	if _, err := (&rootFlags{}).newConnector(); ExitCode(err) != 9 {
+		t.Errorf("newConnector = %v, want exit 9", err)
+	}
+}
