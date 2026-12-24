@@ -18,7 +18,7 @@ zotio search 'automation trust' --data-source local --json
 zotio watch                                  # keep the mirror fresh
 ```
 
-`sync --full` walks items in `dateAdded` order. If the API cannot provide stable ordering, sync skips the deletion sweep and reports `sweep_skipped_unstable_order`.
+`sync --full` walks items in `dateAdded` order. If the API cannot provide stable ordering, sync checks the mirror against one listing of all item keys instead. If that listing fails too, sync skips the deletion sweep and reports `sweep_skipped_unstable_order`.
 
 An incremental `sync` against the Web API also reads Zotero's deletion feed. Items, collections, and saved searches that another client deleted permanently leave the mirror, with their full text, after zotio confirms each key, so an object restored under its old key stays. If the feed cannot be read, sync exits 13 and the next sync reads the same window. Objects deleted before you upgraded to this behaviour leave the mirror on one `zotio sync --full`.
 
@@ -28,7 +28,12 @@ An incremental `sync` against the Web API also reads Zotero's deletion feed. Ite
 
 The synced mirror supports these resource-specific reads:
 
-- Item lists across the library, within a collection, for a parent's children, or restricted to top-level items. Filters include item type, tag, quick search, sorting, and pagination. Like live reads, local item lists, children lists, and local search leave out items in the trash and the children of a trashed parent.
+- Item lists across the library, within a collection, for a parent's children, or restricted to top-level items. Filters include item type, tag, quick search, sorting, and pagination. Like live reads, local item lists, children lists, and local search leave out items in the trash and the children of a trashed parent; a read of one item by key also answers for an item in the trash. Local item lists follow the desktop API:
+    - `date*` sorts are newest first by default; other sorts are ascending.
+    - `--item-type` and `--tag` accept `-x`, `a || b` and `\-x`. Tag matching ignores case and accents.
+    - `--query` is a substring search over top-level items: title, publication title, short title, court, citation key, creator and year. An exact item key also matches, including a child's.
+    - Item and tag lists of a collection include child attachments and notes. Top-level lists include children only when `--item-type` or `--tag` matches them.
+    - Sorting by `addedBy` or `numItems` exits 9 and requires the live API.
 - Tag lists, including collection tags, with name search and pagination; individual tags by name.
 - A collection's direct subcollections, with pagination.
 - Trash lists, with pagination.
