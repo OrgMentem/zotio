@@ -1636,15 +1636,21 @@ func runRetractedItem(ctx context.Context, db localQueryStore, hc *healthContext
 	return retractionHealthFindings(report.Findings, hc.src), nil, nil
 }
 
-// retractionHealthFindings maps retract-check rows onto health findings;
-// corrections are informational and never gate.
+// retractionHealthFindings maps retract-check rows onto health findings, one
+// per item at its most severe status: a paper with several notices is one
+// retracted item. Corrections are informational and never gate.
 func retractionHealthFindings(rows []retractionCheckFinding, src FindingSource) []Finding {
 	findings := make([]Finding, 0, len(rows))
+	seen := make(map[string]int, len(rows))
 	for _, f := range rows {
 		if f.Status == "correction" {
 			continue
 		}
-		findings = append(findings, Finding{
+		at, duplicate := seen[f.ItemKey]
+		if duplicate && (f.Status != "retracted" || findings[at].Evidence["status"] == "retracted") {
+			continue
+		}
+		finding := Finding{
 			Kind:     "retracted_item",
 			Severity: sevCritical,
 			ItemKey:  f.ItemKey,
@@ -1660,7 +1666,13 @@ func retractionHealthFindings(rows []retractionCheckFinding, src FindingSource) 
 			},
 			Source:            src,
 			RecommendedAction: &RecommendedAction{Command: "zotio items retract-check --json"},
-		})
+		}
+		if duplicate {
+			findings[at] = finding
+			continue
+		}
+		seen[f.ItemKey] = len(findings)
+		findings = append(findings, finding)
 	}
 	return findings
 }
