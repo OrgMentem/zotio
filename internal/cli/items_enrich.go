@@ -1577,6 +1577,28 @@ func resolveEnrichment(ctx context.Context, s *enrichSession, category, key stri
 	return skip("unknown category")
 }
 
+// enrichExtraDOIRE matches a "DOI:" line of Extra that carries a value: where
+// Zotero keeps the DOI of an item type without a DOI field.
+var enrichExtraDOIRE = regexp.MustCompile(`(?im)^[ \t]*DOI:[ \t]*[^ \t\r\n]`)
+
+// enrichFieldBlank is the one rule for "this field may be filled": the planner
+// reads the mirror item with it and apply reads the live item with it.
+func enrichFieldBlank(data map[string]any, name string) bool {
+	if name == "creators" {
+		creators, _ := data[name].([]any)
+		return len(creators) == 0
+	}
+	if strings.TrimSpace(stringFromMap(data, name)) != "" {
+		return false
+	}
+	if name == "DOI" {
+		if _, hasField := data[name]; !hasField {
+			return !enrichExtraDOIRE.MatchString(stringFromMap(data, "extra"))
+		}
+	}
+	return true
+}
+
 // citationEnrichFields returns the citation-core fields the STORED item lacks
 // and CrossRef can supply. Every test reads the stored item, never what the
 // provider returned: a Zotero PATCH replaces a whole field, and `creators` is
@@ -1589,17 +1611,17 @@ func resolveEnrichment(ctx context.Context, s *enrichSession, category, key stri
 // silently dropped.
 func citationEnrichFields(data map[string]any, work crossRefWork) map[string]any {
 	fields := map[string]any{}
-	if creators, _ := data["creators"].([]any); len(creators) == 0 {
+	if enrichFieldBlank(data, "creators") {
 		if resolved := crossRefCreators(work.Author); len(resolved) > 0 {
 			fields["creators"] = resolved
 		}
 	}
-	if strings.TrimSpace(stringFromMap(data, "title")) == "" {
+	if enrichFieldBlank(data, "title") {
 		if title := firstCrossRefString(work.Title, ""); title != "" {
 			fields["title"] = title
 		}
 	}
-	if strings.TrimSpace(stringFromMap(data, "date")) == "" {
+	if enrichFieldBlank(data, "date") {
 		if year := crossRefYear(work.Published); year != "" {
 			fields["date"] = year
 		}
@@ -1608,7 +1630,7 @@ func citationEnrichFields(data map[string]any, work crossRefWork) map[string]any
 	// that generates the check's SQL. A type absent from that table has no
 	// venue requirement and contributes nothing.
 	if field, ok := citationVenueFields[stringFromMap(data, "itemType")]; ok {
-		if strings.TrimSpace(stringFromMap(data, field)) == "" {
+		if enrichFieldBlank(data, field) {
 			if venue := citationVenueFromCrossRef(field, work); venue != "" {
 				fields[field] = venue
 			}
@@ -1621,7 +1643,7 @@ func citationEnrichFields(data map[string]any, work crossRefWork) map[string]any
 	// nothing and a local-only assertion would gate CI on a field the venue
 	// never had.
 	for _, field := range citationRenderFields[stringFromMap(data, "itemType")] {
-		if strings.TrimSpace(stringFromMap(data, field)) != "" {
+		if !enrichFieldBlank(data, field) {
 			continue
 		}
 		if value := citationRenderFromCrossRef(field, work); value != "" {
@@ -2000,6 +2022,9 @@ func applyEnrichFieldPatch(ctx context.Context, c apiMutator, p *enrichProposal,
 	}
 
 	body := enrichFieldPatchBody(p, liveData)
+	if body == nil {
+		return "no_op", enrichAlreadyFilledReason(), nil
+	}
 
 	snapshot := &enrichWriteSnapshotMutator{
 		apiMutator: c,
@@ -2012,14 +2037,26 @@ func applyEnrichFieldPatch(ctx context.Context, c apiMutator, p *enrichProposal,
 	return patchWithWritePlaneVersion(ctx, snapshot, path, body)
 }
 
-// enrichFieldPatchBody builds the field-fill write body from the live item
-// and records its inverse in p.revert. The per-item PATCH and the --batch
-// array POST share it, so their journals and undo cannot drift.
+// enrichFieldPatchBody builds the field-fill write body from the live item.
+// The proposal was planned against the mirror, which can be older than the
+// item, so only the planned fields still blank in liveData are written: p.Fields
+// shrinks to those, and p.revert and p.effective record their inverse and what
+// was sent. It returns nil when none remain and nothing must be written. The
+// per-item PATCH and the --batch array POST share it, so their journals and
+// undo cannot drift.
 func enrichFieldPatchBody(p *enrichProposal, liveData map[string]any) map[string]any {
+	kept := make(map[string]any, len(p.Fields))
 	body := make(map[string]any, len(p.Fields)+1)
 	for k, v := range p.Fields {
-		body[k] = v
+		if enrichFieldBlank(liveData, k) {
+			kept[k], body[k] = v, v
+		}
 	}
+	if len(kept) == 0 {
+		return nil
+	}
+	p.Fields = kept
+	p.effective = enrichProposalChanges(*p)
 	line := ""
 	if p.provenanceExtra {
 		live := *p
@@ -2032,6 +2069,13 @@ func enrichFieldPatchBody(p *enrichProposal, liveData map[string]any) map[string
 	// ago, not to what the possibly stale mirror said it held.
 	p.revert = enrichFieldRevert(p.Fields, liveData, line)
 	return body
+}
+
+func enrichAlreadyFilledReason() map[string]any {
+	return map[string]any{
+		"code":    "already_filled",
+		"message": "the live item already holds every planned field (changed since the last sync); nothing written",
+	}
 }
 
 func enrichNeedsAPIMutator(proposals []enrichProposal) bool {
@@ -2051,22 +2095,30 @@ func enrichPlannedOps(ctx context.Context, proposals []enrichProposal, c apiMuta
 	date := time.Now().UTC().Format("2006-01-02")
 	for i := range proposals {
 		proposal := proposals[i]
+		detail := enrichOpDetail(proposal, date)
 		ops = append(ops, mutation.Op{
 			ID:              proposal.Category + ":" + proposal.Key,
 			Key:             proposal.Key,
 			Kind:            proposal.Category,
 			ExpectedVersion: mutationExpectedVersion(proposal.version),
 			Changes:         enrichProposalChanges(proposal),
-			Detail:          enrichOpDetail(proposal, date),
+			Detail:          detail,
 			Apply: func() (string, any, error) {
-				return applyEnrichProposalWithContext(ctx, downloader, c, &proposal, flags)
+				status, reason, err := applyEnrichProposalWithContext(ctx, downloader, c, &proposal, flags)
+				// A field fill may keep fewer fields than planned; the
+				// journal names the ones it wrote.
+				if status == "applied" && proposal.Action == enrichActionPatch {
+					detail["fields"] = sortedFieldNames(proposal.Fields)
+				}
+				return status, reason, err
 			},
 			// Apply fills proposal.revert for the actions that write fields,
 			// tags or Extra; every other action leaves it nil and is not
 			// reversible.
 			Revert: func() []mutation.Change { return proposal.revert },
-			// A strip write records the lines it removed from the live
-			// Extra; nil (every other action) means the planned changes.
+			// A field fill records the fields it sent and a strip write the
+			// lines it removed from the live Extra; nil (every other action)
+			// means the planned changes.
 			Effective: func() []mutation.Change { return proposal.effective },
 		})
 	}

@@ -240,3 +240,24 @@ func TestItemsEnrichBatchRefusesFailFastFlags(t *testing.T) {
 		t.Fatalf("--max-failures: err = %v, want usage refusal", err)
 	}
 }
+
+// A batched apply keeps a DOI the live item gained since the sync: that item
+// is a no_op and takes no slot in the array POST.
+func TestItemsEnrichBatchSkipsFieldsFilledSinceSync(t *testing.T) {
+	plane, keys := newEnrichBatchFixture(t, 2)
+	plane.items[keys[0]]["DOI"] = "10.9/mine"
+	out, err := runEnrichBatchCLI(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--batch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env mutation.Envelope
+	if jsonErr := json.Unmarshal(out, &env); jsonErr != nil || env.Result == nil {
+		t.Fatalf("decode %s: %v", out, jsonErr)
+	}
+	if env.Result.Summary.Applied != 1 || env.Result.Summary.NoOp != 1 {
+		t.Fatalf("summary = %+v, want 1 applied and 1 no_op", env.Result.Summary)
+	}
+	if got := plane.snapshot()[keys[0]]["DOI"]; got != "10.9/mine" || plane.version[keys[0]] != 10 {
+		t.Fatalf("filled item DOI = %v version = %d, want it untouched", got, plane.version[keys[0]])
+	}
+}
