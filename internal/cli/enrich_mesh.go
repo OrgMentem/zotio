@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"zotio/internal/store"
 )
 
 const (
@@ -315,7 +317,7 @@ func resolveMeshViaPubMed(ctx context.Context, s *enrichSession, data map[string
 // Extra, or a DOI) and no mesh/ tag yet. Excluding already-tagged items keeps
 // the queue, which --limit truncates before any provider call, from being
 // spent on items finished by an earlier run.
-const meshQueueSQL = `
+var meshQueueSQL = `
 SELECT
 	id AS key,
 	json_extract(data, '$.data.title') AS title,
@@ -325,6 +327,7 @@ SELECT
 FROM resources
 WHERE resource_type = 'items'
 	AND ` + libraryTopLevelItemsPredicate + `
+	AND ` + store.ItemNotTrashedSQL("resources") + `
 	AND (
 		TRIM(COALESCE(json_extract(data, '$.data.PMID'), '')) <> ''
 		OR TRIM(COALESCE(json_extract(data, '$.data.DOI'), '')) <> ''

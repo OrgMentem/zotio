@@ -592,7 +592,7 @@ func TestPrintNearTitleMatchesLeadsWithTheActionableColumns(t *testing.T) {
 	cmd.SetErr(&stderr)
 	matches := []nearTitleMatch{
 		{Key: "ATTN", Title: "Attention Is All You Need", Score: 0.95, Year: "2017", ItemType: "journalArticle"},
-		{Key: "PREP", Title: "Attention Is All You Need", Score: 0.95, Year: "2017", ItemType: "preprint", Trashed: true},
+		{Key: "PREP", Title: "Attention Is All You Need", Score: 0.95, Year: "2017", ItemType: "preprint"},
 		{Key: "SUBT", Title: "Attention Is All You Need: A Transformer Study", Score: 0.67},
 	}
 	if err := printFindLookupMiss(cmd, findItemsQuery{Title: "Attention Is All You Nead"},
@@ -611,13 +611,10 @@ func TestPrintNearTitleMatchesLeadsWithTheActionableColumns(t *testing.T) {
 	if !strings.Contains(out, nearMatchMissingField) {
 		t.Fatalf("a dateless, typeless item must still render both columns:\n%s", out)
 	}
-	// PREP and ATTN differ in nothing a reader can see except type and trash
-	// state, which is exactly when those two markers decide the answer.
+	// PREP and ATTN differ in nothing a reader can see except type, which is
+	// exactly when that marker decides the answer.
 	if !strings.Contains(out, "preprint") || !strings.Contains(out, "journalArticle") {
 		t.Fatalf("item type absent, so two same-title same-year rows are indistinguishable:\n%s", out)
-	}
-	if !strings.Contains(out, "(trashed)") {
-		t.Fatalf("a trashed near match is unmarked while the exact path prints a DELETED column:\n%s", out)
 	}
 	if !strings.Contains(out, "(3 of 8 shown)") {
 		t.Fatalf("truncation unreported, so the reader cannot know row 4 exists:\n%s", out)
@@ -1489,7 +1486,7 @@ func TestPrintNearTitleMatchesRendersHostileLibraryTextAsInertData(t *testing.T)
 		{Key: "A1", Title: "Attention Is All You Need", Score: 0.99, Year: "2017", ItemType: "journalArticle"},
 		{Key: "EVIL", Title: hostileLibraryText, Score: 0.67, Year: "2018", ItemType: "journalArticle"},
 		{Key: "K3\x1b[32m", Title: "Plain Title", Score: 0.51, Year: "2019\n", ItemType: "book\tfake"},
-		{Key: "LONG", Title: long, Score: 0.42, Year: "2020", ItemType: "book", Trashed: true},
+		{Key: "LONG", Title: long, Score: 0.42, Year: "2020", ItemType: "book"},
 	}
 	if err := printNearTitleMatches(cmd, "Attention Is All You Nead", matches, 4); err != nil {
 		t.Fatalf("printNearTitleMatches: %v", err)
@@ -1500,9 +1497,6 @@ func TestPrintNearTitleMatchesRendersHostileLibraryTextAsInertData(t *testing.T)
 	assertAdvisoryRowShape(t, "near titles", out, []string{"0.99", "0.67", "0.51", "0.42"})
 	if strings.Contains(out, long[:60]) {
 		t.Fatalf("a 200-character title is printed whole, so one row destroys the column layout:\n%q", out)
-	}
-	if !strings.Contains(out, "(trashed)") {
-		t.Fatalf("truncation dropped the trashed marker the exact path shows as a DELETED column:\n%q", out)
 	}
 	// The next-command line is pasted, so the key is sanitized and never
 	// truncated: half a key is a command that fails.

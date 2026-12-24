@@ -385,10 +385,6 @@ func queryNearTitleMatches(ctx context.Context, db *store.Store, title string) (
 				Title    string `json:"title"`
 				Date     string `json:"date"`
 				ItemType string `json:"itemType"`
-				// Zotero writes the trash marker as 1, and other paths in
-				// this package have seen `true`, so decode it loosely rather
-				// than let one row shape drop the candidate entirely.
-				Deleted any `json:"deleted"`
 			} `json:"data"`
 		}
 		if json.Unmarshal(row, &payload) != nil {
@@ -405,10 +401,6 @@ func queryNearTitleMatches(ctx context.Context, db *store.Store, title string) (
 		details[key] = nearTitleMatch{
 			Year:     findItemYear(payload.Data.Date),
 			ItemType: payload.Data.ItemType,
-			// TitleCandidates does not filter the trash, and the exact path
-			// prints a DELETED column, so an unmarked trashed near match hid
-			// information the other half of this command already shows.
-			Trashed: duplicateResolveTruthy(payload.Data.Deleted),
 		}
 	}
 	ranked := rankNearTitleMatches(title, candidates, len(candidates))
@@ -420,7 +412,6 @@ func queryNearTitleMatches(ctx context.Context, db *store.Store, title string) (
 		detail := details[ranked[i].Key]
 		ranked[i].Year = detail.Year
 		ranked[i].ItemType = detail.ItemType
-		ranked[i].Trashed = detail.Trashed
 	}
 	return ranked, total, nil
 }
@@ -631,15 +622,7 @@ func printNearTitleMatches(cmd *cobra.Command, title string, matches []nearTitle
 		if itemType == "" {
 			itemType = nearMatchMissingField
 		}
-		// Truncated before the marker is appended, so a long title cannot
-		// push "(trashed)" out of the cell that has to carry it.
-		shownTitle := advisoryCell(match.Title)
-		if match.Trashed {
-			// The exact path prints a DELETED column, so an unmarked trashed
-			// row here would hide what the other half of this command shows.
-			shownTitle += " (trashed)"
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%.2f\n", advisoryCell(match.Key), year, itemType, shownTitle, match.Score)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%.2f\n", advisoryCell(match.Key), year, itemType, advisoryCell(match.Title), match.Score)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -769,6 +752,7 @@ func findItemsCandidateSQL(q findItemsQuery) (string, []any) {
 SELECT id, data
 FROM resources
 WHERE resource_type = 'items'
+	AND ` + store.ItemNotTrashedSQL("resources") + `
 	AND (parent_key IS NULL OR parent_key = '')
 	AND (` + strings.Join(clauses, "\n\t\tOR ") + `)
 ORDER BY id`, args

@@ -1009,6 +1009,7 @@ SELECT
 FROM resources
 WHERE resource_type = 'items'
 	AND ` + libraryTopLevelItemsPredicate + `
+	AND ` + store.ItemNotTrashedSQL("resources") + `
 	AND item_type IN ('journalArticle', 'conferencePaper', 'preprint')
 	AND (json_extract(data, '$.data.DOI') IS NULL OR TRIM(json_extract(data, '$.data.DOI')) = '')`
 		args := enrichCollectionFilterArgs(&query, "data", collection)
@@ -1030,6 +1031,7 @@ SELECT
 FROM resources
 WHERE resource_type = 'items'
 	AND ` + libraryTopLevelItemsPredicate + `
+	AND ` + store.ItemNotTrashedSQL("resources") + `
 	AND (json_extract(data, '$.data.abstractNote') IS NULL OR TRIM(json_extract(data, '$.data.abstractNote')) = '')`
 		args := enrichCollectionFilterArgs(&query, "data", collection)
 		query += `
@@ -1115,6 +1117,7 @@ SELECT
 	json_extract(data, '$.data.dateAdded') AS date_added
 FROM resources
 WHERE resource_type = 'items'
+	AND ` + store.ItemNotTrashedSQL("resources") + `
 	AND json_extract(data, '$.data.DOI') IS NOT NULL
 	AND TRIM(json_extract(data, '$.data.DOI')) != ''`
 	args := enrichCollectionFilterArgs(&query, "data", collection)

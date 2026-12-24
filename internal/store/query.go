@@ -1334,6 +1334,7 @@ func (s *Store) TitleCandidates(ctx context.Context, title string, limit int) ([
 		 ) m ON m.item_id = r.id
 		 WHERE r.resource_type = 'items'
 		 AND (r.parent_key IS NULL OR r.parent_key = '')
+		 AND `+ItemNotTrashedSQL("r")+`
 		 ORDER BY m.best_rank
 		 LIMIT ?`,
 		match, limit,

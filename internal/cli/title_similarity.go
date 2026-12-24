@@ -114,7 +114,6 @@ type nearTitleMatch struct {
 	// whether the field was missing or the date was.
 	Year     string `json:"year"`
 	ItemType string `json:"item_type,omitempty"`
-	Trashed  bool   `json:"trashed,omitempty"`
 }
 
 // rankNearTitleMatches scores candidates against the query title and returns

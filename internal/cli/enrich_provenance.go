@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"zotio/internal/mutation"
+	"zotio/internal/store"
 )
 
 // --provenance values.
@@ -75,6 +76,7 @@ SELECT
 FROM resources
 WHERE resource_type = 'items'
 	AND ` + libraryTopLevelItemsPredicate + `
+	AND ` + store.ItemNotTrashedSQL("resources") + `
 	AND json_extract(data, '$.data.extra') LIKE '%zotio: % added via %'`
 	args := enrichCollectionFilterArgs(&query, "data", collection)
 	query += `

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 
+	"zotio/internal/store"
+
 	"github.com/spf13/cobra"
 )
 
@@ -100,6 +102,7 @@ SELECT
 	json_extract(i.data, '$.data.dateAdded') AS date_added
 FROM resources i
 WHERE i.resource_type = 'items'
+	AND ` + store.ItemNotTrashedSQL("i") + `
 	AND i.item_type IN (` + missingPDFItemTypesSQL + `)
 	AND NOT EXISTS (
 		SELECT 1 FROM resources a
@@ -107,6 +110,7 @@ WHERE i.resource_type = 'items'
 			AND a.item_type = 'attachment'
 			AND json_extract(a.data, '$.data.contentType') = 'application/pdf'
 			AND a.parent_key = i.id
+			AND ` + store.ItemNotTrashedSQL("a") + `
 	)`
 	args := make([]any, 0, 3)
 	if itemType != "" {
@@ -162,6 +166,7 @@ SELECT
 	json_extract(i.data, '$.data.dateAdded') AS date_added
 FROM resources i
 WHERE i.resource_type = 'items'
+	AND ` + store.ItemNotTrashedSQL("i") + `
 	AND COALESCE(i.parent_key, '') = ''
 	AND i.item_type NOT IN ('attachment', 'note', 'annotation')`
 	args := make([]any, 0, len(keys)+2)
@@ -190,6 +195,7 @@ func queryMissingPDFCount(ctx context.Context, db localQueryStore) (int, error) 
 SELECT COUNT(*) AS count
 FROM resources i
 WHERE i.resource_type = 'items'
+	AND `+store.ItemNotTrashedSQL("i")+`
 	AND i.item_type IN (`+missingPDFItemTypesSQL+`)
 	AND NOT EXISTS (
 		SELECT 1 FROM resources a
@@ -197,6 +203,7 @@ WHERE i.resource_type = 'items'
 			AND a.item_type = 'attachment'
 			AND json_extract(a.data, '$.data.contentType') = 'application/pdf'
 			AND a.parent_key = i.id
+			AND `+store.ItemNotTrashedSQL("a")+`
 	)`)
 	if err != nil {
 		return 0, err

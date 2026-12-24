@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 
+	"zotio/internal/store"
+
 	"github.com/spf13/cobra"
 )
 
@@ -28,7 +30,7 @@ type citekeyItem struct {
 // key source (the `extra` field). Shared by
 // `items citekey-conflicts` and the `library health` citekey checks so they
 // never drift.
-const citekeyAuditQuery = `
+var citekeyAuditQuery = `
 SELECT
 	id AS key,
 	json_extract(data,'$.data.title') AS title,
@@ -36,6 +38,7 @@ SELECT
 	COALESCE(json_extract(data,'$.data.citationKey'),'') AS citation_key
 FROM resources
 WHERE resource_type='items'
+	AND ` + store.ItemNotTrashedSQL("resources") + `
 	AND json_extract(data,'$.data.itemType') NOT IN ('attachment','note','annotation')`
 
 func newItemsCitekeyConflictsCmd(flags *rootFlags) *cobra.Command {
