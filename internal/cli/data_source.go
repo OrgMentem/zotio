@@ -569,6 +569,11 @@ func resolveLocal(ctx context.Context, resourceType string, isList bool, path st
 	}
 
 	item, err := db.GetContext(ctx, resourceType, id)
+	// A live item read also answers for an item in the trash, which the mirror
+	// holds only under items-trash.
+	if errors.Is(err, store.ErrNotFound) && resourceType == "items" {
+		item, err = db.GetContext(ctx, "items-trash", id)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		// A key absent from a synced mirror does not exist there (exit 3); a
 		// resource that was never synced says nothing about the key, so the

@@ -799,6 +799,21 @@ func TestResolveReadLocalCollectionIncludesChildren(t *testing.T) {
 	}
 }
 
+// Live answers an item read for a trashed item, so the mirror does too, and
+// `items children` gets past its parent check.
+func TestResolveReadLocalTrashedItemGet(t *testing.T) {
+	seedLocalParityDB(t, "items-trash",
+		`{"key":"TRASHED1","data":{"key":"TRASHED1","itemType":"book","title":"gone","deleted":1}}`)
+	flags := &rootFlags{dataSource: "local", noCache: true, timeout: time.Second}
+	data, _, err := resolveRead(context.Background(), nil, flags, "items", false, "/items/TRASHED1", nil, nil)
+	if err != nil || !strings.Contains(string(data), `"TRASHED1"`) {
+		t.Fatalf("get trashed item = %s, %v", data, err)
+	}
+	if err := requireParentItem(context.Background(), nil, flags, "TRASHED1"); err != nil {
+		t.Errorf("requireParentItem = %v, want the trashed parent accepted", err)
+	}
+}
+
 // A sort the mirror cannot reproduce is refused like --since-version, never
 // answered in another order.
 func TestResolveReadLocalItemsUnreproducibleSortRequiresLive(t *testing.T) {
