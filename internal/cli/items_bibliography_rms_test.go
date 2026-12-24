@@ -214,3 +214,16 @@ func TestRmsManuscriptExportRefusesUnattributableRecords(t *testing.T) {
 		})
 	}
 }
+
+func TestItemsCiteCSLJSONHonorsQuiet(t *testing.T) {
+	isolateCSLTestEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"id":"1/ITEM123"}]`))
+	}))
+	defer srv.Close()
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/api/users/0")
+	out, err := runCSLItemsCommand(t, &rootFlags{noCache: true, quiet: true}, []string{"cite", "ITEM123", "--style", "csljson"})
+	if err != nil || out.Len() != 0 {
+		t.Fatalf("err = %v, output = %q; want none", err, out.String())
+	}
+}
