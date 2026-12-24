@@ -568,10 +568,13 @@ or drops a row):
   hid the children. Before the sweep, the mirrored subtree of each departing
   row is read by key (`itemKey`, `includeTrashed=1`, 50 per request). Absent
   keys are reaped with their full text and get no deletion marker, since the
-  plane already reports them gone. Present keys (moved away, or the parent
-  restored) are stored as read. Sweep, reaps and stores are one transaction. A
-  failed read keeps the trash row for the next sync. A key with an unconfirmed
-  create is never reaped on absence.
+  plane already reports them gone; an unconfirmed write dropped with one is
+  reported as `deleted_upstream`. Present keys (moved away, or the parent
+  restored) are stored as read. The desktop also lists the unflagged children of
+  trashed items in the trash, and restoring the parent does not change them, so
+  there every departing row is read. Each batch of reads is swept, reaped and
+  stored in one transaction; a failed read keeps its trash rows for the next
+  sync. A key with an unconfirmed create is never reaped on absence.
 - **A cascade marker records its parent.** This replaces "changes stays `'[]'`"
   in decision 1 for descendants only: their marker holds
   `{"cascadedFrom":"<parent>"}`. The mirrored link the cascade follows can be
@@ -580,22 +583,28 @@ or drops a row):
   cascaded below it are then read by key, found from the markers themselves, so
   a failed read is retried by any later sync. A present key is stored; an
   absent one gets a plain `'[]'` marker. A lagging plane shows the old parent
-  and stays suppressed. The key a delete names records `'[]'`, which a cascade
-  never overwrites. Markers written without a parent keep the earlier rule.
+  and stays suppressed. That holds only while the mirror is not ahead of the
+  plane: a descendant with an unconfirmed `parentItem` write (a merge moves
+  children on the Web API) records `'[]'`. So does the key a delete names, and a
+  cascade never replaces an existing `'[]'`. Markers written without a parent keep the earlier rule.
   Older binaries do not read `changes` on a deleted row, so no schema version
   change is needed.
 - **An expired field marker takes the plane's copy with it.** Decision 8
   retired the marker and left the replayed value in the row, which no
   incremental pass rewrites when the object never changes again. Expiry now
   reads the expired keys by key and, in the transaction that retires the
-  markers, replaces each row with the plane's copy at any version. A failed
-  read keeps the markers. A key the plane does not return only loses its
+  markers, replaces each row with the plane's copy at any version. It replaces
+  both item states from one read, so it runs before the item passes start. A
+  failed read keeps the markers. A key the plane does not return only loses its
   marker.
 - **A desktop keyed listing never proves absence.** Its `itemKey` omits trashed
   items and what hangs below them, `includeTrashed` or not, and adds children
   nobody asked for; `collectionKey` and `searchKey` are ignored. On that plane
-  the three rules above send no `limit`, ignore extra rows, and read every key
-  the listing lacks on its own, where only a 404 means absent.
+  the three rules above send no `limit`, ignore extra rows, and do not take a
+  missing row for absence. An item key is absent when the complete `/items` and
+  `/items/trash` key listings, both verified and at one library version, leave
+  it out (the trash listing includes the children of trashed items). Every other
+  missing key is read on its own, where only a 404 means absent.
 
 ## References
 
