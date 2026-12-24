@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"sort"
 	"strings"
 
@@ -63,7 +62,7 @@ wins over --yes.`,
 			}
 
 			if flagStdin {
-				stdinData, err := io.ReadAll(cmd.InOrStdin())
+				stdinData, err := readAllContext(commandContext(cmd), cmd.InOrStdin())
 				if err != nil {
 					return fmt.Errorf("reading stdin: %w", err)
 				}

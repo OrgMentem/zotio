@@ -5,7 +5,6 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"sort"
 	"strings"
 
@@ -51,7 +50,7 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 				if len(ignored) > 0 {
 					return usageErr(fmt.Errorf("--stdin supplies the whole request body; remove %s", strings.Join(ignored, ", ")))
 				}
-				stdinData, err := io.ReadAll(cmd.InOrStdin())
+				stdinData, err := readAllContext(commandContext(cmd), cmd.InOrStdin())
 				if err != nil {
 					return fmt.Errorf("reading stdin: %w", err)
 				}

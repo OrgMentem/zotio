@@ -5,7 +5,6 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -97,7 +96,7 @@ func collectionUpdateBody(cmd *cobra.Command, name, parent string, stdinBody boo
 		if nameSet || parentSet {
 			return nil, usageErr(fmt.Errorf("--stdin cannot be combined with --name or --parent-collection"))
 		}
-		stdinData, err := io.ReadAll(cmd.InOrStdin())
+		stdinData, err := readAllContext(commandContext(cmd), cmd.InOrStdin())
 		if err != nil {
 			return nil, fmt.Errorf("reading stdin: %w", err)
 		}
