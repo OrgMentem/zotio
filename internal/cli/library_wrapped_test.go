@@ -315,3 +315,46 @@ func wrappedRankCounts(rows []libraryWrappedRankedCount) []int {
 	}
 	return out
 }
+
+// A trashed paper sits under items-trash while its live row, PDF and annotations
+// stay in items until the next sync; the report must count none of them.
+func TestLibraryWrappedSkipsTrashedItems(t *testing.T) {
+	wrappedIsolatedHome(t)
+	cliTestSeedItemsStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"LIVE","data":{"key":"LIVE","itemType":"journalArticle","title":"Live","dateAdded":"2026-02-01T10:00:00Z"}}`),
+		json.RawMessage(`{"key":"GONE","data":{"key":"GONE","itemType":"journalArticle","title":"Gone","dateAdded":"2026-02-02T10:00:00Z","publicationTitle":"Trash Journal","creators":[{"lastName":"Trash"}]}}`),
+		json.RawMessage(`{"key":"GPDF","data":{"key":"GPDF","itemType":"attachment","parentItem":"GONE","contentType":"application/pdf"}}`),
+		json.RawMessage(`{"key":"GANN","data":{"key":"GANN","itemType":"annotation","parentItem":"GPDF","dateAdded":"2026-02-03T10:00:00Z"}}`),
+	})
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	mirrorTrashedItem(db, localQueryStore{Store: db}, "GONE")
+	if err := db.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	cmd := newLibraryCmd(&rootFlags{asJSON: true})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{"wrapped", "--year", "2026"})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("library wrapped: %v", err)
+	}
+	var report libraryWrappedReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("decode: %v; output=%q", err, out.String())
+	}
+	if report.Items.Total != 1 || len(report.Items.ByItemType) != 1 || report.Items.ByItemType[0].Count != 1 || len(report.TopVenues) != 0 || len(report.TopAuthors) != 0 {
+		t.Errorf("items = %+v venues = %+v authors = %+v, want the live paper only", report.Items, report.TopVenues, report.TopAuthors)
+	}
+	if report.Annotations != nil || report.Highlights.MostAnnotated != nil || report.Highlights.BusiestDay != nil {
+		t.Errorf("annotations = %+v highlights = %+v, want nothing from the trashed paper", report.Annotations, report.Highlights)
+	}
+	if report.PDFCoverage == nil || report.PDFCoverage.Total != 1 || report.PDFCoverage.WithAttachment != 0 {
+		t.Errorf("PDF coverage = %+v, want 0 of 1", report.PDFCoverage)
+	}
+}
