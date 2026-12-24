@@ -902,3 +902,48 @@ func TestSchemaDriftUpdateReportsBaselineUpdated(t *testing.T) {
 		t.Errorf("baseline_updated without --update = %v, want false", got["baseline_updated"])
 	}
 }
+
+func TestSchemaDriftChangedVersionIsNotReportedUnchanged(t *testing.T) {
+	var mu sync.Mutex
+	baseline := filepath.Join(t.TempDir(), "baseline.json")
+	s1 := versionedSchemaServer("32", []string{"book"}, map[string]int{}, &mu)
+	defer s1.Close()
+	if _, err := runSchemaDrift(t, s1.URL, baseline, false); err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	s2 := versionedSchemaServer("33", []string{"book"}, map[string]int{}, &mu)
+	defer s2.Close()
+
+	out, err := runSchemaDrift(t, s2.URL, baseline, false)
+	if err != nil {
+		t.Fatalf("drift: %v", err)
+	}
+	if strings.Contains(out, "unchanged") {
+		t.Errorf("changed version reported as unchanged:\n%s", out)
+	}
+	for _, want := range []string{"32", "33", "only the global", "--deep"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestSchemaDriftShallowUpdateKeepsDeepBaseline(t *testing.T) {
+	var mu sync.Mutex
+	baseline := filepath.Join(t.TempDir(), "baseline.json")
+	srv := deepSchemaServer(t, "32", []string{"book"}, map[string]int{}, &mu)
+	defer srv.Close()
+	if _, err := runSchemaDrift(t, srv.URL, baseline, false, "--deep"); err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	if _, err := runSchemaDrift(t, srv.URL, baseline, false, "--update"); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	snap, ok, err := loadSchemaBaseline(baseline)
+	if err != nil || !ok {
+		t.Fatalf("load baseline: ok=%v err=%v", ok, err)
+	}
+	if len(snap.TypeFields["book"]) == 0 || len(snap.TypeCreators["book"]) == 0 {
+		t.Fatalf("shallow --update dropped the deep baseline: %+v", snap)
+	}
+}
