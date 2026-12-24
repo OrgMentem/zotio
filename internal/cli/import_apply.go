@@ -100,8 +100,8 @@ names each create's destination.`,
 				return usageErr(fmt.Errorf("--attach-mode must be one of none, linked-file, stored"))
 			}
 
-			if attachMode == "stored" && fetchPDF {
-				return usageErr(fmt.Errorf("--fetch-pdf cannot be combined with --attach-mode stored; the manifest already supplies the PDF"))
+			if attachMode != "none" && fetchPDF {
+				return usageErr(fmt.Errorf("--fetch-pdf cannot be combined with --attach-mode %s; the manifest already supplies the PDF", attachMode))
 			}
 			if err := validateImportDestination(flagCollection); err != nil {
 				return err
@@ -790,6 +790,7 @@ func storedConnectorCommittedDetail(res itemCreateResult, entryTitle, sourceURL,
 // Build mutation ops without network or disk I/O.
 func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Client, storedClient *client.Client, m importManifest, attachMode string, fetchPDF bool, defaultCollection string) []mutation.Op {
 	ops := make([]mutation.Op, 0, len(m.Entries))
+	copies := map[string]int{} // identical create payloads seen so far
 	var session *importApplyConnectorSession
 	if attachMode == "stored" {
 		session = &importApplyConnectorSession{cmd: cmd, flags: flags, collectionKey: defaultCollection, manifest: m}
@@ -807,6 +808,12 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 			entryTitle := importApplyEntryTitle(entry, item)
 			entryPath := entry.Path
 			entryNumber := i + 1
+			// The token names the payload and which copy of it this is, not
+			// the entry's position: deleting a failed entry must not give the
+			// entries after it fresh tokens and create them a second time.
+			payload := createBatchWriteToken("", "", item)
+			copies[payload]++
+			writeToken := createBatchWriteToken("zotio.import.apply", strconv.Itoa(copies[payload]), item)
 			var resolverCreate itemCreateResult
 			storedEntry := &importApplyStoredEntry{
 				number: entryNumber, title: entryTitle, path: entryPath,
@@ -910,7 +917,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 							if writeClient == nil {
 								return "failed", nil, fmt.Errorf("missing Web API write client")
 							}
-							createdKey, conflict, err := postImportApplyParent(writeClient, flags, entryNumber, entryTitle, item)
+							createdKey, conflict, err := postImportApplyParent(writeClient, flags, writeToken, entryNumber, entryTitle, item)
 							if err != nil {
 								if conflict != nil {
 									return "conflict", conflict, err
@@ -1011,7 +1018,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 						return "failed", nil, err
 					}
 
-					createdKey, conflict, err := postImportApplyParent(writeClient, flags, entryNumber, entryTitle, item)
+					createdKey, conflict, err := postImportApplyParent(writeClient, flags, writeToken, entryNumber, entryTitle, item)
 					if err != nil {
 						if conflict != nil {
 							return "conflict", conflict, err
@@ -1145,14 +1152,14 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 }
 
 // postImportApplyParent creates one manifest entry's parent item through the
-// Web API. The write token is a pure function of the manifest entry, so
+// Web API. The write token is a pure function of the entry's payload, so
 // applying the same manifest replays the same token: an entry whose request
 // Zotero already finished is answered 412 instead of duplicated. A lost response, 5xx or
 // rejected replay returns a committed-conflict detail with the refusal as its
 // error, never a clean failure that invites another replay. A nil detail with
 // an error is an ordinary failure.
-func postImportApplyParent(writeClient importApplyPoster, flags *rootFlags, entryNumber int, entryTitle string, item map[string]any) (string, map[string]any, error) {
-	data, _, err := writeClient.PostWithHeaders("/items", []map[string]any{item}, map[string]string{"Zotero-Write-Token": createBatchWriteToken("zotio.import.apply", strconv.Itoa(entryNumber), item)})
+func postImportApplyParent(writeClient importApplyPoster, flags *rootFlags, writeToken string, entryNumber int, entryTitle string, item map[string]any) (string, map[string]any, error) {
+	data, _, err := writeClient.PostWithHeaders("/items", []map[string]any{item}, map[string]string{"Zotero-Write-Token": writeToken})
 	if err != nil {
 		if isCommittedCreateConflict(err) {
 			refusal := ambiguousCreateRefusal("import apply", fmt.Sprintf("manifest entry %d %q", entryNumber, entryTitle), err)

@@ -1326,11 +1326,13 @@ func TestImportApplyUploadModeIsInvalid(t *testing.T) {
 	}
 }
 
-func TestImportApplyStoredRejectsFetchPDF(t *testing.T) {
+func TestImportApplyFileModesRejectFetchPDF(t *testing.T) {
 	manifestPath := writeImportApplyTestManifest(t, importApplyTestManifest())
-	_, _, err := runImportApplyTestCmd(t, []string{"--attach-mode", "stored", "--fetch-pdf", manifestPath})
-	if err == nil || !strings.Contains(err.Error(), "--fetch-pdf cannot be combined with --attach-mode stored") {
-		t.Fatalf("err = %v, want redundant PDF sources rejected before writes", err)
+	for _, mode := range []string{"stored", "linked-file"} {
+		_, _, err := runImportApplyTestCmd(t, []string{"--attach-mode", mode, "--fetch-pdf", manifestPath})
+		if err == nil || !strings.Contains(err.Error(), "--fetch-pdf cannot be combined with --attach-mode "+mode) {
+			t.Fatalf("%s: err = %v, want redundant PDF sources rejected before writes", mode, err)
+		}
 	}
 }
 
