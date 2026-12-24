@@ -396,7 +396,12 @@ func TestSummarizeCohortPicksTheSameFulltextAsSingleItem(t *testing.T) {
 		`{"key":"APDF2345","version":1,"data":{"key":"APDF2345","itemType":"attachment","parentItem":"PAPER234","contentType":"application/pdf"}}`,
 		`{"key":"ZSNAP234","version":1,"data":{"key":"ZSNAP234","itemType":"attachment","parentItem":"PAPER234","contentType":"text/html"}}`,
 		`{"key":"ALONE234","version":1,"data":{"key":"ALONE234","itemType":"attachment","title":"Standalone","contentType":"application/pdf","collections":["FC"]}}`,
+		`{"key":"EBKK2345","version":1,"data":{"key":"EBKK2345","itemType":"book","title":"Ebook","collections":["FC"]}}`,
+		`{"key":"AEPUB234","version":1,"data":{"key":"AEPUB234","itemType":"attachment","parentItem":"EBKK2345","contentType":"application/epub+zip"}}`,
+		`{"key":"ABLANK23","version":1,"data":{"key":"ABLANK23","itemType":"attachment","parentItem":"EBKK2345","contentType":"application/pdf"}}`,
 	}, map[string]string{
+		"AEPUB234": `{"content":"epub text"}`,
+		"ABLANK23": `{"content":" "}`,
 		"APDF2345": `{"content":"pdf text"}`,
 		"ZSNAP234": `{"content":"snapshot boilerplate"}`,
 		"ALONE234": `{"content":"standalone text"}`,
@@ -406,6 +411,13 @@ func TestSummarizeCohortPicksTheSameFulltextAsSingleItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := fsDecodeCohortBundle(t, out)
+	single, err := runRootCommandOffline(t, "items", "summarize", "EBKK2345")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["EBKK2345"].Fulltext != "epub text" || !strings.Contains(single, `"epub text"`) {
+		t.Fatalf("ebook excerpt = %q (cohort), %s (single); want the EPUB text past the blank PDF", got["EBKK2345"].Fulltext, single)
+	}
 	if got["PAPER234"].Fulltext != "pdf text" || got["ALONE234"].Fulltext != "standalone text" {
 		t.Fatalf("excerpts = %q, %q; want the PDF text and the standalone text", got["PAPER234"].Fulltext, got["ALONE234"].Fulltext)
 	}

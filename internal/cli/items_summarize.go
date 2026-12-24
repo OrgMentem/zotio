@@ -609,34 +609,14 @@ func itemGaps(meta vaultMeta, hasFulltext, fulltextSkipped bool) []string {
 }
 
 // fulltextByParentItemWithErr maps each parent item key, and each standalone
-// attachment's own key, to the text fulltextForItem would pick for it: the
-// first PDF child with stored full text, or the standalone attachment's own.
-// One attachment listing serves the whole cohort.
+// attachment's own key, to its stored full text. One attachment listing serves
+// the whole cohort.
 func fulltextByParentItemWithErr(ctx context.Context, db *store.Store) (map[string]storedFulltext, error) {
-	out := make(map[string]storedFulltext)
 	attachments, err := db.QueryItemsContext(ctx, store.ItemQuery{ItemType: "attachment"})
 	if err != nil {
-		return out, fmt.Errorf("listing attachments: %w", err)
+		return nil, fmt.Errorf("listing attachments: %w", err)
 	}
-	for _, raw := range attachments {
-		key, owner := jsonStringField(raw, "key"), jsonStringField(raw, "parentItem")
-		if owner == "" {
-			owner = key
-		} else if jsonStringField(raw, "contentType") != "application/pdf" {
-			continue
-		}
-		if _, done := out[owner]; done || key == "" {
-			continue
-		}
-		ft, ok, err := db.Fulltext(key)
-		if err != nil {
-			return out, fmt.Errorf("reading attachment %s: %w", key, err)
-		}
-		if ok {
-			out[owner] = parseStoredFulltext(ft)
-		}
-	}
-	return out, nil
+	return pickStoredFulltext(db, attachments)
 }
 
 func fulltextForItem(ctx context.Context, db *store.Store, itemKey string) (storedFulltext, error) {
@@ -644,13 +624,44 @@ func fulltextForItem(ctx context.Context, db *store.Store, itemKey string) (stor
 	if err != nil {
 		return storedFulltext{}, fmt.Errorf("reading item %s: %w", itemKey, err)
 	}
-	if !ok {
-		ft, ok, err = fulltextForPDFAttachment(ctx, db, itemKey)
-		if err != nil || !ok {
-			return storedFulltext{}, err
+	if ok {
+		return parseStoredFulltext(ft), nil
+	}
+	attachments, err := db.QueryItemsContext(ctx, store.ItemQuery{ItemType: "attachment", Parent: itemKey})
+	if err != nil {
+		return storedFulltext{}, fmt.Errorf("listing attachments: %w", err)
+	}
+	byOwner, err := pickStoredFulltext(db, attachments)
+	return byOwner[itemKey], err
+}
+
+// pickStoredFulltext chooses one text for each parent of attachments: that of
+// its first PDF with stored text, else of its first other attachment with
+// stored text. A standalone attachment is its own owner.
+func pickStoredFulltext(db *store.Store, attachments []json.RawMessage) (map[string]storedFulltext, error) {
+	out := make(map[string]storedFulltext)
+	for _, pdfs := range []bool{true, false} {
+		for _, raw := range attachments {
+			if (jsonStringField(raw, "contentType") == "application/pdf") != pdfs {
+				continue
+			}
+			key, owner := jsonStringField(raw, "key"), jsonStringField(raw, "parentItem")
+			if owner == "" {
+				owner = key
+			}
+			if _, done := out[owner]; done || key == "" {
+				continue
+			}
+			ft, ok, err := db.Fulltext(key)
+			if err != nil {
+				return nil, fmt.Errorf("reading attachment %s: %w", key, err)
+			}
+			if stored := parseStoredFulltext(ft); ok && strings.TrimSpace(stored.Content) != "" {
+				out[owner] = stored
+			}
 		}
 	}
-	return parseStoredFulltext(ft), nil
+	return out, nil
 }
 
 // fulltextForPDFAttachment finds the first PDF child with stored full text.
@@ -676,7 +687,7 @@ func fulltextForPDFAttachment(ctx context.Context, db *store.Store, itemKey stri
 		if err != nil {
 			return nil, false, fmt.Errorf("reading attachment %s: %w", key, err)
 		}
-		if ok {
+		if ok && strings.TrimSpace(fulltextContent(ft)) != "" {
 			return ft, true, nil
 		}
 	}
