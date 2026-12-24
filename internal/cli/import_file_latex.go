@@ -41,16 +41,27 @@ var latexStyleCommands = map[string]bool{
 	"mbox": true, "url": true, "em": true, "it": true, "bf": true, "sc": true,
 }
 
+// Limits on what one command may span: without them, unclosed or deeply nested
+// commands make the decoder read the rest of the value again and again.
+const (
+	latexMaxNesting  = 32
+	latexMaxArgument = 10_000
+)
+
 // decodeLaTeX turns a BibTeX text value into plain NFC text: accents and
 // escapes are decoded, grouping braces are dropped, math stays as written and
 // so does any command it does not know.
 func decodeLaTeX(value string) string {
 	var out strings.Builder
-	writeLaTeX(&out, value)
+	writeLaTeX(&out, value, 0)
 	return norm.NFC.String(strings.Join(strings.Fields(out.String()), " "))
 }
 
-func writeLaTeX(out *strings.Builder, s string) {
+func writeLaTeX(out *strings.Builder, s string, depth int) {
+	if depth > latexMaxNesting {
+		out.WriteString(s)
+		return
+	}
 	for i := 0; i < len(s); {
 		switch c := s[i]; c {
 		case '{', '}':
@@ -81,7 +92,7 @@ func writeLaTeX(out *strings.Builder, s string) {
 			out.WriteString(s[i:end])
 			i = end
 		case '\\':
-			i = writeLaTeXCommand(out, s, i)
+			i = writeLaTeXCommand(out, s, i, depth)
 		default:
 			out.WriteByte(c)
 			i++
@@ -127,7 +138,7 @@ func latexMathEnd(s string, start int) int {
 
 // writeLaTeXCommand decodes the command at s[start] (a backslash) and returns
 // the index after what it consumed.
-func writeLaTeXCommand(out *strings.Builder, s string, start int) int {
+func writeLaTeXCommand(out *strings.Builder, s string, start, depth int) int {
 	i := start + 1
 	if i == len(s) {
 		out.WriteByte('\\')
@@ -143,8 +154,8 @@ func writeLaTeXCommand(out *strings.Builder, s string, start int) int {
 	}
 	name := s[start+1 : i]
 
-	if mark, ok := latexAccents[name]; ok {
-		return writeLaTeXAccent(out, s, i, name, mark)
+	if mark, ok := latexAccents[name]; ok && depth <= latexMaxNesting {
+		return writeLaTeXAccent(out, s, i, name, mark, depth)
 	}
 	if !word {
 		switch name {
@@ -155,7 +166,7 @@ func writeLaTeXCommand(out *strings.Builder, s string, start int) int {
 		case "-", "/":
 		case "(":
 			// Inline math stays as written.
-			if end := strings.Index(s[i:], `\)`); end >= 0 {
+			if end := strings.Index(s[i:min(len(s), i+latexMaxArgument)], `\)`); end >= 0 {
 				out.WriteString(s[start : i+end+2])
 				return i + end + 2
 			}
@@ -184,7 +195,7 @@ func writeLaTeXCommand(out *strings.Builder, s string, start int) int {
 	return i
 }
 
-func writeLaTeXAccent(out *strings.Builder, s string, i int, name, mark string) int {
+func writeLaTeXAccent(out *strings.Builder, s string, i int, name, mark string, depth int) int {
 	i = skipSpace(s, i)
 	var arg string
 	switch {
@@ -195,11 +206,11 @@ func writeLaTeXAccent(out *strings.Builder, s string, i int, name, mark string) 
 			return i
 		}
 		var inner strings.Builder
-		writeLaTeX(&inner, s[i+1:end-1])
+		writeLaTeX(&inner, s[i+1:end-1], depth+1)
 		arg, i = inner.String(), end
 	case s[i] == '\\':
 		var inner strings.Builder
-		i = writeLaTeXCommand(&inner, s, i)
+		i = writeLaTeXCommand(&inner, s, i, depth+1)
 		arg = inner.String()
 	default:
 		_, size := utf8.DecodeRuneInString(s[i:])
@@ -233,6 +244,7 @@ func latexGroupEnd(s string, open int) int {
 	if s[open] == '[' {
 		closer = ']'
 	}
+	s = s[:min(len(s), open+latexMaxArgument)]
 	depth := 0
 	for i := open; i < len(s); i++ {
 		switch s[i] {
@@ -278,7 +290,10 @@ var latexVerbatimEscapes = strings.NewReplacer(
 
 func decodeLaTeXVerbatim(value string) string {
 	value = strings.TrimSpace(value)
-	for strings.HasPrefix(value, "{") {
+	for range 4 { // "{{…}}" is common, more is not
+		if !strings.HasPrefix(value, "{") {
+			break
+		}
 		if end, err := findMatchingBrace(value, 0); err != nil || end != len(value)-1 {
 			break
 		}

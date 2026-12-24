@@ -547,7 +547,7 @@ func countImportFileRecords(content, format string) int {
 		return count
 	case "ris":
 		count := 0
-		for line := range strings.SplitSeq(content, "\n") {
+		for line := range risLines(content) {
 			if tag, _, ok := parseRISLine(line); ok && tag == "TY" {
 				count++
 			}

@@ -38,7 +38,9 @@ var (
 	metaCharsetRE  = regexp.MustCompile(`(?i)\bcharset\s*=\s*["']?\s*([a-z0-9_:.-]+)`)
 	titleTagRE     = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	jsonLDScriptRE = regexp.MustCompile(`(?is)<script\b[^>]*\btype\s*=\s*(?:"application/ld\+json"|'application/ld\+json'|application/ld\+json)[^>]*>(.*?)</script>`)
-	scriptBlockRE  = regexp.MustCompile(`(?is)<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->`)
+	hiddenOpenRE   = regexp.MustCompile(`(?i)<script\b|<style\b|<!--`)
+	scriptCloseRE  = regexp.MustCompile(`(?i)</script>`)
+	styleCloseRE   = regexp.MustCompile(`(?i)</style>`)
 	htmlTagRE      = regexp.MustCompile(`<[^>]*>`)
 	attrContentRE  = regexp.MustCompile(`(?is)\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
 	attrNameRE     = regexp.MustCompile(`(?is)\bname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
@@ -729,10 +731,44 @@ func challengeReason(page pageContent) string {
 	return ""
 }
 
+// withoutHiddenBlocks drops scripts, styles and comments in one pass; a block
+// that nothing closes hides the rest, as in a browser.
+func withoutHiddenBlocks(body string) string {
+	var out strings.Builder
+	for {
+		open := hiddenOpenRE.FindStringIndex(body)
+		if open == nil {
+			out.WriteString(body)
+			return out.String()
+		}
+		out.WriteString(body[:open[0]])
+		out.WriteByte(' ')
+		closer, rest := scriptCloseRE, body[open[1]:]
+		switch body[open[0]+1] | 0x20 {
+		case '!' | 0x20:
+			_, after, closed := strings.Cut(rest, "-->")
+			if !closed {
+				return out.String()
+			}
+			body = after
+			continue
+		case 's':
+			if body[open[0]+2]|0x20 == 't' {
+				closer = styleCloseRE
+			}
+		}
+		end := closer.FindStringIndex(rest)
+		if end == nil {
+			return out.String()
+		}
+		body = rest[end[1]:]
+	}
+}
+
 // visibleText strips scripts, styles, comments and tags for challenge-text
 // matching, bounded so a large page stays cheap.
 func visibleText(body string) string {
-	text := scriptBlockRE.ReplaceAllString(body, " ")
+	text := withoutHiddenBlocks(body)
 	text = htmlTagRE.ReplaceAllString(text, " ")
 	text = html.UnescapeString(text)
 	text = strings.Join(strings.Fields(text), " ")
@@ -867,7 +903,7 @@ func parseJSONLDBlocks(body string) []any {
 				continue
 			}
 		}
-		docs = append(docs, flattenJSONLDDoc(unescapeJSONLD(parsed))...)
+		docs = flattenJSONLDDoc(docs, unescapeJSONLD(parsed))
 	}
 	return docs
 }
@@ -889,28 +925,22 @@ func unescapeJSONLD(v any) any {
 	return v
 }
 
-func flattenJSONLDDoc(v any) []any {
-	m, ok := v.(map[string]any)
-	if !ok {
-		if list, ok := v.([]any); ok {
-			var out []any
-			for _, e := range list {
-				out = append(out, flattenJSONLDDoc(e)...)
-			}
-			return out
-		}
-		return nil
+// flattenJSONLDDoc appends the objects of v, through lists and @graph, to out.
+func flattenJSONLDDoc(out []any, v any) []any {
+	m, isObject := v.(map[string]any)
+	if isObject {
+		v = m["@graph"]
 	}
-	if graph, ok := m["@graph"]; ok {
-		if list, ok := graph.([]any); ok {
-			var out []any
-			for _, e := range list {
-				out = append(out, flattenJSONLDDoc(e)...)
-			}
-			return out
+	if list, ok := v.([]any); ok {
+		for _, e := range list {
+			out = flattenJSONLDDoc(out, e)
 		}
+		return out
 	}
-	return []any{m}
+	if isObject {
+		out = append(out, m)
+	}
+	return out
 }
 
 // jsonldArticleTypeNames are the ld+json types mapped into the embedded path.

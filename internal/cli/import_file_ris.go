@@ -5,6 +5,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"iter"
 	"regexp"
 	"strconv"
 	"strings"
@@ -29,6 +30,11 @@ func parseRISLine(line string) (string, string, bool) {
 		return "", "", false
 	}
 	return match[1], strings.TrimSpace(match[2]), true
+}
+
+// risLines yields the lines of a file with any line end: LF, CRLF or a bare CR.
+func risLines(content string) iter.Seq[string] {
+	return strings.FieldsFuncSeq(content, func(r rune) bool { return r == '\n' || r == '\r' })
 }
 
 // risTextTags are the tags whose value an exporter may wrap over more lines.
@@ -57,7 +63,7 @@ func parseRISItems(content, collection string, warn io.Writer) ([]map[string]any
 
 	// continuable is set while the preceding tag line's value may wrap.
 	continuable := false
-	for line := range strings.SplitSeq(content, "\n") {
+	for line := range risLines(content) {
 		tag, value, ok := parseRISLine(line)
 		if !ok {
 			text := strings.TrimSpace(line)
