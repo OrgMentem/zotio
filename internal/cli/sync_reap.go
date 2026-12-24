@@ -1105,7 +1105,7 @@ func refreshReapedCollectionMembers(ctx context.Context, c syncHTTPClient, db *s
 func (out *incrementalReapOutcome) warn(ctx context.Context, resource, message string) {
 	out.incomplete = true
 	if humanFriendly {
-		fmt.Fprintf(os.Stderr, "warning: %s\n", message)
+		fmt.Fprintf(os.Stderr, "warning: %s\n", sanitizeErrorForTerminal(message))
 		return
 	}
 	emitSyncEvent(ctx, struct {

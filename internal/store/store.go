@@ -2570,22 +2570,6 @@ func (s *Store) saveSyncStateContext(ctx context.Context, resourceType, cursor, 
 	return err
 }
 
-// ClearSyncCursorContext invalidates pagination state without claiming that a
-// sync pass ran, honouring cancellation while waiting on the SQLite write.
-// Call RestartSyncCursorContext instead when the pass remains incomplete.
-func (s *Store) ClearSyncCursorContext(ctx context.Context, resourceType string) error {
-	release, err := s.acquireWrite(ctx)
-	if err != nil {
-		return err
-	}
-	defer release()
-	_, err = s.db.ExecContext(ctx,
-		`UPDATE sync_state SET last_cursor = NULL, cursor_scope = NULL WHERE resource_type = ?`,
-		resourceType,
-	)
-	return err
-}
-
 // RestartSyncCursorContext discards an unsafe offset without marking its pass
 // complete or refreshing any timestamp. Cursor "0" is an explicit unfinished
 // pass: readiness checks must not trust an initial prefix as a complete mirror.

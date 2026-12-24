@@ -831,7 +831,7 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 				})
 			} else {
 				deletionsIncomplete = true
-				fmt.Fprintf(os.Stderr, "warning: tail %s: fetching deletions failed: %v; holding the cursor at %d so this window is retried (upserts may repeat)\n", resource, derr, cursor)
+				fmt.Fprintf(os.Stderr, "warning: tail %s: fetching deletions failed: %s; holding the cursor at %d so this window is retried (upserts may repeat)\n", resource, sanitizeErrorForTerminal(derr.Error()), cursor)
 			}
 		} else {
 			var buckets map[string][]string
