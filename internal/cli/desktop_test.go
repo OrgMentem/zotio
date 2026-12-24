@@ -269,6 +269,38 @@ func TestDesktopStatusHumanOutputNamesTheState(t *testing.T) {
 	}
 }
 
+// Under --quiet the exit code is the whole answer.
+func TestDesktopQuietPrintsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		args   []string
+		json   bool
+		listen bool
+		want   int
+	}{
+		{args: []string{"status"}},
+		{args: []string{"status"}, json: true},
+		{args: []string{"wait"}, listen: true},
+		{args: []string{"wait", "--timeout", "50ms"}, json: true, want: 14},
+	} {
+		flags, _ := desktopTestEnv(t, true, tc.listen)
+		flags.asJSON, flags.agent, flags.quiet = tc.json, false, true
+		cmd := newDesktopCmd(flags)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs(tc.args)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		err := cmd.ExecuteContext(t.Context())
+		code := 0
+		if err != nil {
+			code = ExitCode(err)
+		}
+		if code != tc.want || out.Len() != 0 {
+			t.Errorf("%v json=%v: exit %d (%v), stdout %q; want exit %d and no output", tc.args, tc.json, code, err, out.String(), tc.want)
+		}
+	}
+}
+
 // A stall re-check allows the connector 10s to answer, because a sync can
 // hold Zotero's main thread past the 3s first-check bound. The prober's
 // connector client must honour that longer deadline; a client capped at 3s
