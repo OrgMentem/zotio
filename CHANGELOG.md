@@ -4,6 +4,12 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Changed
+
+- **Mutation and workflow JSON prints the outcome first.** `error`, `warnings`,
+  `journal` and `result` come before `plan`, and a workflow report prints its
+  outcome before the steps. Names and values are unchanged.
+
 ### Fixed
 
 - **Withdrawn and removed papers count as retracted.** CrossRef withdrawal and
@@ -173,6 +179,54 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   graph resources still counted them. `items related` on a trashed item exits 1
   with "item is in trash", also after a sync, where it exited 3. The MCP
   children, attachments and context resources refuse a trashed item.
+
+- **A write is no longer repeated automatically.** After a dropped connection or
+  a server error, zotio sent some writes again, also with a write token. Zotero
+  stores the token only after the whole request, so the repeat could create
+  duplicates. The command now reports an unknown outcome. Reads and rate-limited
+  requests are still retried.
+
+- **`--idempotent` no longer reports a locked library as success.** Zotero
+  answers HTTP 409 for a locked library or a missing collection or parent, never
+  for an object that exists. Creates and deletes that never happened exited 0.
+  The flag is still accepted and has no effect.
+
+- **Demo mode never changes your real API key or configuration.** With
+  `ZOTIO_DEMO` set, `init`, `auth set-token` and `auth logout` refuse with exit
+  10. Before, they replaced the stored key.
+
+- **Workflow steps use the named configuration.** `workflow run`, `watch
+  --workflow` and `tail --workflow` pass `--config` to the steps, which used the
+  default configuration and so possibly another library. `--max-changes` caps
+  every step. Resume requires the same `--config`.
+
+- **A workflow reports steps that ran nothing.** A step with a mistyped
+  subcommand or a bare command group fails; it was reported as ok. Resume
+  decides a `when` skip again if the step it names runs again, and does not
+  repeat a create whose outcome is unknown. `workflow archive --dry-run` is
+  refused before the writer lock is taken (exit 2, not 9).
+
+- **MCP calls are safer to read and repeat.** An unclosed quote in `args` is
+  refused; "Alzheimer's" named another tag. A truncated write result keeps its
+  outcome and run ID, and no longer tells the agent to run the command again.
+  `sql` refuses repeated column names, which lost values. Prompts name commands
+  that exist on the default surface.
+
+- **`--deliver` handles failed commands.** A delivery that fails after a failed
+  command prints a warning, and a command that refuses to start no longer
+  replaces the previously delivered file.
+
+- **`doctor` does not call a blocked API healthy.** A bot-wall page is an error,
+  and a cached response no longer counts as reachable.
+
+- **Flags and configuration files behave as documented.** An unknown `--select`
+  field beside a list exits 2, `workflow status` honours the output flags, `items
+  bibliography --data-source live` skips the response cache, values stored in a
+  profile beside `agent` are kept, and config files with a UTF-8 byte order mark
+  load.
+
+- **The update check no longer offers an older release** to a build from source,
+  and names `brew upgrade` only for a Homebrew install.
 
 - **`items related` honours its source and output flags.** It refuses
   `--data-source live`, which silently read the mirror, and `--csv`, `--plain`
