@@ -249,3 +249,30 @@ func TestReadingListTransitionsDryRunPlansFromTheLiveItem(t *testing.T) {
 		})
 	}
 }
+
+// The transition removes the queue tag whatever its type, so the journal must
+// record that type: undo used to restore an automatic tag as a manual one.
+func TestReadingListUndoRestoresAutomaticQueueTag(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	mutationJournalRecorder = recordMutationJournal
+	t.Cleanup(func() { mutationJournalRecorder = nil })
+	srv := newItemTagTestServer(t, map[string]string{"KEYAAAA2": "42"}, map[string][]map[string]any{"KEYAAAA2": {{"tag": "to-read", "type": float64(1)}}})
+
+	env := runReadingListStateTestCmd(t, srv, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "start", "KEYAAAA2")
+	journal, _ := env.Journal.(map[string]any)
+	runID, _ := journal["run_id"].(string)
+	if runID == "" {
+		t.Fatalf("start recorded no journal run: %v", env.Journal)
+	}
+	srv.items["KEYAAAA2"] = srv.patchBodies["KEYAAAA2"]["tags"]
+	if _, err := undoJournalRun(t, runID); err != nil {
+		t.Fatalf("journal undo: %v", err)
+	}
+	tags, _ := srv.patchBodies["KEYAAAA2"]["tags"].([]any)
+	if len(tags) != 1 {
+		t.Fatalf("undo PATCH tags = %v, want only to-read", tags)
+	}
+	if tag, _ := tags[0].(map[string]any); tag["tag"] != "to-read" || tag["type"] != float64(1) {
+		t.Fatalf("undo PATCH tag = %v, want automatic to-read (type 1)", tags[0])
+	}
+}
