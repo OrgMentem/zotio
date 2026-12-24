@@ -134,21 +134,23 @@ type Result struct {
 	Items   []ResultItem  `json:"items"`
 }
 
-// Envelope is the stable preview/apply contract returned to callers.
+// Envelope is the stable preview/apply contract returned to callers. The
+// outcome and the journal run ID render before the plan: a transport that cuts
+// a large result (MCP) keeps its start.
 type Envelope struct {
-	SchemaVersion int     `json:"schema_version"`
-	OK            bool    `json:"ok"`
-	Operation     string  `json:"operation"`
-	Mode          string  `json:"mode"`
-	PreviewReason string  `json:"preview_reason,omitempty"`
-	Plan          Plan    `json:"plan"`
-	Result        *Result `json:"result"`
-	Journal       any     `json:"journal"`
+	SchemaVersion int      `json:"schema_version"`
+	OK            bool     `json:"ok"`
+	Operation     string   `json:"operation"`
+	Mode          string   `json:"mode"`
+	PreviewReason string   `json:"preview_reason,omitempty"`
+	Error         *Error   `json:"error,omitempty"`
+	Warnings      []string `json:"warnings,omitempty"`
+	Journal       any      `json:"journal"`
+	Result        *Result  `json:"result"`
+	Plan          Plan     `json:"plan"`
 	// RunID is the journal run id of an apply (Options.RunID); never rendered.
-	RunID    string   `json:"-"`
-	Undoes   string   `json:"-"`
-	Warnings []string `json:"warnings,omitempty"`
-	Error    *Error   `json:"error,omitempty"`
+	RunID  string `json:"-"`
+	Undoes string `json:"-"`
 }
 
 // Options carries the resolved write-safety knobs, decoupled from any flag type.
