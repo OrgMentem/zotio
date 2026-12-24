@@ -682,7 +682,7 @@ func TestDeliverRejectsEveryCommandOutputFlag(t *testing.T) {
 		{"schema", "drift", "--baseline"},
 		{"vault", "pull", "--vault"},
 		{"vault", "push", "--vault"},
-		{"vault", "resolve", "ABCD2345", "--vault"},
+		{"vault", "resolve", "ABCD2345", "--keep-vault", "--vault"},
 		{"vault", "sync", "--vault"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -697,5 +697,29 @@ func TestDeliverRejectsEveryCommandOutputFlag(t *testing.T) {
 	err := run([]string{"library", "health", "--baseline"}, filepath.Join(t.TempDir(), "baseline.json"))
 	if err != nil && strings.Contains(err.Error(), "must name different files") {
 		t.Fatalf("input-only --baseline was refused: %v", err)
+	}
+}
+
+// Names that differ only by case are one file exactly where the file system
+// says so.
+func TestDeliverOverlapFollowsTheFileSystemCaseRule(t *testing.T) {
+	useUnreachableAPI(t)
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	probe := filepath.Join(dir, "probe")
+	if err := os.WriteFile(probe, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, statErr := os.Stat(filepath.Join(dir, "PROBE"))
+	folds := statErr == nil
+
+	root := RootCmd()
+	root.SetArgs([]string{"export", "snapshot", "--output", filepath.Join(dir, "o.json"), "--deliver", "file:" + filepath.Join(dir, "O.JSON")})
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	err := ExecuteRootInProcess(context.Background(), root)
+	refused := err != nil && strings.Contains(err.Error(), "must name different files")
+	if refused != folds || (folds && ExitCode(err) != 2) {
+		t.Fatalf("case-folding file system %t: error = %v (exit %d)", folds, err, ExitCode(err))
 	}
 }
