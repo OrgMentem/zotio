@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -80,13 +81,16 @@ func resolveKeys(args []string, keysFrom string, stdin io.Reader) ([]string, err
 }
 
 func readKeysInput(keysFrom string, stdin io.Reader) ([]byte, error) {
-	if keysFrom == "-" {
-		if stdin == nil {
-			stdin = strings.NewReader("")
-		}
-		return io.ReadAll(stdin)
+	var data []byte
+	var err error
+	switch {
+	case keysFrom != "-":
+		data, err = os.ReadFile(keysFrom)
+	case stdin != nil:
+		data, err = io.ReadAll(stdin)
 	}
-	return os.ReadFile(keysFrom)
+	// Windows PowerShell writes a UTF-8 byte order mark before the first key.
+	return bytes.TrimPrefix(data, []byte("\ufeff")), err
 }
 
 func keysInputIsJSON(data []byte) bool {
