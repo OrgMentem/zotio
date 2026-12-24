@@ -193,7 +193,9 @@ func fetchTrashPages(ctx context.Context, c *client.Client, path string) (entrie
 // Neither source alone is right: the read plane (the Zotero desktop local API)
 // only learns about a trash once Zotero syncs it down from zotero.org, and the
 // mirror only knows what the last sync or a write-through recorded. The union is
-// the honest answer, and it self-heals as the read plane catches up.
+// the honest answer, and it self-heals as the read plane catches up. Only rows
+// zotio's own writes recorded qualify: a row the read plane reported before and
+// omits now was restored or purged there since the last sync.
 //
 // Best-effort: an unreadable mirror leaves the live result untouched. The merged
 // view is sorted by dateModified descending (Zotero trash order) with key as a
@@ -227,7 +229,7 @@ func unionMirroredTrash(ctx context.Context, cmd *cobra.Command, flags *rootFlag
 	added := 0
 	for _, entry := range mirroredItems {
 		key := jsonStringField(entry, "key")
-		if key == "" || seen[key] {
+		if key == "" || seen[key] || trashRowFromReadPlane(entry) {
 			continue
 		}
 		seen[key] = true
@@ -255,6 +257,19 @@ func unionMirroredTrash(ctx context.Context, cmd *cobra.Command, flags *rootFlag
 		"note: %d trashed item(s) came from the local mirror; the Zotero read API has not caught up with them yet\n", added)
 	prov.Source = "live+local"
 	return merged, prov
+}
+
+// trashRowFromReadPlane reports whether a mirrored trash row is a copy of what
+// an API listing returned: its own deleted flag and a version. A write-through
+// row lacks one of them: mirrorTrashedItem copies the pre-trash item, which has
+// no deleted flag, and a merge read-back has its version dropped.
+func trashRowFromReadPlane(raw json.RawMessage) bool {
+	var item map[string]any
+	if json.Unmarshal(raw, &item) != nil {
+		return false
+	}
+	data, _ := item["data"].(map[string]any)
+	return trashEntryVersion(raw) != 0 && (deletedFlagTruthy(data["deleted"]) || deletedFlagTruthy(item["deleted"]))
 }
 
 // sortAndPaginateTrash applies the trash ordering and page window to a live

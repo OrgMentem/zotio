@@ -49,6 +49,11 @@ func TestItemsTrashUnionsMirroredTrash(t *testing.T) {
 	// The mirror knows about a trashed item the read plane has not reported.
 	if _, _, err := db.UpsertBatch("items-trash", []json.RawMessage{
 		json.RawMessage(`{"key":"PENDING1","version":9,"data":{"key":"PENDING1","itemType":"journalArticle","title":"Trashed by zotio"}}`),
+		// An earlier sync saw this one in the trash; the plane omits it now, so
+		// it was restored or purged there.
+		json.RawMessage(`{"key":"RESTORED","version":7,"data":{"key":"RESTORED","itemType":"book","deleted":1}}`),
+		// A merge read-back: deleted, but its version was dropped.
+		json.RawMessage(`{"key":"MERGED22","data":{"key":"MERGED22","itemType":"book","deleted":1}}`),
 	}); err != nil {
 		t.Fatalf("seed mirror trash: %v", err)
 	}
@@ -83,6 +88,12 @@ func TestItemsTrashUnionsMirroredTrash(t *testing.T) {
 	}
 	if !keys["UITRASH"] {
 		t.Errorf("dropped the read plane's trashed item; keys = %v", keys)
+	}
+	if keys["RESTORED"] {
+		t.Errorf("listed an item the read plane no longer has in the trash; keys = %v", keys)
+	}
+	if !keys["MERGED22"] {
+		t.Errorf("dropped a duplicate that a merge just trashed; keys = %v", keys)
 	}
 	if !keys["PENDING1"] {
 		t.Errorf("did not surface the mirror's trashed item, so `items trash` still cannot show what `items delete` just trashed; keys = %v", keys)
