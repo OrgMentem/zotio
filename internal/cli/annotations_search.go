@@ -139,7 +139,7 @@ and annotations timeline.`,
 			// searchLive searches through the Zotero API. It returns the raw
 			// failure so auto mode can tell an unreachable Zotero from a
 			// rejected request.
-			searchLive := func(reason string, withOwners bool) error {
+			searchLive := func(reason string) error {
 				// The live API has no grand-parent filter, so a scoped live
 				// search resolves the cohort from the mirror and filters
 				// client-side.
@@ -215,23 +215,21 @@ and annotations timeline.`,
 						break
 					}
 				}
-				if withOwners {
-					// Fill item_key and item_title from the shared owner lookup,
-					// so a search served live carries the same fields as one
-					// served from the index.
-					rows := make([]annotationRow, 0, len(filtered))
-					for _, annotation := range filtered {
-						rows = append(rows, annotationRow{Summary: annotation})
-					}
-					liveFlags := *flags
-					liveFlags.dataSource = "live"
-					var oerr error
-					if rows, oerr = newAnnotationReader(cmd, flags, &liveFlags, c).attachOwners(cmd.Context(), rows); oerr != nil {
-						return oerr
-					}
-					for i, row := range rows {
-						filtered[i] = row.Summary
-					}
+				// Fill item_key and item_title from the shared owner lookup, so a
+				// search served live carries the same fields as one served from
+				// the index.
+				rows := make([]annotationRow, 0, len(filtered))
+				for _, annotation := range filtered {
+					rows = append(rows, annotationRow{Summary: annotation})
+				}
+				liveFlags := *flags
+				liveFlags.dataSource = "live"
+				rows, oerr := newAnnotationReader(cmd, flags, &liveFlags, c).attachOwners(cmd.Context(), rows)
+				if oerr != nil {
+					return oerr
+				}
+				for i, row := range rows {
+					filtered[i] = row.Summary
 				}
 				return printCommandJSONEnvelope(cmd.OutOrStdout(), filtered, flags, DataProvenance{Source: "live", Reason: reason, ResourceType: "annotations"})
 			}
@@ -241,7 +239,7 @@ and annotations timeline.`,
 				_, err := searchLocal("user_requested", false)
 				return err
 			case flags.dataSource == "live" || refresh:
-				if err := searchLive("user_requested", false); err != nil {
+				if err := searchLive("user_requested"); err != nil {
 					return classifyAPIError(err, flags)
 				}
 				return nil
@@ -253,7 +251,7 @@ and annotations timeline.`,
 			if served || err != nil {
 				return err
 			}
-			if err := searchLive("no_local_store", true); err != nil {
+			if err := searchLive("no_local_store"); err != nil {
 				return classifyAPIError(err, flags)
 			}
 			return nil
