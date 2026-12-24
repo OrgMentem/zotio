@@ -74,6 +74,9 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ### Security
 
+- **Release checksums cover the MCPB bundles.** `checksums.txt`, the file that
+  cosign signs, now lists the `.mcpb` files too.
+
 - **`mark3labs/mcp-go` is v1.10.0** (GO-2026-6911: SSRF and credential leak
   through unvalidated redirects and the SSE endpoint origin). zotio did not
   call the affected client code.
