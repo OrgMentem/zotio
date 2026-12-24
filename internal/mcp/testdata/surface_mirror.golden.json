@@ -77,7 +77,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "color": {
@@ -149,7 +149,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "attach-mode": {
@@ -251,7 +251,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "dry-run": {
@@ -333,7 +333,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -367,7 +367,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "dry-run": {
@@ -401,7 +401,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "limit": {
@@ -423,7 +423,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         }
       },
@@ -437,7 +437,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "format": {
@@ -489,7 +489,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -527,7 +527,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "top": {
@@ -545,7 +545,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         }
       },
@@ -559,7 +559,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "limit": {
@@ -611,7 +611,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -749,7 +749,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -830,7 +830,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -876,7 +876,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "connector-target": {
@@ -922,7 +922,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "fail-on-drift": {
@@ -940,7 +940,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         }
       },
@@ -971,7 +971,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -1019,7 +1019,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "attach-mode": {
@@ -1085,7 +1085,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "connector-target": {
@@ -1188,7 +1188,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "connector-target": {
@@ -1246,7 +1246,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "connector-target": {
@@ -1308,7 +1308,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "connector-target": {
@@ -1411,7 +1411,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "collection-name": {
@@ -1465,7 +1465,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "connector-target": {
@@ -1515,7 +1515,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "limit": {
@@ -1533,7 +1533,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "limit": {
@@ -1563,7 +1563,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "attachments": {
@@ -1614,7 +1614,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         }
       },
@@ -1636,7 +1636,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "connector-target": {
@@ -1736,7 +1736,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "collection-name": {
@@ -1778,7 +1778,7 @@
           "type": "string"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "color": {
@@ -1868,7 +1868,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "check-retractions": {
@@ -1931,7 +1931,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "item-type": {
@@ -1949,7 +1949,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "style": {
@@ -1985,7 +1985,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         }
       },
@@ -2061,7 +2061,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -2301,7 +2301,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         }
       },
@@ -2357,7 +2357,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "refresh": {
@@ -2379,7 +2379,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "format": {
@@ -2481,7 +2481,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -2535,7 +2535,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "connector-target": {
@@ -2596,7 +2596,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "format": {
@@ -2622,7 +2622,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -2742,7 +2742,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         }
       },
@@ -2764,7 +2764,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -2824,7 +2824,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "limit": {
@@ -2872,7 +2872,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "collection": {
@@ -2910,7 +2910,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         }
       },
@@ -2932,7 +2932,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "automatic": {
@@ -2985,7 +2985,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         }
       },
@@ -3007,7 +3007,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "automatic-only": {
@@ -3120,7 +3120,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -3204,7 +3204,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "collections": {
@@ -3294,7 +3294,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         }
       },
@@ -3316,7 +3316,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "batch": {
@@ -3512,7 +3512,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -3558,7 +3558,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -3604,7 +3604,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -3741,7 +3741,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         }
       },
@@ -3777,7 +3777,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -3819,7 +3819,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         }
       },
@@ -3833,7 +3833,7 @@
     "inputSchema": {
       "properties": {
         "query": {
-          "description": "SQL query (SELECT or WITH...SELECT). Tables match resource names.",
+          "description": "SQL query (SELECT or WITH...SELECT). Every synced record is a row of resources (resource_type, id, data as JSON); for example SELECT json_extract(data, '$.data.title') FROM resources WHERE resource_type = 'items'. Read zotero://schema for the other tables.",
           "type": "string"
         }
       },
@@ -3994,7 +3994,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "automatic-only": {
@@ -4040,7 +4040,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         }
       },
@@ -4102,7 +4102,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "automatic": {
@@ -4156,7 +4156,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -4202,7 +4202,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "vault": {
@@ -4220,7 +4220,7 @@
     "inputSchema": {
       "properties": {
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "vault": {
@@ -4246,7 +4246,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -4292,7 +4292,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -4338,7 +4338,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "continue-on-error": {
@@ -4396,7 +4396,7 @@
           "type": "boolean"
         },
         "args": {
-          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected.",
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
           "type": "string"
         },
         "collection": {
@@ -4531,7 +4531,7 @@
             "additionalProperties": false,
             "properties": {
               "args": {
-                "description": "Positional arguments only.",
+                "description": "Positional arguments only. Shell quoting applies: double-quote a value with spaces or an apostrophe.",
                 "type": "string"
               },
               "command": {

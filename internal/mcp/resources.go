@@ -45,7 +45,7 @@ func domainContext() map[string]any {
 					"kind":        "per_call",
 					"required":    false,
 					"sensitive":   true,
-					"description": "Only for the Zotero web API (group libraries or while the desktop app is closed); local desktop at localhost:23119 needs no key.",
+					"description": "Needed for reads and writes through the Zotero Web API; local desktop reads (localhost:23119) and creates with --via connector need no key.",
 				},
 			},
 		},
@@ -277,7 +277,7 @@ func RegisterPrompts(s *server.MCPServer) {
 			return promptResult("Export reading notes",
 				"Produce a reading-notes digest"+scope+". For a single item, read its `zotero://items/{key}` resource to get the item "+
 					"and its annotations. For a collection, read `zotero://collections/{key}` for the manifest, then each item's bundle. "+
-					"Prefer the `annotations_export` / `annotations_timeline` command-mirror tools when you want formatted output. "+
+					"Prefer `annotations export` or `annotations timeline` through `command_run` when you want formatted output. "+
 					"Group highlights and comments by item, preserving page/position order, and render as Markdown.",
 			), nil
 		},
@@ -287,7 +287,7 @@ func RegisterPrompts(s *server.MCPServer) {
 		mcplib.NewPrompt("prepare-citation-export",
 			mcplib.WithPromptDescription("Prepare a citation/bibliography export for a collection in a chosen format."),
 			mcplib.WithArgument("collection", mcplib.ArgumentDescription("Collection key to export (optional)")),
-			mcplib.WithArgument("format", mcplib.ArgumentDescription("Export format: bibtex, ris, csljson, etc. (optional)")),
+			mcplib.WithArgument("format", mcplib.ArgumentDescription("Export format: bibtex, ris, csljson, or json (optional)")),
 		),
 		// Validate the user-supplied export format before it becomes LLM prompt text.
 		func(_ context.Context, req mcplib.GetPromptRequest) (*mcplib.GetPromptResult, error) {
@@ -297,9 +297,9 @@ func RegisterPrompts(s *server.MCPServer) {
 				return nil, err
 			}
 			return promptResult("Prepare citation export",
-				"Prepare a citation export"+scope+" in "+format+". Read `zotero://context` for available resources and commands, confirm the target "+
-					"collection via `zotero://collections/{key}`, then use `command_run` on `collections export` with the requested format to fetch the "+
-					"formatted bibliography. Validate that every item has the fields the format requires and flag any incomplete records.",
+				"Prepare a citation export"+scope+" in "+format+". Confirm the target collection via `zotero://collections/{key}`, then use `command_run` on "+
+					"`collections export` with the collection key and the requested format. That command exports one collection: without a key, list the "+
+					"collections with `collections list` and ask the user which one to export. Validate that every item has the fields the format requires and flag any incomplete records.",
 			), nil
 		},
 	)
@@ -314,7 +314,7 @@ func RegisterPrompts(s *server.MCPServer) {
 		func(_ context.Context, req mcplib.GetPromptRequest) (*mcplib.GetPromptResult, error) {
 			scope := promptScope(req.Params.Arguments, "collection", "item")
 			return promptResult("Synthesize from a context bundle",
-				"Produce a synthesis"+scope+". Call the `items_summarize` tool (pass `collection` for a whole collection, or the item key) to get a "+
+				"Produce a synthesis"+scope+". Run `items summarize` through `command_run` (flag `collection` for a whole collection, or the item key in `args`) to get a "+
 					"bounded context bundle — citation, abstract, the reader's annotations, a capped fulltext excerpt, and metadata gaps. "+
 					"Write strictly from that bundle: for an item, give the core claim/contribution, method, key findings, and limitations; "+
 					"for a collection, give shared themes, agreements, contradictions, and open gaps, citing item keys. "+
@@ -336,9 +336,9 @@ func RegisterPrompts(s *server.MCPServer) {
 			}
 			return promptResult("Prepare library health",
 				"Assess and remediate library health for scope "+scope+". First read `zotero://freshness`; if the store is stale or unsynced, run `sync` through `command_run`. "+
-					"Read `zotero://health/"+scope+"` (or run `library health` through `command_run` with `--for citation` or `--for systematic-review`) to get ranked findings and a `remediation_plan`. "+
-					"Triage by severity (critical first). For each autofixable finding, run its `recommended_action` command through `command_run` in PREVIEW first, inspect the mutation plan, then re-run with `--yes`. "+
-					"Never apply destructive fixes without review. Re-read `zotero://health/"+scope+"` to confirm the findings cleared.",
+					"Read the resource `zotero://health/{scope}` with {scope} replaced by that value (or run `library health` through `command_run` with `scope` and `--for citation` or `--for systematic-review`) to get ranked findings and a `remediation_plan`. "+
+					"Triage by severity (critical first). For each autofixable finding, run its `recommended_action` command through `command_run` in PREVIEW first, inspect the mutation plan, then re-run with `yes`. "+
+					"A destructive fix, such as `items duplicates resolve`, also needs `allow-destructive`; never set it before the user has approved the plan. Re-read the same health resource to confirm the findings cleared.",
 			), nil
 		},
 	)
@@ -354,10 +354,11 @@ func RegisterPrompts(s *server.MCPServer) {
 				dir = promptArgumentLiteral(v)
 			}
 			return promptResult("Prepare a reviewable import",
-				"Import "+dir+" safely. 1) Run the `import_scan` tool on the directory to triage each PDF as new, duplicate, or attach-candidate (read-only). "+
-					"2) Run `import_resolve` to turn the scan into an editable JSON manifest with DOI-resolved items and a per-entry action (create/attach/skip). "+
-					"3) Review the manifest entries. 4) Run `import_apply` on the manifest in PREVIEW first (no `--yes`), inspect the mutation plan, choose `--attach-mode none` or `linked-file`, then apply with `--yes`. "+
-					"`--attach-mode upload` is not supported. Prefer `linked-file` only when the PDFs will stay at their current paths.",
+				"Import "+dir+" safely. 1) Run `import scan` through `command_run` on the directory to triage each PDF as new, duplicate, or attach-candidate (read-only). "+
+					"2) Run `import resolve` on the directory to get an editable JSON manifest with DOI-resolved items and a per-entry action (create/attach/skip). "+
+					"It returns the manifest as its result and writes no file: save that JSON to a path the server can read, or ask the user to run `zotio import resolve <dir> > manifest.json`. "+
+					"3) Review the manifest entries. 4) Run `import apply` on the manifest path in PREVIEW first (no `yes`), inspect the mutation plan, choose the `attach-mode` (`none`, `linked-file`, or `stored`), then apply with `yes`. "+
+					"Prefer `linked-file` only when the PDFs will stay at their current paths.",
 			), nil
 		},
 	)
@@ -368,10 +369,10 @@ func RegisterPrompts(s *server.MCPServer) {
 		),
 		func(_ context.Context, _ mcplib.GetPromptRequest) (*mcplib.GetPromptResult, error) {
 			return promptResult("Sync the vault safely",
-				"Keep the vault and Zotero in sync without clobbering edits. 1) Run the `vault_audit` tool first (read-only preflight) and resolve any orphaned or stale notes it reports. "+
-					"2) Run `vault_sync` to materialize/update notes (idempotent; only managed regions change). "+
-					"3) To push your '## Notes' edits back to Zotero, run `vault_push` in PREVIEW first, then apply; resolve any write-back conflicts with `vault_conflicts` + `vault_resolve`. "+
-					"4) Use `vault_pull` to fast-forward remote child-note edits into the notes region. Re-run `vault_audit` to confirm the vault is clean.",
+				"Keep the vault and Zotero in sync without clobbering edits. 1) Run `vault audit` through `command_run` first (read-only preflight) and resolve any orphaned or stale notes it reports. "+
+					"2) Run `vault sync`: it previews the notes it would create or update (only managed regions change); review, then run it again with `yes`. "+
+					"3) To push your '## Notes' edits back to Zotero, run `vault push` in PREVIEW first, then again with `yes`; resolve any write-back conflicts with `vault conflicts` and `vault resolve`. "+
+					"4) Use `vault pull`, a preview first and then with `yes`, to fast-forward remote child-note edits into the notes region. Re-run `vault audit` to confirm the vault is clean.",
 			), nil
 		},
 	)
@@ -424,6 +425,9 @@ func libraryJSONContents(uri string, raw []byte) ([]mcplib.ResourceContents, err
 }
 
 func promptResult(description, text string) *mcplib.GetPromptResult {
+	if mirrorSurface() {
+		text += " On this server `command_run` is not available: call the tool named after the command instead, for example `items_summarize` for `items summarize`."
+	}
 	return mcplib.NewGetPromptResult(description, []mcplib.PromptMessage{
 		mcplib.NewPromptMessage(mcplib.RoleUser, mcplib.NewTextContent(text)),
 	})
@@ -469,12 +473,10 @@ func citationExportFormat(v string) (string, error) {
 		return "ris", nil
 	case "csljson", "csl-json":
 		return "csljson", nil
-	case "atom":
-		return "atom", nil
-	case "coins":
-		return "coins", nil
+	case "json":
+		return "json", nil
 	default:
-		return "", fmt.Errorf("unsupported citation export format %q; supported formats: bibtex, ris, csljson, atom, coins", v)
+		return "", fmt.Errorf("unsupported citation export format %q; supported formats: bibtex, ris, csljson, json", v)
 	}
 }
 
@@ -677,7 +679,7 @@ func (l nativeLibrary) itemBundle(ctx context.Context, key string) (map[string]a
 	}
 	bundle["annotation_count"] = len(annotations)
 	if len(annotations) > 0 {
-		bundle["annotations"] = rawList(annotations)
+		bundle["annotations"] = annotations
 	}
 	return bundle, nil
 }
@@ -705,10 +707,6 @@ func summarizeItems(items []json.RawMessage) []map[string]string {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i]["title"] < out[j]["title"] })
 	return out
-}
-
-func rawList(items []json.RawMessage) []json.RawMessage {
-	return items
 }
 
 func stringField(v any) string {

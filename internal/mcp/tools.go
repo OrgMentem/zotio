@@ -45,7 +45,7 @@ func RegisterTools(s *server.MCPServer, library cli.MCPLibrary) {
 	s.AddTool(
 		mcplib.NewTool("sql",
 			mcplib.WithDescription("Run read-only SQL against local database. Use for ad-hoc analysis, aggregations, and joins across synced resources. Requires sync first. Returns a JSON object with rows, truncated, and row_limit; large responses are bounded to the MCP tool-result budget."),
-			mcplib.WithString("query", mcplib.Required(), mcplib.Description("SQL query (SELECT or WITH...SELECT). Tables match resource names.")),
+			mcplib.WithString("query", mcplib.Required(), mcplib.Description("SQL query (SELECT or WITH...SELECT). Every synced record is a row of resources (resource_type, id, data as JSON); for example SELECT json_extract(data, '$.data.title') FROM resources WHERE resource_type = 'items'. Read zotero://schema for the other tables.")),
 			mcplib.WithReadOnlyHintAnnotation(true),
 			mcplib.WithDestructiveHintAnnotation(false),
 		),
@@ -70,13 +70,18 @@ func RegisterTools(s *server.MCPServer, library cli.MCPLibrary) {
 	// commands reachable on demand). "mirror" registers one lean MCP tool per
 	// command (global flags stripped). Both run in-process against a fresh tree
 	// and share the arg-safety guard.
-	surface := os.Getenv("ZOTIO_MCP_SURFACE")
-	if strings.EqualFold(strings.TrimSpace(surface), "mirror") {
+	if mirrorSurface() {
 		cobratree.RegisterAll(s, cli.RootCmd)
 	} else {
 		cobratree.RegisterOrchestration(s, cli.RootCmd)
 	}
 	cobratree.RegisterWorkflowSubmit(s, cli.RootCmd)
+}
+
+// mirrorSurface reports whether ZOTIO_MCP_SURFACE selects one tool per command
+// instead of the command_search/command_run facade.
+func mirrorSurface() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("ZOTIO_MCP_SURFACE")), "mirror")
 }
 
 func (l nativeLibrary) handleSearch(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
@@ -319,6 +324,15 @@ func (l nativeLibrary) handleSQL(ctx context.Context, req mcplib.CallToolRequest
 	cols, err := rows.Columns()
 	if err != nil {
 		return mcplib.NewToolResultError(fmt.Sprintf("reading result columns: %v", err)), nil
+	}
+	// Rows are objects keyed by column name, so a repeated name would drop all
+	// but its last value.
+	seen := make(map[string]struct{}, len(cols))
+	for _, col := range cols {
+		if _, repeated := seen[col]; repeated {
+			return mcplib.NewToolResultError(fmt.Sprintf("query returns more than one column named %q; give each its own name with AS", col)), nil
+		}
+		seen[col] = struct{}{}
 	}
 	results := make([]map[string]any, 0)
 	truncated := false

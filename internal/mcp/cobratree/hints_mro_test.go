@@ -149,6 +149,7 @@ func TestMirrorHintsFollowTheRegistry(t *testing.T) {
 		"collections_delete": {readOnly: false, destructive: true},
 		"creators_rename":    {readOnly: false, destructive: true},
 		"library_stats":      {readOnly: true, destructive: false},
+		"items_open":         {readOnly: false, destructive: false},
 	} {
 		tool := s.GetTool(name)
 		if tool == nil {

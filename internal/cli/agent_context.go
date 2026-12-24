@@ -60,15 +60,7 @@ type agentContextAuthEnvVar struct {
 
 type agentContextDiscovery struct {
 	Source            string   `json:"source"`
-	TargetURL         string   `json:"target_url,omitempty"`
 	EntryCount        int      `json:"entry_count,omitempty"`
-	APIEntryCount     int      `json:"api_entry_count,omitempty"`
-	Reachability      string   `json:"reachability,omitempty"`
-	Protocols         []string `json:"protocols,omitempty"`
-	AuthCandidates    []string `json:"auth_candidates,omitempty"`
-	Protections       []string `json:"protections,omitempty"`
-	GenerationHints   []string `json:"generation_hints,omitempty"`
-	Warnings          []string `json:"warnings,omitempty"`
 	CandidateCommands []string `json:"candidate_commands,omitempty"`
 }
 
@@ -121,8 +113,8 @@ var agentContextAnnotationSemantics = map[string]string{
 	"mcp:writes-files":                 "The command may create, replace, or delete local files, such as an output path, a baseline, or the demo sandbox. The registry reports write_target local_file and --dry-run previews the write.",
 	"mcp:effect":                       "Derived from the capability registry. write: changes the library or local installation state. local-file: writes a file the user names. local-state: changes only the local mirror. read: changes nothing. other: a local UI action.",
 	"mcp:hidden":                       "The command is not exposed over MCP.",
-	"zotio:supports-dry-run":           "Derived from the registry. true for every write command and every local file writer; false for init, sync, and watch, which reject --dry-run.",
-	"zotio:destructive":                "Derived from the registry. true when the change cannot be undone by `journal undo`: permanent delete, collections delete, duplicates resolve merge, creators rename, creators audit fix, vault resolve.",
+	"zotio:supports-dry-run":           "Derived from the registry. true for every write command and every local file writer; false for init, sync, watch, and workflow archive, which reject --dry-run.",
+	"zotio:destructive":                "Derived from the registry. true when the change cannot be undone by `journal undo`: for example permanent delete, items trash empty, collections delete, duplicates resolve merge, creators rename, creators audit fix, vault resolve, and import snapshot or workflow run when they contain such a change.",
 	"zotio:requires-allow-destructive": "Derived from the registry. Equals zotio:destructive.",
 	"zotio:default-max-changes":        "Derived from the registry. The --max-changes cap for a plain run. A run under --agent uses zotio:default-max-changes-agent.",
 	"zotio:default-max-changes-agent":  "Derived from the registry. The --max-changes cap under --agent.",
@@ -146,8 +138,8 @@ func agentContextExitCodes() []agentContextExitCode {
 		{7, "", "Rate limited."},
 		{9, "", "Precondition unmet: unsynced store, Zotero unreachable when required, another writer holds the lock, or the journal could not record a write that landed, so the run held back its later writes. Fix the environment and retry; after a journal stop, first read the writes the envelope lists as applied, because they landed."},
 		{10, "", "Configuration error."},
-		{11, "", "Quality gate tripped (--fail-on)."},
-		{12, "", "Freshness gate tripped (--require-fresh). Run sync and retry."},
+		{11, "", "Quality gate tripped (--fail-on, --fail-on-new, --fail-on-unknown, --fail-on-drift), or a manuscript has unresolved citekeys or includes."},
+		{12, "", "Freshness gate tripped (--require-fresh, or doctor --fail-on stale), or a saved search returned items the mirror does not have. Run sync and retry."},
 		{13, "", "Partial: part of a write applied and part failed for a non-conflict reason, or part of a read was unreadable."},
 		{14, "", "Timed out: a bounded wait ended before the condition held. Wait again."},
 		{15, "stuck", "Zotero is open but stuck: its connector cannot take requests."},
@@ -251,7 +243,7 @@ func buildAgentContext(rootCmd *cobra.Command) agentContext {
 			Kind:        "per_call",
 			Required:    false,
 			Sensitive:   true,
-			Description: "Only for the Zotero web API (group libraries or while the desktop app is closed); local desktop at localhost:23119 needs no key.",
+			Description: "Needed for reads and writes through the Zotero Web API; local desktop reads (localhost:23119) and creates with --via connector need no key.",
 		},
 	}
 	authMode := "api_key"
