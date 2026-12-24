@@ -1905,7 +1905,7 @@ func buildHealthRemediationPlan(findings []Finding) []healthRemediationPlanStep 
 			Count:   countDuplicateGroups(findings, "doi"),
 			Scoped:  false,
 			Preview: true,
-			Notes:   "Delegates to the existing duplicate resolver; preview first and add --yes only after review.",
+			Notes:   "Delegates to the existing duplicate resolver; preview first. After review, the apply needs --yes and --allow-destructive.",
 		})
 	}
 	if hasTitleDups {
@@ -1915,7 +1915,7 @@ func buildHealthRemediationPlan(findings []Finding) []healthRemediationPlanStep 
 			Count:   countDuplicateGroups(findings, "title"),
 			Scoped:  false,
 			Preview: true,
-			Notes:   "Title groups are riskier; preview carefully before applying.",
+			Notes:   "Title groups are riskier; preview carefully. After review, the apply needs --yes and --allow-destructive.",
 		})
 	}
 	if hasTagDrift {
