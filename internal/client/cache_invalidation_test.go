@@ -4,6 +4,8 @@ package client
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,31 +14,52 @@ import (
 	"testing"
 )
 
-func unremovableCacheDir(t *testing.T) string {
+// chmodReadOnly drops write access to dir until the test ends. root ignores the
+// mode, so there is no failure to observe under it.
+func chmodReadOnly(t *testing.T, dir string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("make %s read-only: %v", dir, err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Errorf("restore permissions of %s: %v", dir, err)
+		}
+	})
+}
+
+// unlockableCacheDir returns a cache directory whose parent is read-only, so
+// invalidation fails when it takes the publication lock beside the directory.
+func unlockableCacheDir(t *testing.T) string {
 	t.Helper()
 	parent := t.TempDir()
 	cacheDir := filepath.Join(parent, "cache")
 	if err := os.Mkdir(cacheDir, 0o700); err != nil {
 		t.Fatalf("create cache directory: %v", err)
 	}
-	if err := os.Chmod(parent, 0o500); err != nil {
-		t.Fatalf("make cache parent unremovable: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := os.Chmod(parent, 0o700); err != nil {
-			t.Errorf("restore cache parent permissions: %v", err)
-		}
-	})
+	chmodReadOnly(t, parent)
 	return cacheDir
 }
 
 func TestInvalidateCacheReturnsRemoveAllError(t *testing.T) {
-	c := &Client{cacheDir: unremovableCacheDir(t)}
-	// An unclassifiable path takes the full-clear fallback. Both halves of it —
-	// publishing the generation marker beside the cache directory and removing
-	// the directory itself — need write access to the unwritable parent.
-	if err := c.invalidateCache("/connector/saveItems"); err == nil {
-		t.Fatal(`invalidateCache("/connector/saveItems") = nil, want RemoveAll error`)
+	// The parent stays writable so the lock and the generation marker succeed;
+	// only removing the entry inside the read-only cache directory can fail.
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	if err := os.Mkdir(cacheDir, 0o700); err != nil {
+		t.Fatalf("create cache directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "entry.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatalf("write cache entry: %v", err)
+	}
+	chmodReadOnly(t, cacheDir)
+
+	c := &Client{cacheDir: cacheDir}
+	// An unclassifiable path takes the full-clear fallback.
+	if err := c.invalidateCache("/connector/saveItems"); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf(`invalidateCache("/connector/saveItems") = %v, want the RemoveAll permission error`, err)
 	}
 }
 
@@ -52,7 +75,7 @@ func TestSuccessfulMutationNotMaskedByCacheInvalidationFailure(t *testing.T) {
 	defer server.Close()
 
 	c := clientTestNewClient(t, server.URL)
-	c.cacheDir = unremovableCacheDir(t)
+	c.cacheDir = unlockableCacheDir(t)
 	// A successful create whose post-mutation cache invalidation fails must NOT
 	// be reported as an error: callers check err before status and a masked
 	// success could be retried into a duplicate create. The stale-cache risk is

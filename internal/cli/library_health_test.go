@@ -862,6 +862,7 @@ func TestBrokenAttachmentFile_WebBaseYieldsRedactedSkip(t *testing.T) {
 }
 
 func TestBrokenAttachmentFile_LocalProbeErrorYieldsSkip(t *testing.T) {
+	fastRetryBackoff(t)
 	t.Setenv("ZOTERO_BASE_URL", "http://localhost:23119/api/users/0")
 	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
 	flags := &rootFlags{timeout: time.Second}

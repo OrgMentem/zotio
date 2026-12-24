@@ -298,6 +298,7 @@ func TestDoctorCacheDiagnosticQueryFailuresDegradeReport(t *testing.T) {
 }
 
 func TestDoctorCleanCacheReportsFreshAndExitsZero(t *testing.T) {
+	fastRetryBackoff(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))

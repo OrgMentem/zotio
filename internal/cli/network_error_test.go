@@ -284,6 +284,7 @@ func TestNetworkErrorCompleteMalformedBodyDoesNotServeMirror(t *testing.T) {
 }
 
 func TestNetworkErrorProxyConnectRefusalServesMirror(t *testing.T) {
+	fastRetryBackoff(t)
 	seedLocalQueryPlannerDB(t)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect {

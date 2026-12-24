@@ -431,6 +431,7 @@ func TestSameOriginRedirectsRetainHeadersAndMutationBodies(t *testing.T) {
 }
 
 func TestCrossOriginRedirectsNeverReachTarget(t *testing.T) {
+	t.Cleanup(SetRetryBackoffBaseForTest(time.Millisecond))
 	tests := []struct {
 		name   string
 		method string

@@ -145,6 +145,7 @@ func TestItemsAuditVerifyFilesRefusesUnavailablePlane(t *testing.T) {
 	attachment := json.RawMessage(`{"key":"PDF1","version":1,"data":{"key":"PDF1","itemType":"attachment","parentItem":"P1","contentType":"application/pdf","linkMode":"imported_file","filename":"paper.pdf"}}`)
 
 	t.Run("unreachable_local_API", func(t *testing.T) {
+		fastRetryBackoff(t)
 		const secret = "SECRET-PROBE-KEY"
 		auditIsolateEnv(t, "http://localhost:23119/api/users/0?api_key="+secret)
 		auditSeedDB(t, []json.RawMessage{attachment})

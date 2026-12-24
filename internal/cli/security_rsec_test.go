@@ -57,6 +57,7 @@ func (rsecFailTransport) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 func TestRsecDoctorUnreachableAPIHidesCredentials(t *testing.T) {
+	fastRetryBackoff(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ZOTIO_DEMO", "0")
 	t.Setenv("ZOTERO_API_KEY", "")
