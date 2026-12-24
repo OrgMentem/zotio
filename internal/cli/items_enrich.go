@@ -1577,10 +1577,6 @@ func resolveEnrichment(ctx context.Context, s *enrichSession, category, key stri
 	return skip("unknown category")
 }
 
-// enrichExtraDOIRE matches a "DOI:" line of Extra that carries a value: where
-// Zotero keeps the DOI of an item type without a DOI field.
-var enrichExtraDOIRE = regexp.MustCompile(`(?im)^[ \t]*DOI:[ \t]*[^ \t\r\n]`)
-
 // enrichFieldBlank is the one rule for "this field may be filled": the planner
 // reads the mirror item with it and apply reads the live item with it.
 func enrichFieldBlank(data map[string]any, name string) bool {
@@ -1593,7 +1589,7 @@ func enrichFieldBlank(data map[string]any, name string) bool {
 	}
 	if name == "DOI" {
 		if _, hasField := data[name]; !hasField {
-			return !enrichExtraDOIRE.MatchString(stringFromMap(data, "extra"))
+			return extraDOI(stringFromMap(data, "extra")) == ""
 		}
 	}
 	return true
