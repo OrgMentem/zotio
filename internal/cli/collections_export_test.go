@@ -972,3 +972,13 @@ func TestCollectionsExportJSONWrapsTextPayload(t *testing.T) {
 		t.Fatalf("wrapped = %+v, want the bibtex text as content", wrapped)
 	}
 }
+
+// A literal % inside a field value is not a comment: Zotero writes url and doi
+// unescaped, so it must not hide the entry's closing brace.
+func TestDeduplicateBibTeXCitationKeysAfterPercentInFieldValue(t *testing.T) {
+	input := "@article{a,\n\turl = {https://x.org/a%20},\n}\n@article{a,\n}\n"
+	want := "@article{a,\n\turl = {https://x.org/a%20},\n}\n@article{a-1,\n}\n"
+	if got := deduplicateBibTeXCitationKeys(input, make(map[string]bool)); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}

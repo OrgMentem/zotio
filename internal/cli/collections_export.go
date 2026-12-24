@@ -427,7 +427,8 @@ func deduplicateBibTeXCitationKeys(page string, emitted map[string]bool) string 
 				i++
 			}
 		case '%':
-			for i < len(page) && page[i] != '\n' {
+			// Inside braces % is field content, such as an unescaped URL.
+			for depth == 0 && i < len(page) && page[i] != '\n' {
 				i++
 			}
 		case '{':
