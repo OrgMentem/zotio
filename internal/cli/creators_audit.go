@@ -496,7 +496,37 @@ func buildCreatorVariantGroups(occurrences []*creatorOccurrence) []creatorVarian
 	return groups
 }
 
+// creatorKnownSplits maps a normalized full name to a record that stores where
+// the surname starts: of the most frequent split, then the longer surname. A
+// single-field name only guesses at the last space.
+func creatorKnownSplits(occurrences []*creatorOccurrence) map[string]*creatorOccurrence {
+	type split struct{ full, last string }
+	counts := make(map[split]int)
+	for _, occ := range occurrences {
+		if !occ.SingleField && occ.FirstName != "" {
+			counts[split{occ.NormFull, occ.NormLast}]++
+		}
+	}
+	known := make(map[string]*creatorOccurrence)
+	for _, occ := range occurrences {
+		n := counts[split{occ.NormFull, occ.NormLast}]
+		if occ.SingleField || occ.FirstName == "" {
+			continue
+		}
+		best := known[occ.NormFull]
+		if best == nil {
+			known[occ.NormFull] = occ
+			continue
+		}
+		if b := counts[split{best.NormFull, best.NormLast}]; n > b || n == b && len(occ.NormLast) > len(best.NormLast) {
+			known[occ.NormFull] = occ
+		}
+	}
+	return known
+}
+
 func aggregateCreatorVariants(occurrences []*creatorOccurrence) []*creatorNameVariant {
+	known := creatorKnownSplits(occurrences)
 	byName := make(map[string]*creatorNameVariant)
 	for _, occ := range occurrences {
 		if occ.DisplayName == "" || occ.NormLast == "" {
@@ -512,6 +542,10 @@ func aggregateCreatorVariants(occurrences []*creatorOccurrence) []*creatorNameVa
 				FirstTokens: occ.FirstTokens,
 				SingleField: true,
 				itemKeys:    make(map[string]bool),
+			}
+			// Which record comes first must not decide the surname.
+			if split := known[occ.NormFull]; split != nil {
+				variant.NormLast, variant.FirstTokens = split.NormLast, split.FirstTokens
 			}
 			byName[key] = variant
 		}
