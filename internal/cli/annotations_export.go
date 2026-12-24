@@ -130,6 +130,9 @@ reports what was written; under --dry-run nothing is written.`,
 			if err := validateLimitFlag("--limit", flagLimit); err != nil {
 				return err
 			}
+			if err := requireTabularOutput(flags, cmd.CommandPath()); err != nil {
+				return err
+			}
 			scopeExpr, err := annotationScopeExpr(flagScope,
 				scopeSugarFor("collection", "collection", flagCollection),
 				scopeSugarFor("tag", "tag", flagTag))
@@ -380,6 +383,19 @@ func printCommandJSONEnvelope(w io.Writer, v any, flags *rootFlags, prov DataPro
 	}
 	_, err = w.Write(out)
 	return err
+}
+
+// printAnnotationRows prints a flat annotation list: records under --plain or
+// --csv, else the {meta, results} envelope.
+func printAnnotationRows(w io.Writer, rows []annotationSummary, flags *rootFlags, prov DataProvenance) error {
+	if (flags.plain || flags.csv) && !flags.asJSON {
+		data, err := json.Marshal(rows)
+		if err != nil {
+			return err
+		}
+		return printOutputWithFlags(w, data, flags)
+	}
+	return printCommandJSONEnvelope(w, rows, flags, prov)
 }
 
 func cloneStringMap(in map[string]string) map[string]string {
