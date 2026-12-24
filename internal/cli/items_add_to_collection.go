@@ -114,6 +114,10 @@ func addToCollectionOps(c *client.Client, flags *rootFlags, itemPath, itemKey, n
 				key, err := createCollectionByName(c, name)
 				if err != nil {
 					applyErr = classifyAPIError(err, flags)
+					var unconfirmed *unconfirmedCreateError
+					if errors.As(err, &unconfirmed) {
+						return "failed", unknownWriteOutcome(err.Error(), map[string]any{"name": name}), applyErr
+					}
 					return "failed", nil, applyErr
 				}
 				createdKey = key
@@ -190,6 +194,12 @@ func addToCollectionLine(name string) func(mutation.Envelope) string {
 	}
 }
 
+// unconfirmedCreateError marks a collection create that may have committed.
+type unconfirmedCreateError struct{ err error }
+
+func (e *unconfirmedCreateError) Error() string { return e.err.Error() }
+func (e *unconfirmedCreateError) Unwrap() error { return e.err }
+
 // createCollectionByName POSTs a new top-level collection and returns its key.
 // The caller has already confirmed no same-named collection exists.
 func createCollectionByName(c *client.Client, name string) (string, error) {
@@ -216,7 +226,7 @@ func createCollectionByName(c *client.Client, name string) (string, error) {
 		// replay against the collection list instead of attempting another POST.
 		collections, readErr := collectionsByName(c)
 		if readErr != nil {
-			return "", readErr
+			return "", &unconfirmedCreateError{fmt.Errorf("creating collection %q: outcome is ambiguous and reconciliation failed: %w", name, errors.Join(err, readErr))}
 		}
 		if key := collections[name]; key != "" {
 			return key, nil
@@ -225,6 +235,9 @@ func createCollectionByName(c *client.Client, name string) (string, error) {
 		// one was deleted: a deliberate re-create takes the next token.
 		if apiErr != nil && generation+1 < writeTokenMaxGenerations {
 			continue
+		}
+		if client.IsAmbiguousWriteError(err) {
+			return "", &unconfirmedCreateError{fmt.Errorf("creating collection %q: outcome is ambiguous and no collection of that name is listed: %w", name, err)}
 		}
 		return "", err
 	}
