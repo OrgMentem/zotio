@@ -83,7 +83,7 @@ func storeUnseenKeys(ctx context.Context, c syncHTTPClient, db *store.Store, res
 		// One object lives at /items/KEY whichever listing named it.
 		path, extra = "/items", map[string]string{"includeTrashed": "1"}
 	}
-	flagDecides := items && !(storeResource == "items-trash" && isLocalZoteroAPI(c.Plane()))
+	flagDecides := items && (storeResource != "items-trash" || !isLocalZoteroAPI(c.Plane()))
 	total := 0
 	for chunk := range slices.Chunk(unseen, keyedReadBatchSize) {
 		found, err := readByKey(ctx, c, path, listingKeyParam(resource), extra, chunk, 0)

@@ -333,7 +333,7 @@ func stoppedByCancel(ctx context.Context, err error) bool {
 
 func onlyCanceled(err error) bool {
 	for {
-		switch wrapped := err.(type) {
+		switch wrapped := err.(type) { //nolint:errorlint // This walks the chain itself; errors.As would skip the joined causes.
 		case interface{ Unwrap() []error }:
 			for _, e := range wrapped.Unwrap() {
 				if !onlyCanceled(e) {
