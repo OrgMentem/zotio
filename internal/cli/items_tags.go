@@ -15,7 +15,7 @@ func newItemsTagsCmd(flags *rootFlags) *cobra.Command {
 		Use:   "tags [itemKey]",
 		Short: "Get or manage tags for a specific item",
 		// Keep the legacy bare read as a deprecated alias while exposing read/write subcommands.
-		Example: "  zotio items tags list ABC12345",
+		Example: "  zotio items tags list ABCD2345",
 		// ArbitraryArgs lets the bare-read alias accept an itemKey even when the group is run without its parent (subcommands still match first).
 		Args:        cobra.ArbitraryArgs,
 		Annotations: map[string]string{"zotio:endpoint": "items.tags", "zotio:method": "GET", "zotio:path": "/items/{itemKey}/tags", "mcp:read-only": "true"},
@@ -41,7 +41,7 @@ func newItemsTagsListCmd(flags *rootFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:         "list <itemKey>",
 		Short:       "Get tags for a specific item",
-		Example:     "  zotio items tags list ABC12345",
+		Example:     "  zotio items tags list ABCD2345",
 		Args:        cobra.ExactArgs(1),
 		Annotations: map[string]string{"zotio:endpoint": "items.tags.list", "zotio:method": "GET", "zotio:path": "/items/{itemKey}/tags", "mcp:read-only": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -80,6 +80,9 @@ func runItemTagsRead(cmd *cobra.Command, flags *rootFlags, itemKey string) error
 	// --select wins over --compact when both are set; --compact only runs when
 	// no explicit fields were requested.
 	if wantsJSONEnvelope(cmd.OutOrStdout(), flags) {
+		if flags.quiet {
+			return nil
+		}
 		filtered, fieldErr := applyFieldFlags(data, flags)
 		if fieldErr != nil {
 			return fieldErr

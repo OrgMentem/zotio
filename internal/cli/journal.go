@@ -604,9 +604,11 @@ func newJournalListCmd(flags *rootFlags) *cobra.Command {
 				return nil
 			}
 			out := cmd.OutOrStdout()
-			if len(entries) == 0 {
+			switch {
+			case flags.quiet:
+			case len(entries) == 0:
 				fmt.Fprintln(out, "No mutation runs found.")
-			} else {
+			default:
 				for _, e := range entries {
 					ok := "ok"
 					if !e.OK {
