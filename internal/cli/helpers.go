@@ -384,7 +384,7 @@ func classifyAPIError(err error, flags *rootFlags) error {
 	// (501, PUT/PATCH). Without this, those map to a misleading "fix your auth"
 	// hint. Surface the real cause and the Web API path forward instead.
 	if isLocalWriteRejection(msg) {
-		return apiErr(redactedAPIError(err, msg, secrets, "\nhint: the Zotero local API is read-only — writes are not supported there."+
+		return apiErr(redactedAPIError(err, msg, secrets, "\nhint: the Zotero local API refused this write; zotio uses that API read-only."+
 			"\n      Add a write-capable API key and writes route to the Web API automatically while reads stay local:"+
 			"\n        zotio auth set-token --stdin   (or export ZOTERO_API_KEY=\"<key>\"; create at https://www.zotero.org/settings/keys)"+
 			"\n      To create items without a key, use --via connector (desktop connector)."+

@@ -157,13 +157,13 @@ releases feed at most once a day.`,
 				}
 			}
 
-			// Writability: the local API is read-only. With a key, writes auto-route to
+			// Writability: zotio only reads the local API. With a key, writes auto-route to
 			// the Web API; without one they hit the read-only guard.
 			switch {
 			case localAPI && authConfigured:
 				report["writes"] = "available (auto-routed to Web API; reads stay local)"
 			case localAPI:
-				report["writes"] = "unavailable (local API is read-only; set ZOTERO_API_KEY to write via the Web API)"
+				report["writes"] = "unavailable (zotio writes through the Web API, not the local API; set ZOTERO_API_KEY)"
 			case authConfigured:
 				report["writes"] = "available (Web API)"
 			default:
