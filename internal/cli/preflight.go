@@ -329,6 +329,7 @@ func commandNeedsItemsMirror(cmd *cobra.Command) bool {
 		case "import scan", "import resolve", "import discover", "import monitor", "items find",
 			"items duplicates", "items duplicates resolve",
 			"items audit", "items authors", "items bibcheck", "items retract-check",
+			"items venues", "items stale", "library wrapped",
 			"tags audit", "tags audit fix", "tags inventory",
 			"creators audit", "creators audit fix", "creators rename":
 			return true
