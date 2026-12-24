@@ -311,7 +311,7 @@ func readConfigFile(path string, cfg *Config, owner string) error {
 }
 
 func parseConfigData(data []byte, cfg *Config, path string, owner string) error {
-	if err := toml.Unmarshal(data, cfg); err != nil {
+	if err := cliutil.UnmarshalTOML(data, cfg); err != nil {
 		return fmt.Errorf("parsing %s %s: %w", owner, path, err)
 	}
 	cfg.configOwner = owner
@@ -746,7 +746,7 @@ func (c *Config) scrubLegacyCredentials(path string) error {
 		return fmt.Errorf("cannot read legacy config %s to scrub credentials: %w", path, err)
 	}
 	var legacy Config
-	if err := toml.Unmarshal(data, &legacy); err != nil {
+	if err := cliutil.UnmarshalTOML(data, &legacy); err != nil {
 		return fmt.Errorf("cannot parse legacy config %s to scrub credentials: %w", path, err)
 	}
 	if !legacy.hasCredentialFields() {
