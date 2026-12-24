@@ -352,20 +352,20 @@ func TestJournalUndoEnrichIsANoOpWhenAlreadyReversedByHand(t *testing.T) {
 	}
 }
 
-// Apply read the live item, not the mirror. A field the mirror thought blank
-// but the live item already held goes back to the live value, and a field the
-// user changed after the run keeps the user's value.
+// Apply read the live item, not the mirror. A field goes back to the exact
+// bytes the live item held, and a field the user changed after the run keeps
+// the user's value.
 func TestJournalUndoEnrichRestoresLivePriorFieldValue(t *testing.T) {
 	t.Run("restores what the live item held", func(t *testing.T) {
 		plane := newEnrichUndoPlane(t, "")
-		plane.data["DOI"] = "10.9/live-prior"
+		plane.data["DOI"] = " " // blank, but not the mirror's ""
 		runID := applyEnrichJournaled(t, plane, enrichUndoDOIProposal())
 		if got := plane.field("DOI"); got != "10.1/attention" {
 			t.Fatalf("applied DOI = %q, want the proposed DOI", got)
 		}
 
 		mustUndoJournalRun(t, runID)
-		if got := plane.field("DOI"); got != "10.9/live-prior" {
+		if got := plane.field("DOI"); got != " " {
 			t.Fatalf("DOI after undo = %q, want the value the live item held before the run", got)
 		}
 		if got := plane.field("extra"); got != "" {
@@ -870,6 +870,72 @@ func TestJournalUndoEnrichMatchesAnExtraRewrittenWithCRLF(t *testing.T) {
 			}
 			if got := plane.field("DOI"); got != "" {
 				t.Fatalf("DOI after undo = %q, want it blank again", got)
+			}
+		})
+	}
+}
+
+// The mirror said these fields were blank; the live item has since gained
+// values. Apply writes only the fields still blank, and the journal, the undo
+// and the provenance line name exactly those.
+func TestItemsEnrichApplyKeepsValuesAddedSinceSync(t *testing.T) {
+	curated := []any{map[string]any{"creatorType": "author", "lastName": "Curated", "firstName": "Live"}}
+	proposal := enrichProposal{
+		Key: "K1", Category: "missing_citation", Action: enrichActionPatch, Source: "CrossRef",
+		Fields: map[string]any{
+			"creators": []map[string]any{{"creatorType": "author", "lastName": "Provider"}},
+			"volume":   "7",
+		},
+	}
+
+	t.Run("writes only the blank fields", func(t *testing.T) {
+		plane := newEnrichUndoPlane(t, "")
+		plane.data["creators"] = curated
+		runID := applyEnrichJournaled(t, plane, proposal)
+		if _, sent := plane.lastPatch()["creators"]; sent {
+			t.Fatalf("PATCH = %v, want the live creators left alone", plane.lastPatch())
+		}
+		if got := plane.field("extra"); !strings.HasPrefix(got, "zotio: volume added via CrossRef") {
+			t.Fatalf("extra = %q, want provenance naming only volume", got)
+		}
+		op := journaledOps(t)[0]
+		for _, change := range op.Changes {
+			if change.Field == "creators" {
+				t.Fatalf("journal changes = %+v, want no creators", op.Changes)
+			}
+		}
+		if got, _ := json.Marshal(op.Detail["fields"]); string(got) != `["volume"]` {
+			t.Fatalf("journal fields = %s, want only volume", got)
+		}
+		mustUndoJournalRun(t, runID)
+		if got := plane.field("volume"); got != "" {
+			t.Fatalf("volume after undo = %q, want blank", got)
+		}
+	})
+
+	for name, tc := range map[string]struct {
+		live     map[string]any
+		proposal enrichProposal
+	}{
+		"every field filled":                       {map[string]any{"creators": curated, "volume": "3"}, proposal},
+		"DOI in Extra of a type without the field": {map[string]any{"itemType": "book", "DOI": nil, "extra": "DOI: 10.9/mine"}, enrichUndoDOIProposal()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plane := newEnrichUndoPlane(t, "")
+			for k, v := range tc.live {
+				if v == nil {
+					delete(plane.data, k)
+					continue
+				}
+				plane.data[k] = v
+			}
+			p := tc.proposal
+			p.provenanceExtra = true
+			c := newEnrichWriteClient(t, plane.srv.URL)
+			ops := enrichPlannedOps(context.Background(), []enrichProposal{p}, c, &rootFlags{}, http.DefaultClient)
+			env, err := runMutation(context.Background(), &rootFlags{yes: true, maxChanges: -1}, "items.enrich", ops)
+			if err != nil || env.Result == nil || env.Result.Summary.NoOp != 1 || plane.patchCount() != 0 {
+				t.Fatalf("err=%v result=%+v patches=%d, want one no_op and no write", err, env.Result, plane.patchCount())
 			}
 		})
 	}

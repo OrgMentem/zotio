@@ -94,12 +94,18 @@ func enrichBatchOps(c *client.Client, proposals []enrichProposal, ops []mutation
 			continue
 		}
 		object := enrichFieldPatchBody(&p, liveData)
+		if object == nil {
+			ops[i].Apply = func() (string, any, error) { return "no_op", enrichAlreadyFilledReason(), nil }
+			continue
+		}
 		object["key"] = p.Key
 		object["version"] = snapshot.version
-		revert := p.revert
+		revert, effective := p.revert, p.effective
 		slots[i] = len(objects)
 		objects = append(objects, object)
 		ops[i].Revert = func() []mutation.Change { return revert }
+		ops[i].Effective = func() []mutation.Change { return effective }
+		ops[i].Detail["fields"] = sortedFieldNames(p.Fields)
 	}
 	if len(objects) == 0 {
 		return nil, nil
