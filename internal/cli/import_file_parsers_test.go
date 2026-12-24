@@ -210,10 +210,24 @@ func TestImportFileBoundsHostileText(t *testing.T) {
 		fmt.Fprintf(&xdata, "@xdata{x%d, xdata={x%d,x%d}}\n", i, i+1, i+1)
 	}
 	xdata.WriteString(`@xdata{x40, year={1999}}`)
+	var wide strings.Builder
+	wide.WriteString("@xdata{p")
+	for i := range 20_000 {
+		fmt.Fprintf(&wide, ",a%d=1", i)
+	}
+	fmt.Fprintf(&wide, "}@misc{r, xdata={%s}}", strings.Repeat("p,", 100_000))
+	var tags strings.Builder
+	for i := range 200_000 {
+		fmt.Fprintf(&tags, "KW  - k%d\n", i)
+	}
 	long := strings.Repeat
 	for _, tc := range []struct{ name, format, content, wantErr string }{
 		{"macros that double", "bibtex", macros.String(), "expand to more than 64 MB"},
 		{"parents named twice per level", "bibtex", xdata.String(), ""},
+		{"a wide parent named often", "bibtex", wide.String(), "expand to more than 64 MB"},
+		{"many tags", "ris", "TY  - JOUR\n" + tags.String() + "ER  -\n", ""},
+		{"many notes", "ris", "TY  - JOUR\n" + long("N1  - a\n", 1_000_000) + "ER  -\n", ""},
+		{"many wrapped lines", "ris", "TY  - JOUR\nAB  - x\n" + long("a\n", 1_000_000) + "ER  -\n", ""},
 		{"accents in accents", "bibtex", "@misc{a, title={" + long(`\'`, 200_000) + "e}}", ""},
 		{"accent groups in groups", "bibtex", "@misc{a, title={" + long(`\'{`, 100_000) + "e" + long("}", 100_000) + "}}", ""},
 		{"unclosed arguments", "bibtex", "@misc{a, title={" + long(`\a[`, 100_000) + long(`\(`, 100_000) + "}}", ""},
@@ -238,15 +252,15 @@ func TestBibTeXInheritanceResolvesEachRecordOnce(t *testing.T) {
 	a := &bibTeXRecord{entryType: "xdata", fields: map[string]string{"year": "1999"}}
 	b := &bibTeXRecord{entryType: "xdata", fields: map[string]string{"xdata": "a,a"}}
 	c := &bibTeXRecord{entryType: "misc", fields: map[string]string{"xdata": "b,b,a", "crossref": "b"}}
-	in := bibTeXInheritance{byKey: map[string]*bibTeXRecord{"a": a, "b": b, "c": c}, done: map[*bibTeXRecord]map[string]string{}, expansion: &bibTeXExpansion{}, warnings: &importWarnings{}}
+	in := bibTeXInheritance{byKey: map[string]*bibTeXRecord{"a": a, "b": b, "c": c}, done: map[*bibTeXRecord]map[string]string{}, expansion: &bibTeXExpansion{limit: bibTeXMinExpansion}, warnings: &importWarnings{}}
 	for range 2 {
 		if fields, err := in.fields(c, 0); err != nil || fields["year"] != "1999" {
 			t.Fatalf("fields = %v, err = %v", fields, err)
 		}
 	}
-	// Four bytes each for b and c: a second walk would add more.
-	if len(in.done) != 3 || in.expansion.used != 8 {
-		t.Errorf("resolved %d records, %d bytes lent; want 3 and 8", len(in.done), in.expansion.used)
+	used := in.expansion.used
+	if _, err := in.fields(c, 0); err != nil || len(in.done) != 3 || used == 0 || in.expansion.used != used {
+		t.Errorf("resolved %d records (err %v), counted %d and then %d; want 3 records and no more work", len(in.done), err, used, in.expansion.used)
 	}
 }
 
