@@ -457,3 +457,18 @@ func TestZoteroFieldsOdtIgnoresTrackedDeletions(t *testing.T) {
 		t.Fatalf("occurrences = %+v, want only the live citation at paragraph 1", got)
 	}
 }
+
+func TestZoteroFieldsStrictOpenXMLDocx(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "paper.docx")
+	zfWriteZip(t, path, map[string]string{
+		"word/document.xml":   `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:body><w:p>` + zfDocxField(zfCode(zfUser("AAAA1111")), 3) + `</w:p><w:p><w:bookmarkStart w:name="ZOTERO_BREF_x"/></w:p></w:body></w:document>`,
+		"docProps/custom.xml": `<?xml version="1.0" encoding="UTF-8"?><Properties xmlns="http://purl.oclc.org/ooxml/officeDocument/customProperties" xmlns:vt="http://purl.oclc.org/ooxml/officeDocument/docPropsVTypes"><property name="ZOTERO_BREF_x_1"><vt:lpwstr>` + strings.ReplaceAll(strings.TrimPrefix(zfCode(zfUser("BBBB2222")), "ADDIN "), "&", "&amp;") + `</vt:lpwstr></property></Properties>`,
+	})
+	got, _, err := parseManuscriptCitationOccurrences(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys := citeKeysFromOccurrences(got); !reflect.DeepEqual(keys, []string{"zotero:AAAA1111", "zotero:BBBB2222"}) {
+		t.Fatalf("keys = %v", keys)
+	}
+}

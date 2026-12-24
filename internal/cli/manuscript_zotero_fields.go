@@ -36,6 +36,10 @@ const (
 
 	docxCustomPropsNS = "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"
 
+	// "Strict Open XML Document" saves use the ISO namespaces instead.
+	wordprocessingMLStrictNS = "http://purl.oclc.org/ooxml/wordprocessingml/main"
+	docxCustomPropsStrictNS  = "http://purl.oclc.org/ooxml/officeDocument/customProperties"
+
 	zoteroUnreadableKey = zoteroFieldKeyPrefix + "unreadable-field"
 	zoteroBookmarkProp  = "ZOTERO_BREF_"
 )
@@ -229,7 +233,7 @@ func scanDocxPart(data []byte, notes bool, props map[string]string) ([]zoteroPar
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if t.Name.Space != wordprocessingMLNS {
+			if t.Name.Space != wordprocessingMLNS && t.Name.Space != wordprocessingMLStrictNS {
 				continue
 			}
 			switch t.Name.Local {
@@ -289,7 +293,7 @@ func scanDocxPart(data []byte, notes bool, props map[string]string) ([]zoteroPar
 				}
 			}
 		case xml.EndElement:
-			if t.Name.Space != wordprocessingMLNS {
+			if t.Name.Space != wordprocessingMLNS && t.Name.Space != wordprocessingMLStrictNS {
 				continue
 			}
 			switch t.Name.Local {
@@ -309,6 +313,10 @@ func scanDocxPart(data []byte, notes bool, props map[string]string) ([]zoteroPar
 		}
 	}
 	return body, byID, nil
+}
+
+func isDocxCustomProperty(name xml.Name) bool {
+	return name.Local == "property" && (name.Space == docxCustomPropsNS || name.Space == docxCustomPropsStrictNS)
 }
 
 // docxCustomProps reads the name -> string value pairs of
@@ -332,7 +340,7 @@ func docxCustomProps(custom []byte) (map[string]string, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if t.Name.Space == docxCustomPropsNS && t.Name.Local == "property" {
+			if isDocxCustomProperty(t.Name) {
 				in = true
 				name = xmlAttr(t.Attr, "name")
 				val.Reset()
@@ -342,7 +350,7 @@ func docxCustomProps(custom []byte) (map[string]string, error) {
 				val.Write(t)
 			}
 		case xml.EndElement:
-			if in && t.Name.Space == docxCustomPropsNS && t.Name.Local == "property" {
+			if in && isDocxCustomProperty(t.Name) {
 				if name != "" {
 					props[name] = val.String()
 				}
