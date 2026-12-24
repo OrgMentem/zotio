@@ -5,9 +5,11 @@
 // https://www.zotero.org/support/dev/web_api/v3/file_upload
 //
 // Retry safety: before creating anything, the parent's imported_file children
-// are reconciled by filename + registered MD5. An identical retry no-ops, a
-// crashed run's pending child (no registered file) is resumed, and different
-// content under the same filename is a conflict — never a silent overwrite.
+// are reconciled by filename + registered MD5. An identical retry no-ops, and a
+// crashed run's pending child (no registered file, with the title and content
+// type this run would create) is resumed. Different content under the same
+// filename, or a pending child that does not match, is a conflict — never a
+// silent overwrite.
 
 package cli
 
@@ -565,7 +567,7 @@ func storedAttachmentContentType(filename string, probe []byte) string {
 // uploadStoredAttachment runs the full reconcile-create-authorize-upload-register
 // protocol for one file against one existing parent item.
 func uploadStoredAttachment(ctx context.Context, c *client.Client, req storedUploadRequest, flags *rootFlags) (storedUploadOutcome, error) {
-	sibling, err := findStoredSibling(c, req.ParentKey, req.Filename, req.MD5)
+	sibling, err := findStoredSibling(c, req)
 	if err != nil {
 		return storedUploadOutcome{}, err
 	}
@@ -573,6 +575,11 @@ func uploadStoredAttachment(ctx context.Context, c *client.Client, req storedUpl
 		return storedUploadOutcome{Key: sibling.ExistingKey, Status: storedUploadReused}, nil
 	}
 	if sibling.ConflictKey != "" {
+		if sibling.ConflictMD5 == "" {
+			return storedUploadOutcome{}, &storedConflictError{fmt.Sprintf(
+				"item %s already has stored attachment %q (key %s) with no registered file yet, and its title or content type differs from this upload; refusing to duplicate or overwrite — review manually",
+				req.ParentKey, req.Filename, sibling.ConflictKey)}
+		}
 		return storedUploadOutcome{}, &storedConflictError{fmt.Sprintf(
 			"item %s already has stored attachment %q (key %s) with different content (md5 %s, ours %s); refusing to duplicate or overwrite — review manually",
 			req.ParentKey, req.Filename, sibling.ConflictKey, sibling.ConflictMD5, req.MD5)}
@@ -592,7 +599,7 @@ func uploadStoredAttachment(ctx context.Context, c *client.Client, req storedUpl
 		if errors.As(err, &uncertain) {
 			// The registration may have committed with its response lost. Ask
 			// the write plane before claiming either outcome.
-			if sibling, readErr := findStoredSibling(c, req.ParentKey, req.Filename, req.MD5); readErr == nil && sibling.ExistingKey == key {
+			if sibling, readErr := findStoredSibling(c, req); readErr == nil && sibling.ExistingKey == key {
 				return storedUploadOutcome{Key: key, Status: status}, nil
 			}
 			return storedUploadOutcome{Key: key, Status: status, Uncertain: true}, fmt.Errorf(
@@ -607,26 +614,26 @@ func uploadStoredAttachment(ctx context.Context, c *client.Client, req storedUpl
 // requested filename so retries resume or no-op instead of duplicating.
 type storedSibling struct {
 	ExistingKey string // same filename, same registered md5 (fully uploaded)
-	PendingKey  string // same filename, no registered md5 (upload never registered)
-	ConflictKey string // same filename, different registered md5 (user content)
-	ConflictMD5 string
+	PendingKey  string // our own create whose upload never registered
+	ConflictKey string // same filename, user content: another md5, or a pending child we did not create
+	ConflictMD5 string // empty when the conflicting child has no registered file
 }
 
-func findStoredSibling(c *client.Client, parentKey, filename, md5hex string) (storedSibling, error) {
+func findStoredSibling(c *client.Client, req storedUploadRequest) (storedSibling, error) {
 	// Read every live child from the API so retry reconciliation cannot miss a
 	// matching attachment beyond Zotero's default 25-row page.
-	rows, err := attachmentChildRows(c, parentKey)
+	rows, err := attachmentChildRows(c, req.ParentKey)
 	if err != nil {
 		return storedSibling{}, err
 	}
 	var sibling storedSibling
 	for _, row := range rows {
 		if row.Data.ItemType != "attachment" || row.Data.Deleted != 0 ||
-			row.Data.LinkMode != "imported_file" || row.Data.Filename != filename {
+			row.Data.LinkMode != "imported_file" || row.Data.Filename != req.Filename {
 			continue
 		}
 		switch row.Data.MD5 {
-		case md5hex:
+		case req.MD5:
 			// An identical-content match wins over any same-filename conflict
 			// seen earlier in the page: the caller reuses it, so stale
 			// conflict state must not survive it.
@@ -634,7 +641,16 @@ func findStoredSibling(c *client.Client, parentKey, filename, md5hex string) (st
 			sibling.ConflictKey, sibling.ConflictMD5 = "", ""
 			return sibling, nil
 		case "":
-			if sibling.PendingKey == "" {
+			// A desktop attachment whose file has not synced yet has no md5
+			// either. Only the title and content type our create sends mark a
+			// child as ours to upload into.
+			ours, err := pendingChildIsOurs(c, row.Key, req)
+			if err != nil {
+				return storedSibling{}, err
+			}
+			if !ours {
+				sibling.ConflictKey, sibling.ConflictMD5 = row.Key, ""
+			} else if sibling.PendingKey == "" {
 				sibling.PendingKey = row.Key
 			}
 		default:
@@ -643,6 +659,25 @@ func findStoredSibling(c *client.Client, parentKey, filename, md5hex string) (st
 		}
 	}
 	return sibling, nil
+}
+
+// pendingChildIsOurs reports whether an unregistered child carries the title and
+// content type our create for req sends.
+func pendingChildIsOurs(c *client.Client, key string, req storedUploadRequest) (bool, error) {
+	data, err := c.Get(replacePathParam("/items/{itemKey}", "itemKey", key), nil)
+	if err != nil {
+		return false, fmt.Errorf("reading unregistered attachment %s: %w", key, err)
+	}
+	var item struct {
+		Data struct {
+			Title       string `json:"title"`
+			ContentType string `json:"contentType"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &item); err != nil {
+		return false, fmt.Errorf("reading unregistered attachment %s: %w", key, err)
+	}
+	return item.Data.Title == req.Title && item.Data.ContentType == req.ContentType, nil
 }
 
 // createStoredAttachmentChild POSTs the imported_file child under the parent.
@@ -666,7 +701,7 @@ func createStoredAttachmentChild(c *client.Client, req storedUploadRequest, flag
 		if client.IsAmbiguousWriteError(err) || (errors.As(err, &respErr) && respErr.StatusCode == http.StatusPreconditionFailed) {
 			// The deterministic write token was already accepted once (lost
 			// response). Reconcile instead of creating a second child.
-			sibling, rerr := findStoredSibling(c, req.ParentKey, req.Filename, req.MD5)
+			sibling, rerr := findStoredSibling(c, req)
 			if rerr == nil {
 				if sibling.ExistingKey != "" {
 					return sibling.ExistingKey, nil
@@ -694,7 +729,7 @@ func createStoredAttachmentChild(c *client.Client, req storedUploadRequest, flag
 		}
 		// The create was accepted but its response proves nothing: reconcile
 		// against the parent's children before declaring the outcome unknown.
-		if sibling, rerr := findStoredSibling(c, req.ParentKey, req.Filename, req.MD5); rerr == nil {
+		if sibling, rerr := findStoredSibling(c, req); rerr == nil {
 			if sibling.ExistingKey != "" {
 				return sibling.ExistingKey, nil
 			}

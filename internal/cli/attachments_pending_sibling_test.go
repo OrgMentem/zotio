@@ -1,0 +1,41 @@
+// Copyright 2026 OrgMentem. Licensed under MIT. See LICENSE.
+
+package cli
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// A desktop attachment whose file has not synced yet also has no md5. Uploading
+// into it would make our bytes its file.
+func TestAttachmentsAddStoredLeavesForeignPendingChildAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name, title, contentType string
+	}{
+		{name: "other title", title: "My scan", contentType: "application/pdf"},
+		{name: "other content type", title: "paper.pdf", contentType: "text/html"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeZoteroUpload(t, "PARENTAB")
+			f.children = []fakeUploadChild{{Key: "USER1", Filename: "paper.pdf", Title: tc.title, ContentType: tc.contentType}}
+			setUploadTestEnv(t, f)
+			path := writeUploadFixture(t, "paper.pdf", []byte(uploadFixturePDF))
+
+			env, _, err := runAttachmentsAdd(t, applyFlags(), []string{"add", "PARENTAB", path})
+			if err == nil || env.Result == nil || len(env.Result.Items) != 1 {
+				t.Fatalf("env = %+v, err = %v; want one conflicting op", env, err)
+			}
+			item := env.Result.Items[0]
+			reason := fmt.Sprint(item.Reason)
+			if item.Status != "conflict" || !strings.Contains(reason, "USER1") || !strings.Contains(reason, "no registered file") {
+				t.Fatalf("result item = %+v, want conflict naming the unregistered USER1", item)
+			}
+			creates, uploads, registers := f.snapshot()
+			if creates+uploads+registers != 0 {
+				t.Fatalf("traffic = creates:%d uploads:%d registers:%d, want none", creates, uploads, registers)
+			}
+		})
+	}
+}

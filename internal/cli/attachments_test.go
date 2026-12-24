@@ -29,12 +29,13 @@ import (
 )
 
 type fakeUploadChild struct {
-	Key      string
-	LinkMode string
-	Filename string
-	Path     string
-	Title    string
-	MD5      string
+	Key         string
+	LinkMode    string
+	Filename    string
+	Path        string
+	Title       string
+	ContentType string
+	MD5         string
 }
 
 // fakeZoteroUpload implements just enough of the Zotero Web API for the
@@ -107,26 +108,12 @@ func (f *fakeZoteroUpload) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		rows := make([]map[string]any, 0, end-start)
 		for _, c := range f.children[start:end] {
-			var md5Val any
-			if c.MD5 != "" {
-				md5Val = c.MD5
-			}
-			linkMode := c.LinkMode
-			if linkMode == "" {
-				linkMode = "imported_file"
-			}
-			rows = append(rows, map[string]any{
-				"key": c.Key,
-				"data": map[string]any{
-					"itemType": "attachment",
-					"linkMode": linkMode,
-					"filename": c.Filename,
-					"path":     c.Path,
-					"md5":      md5Val,
-				},
-			})
+			rows = append(rows, c.row())
 		}
 		_ = json.NewEncoder(w).Encode(rows)
+
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/items/") && f.findChild(strings.TrimPrefix(path, "/items/")) != nil:
+		_ = json.NewEncoder(w).Encode(f.findChild(strings.TrimPrefix(path, "/items/")).row())
 
 	case r.Method == http.MethodGet && path == "/items/new":
 		w.Header().Set("Content-Type", "application/json")
@@ -172,8 +159,9 @@ func (f *fakeZoteroUpload) handle(w http.ResponseWriter, r *http.Request) {
 		filename, _ := item["filename"].(string)
 		itemPath, _ := item["path"].(string)
 		title, _ := item["title"].(string)
+		contentType, _ := item["contentType"].(string)
 		f.children = append(f.children, fakeUploadChild{
-			Key: key, LinkMode: linkMode, Filename: filename, Path: itemPath, Title: title,
+			Key: key, LinkMode: linkMode, Filename: filename, Path: itemPath, Title: title, ContentType: contentType,
 		})
 		_, _ = fmt.Fprintf(w, `{"success":{"0":%q}}`, key)
 
@@ -304,6 +292,29 @@ func (f *fakeZoteroUpload) handle(w http.ResponseWriter, r *http.Request) {
 
 	default:
 		http.Error(w, fmt.Sprintf(`{"error":"unexpected %s %s"}`, r.Method, r.URL.Path), http.StatusInternalServerError)
+	}
+}
+
+func (c fakeUploadChild) row() map[string]any {
+	var md5Val any
+	if c.MD5 != "" {
+		md5Val = c.MD5
+	}
+	linkMode := c.LinkMode
+	if linkMode == "" {
+		linkMode = "imported_file"
+	}
+	return map[string]any{
+		"key": c.Key,
+		"data": map[string]any{
+			"itemType":    "attachment",
+			"linkMode":    linkMode,
+			"filename":    c.Filename,
+			"path":        c.Path,
+			"title":       c.Title,
+			"contentType": c.ContentType,
+			"md5":         md5Val,
+		},
 	}
 }
 
@@ -476,7 +487,7 @@ func TestAttachmentsAddStoredReconcilesBeyondFirstChildPage(t *testing.T) {
 		},
 		{
 			name:          "pending match is resumed",
-			match:         fakeUploadChild{Key: "MATCH002", Filename: "paper.pdf"},
+			match:         fakeUploadChild{Key: "MATCH002", Filename: "paper.pdf", Title: "paper.pdf", ContentType: "application/pdf"},
 			wantStatus:    "applied",
 			wantUpload:    "resumed",
 			wantPayloads:  1,
@@ -575,7 +586,7 @@ func TestRegisterStoredFileRefusesSourceGrownAfterPreflight(t *testing.T) {
 func TestAttachmentsAddResumesPendingChildWithoutDuplicateCreate(t *testing.T) {
 	f := newFakeZoteroUpload(t, "PARENTAB")
 	// A crashed earlier run created the child but never registered a file.
-	f.children = append(f.children, fakeUploadChild{Key: "ATT9", Filename: "paper.pdf"})
+	f.children = append(f.children, fakeUploadChild{Key: "ATT9", Filename: "paper.pdf", Title: "paper.pdf", ContentType: "application/pdf"})
 	setUploadTestEnv(t, f)
 	path := writeUploadFixture(t, "paper.pdf", []byte(uploadFixturePDF))
 
@@ -732,7 +743,7 @@ func TestAttachmentsAddWriteTokenReplayReconcilesPendingChild(t *testing.T) {
 
 	// With a matching pending child present, the same replay resolves to it.
 	f.mu.Lock()
-	f.children = append(f.children, fakeUploadChild{Key: "ATT8", Filename: "paper.pdf"})
+	f.children = append(f.children, fakeUploadChild{Key: "ATT8", Filename: "paper.pdf", Title: "paper.pdf", ContentType: "application/pdf"})
 	f.mu.Unlock()
 	env2, stderr2, err2 := runAttachmentsAdd(t, applyFlags(), []string{"add", "PARENTAB", path})
 	if err2 != nil {
