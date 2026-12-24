@@ -42,8 +42,17 @@ func connectorBaseFromAPIBase(baseURL string) (string, bool) {
 	return strings.ToLower(parsed.Scheme) + "://" + parsed.Host + "/connector", true
 }
 
+// errDemoConnector refuses the desktop connector in demo mode. The demo config
+// points at the default local base, where the user's real Zotero answers, and
+// the connector needs no key, so nothing else would stop a demo create from
+// landing in the real library.
+var errDemoConnector = errors.New("demo mode (ZOTIO_DEMO) never uses the desktop connector, which would reach your real library; unset ZOTIO_DEMO first")
+
 // newConnector returns a desktop Connector API client for a local Zotero base URL.
 func (f *rootFlags) newConnector() (*connector.Client, error) {
+	if demoActive() {
+		return nil, preconditionErr(errDemoConnector)
+	}
 	cfg, err := config.Load(f.configPath)
 	if err != nil {
 		return nil, configErr(err)
@@ -113,6 +122,9 @@ func (f *rootFlags) resolveCreateRoute(ctx context.Context, collectionRequested 
 			return createRoute{via: "web", cause: webRouteCauseNonLocalBase}, nil
 		}
 		conn, err := f.newConnector()
+		if errors.Is(err, errDemoConnector) {
+			return createRoute{}, err
+		}
 		if err != nil {
 			return createRoute{via: "web", cause: webRouteCauseNonLocalBase}, nil
 		}
@@ -135,6 +147,9 @@ func (f *rootFlags) resolveCreateRoute(ctx context.Context, collectionRequested 
 			return createRoute{}, fmt.Errorf("--via connector cannot honor --group or a group base URL; use --via web for group writes")
 		}
 		conn, err := f.newConnector()
+		if errors.Is(err, errDemoConnector) {
+			return createRoute{}, err
+		}
 		if err != nil {
 			return createRoute{}, fmt.Errorf("--via connector requires a local Zotero base URL")
 		}
