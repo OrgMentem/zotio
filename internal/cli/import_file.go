@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -289,6 +290,9 @@ func (b *importFileBatch) failRange(start, end int, err error) {
 // counted record becomes an operation for previewing and --max-changes, and the
 // first applied operation runs the session the rest report against.
 func importFileViaConnector(cmd *cobra.Command, flags *rootFlags, filePath string, content []byte, format, collectionKey string, reimport bool) error {
+	if format == "csljson" && strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(string(content), utf8BOM)), "{") {
+		return usageErr(fmt.Errorf("%s holds a single CSL JSON object: CSL JSON import needs a top-level array of items, so wrap it in [ ]", filePath))
+	}
 	records := countImportFileRecords(string(content), format)
 	if records == 0 {
 		return fmt.Errorf("no items found in %s", filePath)
@@ -552,7 +556,7 @@ func countImportFileRecords(content, format string) int {
 		return count
 	case "csljson":
 		var records []json.RawMessage
-		if err := json.Unmarshal([]byte(content), &records); err != nil {
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(content, utf8BOM)), &records); err != nil {
 			return 0
 		}
 		return len(records)
@@ -636,7 +640,14 @@ func detectImportFileFormat(path string) string {
 	}
 }
 
+// utf8BOM is the byte order mark some Windows exporters put first.
+const utf8BOM = "\ufeff"
+
 func parseImportFileItems(content, format, collection string) ([]map[string]any, error) {
+	// Decoding another charset as UTF-8 would post replacement characters.
+	if (format == "bibtex" || format == "ris") && !utf8.ValidString(content) {
+		return nil, usageErr(fmt.Errorf("the file is not valid UTF-8; convert it to UTF-8 and import it again"))
+	}
 	switch format {
 	case "bibtex":
 		return parseBibTeXItems(content, collection)
