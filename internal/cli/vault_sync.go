@@ -358,7 +358,7 @@ func executeVaultSync(cmd *cobra.Command, flags *rootFlags, outDir, format, coll
 		return err
 	}
 	for i := range metas {
-		metas[i].Related = vaultRelatedLinks(metas[i].Key, relations.local[metas[i].Key], relations.external[metas[i].Key], noteByKey)
+		metas[i].Related = vaultRelatedLinks(libraryID, metas[i].Key, relations.local[metas[i].Key], relations.external[metas[i].Key], noteByKey)
 	}
 
 	results := make([]vaultSyncResult, 0, len(metas))
@@ -441,7 +441,7 @@ func vaultAdoptionNote(res vaultSyncResult, meta vaultMeta, adopted bool) vaultS
 // through an atomic temp-file + rename that refuses to clobber a concurrent
 // Obsidian/iCloud edit, re-merging once before reporting file_busy.
 func syncVaultNote(meta vaultMeta, anns []annotationSummary, format, outDir, filename string, preview bool) (vaultSyncResult, error) {
-	annBlock := renderAnnotationBlock(anns)
+	annBlock := renderAnnotationBlockIn(meta.Library, anns)
 	path := filepath.Join(outDir, filename)
 	existing, readErr := readVaultFile(path)
 	if readErr != nil {
@@ -1144,7 +1144,7 @@ func vaultRelationLocal(ref zoteroItemRef, library, keyOwner string) bool {
 // this library otherwise, and the verbatim relation URI for an item of another
 // library. A note name that cannot be written inside [[...]] also falls back to
 // the select link. The result is sorted; keys are already unique.
-func vaultRelatedLinks(self string, keys, external map[string]bool, noteByKey map[string]string) []string {
+func vaultRelatedLinks(library, self string, keys, external map[string]bool, noteByKey map[string]string) []string {
 	links := make([]string, 0, len(keys)+len(external))
 	for key := range keys {
 		if key == "" || key == self {
@@ -1156,7 +1156,7 @@ func vaultRelatedLinks(self string, keys, external map[string]bool, noteByKey ma
 				continue
 			}
 		}
-		links = append(links, zoteroSelectLink(key))
+		links = append(links, zoteroSelectLinkIn(library, key))
 	}
 	for uri := range external {
 		links = append(links, uri)
@@ -1223,19 +1223,24 @@ func zoteroLibrarySegmentFor(gid string) string {
 	return "library"
 }
 
-func zoteroSelectLink(key string) string {
-	// Deep-link path/query components can be rendered into Markdown/frontmatter;
-	// escape item and annotation keys before composing zotero:// URLs.
-	return "zotero://select/" + zoteroLibrarySegment() + "/items/" + url.PathEscape(key)
-}
-
-func zoteroOpenPDFLink(parentKey, annKey string) string {
-	return "zotero://open-pdf/" + zoteroLibrarySegment() + "/items/" + url.PathEscape(parentKey) + "?annotation=" + url.QueryEscape(annKey)
+// zoteroOpenPDFLink is the zotero://open-pdf link of an annotation in library.
+// Deep-link components are rendered into Markdown, so keys are escaped.
+func zoteroOpenPDFLink(library, parentKey, annKey string) string {
+	gid, isGroup := strings.CutPrefix(library, "groups/")
+	if !isGroup {
+		gid = ""
+	}
+	return "zotero://open-pdf/" + zoteroLibrarySegmentFor(gid) + "/items/" + url.PathEscape(parentKey) + "?annotation=" + url.QueryEscape(annKey)
 }
 
 // --- annotation block (format-agnostic) ---
 
+// renderAnnotationBlock renders anns with links into the active library.
 func renderAnnotationBlock(anns []annotationSummary) string {
+	return renderAnnotationBlockIn(zoteroLibrarySegment(), anns)
+}
+
+func renderAnnotationBlockIn(library string, anns []annotationSummary) string {
 	var b strings.Builder
 	b.WriteString(vaultAnnBegin)
 	b.WriteByte('\n')
@@ -1243,14 +1248,14 @@ func renderAnnotationBlock(anns []annotationSummary) string {
 		b.WriteString("_No annotations._\n")
 	} else {
 		for _, a := range anns {
-			b.WriteString(renderAnnotationLine(a))
+			b.WriteString(renderAnnotationLine(library, a))
 		}
 	}
 	b.WriteString(vaultAnnEnd)
 	return b.String()
 }
 
-func renderAnnotationLine(a annotationSummary) string {
+func renderAnnotationLine(library string, a annotationSummary) string {
 	// Annotation content is Zotero-derived text rendered inside a managed region;
 	// neutralize markers.
 	text := strings.TrimSpace(sanitizeManagedFenceMarkers(a.Text))
@@ -1272,7 +1277,7 @@ func renderAnnotationLine(a annotationSummary) string {
 		if a.Page != "" {
 			label = "p. " + a.Page
 		}
-		b.WriteString(" ([" + label + "](" + zoteroOpenPDFLink(a.ParentItem, a.Key) + "))")
+		b.WriteString(" ([" + label + "](" + zoteroOpenPDFLink(library, a.ParentItem, a.Key) + "))")
 	}
 	b.WriteByte('\n')
 	if comment != "" {
@@ -1294,7 +1299,7 @@ func managedObsidianFrontmatter(meta vaultMeta) []fmEntry {
 		{"url", []string{"url: " + yamlScalar(meta.URL)}},
 		{"citekey", []string{"citekey: " + yamlScalar(meta.CiteKey)}},
 		{"zotero_key", []string{"zotero_key: " + yamlScalar(meta.Key)}},
-		{"zotero", []string{"zotero: " + yamlScalar(zoteroSelectLink(meta.Key))}},
+		{"zotero", []string{"zotero: " + yamlScalar(zoteroSelectLinkIn(meta.Library, meta.Key))}},
 		{"collections", obsidianListEntry("collections", meta.Collections)},
 		{"collection_names", obsidianListEntry("collection_names", meta.CollectionNames)},
 		{"zotero_tags", obsidianStrictListEntry("zotero_tags", meta.Tags)},
@@ -1322,7 +1327,7 @@ func managedLogseqProps(meta vaultMeta) []fmEntry {
 		{"url", []string{"url:: " + logseqPropScalar(meta.URL)}},
 		{"citekey", []string{"citekey:: " + logseqPropScalar(meta.CiteKey)}},
 		{"zotero-key", []string{"zotero-key:: " + logseqPropScalar(meta.Key)}},
-		{"zotero", []string{"zotero:: " + logseqPropScalar(zoteroSelectLink(meta.Key))}},
+		{"zotero", []string{"zotero:: " + logseqPropScalar(zoteroSelectLinkIn(meta.Library, meta.Key))}},
 		{"collection-names", []string{"collection-names:: " + logseqPropScalar(strings.Join(meta.CollectionNames, ", "))}},
 		{"zotero-tags", []string{"zotero-tags:: " + logseqPropScalar(strings.Join(meta.Tags, ", "))}},
 		{"venue", logseqVenueLines(meta.Venue)},

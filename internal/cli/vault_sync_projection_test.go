@@ -162,7 +162,7 @@ func TestVaultSyncProjectsTagsVenueAndRelatedIntoLogseqNotes(t *testing.T) {
 // A neighbour whose note name cannot sit inside [[...]] falls back to the
 // select link, and a neighbour outside the run is never wikilinked.
 func TestVaultRelatedLinks(t *testing.T) {
-	got := vaultRelatedLinks("SELF",
+	got := vaultRelatedLinks("", "SELF",
 		map[string]bool{"SELF": true, "IN": true, "BAD": true, "OUT": true, "": true},
 		nil,
 		map[string]string{"SELF": "self.md", "IN": "in.md", "BAD": "a#b.md"})
