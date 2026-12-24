@@ -112,9 +112,6 @@ func (f *fakeZoteroUpload) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(rows)
 
-	case r.Method == http.MethodGet && strings.HasPrefix(path, "/items/") && f.findChild(strings.TrimPrefix(path, "/items/")) != nil:
-		_ = json.NewEncoder(w).Encode(f.findChild(strings.TrimPrefix(path, "/items/")).row())
-
 	case r.Method == http.MethodGet && path == "/items/new":
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"itemType":"journalArticle","title":"","creators":[],"date":"","DOI":"","publicationTitle":""}`)
