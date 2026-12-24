@@ -294,18 +294,19 @@ func readTagAudit(cmd *cobra.Command, flags *rootFlags, prefer tagAuditPrefer) (
 	if err != nil {
 		return tagAuditResult{}, fmt.Errorf("querying drifted tag items: %w", err)
 	}
-	scopeTagAuditFindingCommands(flags, findings)
+	scopeFindingCommands(flags, findings)
 	return tagAuditResult{TotalTags: len(tagRows), Plans: plans, Findings: findings, Prov: prov}, nil
 }
 
-// scopeTagAuditFindingCommands renders the findings' fix command for the
-// library the audit read (see libraryScopedCommand).
-func scopeTagAuditFindingCommands(flags *rootFlags, findings []Finding) {
+// scopeFindingCommands renders the findings' commands for the library the run
+// read, so a group-scoped run never suggests the personal library. Findings can
+// share an action, so each gets its own copy.
+func scopeFindingCommands(flags *rootFlags, findings []Finding) {
 	if flags == nil || flags.group == "" {
 		return
 	}
 	for i := range findings {
-		if action := findings[i].RecommendedAction; action != nil {
+		if action := findings[i].RecommendedAction; action != nil && action.Command != "" {
 			findings[i].RecommendedAction = &RecommendedAction{Command: libraryScopedCommand(flags, action.Command), Text: action.Text}
 		}
 	}
@@ -658,10 +659,10 @@ func printTagAuditReport(cmd *cobra.Command, flags *rootFlags, totalTags int, pl
 		if plan.AutomaticSkipped {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", dim(fmt.Sprintf(
 				"# %s carries an automatic (type 1) tag; kept the frequency canonical instead of --prefer %s",
-				plan.Canonical, prefer)))
+				sanitizeForTerminal(plan.Canonical), prefer)))
 		}
 		for _, command := range plan.RenameCommands {
-			fmt.Fprintln(cmd.OutOrStdout(), command)
+			fmt.Fprintln(cmd.OutOrStdout(), sanitizeForTerminal(command))
 		}
 	}
 	return nil

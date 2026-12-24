@@ -104,11 +104,14 @@ func newCollectionsGapsCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			for i := range report.Rows {
+				report.Rows[i].Action = libraryScopedCommand(flags, report.Rows[i].Action)
+			}
 			if !wantsHumanTable(cmd.OutOrStdout(), flags) {
 				if err := printJSONFiltered(cmd.OutOrStdout(), report, flags); err != nil {
 					return err
 				}
-			} else if err := printCollectionGapsReport(cmd, report); err != nil {
+			} else if err := printCollectionGapsReport(cmd, flags, report); err != nil {
 				return err
 			}
 			if report.unscanned > 0 {
@@ -351,12 +354,12 @@ const gapImportActionPrefix = "zotio import doi "
 // there worse than a broken column: it would forge a second command line in
 // the operator's own terminal. It is built from the folded DOI so the one
 // remote value is folded once and shown identically in both columns.
-func printCollectionGapsReport(cmd *cobra.Command, report collectionGapsReport) error {
+func printCollectionGapsReport(cmd *cobra.Command, flags *rootFlags, report collectionGapsReport) error {
 	tw := newTabWriter(cmd.OutOrStdout())
 	fmt.Fprintln(tw, "RANK\tCOUNT\tDOI\tTITLE\tACTION")
 	for _, row := range report.Rows {
 		doi := advisoryCell(row.DOI)
-		fmt.Fprintf(tw, "%d\t%d\t%s\t%s\t%s\n", row.Rank, row.Count, doi, advisoryCell(row.Title), gapImportActionPrefix+doi)
+		fmt.Fprintf(tw, "%d\t%d\t%s\t%s\t%s\n", row.Rank, row.Count, doi, advisoryCell(row.Title), libraryScopedCommand(flags, gapImportActionPrefix+doi))
 	}
 	if err := tw.Flush(); err != nil {
 		return err

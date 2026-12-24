@@ -314,7 +314,9 @@ func newItemsAuditCmd(flags *rootFlags) *cobra.Command {
 				for _, check := range checks {
 					out[check.name] = results[check.name]
 				}
-				out["findings"] = itemsAuditFindingsForChecks(checks, results)
+				findings := itemsAuditFindingsForChecks(checks, results)
+				scopeFindingCommands(flags, findings)
+				out["findings"] = findings
 				data, err := json.Marshal(out)
 				if err != nil {
 					return err
@@ -1011,10 +1013,12 @@ func runVerifyAttachmentFilesWithClient(cmd *cobra.Command, db localQueryStore, 
 	if asObject || flags.csv || flags.plain {
 		var payload any = broken
 		if asObject {
+			findings := brokenAttachmentFindings(broken)
+			scopeFindingCommands(flags, findings)
 			payload = map[string]any{
 				"checked":  len(attachments),
 				"broken":   broken,
-				"findings": brokenAttachmentFindings(broken),
+				"findings": findings,
 			}
 		}
 		data, err := json.Marshal(payload)
