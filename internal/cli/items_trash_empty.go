@@ -61,7 +61,9 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var cutoff time.Time
-			if olderThan != "" {
+			// Changed, not non-empty: an unset shell variable must not widen
+			// the selection to the whole trash.
+			if cmd.Flags().Changed("older-than") {
 				age, err := parseOlderThan(olderThan)
 				if err != nil {
 					return err
@@ -69,7 +71,10 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 				cutoff = time.Now().Add(-age)
 			}
 			var wanted map[string]bool
-			if keysFrom != "" {
+			if cmd.Flags().Changed("keys-from") {
+				if keysFrom == "" {
+					return usageErr(fmt.Errorf("--keys-from needs a file or '-' for stdin; got an empty value"))
+				}
 				keys, err := resolveKeys(nil, keysFrom, cmd.InOrStdin())
 				if err != nil {
 					return err
