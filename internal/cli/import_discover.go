@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"zotio/internal/store"
+
 	"github.com/spf13/cobra"
 )
 
@@ -449,6 +451,7 @@ SELECT
 	json_extract(data, '$.data.DOI') AS doi
 FROM resources
 WHERE resource_type = 'items'
+	AND ` + store.ItemNotTrashedSQL("resources") + `
 	AND COALESCE(parent_key, '') = ''
 	AND item_type NOT IN ('attachment', 'note', 'annotation')
 	AND NULLIF(TRIM(COALESCE(json_extract(data, '$.data.DOI'), '')), '') IS NOT NULL`
@@ -496,6 +499,7 @@ func queryLibraryTitleSet(db localQueryStore) (map[string]bool, error) {
 SELECT json_extract(data, '$.data.title') AS title
 FROM resources
 WHERE resource_type = 'items'
+	AND ` + store.ItemNotTrashedSQL("resources") + `
 	AND COALESCE(TRIM(json_extract(data, '$.data.title')), '') != ''
 	AND COALESCE(json_extract(data, '$.data.itemType'), '') NOT IN ('attachment', 'annotation', 'note')`)
 	if err != nil {
