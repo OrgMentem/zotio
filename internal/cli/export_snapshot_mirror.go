@@ -7,19 +7,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"zotio/internal/store"
 )
 
 // Read the sync checkpoints and every requested resource in one statement so
 // SQLite gives all of them the same WAL read view. /items includes children
 // and excludes trash. The collection endpoint includes direct members and
 // their direct children, not annotations nested under those children.
+// An item that zotio trashed keeps its live row until the next sync.
 // Tag filters only match tags on the item itself.
-const snapshotMirrorQuery = `
+var snapshotMirrorQuery = `
 WITH collection_members AS (
   SELECT p.id
   FROM resources p
   WHERE :collection <> '' AND p.resource_type = 'items'
-    AND COALESCE(json_extract(p.data, '$.data.deleted'), 0) = 0
+    AND ` + store.ItemNotTrashedSQL("p") + `
     AND EXISTS (SELECT 1 FROM json_each(p.data, '$.data.collections') c WHERE c.value = :collection)
 )
 SELECT resource, state.last_synced_at, state.last_cursor, state.cursor_source, capture.data
@@ -37,7 +40,7 @@ FROM (
          CASE WHEN r.resource_type = 'items' THEN json_extract(r.data, '$.data.dateModified') END, r.id
   FROM resources r
   WHERE (r.resource_type = 'items'
-         AND COALESCE(json_extract(r.data, '$.data.deleted'), 0) = 0
+         AND ` + store.ItemNotTrashedSQL("r") + `
          AND (:collection = '' OR r.id IN collection_members OR r.parent_key IN collection_members)
          AND (:tag = '' OR EXISTS (SELECT 1 FROM json_each(r.data, '$.data.tags') t WHERE json_extract(t.value, '$.tag') = :tag)))
      OR (r.resource_type = 'collections' AND :collections)
