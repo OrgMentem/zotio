@@ -465,11 +465,15 @@ func (s *importFileConnectorSession) run(cmd *cobra.Command) error {
 		return err
 	}
 	target := strings.TrimSpace(flags.connectorTarget)
-	if target == "" && strings.TrimSpace(s.collectionKey) != "" {
+	switch {
+	case target != "":
+	case strings.TrimSpace(s.collectionKey) != "":
 		target, err = resolveConnectorTarget(cmd.Context(), flags, conn, s.collectionKey)
-		if err != nil {
-			return err
-		}
+	default:
+		target, err = connectorUnfiledTarget(cmd.Context(), flags, conn)
+	}
+	if err != nil {
+		return err
 	}
 	return s.dispatch(cmd, conn, target)
 }

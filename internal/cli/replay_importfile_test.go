@@ -187,6 +187,8 @@ func TestImportFileConnectorGuardSurvivesFilingCancellation(t *testing.T) {
 		switch r.URL.Path {
 		case "/connector/ping":
 			w.WriteHeader(http.StatusOK)
+		case "/connector/getSelectedCollection":
+			servePersonalSelection(w)
 		case "/connector/import":
 			posts.Add(1)
 			w.WriteHeader(http.StatusCreated)
@@ -239,6 +241,8 @@ func TestImportFileConnectorGuardRequiresDurableJournal(t *testing.T) {
 				switch r.URL.Path {
 				case "/connector/ping":
 					w.WriteHeader(http.StatusOK)
+				case "/connector/getSelectedCollection":
+					servePersonalSelection(w)
 				case "/connector/import":
 					w.WriteHeader(http.StatusCreated)
 					_, _ = io.WriteString(w, `[{"key":"ABCD2345"}]`)

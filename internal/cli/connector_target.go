@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"zotio/internal/config"
@@ -101,7 +102,7 @@ func resolveConnectorTargetForItem(ctx context.Context, flags *rootFlags, conn *
 		return strings.TrimSpace(flags.connectorTarget), nil
 	}
 	if !collectionRequested {
-		return "", nil
+		return connectorUnfiledTarget(ctx, flags, conn)
 	}
 	collectionKey := connectorCollectionKeyFromItem(item)
 	if collectionKey == "" {
@@ -121,12 +122,37 @@ func connectorLibraryRootTarget(ctx context.Context, flags *rootFlags, conn *con
 	if err != nil {
 		return "", fmt.Errorf("reading the desktop's save targets to file into the library root: %w", err)
 	}
+	return personalRootTarget(selected)
+}
+
+// personalRootTarget is the personal library's row in desktop's target tree.
+func personalRootTarget(selected connector.SelectedCollection) (string, error) {
 	for _, target := range selected.Targets {
 		if strings.HasPrefix(target.ID, "L") {
 			return target.ID, nil
 		}
 	}
 	return "", fmt.Errorf("Zotero desktop listed no library save target; pass --to KEY or --connector-target ID")
+}
+
+// connectorUnfiledTarget is the save target of a connector create that names no
+// destination. A session without a target files into desktop's selection, so
+// this returns "" to keep it while the personal library is selected, and the
+// personal library root when another library is: the connector route is for
+// the personal library only, and that is where zotio looks for the item.
+func connectorUnfiledTarget(ctx context.Context, flags *rootFlags, conn *connector.Client) (string, error) {
+	selected, err := conn.SelectedCollection(ctx)
+	if err != nil {
+		return "", fmt.Errorf("reading which library is selected in Zotero desktop: %w", err)
+	}
+	root, err := personalRootTarget(selected)
+	if err != nil {
+		return "", err
+	}
+	if root == "L"+strconv.Itoa(selected.LibraryID) {
+		return "", nil
+	}
+	return root, nil
 }
 
 func resolveConnectorTarget(ctx context.Context, flags *rootFlags, conn *connector.Client, collectionKey string) (string, error) {

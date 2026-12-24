@@ -218,6 +218,12 @@ func selectedCollectionJSON(targets []fakeConnectorTarget) string {
 		strings.Join(rendered, ",") + `],"translatorMode":false}`
 }
 
+// servePersonalSelection answers getSelectedCollection for a desktop with only
+// the personal library, selected.
+func servePersonalSelection(w http.ResponseWriter) {
+	_, _ = w.Write([]byte(selectedCollectionJSON([]fakeConnectorTarget{{id: "L1", name: "My Library"}})))
+}
+
 // apiCollectionRowJSON renders one Web API collection row. Zotero reports a
 // top-level collection as parentCollection:false, not null, so the fixture
 // does the same.
@@ -374,6 +380,8 @@ func TestResolveConnectorTargetRouting(t *testing.T) {
 			item:       map[string]any{"collections": []any{"CHILDKEY"}},
 			targets:    nestedTree,
 			wantTarget: "",
+			// The selected library is read to keep the item out of a group.
+			wantConnectorReqs: 1,
 		},
 		{
 			name:                "collection requested without a key on the item fails closed",
@@ -492,6 +500,7 @@ type localZoteroFake struct {
 	pingStatus  int
 	existing    []string // titles of books the library held before any save
 	saveLost    bool     // saveItems never makes the item visible
+	selectedLib int      // desktop's selected library; 0 means the personal one
 }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
@@ -543,9 +552,18 @@ func (f *localZoteroFake) handle(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(f.pingStatus)
 		}
 	case "/connector/getSelectedCollection":
-		_, _ = w.Write([]byte(selectedCollectionJSON([]fakeConnectorTarget{
+		body := selectedCollectionJSON([]fakeConnectorTarget{
 			{id: "L1", name: "My Library"}, {id: "C1", name: "Team", level: 1}, {id: "C2", name: "Other", level: 1},
-		})))
+			{id: "L5", name: "Group"},
+		})
+		if f.selectedLib != 0 {
+			body = strings.Replace(body, `"libraryID":1,`, fmt.Sprintf(`"libraryID":%d,`, f.selectedLib), 1)
+		}
+		_, _ = w.Write([]byte(body))
+	case "/connector/import":
+		f.saveItems++
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`[{"key":"IMPORTED","itemType":"book","title":"From File"}]`))
 	case "/connector/saveItems":
 		var body struct {
 			Items []map[string]any `json:"items"`
@@ -762,5 +780,42 @@ func TestConnectorCreateIgnoresItemsFromBeforeTheSave(t *testing.T) {
 				t.Fatalf("key = %q, want %q", res.WebKey, tc.wantKey)
 			}
 		})
+	}
+}
+
+// A create that names no destination follows desktop's selection, which must
+// not carry it into a group library: the connector route is personal only.
+func TestUnfiledConnectorCreateStaysInPersonalLibrary(t *testing.T) {
+	bib := filepath.Join(t.TempDir(), "one.bib")
+	if err := os.WriteFile(bib, []byte("@book{k, title={From File}}\n"), 0o600); err != nil {
+		t.Fatalf("write bib: %v", err)
+	}
+	commands := map[string]func(flags *rootFlags) error{
+		"items new": func(flags *rootFlags) error { return runItemsNew(flags, `{"title":"Unfiled"}`) },
+		"import file": func(flags *rootFlags) error {
+			cmd := newImportFileCmd(flags)
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs([]string{bib})
+			return cmd.ExecuteContext(context.Background())
+		},
+	}
+	for name, run := range commands {
+		for _, tc := range []struct {
+			library int
+			want    []string
+		}{{library: 1}, {library: 5, want: []string{"L1"}}} {
+			t.Run(fmt.Sprintf("%s library %d selected", name, tc.library), func(t *testing.T) {
+				fake := startLocalZoteroFake(t)
+				fake.selectedLib = tc.library
+				if err := run(fake.flags(t, "connector")); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				if fake.saveItems != 1 || !reflect.DeepEqual(fake.targets, tc.want) {
+					t.Fatalf("saves=%d targets=%v, want one save and %v", fake.saveItems, fake.targets, tc.want)
+				}
+			})
+		}
 	}
 }

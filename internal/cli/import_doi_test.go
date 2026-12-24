@@ -405,6 +405,8 @@ func TestImportDoiFetchPDFUsesResolvedConnectorRoute(t *testing.T) {
 				return
 			}
 			w.WriteHeader(http.StatusOK)
+		case "/connector/getSelectedCollection":
+			servePersonalSelection(w)
 		case "/connector/saveItems":
 			saveItemRequests++
 			w.WriteHeader(http.StatusCreated)

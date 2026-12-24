@@ -21,6 +21,8 @@ func TestConnectorCreateUnconfirmableSaveErrorIsCommittedConflict(t *testing.T) 
 	t.Setenv("HOME", t.TempDir())
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/connector/getSelectedCollection":
+			servePersonalSelection(w)
 		case "/connector/saveItems":
 			http.Error(w, `{"error":"save failed"}`, http.StatusInternalServerError)
 		case "/users/0/items/top":
