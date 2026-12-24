@@ -190,9 +190,15 @@ func runBibcheckRetractionCheck(ctx context.Context, flags *rootFlags, db localQ
 		})
 	}
 
+	// One finding per cited item: the rows list each item's worst notice first.
+	flagged := make(map[string]bool, len(cited))
 	for _, row := range report.Findings {
+		if flagged[row.ItemKey] {
+			continue
+		}
 		finding, ok := bibcheckRetractionFinding(row, citedByKey[row.ItemKey], src)
 		if ok {
+			flagged[row.ItemKey] = true
 			result.Findings = append(result.Findings, finding)
 		}
 	}
@@ -201,8 +207,9 @@ func runBibcheckRetractionCheck(ctx context.Context, flags *rootFlags, db localQ
 }
 
 // bibcheckRetractionFinding turns one CrossRef notice into a finding carrying
-// the manuscript locations that cite the item. A retraction is critical and an
-// expression of concern high; a correction is informational and never a finding,
+// the manuscript locations that cite the item. A retraction, withdrawal or
+// removal is critical, an expression of concern or partial retraction high; a
+// correction is informational and never a finding,
 // as in library health.
 func bibcheckRetractionFinding(row retractionCheckFinding, cited *bibcheckCitedItem, src FindingSource) (Finding, bool) {
 	var kind, severity, label string
@@ -211,6 +218,9 @@ func bibcheckRetractionFinding(row retractionCheckFinding, cited *bibcheckCitedI
 		kind, severity, label = bibcheckRetractedKind, sevCritical, "Retracted work cited"
 	case "concern":
 		kind, severity, label = bibcheckConcernKind, sevHigh, "Cited work has an expression of concern"
+		if strings.EqualFold(row.UpdateType, "partial_retraction") {
+			label = "Cited work is partially retracted"
+		}
 	default:
 		return Finding{}, false
 	}
