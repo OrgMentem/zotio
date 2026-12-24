@@ -79,6 +79,18 @@ func TestJournalListEmpty(t *testing.T) {
 	}
 }
 
+func TestJournalListQuietPrintsNothing(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cmd := newJournalCmd(&rootFlags{quiet: true})
+	cmd.SetArgs([]string{"list"})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil || out.Len() != 0 {
+		t.Fatalf("journal list --quiet = %q, %v; want no output", out.String(), err)
+	}
+}
+
 func TestJournalListAndShow(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ZOTERO_DATA_DIR", t.TempDir())

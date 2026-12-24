@@ -124,6 +124,12 @@ func newItemsSimilarCmd(flags *rootFlags) *cobra.Command {
 			if flags.asJSON {
 				return printCommandJSON(cmd.OutOrStdout(), report, flags)
 			}
+			if flags.quiet {
+				return nil
+			}
+			if flags.csv || flags.plain {
+				return printJSONFiltered(cmd.OutOrStdout(), report.Similar, flags)
+			}
 			return printItemSimilarReport(cmd, report)
 		},
 	}

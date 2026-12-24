@@ -139,6 +139,22 @@ func TestItemsSimilarCommandTextOutputExplainsWhy(t *testing.T) {
 	}
 }
 
+func TestItemsSimilarHonorsOutputModes(t *testing.T) {
+	isolateItemsSimilarStore(t)
+	db := seedItemsSimilarFixture(t, helpersTestDefaultDBPath(t, "zotio"))
+	if err := db.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	if out := runItemsSimilarCommand(t, &rootFlags{quiet: true}, "similar", "SRC"); len(out) != 0 {
+		t.Errorf("--quiet printed %q", out)
+	}
+	out := string(runItemsSimilarCommand(t, &rootFlags{csv: true}, "similar", "SRC", "--limit", "1"))
+	header, rows, _ := strings.Cut(out, "\n")
+	if !strings.Contains(header, "key") || !strings.Contains(header, ",") || !strings.Contains(rows, "SIM") {
+		t.Errorf("--csv output = %q, want a CSV header and the hit", out)
+	}
+}
+
 func TestItemsSimilarNoStoreRefusesLoudly(t *testing.T) {
 	isolateItemsSimilarStore(t)
 	flags := &rootFlags{}
