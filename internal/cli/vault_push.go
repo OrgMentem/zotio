@@ -1082,7 +1082,8 @@ func extractNotesRegion(body string) (string, bool) {
 	if rel < 0 {
 		return "", false
 	}
-	return strings.Trim(body[after:after+rel], "\n"), true
+	// LF only, so a CRLF copy of a note hashes and pushes like the original.
+	return strings.Trim(strings.ReplaceAll(body[after:after+rel], "\r\n", "\n"), "\n"), true
 }
 
 func parseStateComment(body string) (pushState, error) {
