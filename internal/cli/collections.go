@@ -82,7 +82,7 @@ func verifyMirrorCollectionExists(ctx context.Context, db *store.Store, key stri
 			// mirror does not exist there (exit 3); collections that were
 			// never synced say nothing about the key (exit 9).
 			if _, lastSynced, _, syncErr := db.GetSyncStateContext(ctx, "collections"); syncErr == nil && lastSynced.IsZero() {
-				return preconditionErr(fmt.Errorf("no local data for %q. Run 'zotio sync' first", "collections"))
+				return preconditionErr(fmt.Errorf("no local data for %q. Run '%s' first", "collections", syncCommandFor("zotio sync")))
 			}
 			return notFoundErr(collectionMissingFromMirror(key))
 		}
@@ -92,7 +92,7 @@ func verifyMirrorCollectionExists(ctx context.Context, db *store.Store, key stri
 }
 
 func collectionMissingFromMirror(key string) error {
-	return fmt.Errorf("collection %q not found in the local mirror; run 'zotio sync' if it was created recently", key)
+	return fmt.Errorf("collection %q not found in the local mirror; run '%s' if it was created recently", key, syncCommandFor("zotio sync"))
 }
 
 // printCollectionsRead renders a collection read for every output mode: the

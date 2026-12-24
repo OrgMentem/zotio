@@ -134,7 +134,7 @@ func fetchAllLiveTrash(ctx context.Context, c *client.Client, flags *rootFlags, 
 	}
 	prov := attachFreshness(DataProvenance{Source: "live"}, flags)
 	if len(entries) > 0 && !flags.dryRun {
-		writeThroughCache(ctx, "items-trash", data)
+		writeThroughCacheForPath(ctx, c, "items-trash", path, data)
 	}
 	return data, prov, nil
 }

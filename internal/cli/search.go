@@ -256,13 +256,13 @@ Items in the trash are not results on any data source, as in the live API.`,
 					}
 				}
 				if liveErr != nil {
-					return preconditionErr(fmt.Errorf("Zotero API unreachable and there is no local mirror for this library to search instead. Run 'zotio sync' to enable offline access.\n\nOriginal error: %w", liveErr))
+					return preconditionErr(fmt.Errorf("Zotero API unreachable and there is no local mirror for this library to search instead. Run '%s' to enable offline access.\n\nOriginal error: %w", syncCommandFor("zotio sync"), liveErr))
 				}
-				return preconditionErr(fmt.Errorf("there is no local mirror for this library, so nothing was searched. Run 'zotio sync' to populate it"))
+				return preconditionErr(fmt.Errorf("there is no local mirror for this library, so nothing was searched. Run '%s' to populate it", syncCommandFor("zotio sync")))
 			}
 			db, err := store.OpenReadOnlyContext(cmd.Context(), dbPath)
 			if err != nil {
-				return fmt.Errorf("opening local database: %w\nRun 'zotio sync' first to populate the local database.", err)
+				return fmt.Errorf("opening local database: %w\nRun '%s' first to populate the local database.", err, syncCommandFor("zotio sync"))
 			}
 			defer db.Close()
 			// The store reads 0 as its default page size; a negative limit is
@@ -317,9 +317,9 @@ Items in the trash are not results on any data source, as in the live API.`,
 				}
 				if !ready {
 					if liveErr != nil {
-						return preconditionErr(fmt.Errorf("Zotero API unreachable and no synced full text was indexed to search. Run 'zotio sync --fulltext' to index PDF text for offline search.\n\nOriginal error: %w", liveErr))
+						return preconditionErr(fmt.Errorf("Zotero API unreachable and no synced full text was indexed to search. Run '%s' to index PDF text for offline search.\n\nOriginal error: %w", syncCommandFor("zotio sync --fulltext"), liveErr))
 					}
-					return preconditionErr(fmt.Errorf("no synced full text to search. Run 'zotio sync --fulltext' to index PDF text for offline search"))
+					return preconditionErr(fmt.Errorf("no synced full text to search. Run '%s' to index PDF text for offline search", syncCommandFor("zotio sync --fulltext")))
 				}
 			}
 			// An empty answer from a mirror file that never completed an items
@@ -329,7 +329,7 @@ Items in the trash are not results on any data source, as in the live API.`,
 			if len(results) == 0 {
 				if hydrateErr := requireLocalResourceHydrated(cmd.Context(), db, "items"); hydrateErr != nil {
 					if liveErr != nil {
-						return preconditionErr(fmt.Errorf("Zotero API unreachable and the local mirror cannot answer (%w). Run 'zotio sync' to enable offline access.\n\nOriginal error: %w", hydrateErr, liveErr))
+						return preconditionErr(fmt.Errorf("Zotero API unreachable and the local mirror cannot answer (%w). Run '%s' to enable offline access.\n\nOriginal error: %w", hydrateErr, syncCommandFor("zotio sync"), liveErr))
 					}
 					return preconditionErr(fmt.Errorf("the local mirror cannot answer (%w), so nothing was searched", hydrateErr))
 				}

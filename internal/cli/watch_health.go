@@ -314,7 +314,7 @@ func (m *watchHealthMonitor) report(ctx context.Context) (healthReport, error) {
 		return healthReport{}, fmt.Errorf("opening database: %w", err)
 	}
 	if rawDB == nil {
-		return healthReport{}, fmt.Errorf("library health: local store is not synced; run 'zotio sync' first")
+		return healthReport{}, fmt.Errorf("library health: local store is not synced; run '%s' first", syncCommandFor("zotio sync"))
 	}
 	defer rawDB.Close()
 	db := localQueryStore{Store: rawDB}

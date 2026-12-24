@@ -1168,7 +1168,7 @@ func TestWriteThroughCacheStoresKeyedDetailResponse(t *testing.T) {
 	const key = "DETAIL1"
 	payload := json.RawMessage(`{"key":"DETAIL1","version":1,"data":{"key":"DETAIL1","itemType":"book","title":"Cached detail"}}`)
 
-	writeThroughCache(context.Background(), "items", payload)
+	writeThroughCacheForPath(context.Background(), nil, "items", "", payload)
 
 	db, err := store.OpenReadOnlyContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
 	if err != nil {
@@ -1605,6 +1605,21 @@ func TestResolveReadLocalSchema(t *testing.T) {
 			if err != nil || json.Unmarshal(data, &rows) != nil || len(rows) != 1 || !strings.Contains(string(data), tc.want) {
 				t.Errorf("%s %s = %s, %v; want one row with %s", tc.path, tc.itemType, data, err, tc.want)
 			}
+		}
+	}
+}
+
+// A group run reads the group's own mirror, so the advice must sync that one.
+func TestLocalReadAdviceNamesTheGroup(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	saved := activeGroupIDLocked()
+	t.Cleanup(func() { setActiveGroupID(saved) })
+	for group, want := range map[string]string{"": "'zotio sync'", "4711": "'zotio sync --group 4711'"} {
+		setActiveGroupID(group)
+		_, _, err := resolveLocal(context.Background(), "items", false, "/items", nil, "user_requested")
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("group %q: error = %v, want it to name %s", group, err, want)
 		}
 	}
 }

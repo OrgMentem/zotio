@@ -141,7 +141,7 @@ func emitSavedSearchLocalResults(cmd *cobra.Command, flags *rootFlags, definitio
 		return false, fmt.Sprintf("the local mirror could not be opened: %v", err), nil
 	}
 	if db == nil {
-		return false, "there is no local mirror; run 'zotio sync'", nil
+		return false, fmt.Sprintf("there is no local mirror; run '%s'", syncCommandFor("zotio sync")), nil
 	}
 	defer db.Close()
 
