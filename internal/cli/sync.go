@@ -296,7 +296,9 @@ direction only: it pulls into the mirror and never writes to Zotero.
 
 The read API is normally the Zotero desktop local API (http://localhost:23119),
 NOT api.zotero.org — so this mirrors what the desktop app currently holds, which
-lags your cloud library until Zotero itself syncs. 'zotio doctor' names the plane
+lags your cloud library until Zotero itself syncs. With Zotero 7 and 9, an
+incremental sync sees local changes only after Zotero has synced them; 'zotio
+sync --full' reads them earlier. 'zotio doctor' names the plane
 each cursor came from under cache.resources[].cursor_source. Version numbers are
 per-plane, so changing the configured base URL discards the cursor and resyncs.
 
