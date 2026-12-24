@@ -58,12 +58,14 @@ so local uncommitted changes never enter a release.
 
 **Pre-tag**
 
-> **Tag only a commit whose `ci` workflow is already green.** `release` does NOT
-> re-run `tidy`/`docs-drift`/`format`/`lint`/`test`, so a `go mod tidy` drift or
-> lint failure sails straight into a tagged release (this bit us on v0.6.0 — the
-> tag pointed at a commit with an untidy `go.mod`). Check the commit's CI first.
+> **Tag only a commit whose `ci` workflow is already green.** `release` runs
+> plain `go test`, the notices gate and `make lockstep`. It does NOT re-run
+> `tidy`/`docs-drift`/`format`/`lint`, the race and macOS tests, or the
+> cross-build, so a `go mod tidy` drift or lint failure sails straight into a
+> tagged release (this bit us on v0.6.0 — the tag pointed at a commit with an
+> untidy `go.mod`). Check the commit's CI first.
 
-> **`make ci` runs those same gates locally**, job for job, in about 2.5 minutes
+> **`make ci` runs those same gates locally** (except `docs-build`), in about 2.5 minutes
 > — including `-race` and the six-target cross-build. Neither is in `make test`,
 > and both are blind spots you cannot reason your way out of: v0.19.0 was pushed
 > green locally and failed CI three times over — a data race two new tests had
@@ -162,8 +164,9 @@ so local uncommitted changes never enter a release.
      --pattern '*.mcpb' --dir "$workdir/mcpb"
    python3 scripts/gen_server_json.py "$version" \
      --mcpb-dir "$workdir/mcpb" --out "$workdir/server.json"
-   jq -r '.packages[] | "\(.fileSha256)  \(.identifier | split("/")[-1])"' \
-     "$workdir/server.json" > "$workdir/mcpb.sha256"
+   gh release view "v${version}" --repo OrgMentem/zotio --json assets --jq \
+     '.assets[] | select(.name | endswith(".mcpb")) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' \
+     > "$workdir/mcpb.sha256"
    (cd "$workdir/mcpb" && sha256sum -c "$workdir/mcpb.sha256")
    curl -fsS \
      "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OrgMentem%2Fzotio/versions/${version}" \
@@ -239,7 +242,8 @@ so local uncommitted changes never enter a release.
   GitHub Actions OIDC service. During an Actions outage the token fetch returns
   non-JSON and cosign dies with `invalid character 'u'`. Check status first.
 - **WinGet needs non-prerelease semver.** A `-rc`/`-beta` tag skips the WinGet
-  publisher (GoReleaser `prerelease: auto`). Scoop/Homebrew still run.
+  publisher (`skip_upload: auto`) and becomes a GitHub prerelease. Scoop, Homebrew
+  and the MCP Registry still publish it.
 - **`publish_registry` sees "no assets to download" right after a release.**
   GitHub's release-by-tag views (`gh release view/download`,
   `/releases/tags/<tag>`) can lag the asset uploads while the release-ID assets
@@ -253,7 +257,7 @@ so local uncommitted changes never enter a release.
   recreate the tag, delete/recreate the GitHub release, or re-run GoReleaser.
   First use the commands in validation step 8 through the `sha256sum -c` line:
   they download the existing release's MCPB assets, regenerate `server.json` for
-  that exact version, and prove its recorded hashes match those assets. In the
+  that exact version, and check the files against the digests GitHub recorded. In the
   failed tag-triggered Actions run, choose **Re-run failed jobs**, not “Re-run
   all jobs.” The workflow's job boundary is intentional: only
   `publish_registry` reruns, downloads those same existing assets, regenerates
@@ -273,8 +277,6 @@ so local uncommitted changes never enter a release.
   both `publisher_version` and `publisher_sha256` in `release.yml`. Keep the
   archive download, `sha256sum -c`, and extraction as separate ordered commands;
   never pipe publisher bytes into `tar` or execute before the check passes.
-- **`brews:` is deprecated** (GoReleaser renamed it toward `homebrew_casks`). It
-  still works on the pinned action; migrate deliberately, not mid-release.
 - **`go install` does not work** — the module path is bare `module zotio`, not a
   fetchable URL. Don't advertise it. Source installs use
   `git clone && go build -o zotio ./cmd/zotio`.
