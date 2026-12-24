@@ -200,7 +200,8 @@ func listPDFsLimited(dir string, limit int) (pdfs []string, truncated bool, err 
 		return nil, false, fmt.Errorf("reading %s: %w", dir, err)
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".pdf") {
+		// macOS keeps a file's metadata in "._name" on volumes that cannot.
+		if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".pdf") || strings.HasPrefix(e.Name(), "._") {
 			continue
 		}
 		if limit > 0 && len(pdfs) >= limit {
@@ -267,6 +268,15 @@ func buildLibraryDOIIndex(ctx context.Context, db *store.Store) (libraryDOIIndex
 	if err != nil {
 		return idx, fmt.Errorf("indexing PDF attachments: %w", err)
 	}
+	// Of several items with one DOI, the one that has a PDF stands for the
+	// work: a PDF must not be attached beside it.
+	add := func(index map[string]libItem, doi string, item libItem) {
+		doi = strings.ToLower(doi)
+		if prior, ok := index[doi]; !ok || item.hasPDF && !prior.hasPDF {
+			index[doi] = item
+		}
+	}
+	byArxiv := map[string]libItem{}
 	for _, raw := range items {
 		var obj map[string]any
 		if json.Unmarshal(raw, &obj) != nil {
@@ -282,7 +292,9 @@ func buildLibraryDOIIndex(ctx context.Context, db *store.Store) (libraryDOIIndex
 			extra, _ := stringValue(data["extra"])
 			doi = extraDOI(extra)
 		}
-		if doi == "" {
+		// An arXiv PDF is identified by arXiv's own DOI, which few items hold.
+		arxivID := ownArxivID(obj)
+		if doi == "" && arxivID == "" {
 			continue
 		}
 		key, _ := stringValue(data["key"])
@@ -290,7 +302,19 @@ func buildLibraryDOIIndex(ctx context.Context, db *store.Store) (libraryDOIIndex
 			key, _ = stringValue(obj["key"])
 		}
 		title, _ := stringValue(data["title"])
-		idx.byDOI[strings.ToLower(doi)] = libItem{key: key, title: title, hasPDF: withPDF[key]}
+		item := libItem{key: key, title: title, hasPDF: withPDF[key]}
+		if doi != "" {
+			add(idx.byDOI, doi, item)
+		}
+		if arxivID != "" {
+			add(byArxiv, arxivSelfDOICanonicalPrefix+arxivID, item)
+		}
+	}
+	// An item that holds the DOI itself comes before one that names the paper.
+	for doi, item := range byArxiv {
+		if _, ok := idx.byDOI[doi]; !ok {
+			idx.byDOI[doi] = item
+		}
 	}
 	return idx, nil
 }

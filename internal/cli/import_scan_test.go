@@ -243,6 +243,16 @@ func TestBuildLibraryDOIIndex(t *testing.T) {
 		json.RawMessage(`{"key":"I2","data":{"key":"I2","itemType":"journalArticle","title":"B","DOI":"10.2/b"}}`),
 		json.RawMessage(`{"key":"I3","data":{"key":"I3","itemType":"book","title":"C"}}`),
 		json.RawMessage(`{"key":"I4","data":{"key":"I4","itemType":"film","title":"D","extra":"tex.x: y\nDOI: 10.3/D"}}`),
+		// The published article names its preprint; the preprint is an item too.
+		json.RawMessage(`{"key":"X2","data":{"key":"X2","itemType":"journalArticle","title":"G","DOI":"10.5/g","extra":"arXiv: 2302.00001"}}`),
+		json.RawMessage(`{"key":"AT3","data":{"key":"AT3","itemType":"attachment","parentItem":"X2","contentType":"application/pdf"}}`),
+		json.RawMessage(`{"key":"X3","data":{"key":"X3","itemType":"preprint","title":"G","DOI":"10.48550/arXiv.2302.00001"}}`),
+		json.RawMessage(`{"key":"X1","data":{"key":"X1","itemType":"preprint","title":"E","archiveID":"arXiv:2301.08745","extra":"arXiv: 2301.08745"}}`),
+		// Two items for one work: the one with the PDF stands for it.
+		json.RawMessage(`{"key":"P1","data":{"key":"P1","itemType":"journalArticle","title":"F","DOI":"10.4/f","dateModified":"2026-01-01T00:00:00Z"}}`),
+		json.RawMessage(`{"key":"P2","data":{"key":"P2","itemType":"journalArticle","title":"F","DOI":"10.4/F","dateModified":"2020-01-01T00:00:00Z"}}`),
+		json.RawMessage(`{"key":"P0","data":{"key":"P0","itemType":"journalArticle","title":"F","DOI":"10.4/f","dateModified":"2019-01-01T00:00:00Z"}}`),
+		json.RawMessage(`{"key":"AT2","data":{"key":"AT2","itemType":"attachment","parentItem":"P2","contentType":"application/pdf"}}`),
 		json.RawMessage(`{"key":"ATT","data":{"key":"ATT","itemType":"attachment","parentItem":"I1","contentType":"application/pdf"}}`),
 	}
 	if _, _, err := db.UpsertBatch("items", items); err != nil {
@@ -253,8 +263,17 @@ func TestBuildLibraryDOIIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildLibraryDOIIndex: %v", err)
 	}
-	if len(idx.byDOI) != 3 {
-		t.Errorf("indexed %d DOIs, want 3 (%v)", len(idx.byDOI), idx.byDOI)
+	if li := idx.byDOI["10.48550/arxiv.2301.08745"]; li.key != "X1" {
+		t.Errorf("arXiv entry = %+v, want key X1", li)
+	}
+	if li := idx.byDOI["10.4/f"]; li.key != "P2" || !li.hasPDF {
+		t.Errorf("shared DOI entry = %+v, want P2, which has the PDF", li)
+	}
+	if li := idx.byDOI["10.48550/arxiv.2302.00001"]; li.key != "X3" {
+		t.Errorf("preprint DOI entry = %+v, want X3, which holds it", li)
+	}
+	if len(idx.byDOI) != 7 {
+		t.Errorf("indexed %d DOIs, want 7 (%v)", len(idx.byDOI), idx.byDOI)
 	}
 	// A type without a DOI field keeps its DOI in Extra.
 	if li := idx.byDOI["10.3/d"]; li.key != "I4" {
@@ -913,5 +932,15 @@ func TestExtractPDFDOIBoundsHostileFiles(t *testing.T) {
 				t.Fatalf("scan took %s", elapsed)
 			}
 		})
+	}
+}
+
+func TestListPDFsSkipsAppleDoubleFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeScanFile(t, dir, "._paper.pdf", "\x00\x05\x16\x07")
+	want := writeScanFile(t, dir, "paper.pdf", "%PDF-1.4")
+	pdfs, _, err := listPDFsLimited(dir, 0)
+	if err != nil || len(pdfs) != 1 || pdfs[0] != want {
+		t.Fatalf("pdfs = %v (err %v), want only %s", pdfs, err, want)
 	}
 }
