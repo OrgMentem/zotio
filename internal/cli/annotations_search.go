@@ -3,10 +3,10 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -72,9 +72,6 @@ and annotations timeline.`,
 				if !scoped {
 					return nil, nil
 				}
-				if terr := requireMirrorScopeTargets(cmd.Context(), db, spec); terr != nil {
-					return nil, terr
-				}
 				result, rerr := resolveScopeLive(cmd.Context(), flags, localQueryStore{Store: db}, spec)
 				if rerr != nil {
 					return nil, rerr
@@ -106,6 +103,21 @@ and annotations timeline.`,
 				if autoFallback {
 					if herr := requireLocalResourceHydrated(cmd.Context(), db, "items"); herr != nil {
 						return false, nil
+					}
+				}
+				if scoped {
+					ierr := requireScopeItems(spec, func(key string) error {
+						_, gerr := db.GetContext(cmd.Context(), "items", key)
+						if !errors.Is(gerr, store.ErrNotFound) {
+							return gerr
+						}
+						if herr := requireLocalResourceHydrated(cmd.Context(), db, "items"); herr != nil {
+							return herr
+						}
+						return notFoundErr(fmt.Errorf("item %s not found in the local mirror; run 'zotio sync'", key))
+					})
+					if ierr != nil {
+						return true, ierr
 					}
 				}
 				parentKeys, serr := resolveCohort(db)
@@ -145,11 +157,26 @@ and annotations timeline.`,
 			// failure so auto mode can tell an unreachable Zotero from a
 			// rejected request.
 			searchLive := func(reason string) error {
+				c, cerr := flags.newClient()
+				if cerr != nil {
+					return cerr
+				}
 				// The live API has no grand-parent filter, so a scoped live
 				// search resolves the cohort from the mirror and filters
 				// client-side.
 				var cohort map[string]bool
 				if scoped {
+					// The item may be newer than the mirror, so ask the API.
+					ierr := requireScopeItems(spec, func(key string) error {
+						_, gerr := c.Get("/items/"+url.PathEscape(key), nil)
+						if apiStatus(gerr) == 404 {
+							return notFoundErr(fmt.Errorf("item %s not found", key))
+						}
+						return gerr
+					})
+					if ierr != nil {
+						return ierr
+					}
 					db, oerr := openStoreForRead(cmd.Context(), "zotio")
 					if oerr != nil {
 						return fmt.Errorf("--scope %s needs the local store: %w", flagScope, oerr)
@@ -168,10 +195,6 @@ and annotations timeline.`,
 					}
 				}
 
-				c, cerr := flags.newClient()
-				if cerr != nil {
-					return cerr
-				}
 				// Zotero's default quick-search mode (titleCreatorYear) never
 				// looks at annotation text, so search every field and keep only
 				// the annotations whose own text, comment or tags match:
@@ -270,34 +293,19 @@ and annotations timeline.`,
 	return cmd
 }
 
-// requireMirrorScopeTargets reports an item or collection arm that the mirror
-// does not hold as not found, as timeline and export do; resolving it alone
-// gives an empty cohort. A resource the mirror never synced cannot answer, so it
-// passes.
-func requireMirrorScopeTargets(ctx context.Context, db *store.Store, spec scopeSpec) error {
+// requireScopeItems reports an item: arm that names no item as not found, as
+// timeline and export do: resolveScope returns such a key unchecked.
+func requireScopeItems(spec scopeSpec, require func(key string) error) error {
 	arms := []scopeSpec{spec}
 	if spec.Type == scopeTypeIntersection {
 		arms = spec.Arms
 	}
 	for _, arm := range arms {
-		var resourceType string
-		switch arm.Type {
-		case "item":
-			resourceType = "items"
-		case "collection":
-			resourceType = "collections"
-		default:
+		if arm.Type != "item" {
 			continue
 		}
-		_, err := db.GetContext(ctx, resourceType, arm.Value)
-		if errors.Is(err, store.ErrNotFound) {
-			if requireLocalResourceHydrated(ctx, db, resourceType) == nil {
-				return notFoundErr(fmt.Errorf("%s %s not found", arm.Type, arm.Value))
-			}
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("reading local %s %s: %w", arm.Type, arm.Value, err)
+		if err := require(arm.Value); err != nil {
+			return err
 		}
 	}
 	return nil
