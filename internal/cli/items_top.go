@@ -19,7 +19,7 @@ func newItemsTopCmd(flags *rootFlags) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:         "top",
-		Short:       "List top-level items only (excludes attachments and notes)",
+		Short:       "List top-level items only (excludes child items)",
 		Example:     "  zotio items top --limit 20 --item-type journalArticle",
 		Annotations: map[string]string{"zotio:endpoint": "items.top", "zotio:method": "GET", "zotio:path": "/items/top", "mcp:read-only": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
