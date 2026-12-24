@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -119,6 +120,35 @@ func TestExportSnapshotV3MirrorVerificationIgnoresChangedFeedVersions(t *testing
 	}
 	if report.Summary.Unchanged != len(fixture.items) || report.Resources.Collections.Summary.Unchanged != len(fixture.collections) || report.Resources.Searches.Summary.Unchanged != len(fixture.searches) {
 		t.Fatalf("mirror version churn was not ignored: %s", stdout)
+	}
+}
+
+// A trash write keeps the live row beside the trash row until the next sync, and
+// a trashed parent takes its children with it, as on the desktop.
+func TestExportSnapshotV3MirrorLeavesOutJustTrashedItems(t *testing.T) {
+	fixture := newSnapshotV3Fixture()
+	isolateSnapshotV3(t, fixture.serveTest(t))
+	fixture.seed(t, "items", "items-trash", "collections", "searches")
+	db, err := store.OpenWithContext(t.Context(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrorTrashedItem(db, localQueryStore{Store: db}, "ITEM2222")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for scope, want := range map[string][]string{
+		"library":             {"ITEM5555", "ITEM6666"},
+		"collection:RUTT2222": {"ITEM6666"},
+	} {
+		_, lf := mustExportSnapshotV3(t, "local", scope)
+		keys := make([]string, 0, len(lf.Items))
+		for _, item := range lf.Items {
+			keys = append(keys, item.Key)
+		}
+		if !slices.Equal(keys, want) {
+			t.Errorf("%s: archived %v, want %v", scope, keys, want)
+		}
 	}
 }
 
