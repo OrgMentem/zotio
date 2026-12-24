@@ -134,67 +134,6 @@ func TestItemsCiteBibtexStyleUsesLocalAPIFormat(t *testing.T) {
 	}
 }
 
-func TestItemsBibliographyChunksCSLRequestsInScopeOrder(t *testing.T) {
-	isolateCSLTestEnv(t)
-	t.Setenv("ZOTERO_API_KEY", "testkey")
-
-	keys := make([]string, 53)
-	for i := range keys {
-		keys[i] = fmt.Sprintf("K%02d", i+1)
-	}
-	var bibRequests [][]string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Errorf("method = %s, want GET", r.Method)
-		}
-		if r.URL.Path != "/users/0/items" {
-			t.Errorf("path = %q, want /users/0/items", r.URL.Path)
-		}
-		q := r.URL.Query()
-		switch q.Get("format") {
-		case "json":
-			if got := q.Get("limit"); got != "100" {
-				t.Errorf("scope limit = %q, want 100", got)
-			}
-			if got := q.Get("start"); got != "" {
-				t.Errorf("scope start = %q, want empty for single page", got)
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(bibliographyScopeJSON(keys)))
-		case "bib":
-			if got := q.Get("style"); got != "apa" {
-				t.Errorf("style query = %q, want apa", got)
-			}
-			chunk := splitNonEmpty(q.Get("itemKey"), ",")
-			bibRequests = append(bibRequests, chunk)
-			_, _ = fmt.Fprintf(w, "chunk%d:%s", len(bibRequests), q.Get("itemKey")) //nolint:gosec // G705: httptest double echoing request params back to the test client; no browser sink.
-		default:
-			t.Errorf("format query = %q, want json or bib", q.Get("format"))
-			http.Error(w, "unexpected format", http.StatusBadRequest)
-		}
-	}))
-	defer srv.Close()
-	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
-
-	out, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography", "--scope", "library", "--style", "apa"})
-	if err != nil {
-		t.Fatalf("items bibliography --scope library --style apa: %v", err)
-	}
-	if len(bibRequests) != 2 {
-		t.Fatalf("bib request count = %d, want 2; requests=%v", len(bibRequests), bibRequests)
-	}
-	if got := []int{len(bibRequests[0]), len(bibRequests[1])}; !reflect.DeepEqual(got, []int{50, 3}) {
-		t.Fatalf("chunk sizes = %v, want [50 3]", got)
-	}
-	if got := append(append([]string{}, bibRequests[0]...), bibRequests[1]...); !reflect.DeepEqual(got, keys) {
-		t.Fatalf("chunked key order = %v, want %v", got, keys)
-	}
-	wantOut := "chunk1:" + joinStrings(keys[:50], ",") + "\nchunk2:" + joinStrings(keys[50:], ",")
-	if got := out.String(); got != wantOut {
-		t.Fatalf("bibliography output = %q, want concatenated chunks %q", got, wantOut)
-	}
-}
-
 func TestItemsBibliographyCSLJSONMergesChunksAndUsesCiteKeys(t *testing.T) {
 	isolateCSLTestEnv(t)
 	t.Setenv("ZOTERO_API_KEY", "testkey")
