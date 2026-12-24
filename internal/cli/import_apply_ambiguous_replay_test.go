@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -388,5 +389,46 @@ func TestImportApplyLinkedFileAttachIsIdempotent(t *testing.T) {
 				t.Fatalf("POST /items count = %d, want 1 across both applies", posts)
 			}
 		})
+	}
+}
+
+// Deleting the entry that failed must not renumber the write tokens of the
+// entries after it: Zotero would accept them as new items. Two identical
+// entries still get a token each.
+func TestImportApplyWriteTokensSurviveADeletedEntry(t *testing.T) {
+	var tokens []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			tokens = append(tokens, r.Header.Get("Zotero-Write-Token"))
+			_, _ = fmt.Fprintf(w, `{"success":{"0":"NEWKEY%02d"},"unchanged":{},"failed":{}}`, len(tokens)+10)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"itemType":"journalArticle","title":"","creators":[]}`)
+	}))
+	defer srv.Close()
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+
+	apply := func(titles ...string) []string {
+		t.Helper()
+		tokens = nil
+		m := importManifest{SchemaVersion: importManifestSchemaVersion}
+		for _, title := range titles {
+			m.Entries = append(m.Entries, importManifestEntry{
+				Action: "create", Status: "resolved", Title: title,
+				Item: map[string]any{"itemType": "journalArticle", "title": title},
+			})
+		}
+		if _, _, err := runImportApplyTestCmdWithFlags(t, &rootFlags{asJSON: true, via: "web", yes: true, maxChanges: -1}, []string{writeImportApplyTestManifest(t, m)}); err != nil {
+			t.Fatalf("import apply: %v", err)
+		}
+		return tokens
+	}
+	full := apply("Rejected", "Second", "Second")
+	if len(full) != 3 || full[1] == full[2] {
+		t.Fatalf("tokens = %v, want three with the identical entries apart", full)
+	}
+	if edited := apply("Second", "Second"); !slices.Equal(edited, full[1:]) {
+		t.Fatalf("tokens after deleting the first entry = %v, want %v", edited, full[1:])
 	}
 }
