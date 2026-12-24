@@ -211,6 +211,40 @@ func TestAnnotationsForItems(t *testing.T) {
 	}
 }
 
+// A standalone PDF is its own top-level item: its highlights belong to its key,
+// and asking for a child attachment's key still returns nothing.
+func TestAnnotationsOfAStandaloneAttachment(t *testing.T) {
+	s, err := OpenWithContext(context.Background(), filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+	if _, _, err := s.UpsertBatch("items", []json.RawMessage{
+		json.RawMessage(`{"key":"SOLO","version":1,"data":{"key":"SOLO","itemType":"attachment"}}`),
+		json.RawMessage(`{"key":"ANSOLO","version":1,"data":{"key":"ANSOLO","itemType":"annotation","parentItem":"SOLO"}}`),
+		json.RawMessage(`{"key":"TOP","version":1,"data":{"key":"TOP","itemType":"book"}}`),
+		json.RawMessage(`{"key":"CHILD","version":1,"data":{"key":"CHILD","itemType":"attachment","parentItem":"TOP"}}`),
+		json.RawMessage(`{"key":"ANCHILD","version":1,"data":{"key":"ANCHILD","itemType":"annotation","parentItem":"CHILD"}}`),
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	grouped, err := s.AnnotationsForItems([]string{"SOLO", "TOP", "CHILD"})
+	if err != nil {
+		t.Fatalf("AnnotationsForItems: %v", err)
+	}
+	for key, want := range map[string]string{"SOLO": "ANSOLO", "TOP": "ANCHILD", "CHILD": ""} {
+		single, err := s.AnnotationsForItemContext(context.Background(), key)
+		if err != nil {
+			t.Fatalf("AnnotationsForItemContext(%s): %v", key, err)
+		}
+		for name, rows := range map[string][]json.RawMessage{"AnnotationsForItemContext": single, "AnnotationsForItems": grouped[key]} {
+			if want == "" && len(rows) != 0 || want != "" && (len(rows) != 1 || !bytes.Contains(rows[0], []byte(want))) {
+				t.Errorf("%s(%s) = %s, want %q", name, key, rows, want)
+			}
+		}
+	}
+}
+
 // TestAnnotationsForItemsExcludeTrash covers the write-through window: zotio's
 // own trash leaves the row in BOTH 'items' and 'items-trash' until the next
 // sync, and trashing an attachment or a top item takes its annotations along.
