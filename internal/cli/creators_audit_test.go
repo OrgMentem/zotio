@@ -720,3 +720,16 @@ func TestCreatorsAuditOneRuneCJKGivenNameIsNotAnInitial(t *testing.T) {
 		}
 	}
 }
+
+func TestCreatorsAuditKeepsDistinctInstitutionsApart(t *testing.T) {
+	creatorAuditSeedCommandStore(t,
+		creatorAuditTestItem("K1", "One", "", nil, creatorAuditNameCreator("University of California")),
+		creatorAuditTestItem("K2", "Two", "", nil, creatorAuditNameCreator("University of Southern California")),
+		creatorAuditTestItem("K3", "Three", "", nil, creatorAuditNameCreator("J. Doe")),
+		creatorAuditTestItem("K4", "Four", "", nil, creatorAuditNameCreator("John Doe")),
+	)
+	report, _ := creatorAuditRunJSONCommand(t)
+	if len(report.Groups) != 1 || report.Groups[0].Canonical != "John Doe" {
+		t.Fatalf("groups = %+v, want only the initial/full-name pair John Doe", report.Groups)
+	}
+}
