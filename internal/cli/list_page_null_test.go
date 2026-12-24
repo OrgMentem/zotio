@@ -179,6 +179,8 @@ func (nullBatchClient) GetWithVersionContext(context.Context, string, map[string
 	return json.RawMessage("null"), 1, nil
 }
 
+func (nullBatchClient) Plane() string { return "test://null-batch" }
+
 func TestReapedCollectionRefetchRefusesNullBatch(t *testing.T) {
 	syncTestWithHumanFriendly(t, false)
 	ctx := context.Background()
