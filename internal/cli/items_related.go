@@ -65,6 +65,9 @@ never matched to an item with the same key in this library.`,
 		Example:     "  zotio items related ABCD2345\n  zotio items related ABCD2345 --json",
 		Annotations: map[string]string{"mcp:read-only": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireMirrorOnlySource(flags, cmd.CommandPath()); err != nil {
+				return err
+			}
 			report, found, synced, err := itemRelatedReportFromLocalStore(cmd.Context(), args[0], flags.group)
 			if err != nil {
 				return err
@@ -75,8 +78,22 @@ never matched to an item with the same key in this library.`,
 			if !found {
 				return graphNotFound(args[0])
 			}
-			if flags.asJSON {
+			tabular := flags.csv || flags.plain
+			if flags.asJSON || (!tabular && (flags.compact || flags.selectFields != "")) {
 				return printCommandJSON(cmd.OutOrStdout(), report, flags)
+			}
+			if flags.quiet {
+				return nil
+			}
+			if tabular {
+				rows, err := json.Marshal(report.Related)
+				if err != nil {
+					return err
+				}
+				if report.Truncated {
+					fmt.Fprintf(cmd.ErrOrStderr(), "note: truncated at %d edge(s).\n", graphNodeCap)
+				}
+				return printOutputWithFlags(cmd.OutOrStdout(), rows, flags)
 			}
 			return printItemRelatedReport(cmd, report)
 		},
