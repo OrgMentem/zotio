@@ -264,10 +264,24 @@ func healthBadgeForReport(report healthReport, label string) healthBadge {
 		badge.Color = "orange"
 		return badge
 	}
+	// A check that did not run left something unverified, so a clean result is
+	// not certified, gate or no gate.
+	skipped := len(report.Skipped)
+	incomplete := func(clean string) healthBadge {
+		noun := "check"
+		if skipped > 1 {
+			noun = "checks"
+		}
+		badge.Message = fmt.Sprintf("%s (%d %s skipped)", clean, skipped, noun)
+		badge.Color = "lightgrey"
+		return badge
+	}
 	// baseline badges tell the delta story once an existing baseline was read.
 	if report.Baseline != nil && report.Baseline.Established {
 		newSummary := healthSummaryForFindings(report.Baseline.New)
 		switch {
+		case newSummary.Total == 0 && skipped > 0:
+			return incomplete("no new findings")
 		case newSummary.Total == 0:
 			badge.Message = "no new findings"
 			badge.Color = "brightgreen"
@@ -283,6 +297,8 @@ func healthBadgeForReport(report healthReport, label string) healthBadge {
 	if report.Summary.Total > 0 {
 		badge.Message = fmt.Sprintf("%d findings", report.Summary.Total)
 		badge.Color = "yellow"
+	} else if skipped > 0 {
+		return incomplete("no findings")
 	}
 	return badge
 }
