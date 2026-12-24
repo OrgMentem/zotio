@@ -268,7 +268,7 @@ func TestDataCitePublisherTolerationAcceptsBothShapes(t *testing.T) {
 			if name == "null" {
 				wantPublisher = ""
 			}
-			got, _ := item["publisher"].(string)
+			got, _ := item["repository"].(string)
 			if got != wantPublisher {
 				t.Errorf("publisher = %q, want %q", got, wantPublisher)
 			}
@@ -312,6 +312,24 @@ func TestArxivIDFromSelfDOIFoldsCase(t *testing.T) {
 	} {
 		if got := arxivIDFromSelfDOI(tc.in); got != tc.want {
 			t.Errorf("arxivIDFromSelfDOI(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// Zotero rejects "publisher" on types that name the field otherwise.
+func TestDataCitePublisherUsesTheFieldOfTheType(t *testing.T) {
+	for general, field := range map[string]string{
+		"Dataset": "repository", "Software": "company", "Dissertation": "university",
+		"Report": "institution", "Preprint": "repository", "Book": "publisher",
+	} {
+		item := dataCiteItemFromAttributes(dataCiteAttributes{
+			Types: dataCiteTypes{ResourceTypeGeneral: general}, Publisher: dataCiteName{Name: "Zenodo"},
+		}, "10.5281/zenodo.1")
+		if item[field] != "Zenodo" {
+			t.Errorf("%s: %s = %v, want Zenodo", general, field, item[field])
+		}
+		if _, ok := item["publisher"]; ok && field != "publisher" {
+			t.Errorf("%s keeps an undefined publisher field: %v", general, item)
 		}
 	}
 }

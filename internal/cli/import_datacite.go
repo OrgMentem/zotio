@@ -172,11 +172,20 @@ func dataCiteItemFromAttributes(attrs dataCiteAttributes, requestedDOI string) m
 		item["repository"] = "arXiv"
 		item["extra"] = "arXiv: " + id
 	} else if publisher := strings.TrimSpace(attrs.Publisher.Name); publisher != "" {
-		if item["itemType"] == "preprint" {
-			item["repository"] = publisher
-		} else {
-			item["publisher"] = publisher
+		// Zotero names the publisher differently per type and rejects a
+		// field the type does not define.
+		field := "publisher"
+		switch item["itemType"] {
+		case "preprint", "dataset":
+			field = "repository"
+		case "computerProgram":
+			field = "company"
+		case "thesis":
+			field = "university"
+		case "report":
+			field = "institution"
 		}
+		item[field] = publisher
 	}
 
 	if container := strings.TrimSpace(attrs.Container.Title); container != "" {

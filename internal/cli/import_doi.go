@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -24,6 +25,7 @@ type crossRefWorkResponse struct {
 type crossRefWork struct {
 	Title          []string            `json:"title"`
 	Author         []crossRefAuthor    `json:"author"`
+	Editor         []crossRefAuthor    `json:"editor"`
 	Published      crossRefDate        `json:"published"`
 	DOI            string              `json:"DOI"`
 	Type           string              `json:"type"`
@@ -50,7 +52,9 @@ type crossRefReference struct {
 type crossRefAuthor struct {
 	Family string `json:"family"`
 	Given  string `json:"given"`
-	ORCID  string `json:"ORCID"`
+	// Name is set instead of the split parts for an organisation.
+	Name  string `json:"name"`
+	ORCID string `json:"ORCID"`
 }
 
 type crossRefDate struct {
@@ -96,18 +100,19 @@ wins over --yes.`,
 			if err := validateDOIArg(args[0]); err != nil {
 				return err
 			}
+			doi := normalizeDOI(args[0])
 			if err := validateImportDestination(flagCollection); err != nil {
 				return err
 			}
 			if resolveMutationMode(flags).Apply {
-				preflight := doiImportPreflightOps(args[0], flagFetchPDF)
+				preflight := doiImportPreflightOps(doi, flagFetchPDF)
 				if gateFailure := mutation.CheckGates(mutationOptions(flags), preflight); gateFailure != nil {
 					env, runErr := runMutation(cmd.Context(), flags, "import.doi", preflight)
 					return renderMutationResult(cmd, flags, env, runErr, nil)
 				}
 			}
 
-			item, err := fetchDOIItem(cmd, flags.timeout, args[0])
+			item, err := fetchDOIItem(cmd, flags.timeout, doi)
 			if err != nil {
 				return err
 			}
@@ -116,10 +121,10 @@ wins over --yes.`,
 			var res itemCreateResult
 			ops := []mutation.Op{{
 				ID:   "import.doi",
-				Key:  args[0],
+				Key:  doi,
 				Kind: "item_create",
 				Changes: []mutation.Change{
-					{Field: "doi", Add: args[0]},
+					{Field: "doi", Add: doi},
 					{Field: "item", Add: item},
 				},
 				Apply: func() (string, any, error) {
@@ -145,13 +150,13 @@ wins over --yes.`,
 					} else {
 						res, err = routeCreateItem(cmd.Context(), flags, c, item, itemCreateSourceURI(item), cmd.Flags().Changed("to"))
 					}
-					return singleItemCreateApplyResult(res, err, args[0])
+					return singleItemCreateApplyResult(res, err, doi)
 				},
 			}}
 			if flagFetchPDF {
 				ops = append(ops, mutation.Op{
 					ID:   "import.doi:resolver-pdf",
-					Key:  args[0],
+					Key:  doi,
 					Kind: "attachment_create",
 					Changes: []mutation.Change{{
 						Field: "attachment",
@@ -278,7 +283,15 @@ func crossRefItemFromWork(work crossRefWork, fallbackDOI string) map[string]any 
 		"itemType": crossRefItemType(work.Type),
 		"title":    firstCrossRefString(work.Title, fallbackDOI),
 	}
-	if creators := crossRefCreators(work.Author); len(creators) > 0 {
+	creators := crossRefCreators(work.Author)
+	switch item["itemType"] {
+	case "book", "bookSection", "conferencePaper":
+		for _, editor := range crossRefCreators(work.Editor) {
+			editor["creatorType"] = "editor"
+			creators = append(creators, editor)
+		}
+	}
+	if len(creators) > 0 {
 		item["creators"] = creators
 	}
 	if year := crossRefYear(work.Published); year != "" {
@@ -379,7 +392,7 @@ func crossRefItemType(crossRefType string) string {
 		return "report"
 	case "posted-content":
 		return "preprint"
-	case "book":
+	case "book", "edited-book", "monograph", "reference-book":
 		return "book"
 	default:
 		return "document"
@@ -390,6 +403,9 @@ func crossRefCreators(authors []crossRefAuthor) []map[string]any {
 	creators := make([]map[string]any, 0, len(authors))
 	for _, author := range authors {
 		creator := map[string]any{"creatorType": "author"}
+		if author.Family == "" && author.Given == "" && author.Name != "" {
+			creator["name"] = author.Name
+		}
 		if author.Given != "" {
 			creator["firstName"] = author.Given
 		}
@@ -404,15 +420,19 @@ func crossRefCreators(authors []crossRefAuthor) []map[string]any {
 }
 
 func crossRefYear(published crossRefDate) string {
-	if len(published.DateParts) == 0 || len(published.DateParts[0]) == 0 {
+	// CrossRef writes an unknown date as [[null]], which decodes to year 0.
+	if len(published.DateParts) == 0 || len(published.DateParts[0]) == 0 || published.DateParts[0][0] <= 0 {
 		return ""
 	}
 	return fmt.Sprintf("%d", published.DateParts[0][0])
 }
 
+// firstCrossRefString returns the first non-empty value as plain text: CrossRef
+// serves deposited XML entities ("Astronomy &amp; Astrophysics") and line
+// breaks unchanged.
 func firstCrossRefString(values []string, fallback string) string {
 	for _, value := range values {
-		if value != "" {
+		if value = strings.Join(strings.Fields(html.UnescapeString(value)), " "); value != "" {
 			return value
 		}
 	}

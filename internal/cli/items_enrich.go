@@ -1663,7 +1663,7 @@ func citationVenueFromCrossRef(field string, work crossRefWork) string {
 	case "publicationTitle", "proceedingsTitle":
 		return firstCrossRefString(work.ContainerTitle, "")
 	case "publisher":
-		return strings.TrimSpace(work.Publisher)
+		return strings.TrimSpace(html.UnescapeString(work.Publisher))
 	default:
 		return ""
 	}
