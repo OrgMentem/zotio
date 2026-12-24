@@ -400,8 +400,12 @@ func (n *noteNode) textContent() string {
 	return b.String()
 }
 
+// noteMaxDepth bounds the recursion over a note's elements. The body comes from
+// the server, and no list or quote a person writes nests this deep.
+const noteMaxDepth = 100
+
 func parseNoteHTML(body string) (*noteNode, error) {
-	d := xml.NewDecoder(strings.NewReader("<body>" + body + "</body>"))
+	d := xml.NewDecoder(strings.NewReader("<body>" + body + "</body>")) //nolint:gosec // G709: read token by token into plain nodes; encoding/xml loads no external entities.
 	d.Strict = false
 	d.AutoClose = xml.HTMLAutoClose
 	d.Entity = xml.HTMLEntity
@@ -421,6 +425,9 @@ func parseNoteHTML(body string) (*noteNode, error) {
 			el := &noteNode{tag: strings.ToLower(t.Name.Local), attrs: t.Attr}
 			parent.kids = append(parent.kids, el)
 			stack = append(stack, el)
+			if len(stack) > noteMaxDepth {
+				return nil, errNoteNotMarkdown
+			}
 		case xml.EndElement:
 			if len(stack) > 1 {
 				stack = stack[:len(stack)-1]

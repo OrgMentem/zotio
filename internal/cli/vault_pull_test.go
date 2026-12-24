@@ -263,6 +263,7 @@ func TestVaultPullRefusesContentMarkdownCannotCarry(t *testing.T) {
 		"image":    "<p><img data-attachment-key=\"ABCD2345\"></p>",
 		"citation": "<p><span class=\"citation\" data-citation=\"x\">(<span class=\"citation-item\">A, 2020</span>)</span></p>",
 		"color":    "<p><span style=\"color: #ff0000\">red</span></p>",
+		"depth":    strings.Repeat("<blockquote>", 200) + "x" + strings.Repeat("</blockquote>", 200),
 		"script":   "<p><a href=\"javascript:alert(1)\">x</a></p>",
 	} {
 		t.Run(name, func(t *testing.T) {
