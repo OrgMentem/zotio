@@ -700,9 +700,6 @@ func failTagSnapshot(ctx context.Context, db *store.Store, err error, started ti
 		}
 	}
 	err = degradedErr(fmt.Errorf("tag sync incomplete (no rows stored or reaped): %w", err))
-	if !humanFriendly {
-		emitSyncEvent(ctx, map[string]any{"event": "sync_error", "resource": "tags", "error": err.Error()})
-	}
 	return syncResult{Resource: "tags", Err: err, Duration: time.Since(started)}
 }
 
