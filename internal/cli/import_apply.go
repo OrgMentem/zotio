@@ -180,6 +180,18 @@ names each create's destination.`,
 			if err := verifyImportApplyCollections(cmd.Context(), flags, m, defaultCollection); err != nil {
 				return err
 			}
+			if strings.TrimSpace(flags.connectorTarget) != "" && manifestHasResolvedCreate(m) {
+				if attachMode != "stored" && !fetchPDF {
+					return usageErr(fmt.Errorf("--connector-target needs the desktop connector, but import apply creates through the Web API without --attach-mode stored or --fetch-pdf; drop --connector-target, or use --to KEY"))
+				}
+				route, err := probeStoredCreateRoute()
+				if err != nil {
+					return err
+				}
+				if err := refuseConnectorTargetOnWebRoute(flags, route.via); err != nil {
+					return err
+				}
+			}
 			// Stored CREATES, PDF recognition, and resolver fetches require the desktop
 			// Connector API; stored attach to an EXISTING item uses the Web API
 			// file-upload protocol instead (shared with `attachments add`).
@@ -821,28 +833,16 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 				storedEntry = nil
 			}
 			changes := []mutation.Change{{Field: "item", Add: entryTitle}}
-			// Only stored creates and resolver fetches can go through the
-			// connector, where --connector-target outranks the collection;
-			// every other create is a Web create. A stored create under
-			// --via auto takes the connector only when desktop answers, and
-			// never for a group, so its target is conditional.
+			// The command refuses --connector-target for a create that would
+			// not go through the connector, so here it outranks the collection.
 			target := strings.TrimSpace(flags.connectorTarget)
-			autoVia := flags.via == "" || flags.via == "auto"
-			definiteConnector := fetchPDF || (attachMode == "stored" && flags.via == "connector")
-			maybeConnector := attachMode == "stored" && autoVia && strings.TrimSpace(flags.group) == ""
 			webDestination := destination
 			if webDestination == "" && connectorCollectionKeyFromItem(item) == "" {
 				webDestination = importApplyLibraryRoot
 			}
 			switch {
-			case target != "" && definiteConnector:
+			case target != "":
 				changes = append(changes, mutation.Change{Field: "collection", Add: "connector target " + target})
-			case target != "" && maybeConnector:
-				web := webDestination
-				if web == "" {
-					web = "the item's own collection"
-				}
-				changes = append(changes, mutation.Change{Field: "collection", Add: "connector target " + target + "; " + web + " if the Web API saves it"})
 			case fetchPDF && destination == "" && connectorCollectionKeyFromItem(item) == "":
 				changes = append(changes, mutation.Change{Field: "collection", Add: importApplyDesktopSelection})
 			case webDestination != "":

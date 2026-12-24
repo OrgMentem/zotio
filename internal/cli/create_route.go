@@ -140,6 +140,9 @@ func runSingleItemCreate(cmd *cobra.Command, flags *rootFlags, spec singleItemCr
 	if flags.via == "connector" && connectorDropsCollections(flags, spec.item) {
 		return usageErr(fmt.Errorf("--via connector cannot file one item into several collections; use --via web or --connector-target C<n>"))
 	}
+	if err := refuseUnusableConnectorTarget(cmd.Context(), flags); err != nil {
+		return err
+	}
 	// A collection named only in the item body needs filing like --to does.
 	collectionRequested := cmd.Flags().Changed("to") || connectorCollectionKeyFromItem(spec.item) != ""
 	var res itemCreateResult
@@ -309,6 +312,9 @@ func routeCreateItemVia(ctx context.Context, flags *rootFlags, via string, webCl
 func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via string, webClient itemPoster, item map[string]any, sourceURI string, collectionRequested bool, opt routeCreateOptions) (itemCreateResult, error) {
 	switch via {
 	case "web":
+		if err := refuseConnectorTargetOnWebRoute(flags, via); err != nil {
+			return itemCreateResult{}, err
+		}
 		if webClient == nil {
 			return itemCreateResult{}, fmt.Errorf("missing Web API write client")
 		}

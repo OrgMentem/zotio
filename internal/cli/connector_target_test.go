@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"zotio/internal/connector"
 )
 
@@ -487,6 +489,7 @@ type localZoteroFake struct {
 	saveStatus  int // non-zero: saveItems commits, then answers this status
 	saved       []map[string]any
 	updateFails bool
+	pingStatus  int
 }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
@@ -534,6 +537,9 @@ func (f *localZoteroFake) handle(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	switch r.URL.Path {
 	case "/connector/ping":
+		if f.pingStatus != 0 {
+			w.WriteHeader(f.pingStatus)
+		}
 	case "/connector/getSelectedCollection":
 		_, _ = w.Write([]byte(selectedCollectionJSON([]fakeConnectorTarget{
 			{id: "L1", name: "My Library"}, {id: "C1", name: "Team", level: 1}, {id: "C2", name: "Other", level: 1},
@@ -650,5 +656,69 @@ func TestItemsNewFilesRecoveredConnectorCreate(t *testing.T) {
 	}
 	if !reflect.DeepEqual(fake.targets, []string{"C1"}) {
 		t.Fatalf("updateSession targets = %v, want [C1]", fake.targets)
+	}
+}
+
+// A Web create has no save targets, so --connector-target would be dropped and
+// the item would land in the library root. It is refused before any write, in
+// preview too.
+func TestConnectorTargetRefusedOnWebRoute(t *testing.T) {
+	manifest := writeImportApplyTestManifest(t, importManifest{SchemaVersion: importManifestSchemaVersion, Entries: []importManifestEntry{{
+		Path: "/tmp/paper.pdf", Action: "create", Status: "resolved", Title: "Paper A",
+		Item: map[string]any{"itemType": "book", "title": "Paper A"},
+	}}})
+	execute := func(cmd *cobra.Command, args ...string) error {
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs(args)
+		return cmd.ExecuteContext(context.Background())
+	}
+	cases := []struct {
+		name, via, reason string
+		desktopDown       bool
+		run               func(flags *rootFlags) error
+	}{
+		{name: "items new --via web", via: "web", reason: "--via web", run: func(flags *rootFlags) error {
+			return runItemsNew(flags, `{"title":"Targeted"}`)
+		}},
+		{name: "items new with desktop down", via: "auto", reason: "did not answer", desktopDown: true, run: func(flags *rootFlags) error {
+			return runItemsNew(flags, `{"title":"Targeted"}`)
+		}},
+		{name: "import doi", via: "web", reason: "--via web", run: func(flags *rootFlags) error {
+			return execute(newImportDoiCmd(flags), "10.1234/x")
+		}},
+		{name: "import apply metadata only", via: "auto", reason: "--attach-mode stored", run: func(flags *rootFlags) error {
+			return execute(newImportApplyCmd(flags), manifest)
+		}},
+		{name: "import apply stored with desktop down", via: "auto", reason: "did not answer", desktopDown: true, run: func(flags *rootFlags) error {
+			return execute(newImportApplyCmd(flags), "--attach-mode", "stored", manifest)
+		}},
+	}
+	for _, tc := range cases {
+		for _, yes := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s yes=%v", tc.name, yes), func(t *testing.T) {
+				fake := startLocalZoteroFake(t)
+				oldCrossRef, oldDataCite := enrichCrossRefBase, enrichDataCiteBase
+				enrichCrossRefBase, enrichDataCiteBase = fake.webBase, fake.webBase
+				t.Cleanup(func() { enrichCrossRefBase, enrichDataCiteBase = oldCrossRef, oldDataCite })
+				if tc.desktopDown {
+					fake.pingStatus = http.StatusServiceUnavailable
+				}
+				flags := fake.flags(t, tc.via)
+				flags.yes = yes
+				flags.connectorTarget = "C1"
+				err := tc.run(flags)
+				if err == nil || ExitCode(err) != 2 {
+					t.Fatalf("err = %v (exit %d), want usage refusal", err, ExitCode(err))
+				}
+				if !strings.Contains(err.Error(), "--connector-target") || !strings.Contains(err.Error(), tc.reason) {
+					t.Fatalf("err = %v, want it to name %q", err, tc.reason)
+				}
+				if fake.saveItems != 0 || len(fake.webCreates) != 0 {
+					t.Fatalf("saveItems=%d webCreates=%d, want no write", fake.saveItems, len(fake.webCreates))
+				}
+			})
+		}
 	}
 }
