@@ -3132,7 +3132,7 @@ func (s *Store) ExpirePendingWrites(ctx context.Context, resourceType string, cu
 	expired, err := pendingWriteIDsLockedContext(ctx, tx,
 		`SELECT id FROM pending_writes
 		 WHERE resource_type = ? AND deleted = 0 AND written_at IS NOT NULL AND written_at < ?`,
-		resourceType, cutoff)
+		resourceType, sqliteTimestamp(cutoff))
 	if err != nil {
 		return nil, err
 	}
@@ -3144,7 +3144,7 @@ func (s *Store) ExpirePendingWrites(ctx context.Context, resourceType string, cu
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM pending_writes
 		 WHERE resource_type = ? AND deleted = 0 AND written_at IS NOT NULL AND written_at < ?`,
-		resourceType, cutoff,
+		resourceType, sqliteTimestamp(cutoff),
 	); err != nil {
 		return nil, fmt.Errorf("retiring expired pending writes for %s: %w", resourceType, err)
 	}
@@ -3165,7 +3165,14 @@ func (s *Store) UnconfirmedDeletions(ctx context.Context, resourceType string, c
 	return pendingWriteIDsLockedContext(ctx, s.db,
 		`SELECT id FROM pending_writes
 		 WHERE resource_type = ? AND deleted = 1 AND written_at IS NOT NULL AND written_at < ?`,
-		resourceType, cutoff)
+		resourceType, sqliteTimestamp(cutoff))
+}
+
+// sqliteTimestamp renders t in the form CURRENT_TIMESTAMP stores: UTC text,
+// which SQLite compares as a string. A bound time.Time arrives as local-time
+// text and would shift every age check by the zone offset.
+func sqliteTimestamp(t time.Time) string {
+	return t.UTC().Format(time.DateTime)
 }
 
 // pendingWriteIDsLockedContext runs an id-selecting pending_writes query
