@@ -715,7 +715,7 @@ func latexIncludeSearchText(content string) string {
 				literalEnd = ""
 				continue
 			}
-			code := stripTexComment(line)
+			code := texLineCode(line)
 			loc := latexLiteralBeginRE.FindStringSubmatchIndex(code)
 			if loc == nil {
 				b.WriteString(code)
@@ -733,20 +733,107 @@ func latexIncludeSearchText(content string) string {
 	return b.String()
 }
 
-func stripTexComment(line string) string {
-	for i := range len(line) {
-		if line[i] != '%' {
+// texLineCode returns the part of line that TeX reads as source: it ends at
+// the comment, and literal arguments (\url, \verb and the like), where % and
+// \cite are plain characters, are blanked. Offsets match line.
+func texLineCode(line string) string {
+	var masked []byte
+	end := len(line)
+	for i := 0; i < len(line); {
+		if line[i] == '%' {
+			end = i
+			break
+		}
+		if line[i] != '\\' {
+			i++
 			continue
 		}
-		backslashes := 0
-		for j := i - 1; j >= 0 && line[j] == '\\'; j-- {
-			backslashes++
+		name := texControlWord(line, i)
+		if name == "" {
+			i += 2
+			continue
 		}
-		if backslashes%2 == 0 {
-			return line[:i]
+		i += 1 + len(name)
+		from, to := texLiteralArg(line, name, i)
+		if to <= from {
+			continue
+		}
+		if masked == nil {
+			masked = []byte(line)
+		}
+		for j := from; j < to; j++ {
+			masked[j] = ' '
+		}
+		i = to + 1 // past the closing brace or delimiter
+	}
+	if masked != nil {
+		return string(masked[:end])
+	}
+	return line[:end]
+}
+
+// texLiteralArg returns the bounds of the literal argument of the command
+// name, whose name ends at p, or an empty range.
+func texLiteralArg(line, name string, p int) (int, int) {
+	// \path is also a TikZ command, so only the usual delimiters count.
+	delimiters := `|!+="`
+	skipOption := func() {
+		if p = skipTexSpace(line, p); p < len(line) && line[p] == '[' {
+			if end := strings.IndexByte(line[p:], ']'); end >= 0 {
+				p += end + 1
+			}
+		}
+		p = skipTexSpace(line, p)
+	}
+	switch name {
+	case "url", "nolinkurl", "path":
+		p = skipTexSpace(line, p)
+	case "href":
+		skipOption()
+		delimiters = ""
+	case "lstinline":
+		skipOption()
+	case "mintinline":
+		skipOption()
+		if end := strings.IndexByte(line[p:], '}'); end >= 0 {
+			p = skipTexSpace(line, p+end+1)
+		}
+	case "verb":
+		if p < len(line) && line[p] == '*' {
+			p++
+		}
+		p = skipTexSpace(line, p)
+		if p < len(line) && !isASCIILetter(line[p]) {
+			delimiters = line[p : p+1]
+		}
+	default:
+		return 0, 0
+	}
+	if p >= len(line) {
+		return 0, 0
+	}
+	if name != "verb" && line[p] == '{' {
+		depth := 0
+		for i := p; i < len(line); i++ {
+			switch line[i] {
+			case '\\':
+				i++
+			case '{':
+				depth++
+			case '}':
+				if depth--; depth == 0 {
+					return p + 1, i
+				}
+			}
+		}
+		return 0, 0
+	}
+	if strings.IndexByte(delimiters, line[p]) >= 0 {
+		if end := strings.IndexByte(line[p+1:], line[p]); end >= 0 {
+			return p + 1, p + 1 + end
 		}
 	}
-	return line
+	return 0, 0
 }
 
 func parsePandocMarkdownCitationOccurrences(path, content string) []bibcheckOccurrence {
