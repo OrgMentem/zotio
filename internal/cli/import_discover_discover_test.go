@@ -200,6 +200,40 @@ func TestImportDiscoverDiscoverCociErrorEmptyFallbackFails(t *testing.T) {
 	}
 }
 
+// A registry that does not hold the DOI answered: the source has no
+// references there. Only a provider that could not answer fails the source.
+func TestFetchReferencesTreatsAbsentRecordAsEmpty(t *testing.T) {
+	coci := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	t.Cleanup(coci.Close)
+	withBase(t, &collectionGapsOpenCitationsBase, coci.URL)
+	status := http.StatusNotFound
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "no such record", status)
+	}))
+	t.Cleanup(registry.Close)
+	for _, base := range []*string{&enrichSemanticScholarBase, &enrichCrossRefBase, &enrichOpenAlexBase} {
+		withBase(t, base, registry.URL)
+	}
+	fetches := map[string]func(context.Context, *http.Client, string, referenceFetchOptions) (referenceFetchResult, error){
+		"backward": fetchOutgoingReferences,
+		"forward":  fetchIncomingReferences,
+	}
+	opts := referenceFetchOptions{IncludeCrossRef: true, Cache: newProviderJSONCache(true)}
+	for name, fetch := range fetches {
+		if refs, err := fetch(t.Context(), http.DefaultClient, "10.9300/source", opts); err != nil || len(refs.DOIs) != 0 {
+			t.Errorf("%s with 404 = %+v, %v; want no references and no error", name, refs, err)
+		}
+	}
+	status = http.StatusBadRequest
+	for name, fetch := range fetches {
+		if _, err := fetch(t.Context(), http.DefaultClient, "10.9300/source", opts); err == nil {
+			t.Errorf("%s with 400 succeeded, want the provider failure", name)
+		}
+	}
+}
+
 // The bare webpage fallback is for a reachable page without metadata, not for
 // a page that answered 429/5xx/401/403 in any content type, and not for a DNS
 // preflight that timed out.

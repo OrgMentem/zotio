@@ -362,7 +362,7 @@ func buildImportDiscoverManifestWithDirection(ctx context.Context, flags *rootFl
 			continue
 		}
 		if limit > 0 && len(manifest.Entries) >= limit {
-			break
+			continue // still counted: the summary shows what the limit left out
 		}
 		if err := ctx.Err(); err != nil {
 			return importManifest{}, importDiscoverReport{}, err
@@ -638,6 +638,16 @@ func allSourcesFailed(sources []referenceSourceSummary) bool {
 	return len(sources) > 0
 }
 
+// ignoreAbsentRecord turns a registry's "no such record" into an empty answer:
+// it was consulted and knows no references. COCI answers an unknown DOI with
+// an empty list, so a 404 from COCI stays a failure.
+func ignoreAbsentRecord(err error) error {
+	if isRegistryRecordAbsent(err) {
+		return nil
+	}
+	return err
+}
+
 func fetchOutgoingReferences(ctx context.Context, httpClient *http.Client, doi string, opts referenceFetchOptions) (referenceFetchResult, error) {
 	refs, err := fetchCOCIReferenceDOIs(ctx, httpClient, doi, opts.Cache)
 	if err == nil && len(refs) > 0 {
@@ -645,6 +655,7 @@ func fetchOutgoingReferences(ctx context.Context, httpClient *http.Client, doi s
 	}
 
 	s2Refs, s2Titles, truncated, s2Err := fetchSemanticScholarReferenceDOIs(ctx, httpClient, doi, opts.Cache)
+	s2Err = ignoreAbsentRecord(s2Err)
 	if s2Err == nil && len(s2Refs) > 0 {
 		return referenceFetchResult{Provider: providerSemanticScholar, DOIs: s2Refs, Titles: s2Titles, Truncated: truncated}, nil
 	}
@@ -662,6 +673,7 @@ func fetchOutgoingReferences(ctx context.Context, httpClient *http.Client, doi s
 	}
 
 	crRefs, crErr := fetchCrossRefReferenceDOIs(ctx, httpClient, doi, opts.Cache)
+	crErr = ignoreAbsentRecord(crErr)
 	if crErr == nil && len(crRefs) > 0 {
 		return referenceFetchResult{Provider: providerCrossRef, DOIs: crRefs, Titles: map[string]string{}}, nil
 	}
@@ -688,6 +700,7 @@ func fetchIncomingReferences(ctx context.Context, httpClient *http.Client, doi s
 	}
 
 	oaRefs, truncated, oaErr := fetchOpenAlexCitationDOIs(ctx, httpClient, doi, opts.Cache)
+	oaErr = ignoreAbsentRecord(oaErr)
 	if oaErr == nil {
 		if len(oaRefs) > 0 {
 			return referenceFetchResult{Provider: providerOpenAlex, DOIs: oaRefs, Titles: map[string]string{}, Truncated: truncated}, nil
