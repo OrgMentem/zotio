@@ -134,7 +134,7 @@ func newItemsListCmd(flags *rootFlags) *cobra.Command {
 	}
 	cmd.Flags().IntVar(&flagLimit, "limit", 0, "Maximum number of items to return (0 = no limit)")
 	cmd.Flags().IntVar(&flagStart, "start", 0, "Pagination offset (zero-based)")
-	cmd.Flags().StringVar(&flagSort, "sort", "", "Sort field (dateAdded, dateModified, title, creator, type, date, publisher, publicationTitle, journalAbbreviation,...")
+	cmd.Flags().StringVar(&flagSort, "sort", "", "Sort field (dateAdded, dateModified, title, creator, itemType, date, publisher, publicationTitle, journalAbbreviation,...")
 	cmd.Flags().StringVar(&flagDirection, "direction", "", "Sort direction (asc or desc)")
 	cmd.Flags().StringVar(&flagItemType, "item-type", "", "Filter by item type, for example journalArticle or book (not validated client-side; see 'zotio schema item-types')")
 	cmd.Flags().StringVar(&flagQ, "query", "", "Quick search across title, creator, and year; quote multi-word queries")

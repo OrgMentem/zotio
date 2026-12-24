@@ -27,7 +27,7 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 		Use:   "update <itemKey>",
 		Short: "Update a specific item",
 		// Use an item-key placeholder, not an API-token placeholder.
-		Example:     "  zotio items update ABCD1234 --title \"Updated title\"",
+		Example:     "  zotio items update ABCD2345 --title \"Updated title\"",
 		Annotations: map[string]string{"zotio:endpoint": "items.update", "zotio:method": "PATCH", "zotio:path": "/items/{itemKey}"},
 		// One key per run. Cobra's default for a command with no subcommands is
 		// ArbitraryArgs, so `items update K1 K2` used to update K1 and drop K2

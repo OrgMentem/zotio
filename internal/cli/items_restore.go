@@ -17,7 +17,7 @@ func newItemsRestoreCmd(flags *rootFlags) *cobra.Command {
 		Use:         "restore <itemKey...> | --keys-from <file|->",
 		Short:       "Restore one or more trashed items",
 		Long:        "Restore trashed items. Pass one or more item keys, or --keys-from (a file or '-' for stdin). Each key is its own version-guarded write inside one plan and one journal run. Positional keys and --keys-from cannot be combined.",
-		Example:     "  zotio items restore ABC12345\n  zotio items restore --keys-from keys.txt --yes",
+		Example:     "  zotio items restore ABCD2345\n  zotio items restore --keys-from keys.txt --yes",
 		Annotations: map[string]string{"zotio:method": "PATCH", "zotio:path": "/items/{itemKey}"},
 		// Positional keys or --keys-from, never both and never none: resolveKeys
 		// refuses the mix and an empty list as usage errors, so a restore cannot
