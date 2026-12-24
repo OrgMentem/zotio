@@ -1093,8 +1093,17 @@ type undoItemState struct {
 	undoChildData
 	Data undoChildData `json:"data"`
 	Meta struct {
-		NumChildren *int `json:"numChildren"`
+		// A count, absent where the server keeps none, or false when the key
+		// cannot read notes.
+		NumChildren any `json:"numChildren"`
 	} `json:"meta"`
+}
+
+// childless reports whether the server counted no children. A missing or
+// withheld count is not evidence of none.
+func (s undoItemState) childless() bool {
+	n, ok := s.Meta.NumChildren.(float64)
+	return ok && n == 0
 }
 
 func (s undoItemState) trashed() bool {
@@ -1180,7 +1189,7 @@ func undoForeignChildren(c *client.Client, path, key string, parent undoItemStat
 	if itemType == "" {
 		itemType = parent.ItemType
 	}
-	if itemType == "note" || itemType == "annotation" || (itemType == "attachment" && !parent.annotatable()) || (parent.Meta.NumChildren != nil && *parent.Meta.NumChildren == 0) {
+	if itemType == "note" || itemType == "annotation" || (itemType == "attachment" && !parent.annotatable()) || parent.childless() {
 		return nil, nil
 	}
 	var blocking []string

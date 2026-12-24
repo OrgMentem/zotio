@@ -252,7 +252,7 @@ func countDescendants(c *client.Client, key string, item undoItemState, seen map
 	if itemType == "" {
 		itemType = item.ItemType
 	}
-	if itemType == "annotation" || (itemType == "attachment" && !item.annotatable()) || (item.Meta.NumChildren != nil && *item.Meta.NumChildren == 0) {
+	if itemType == "annotation" || (itemType == "attachment" && !item.annotatable()) || item.childless() {
 		return 0, nil
 	}
 	const pageSize = 100
