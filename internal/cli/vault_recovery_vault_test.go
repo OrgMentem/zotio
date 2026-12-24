@@ -42,6 +42,12 @@ func (z *vaultRecoveryRemote) serve(w http.ResponseWriter, r *http.Request) {
 	defer z.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/items":
+		versions := map[string]int{}
+		if z.version != 0 {
+			versions[vaultRecoveryKey] = z.version
+		}
+		_ = json.NewEncoder(w).Encode(versions)
 	case r.Method == http.MethodGet && r.URL.Path == "/items/"+vaultRecoveryParent+"/children":
 		rows := []map[string]any{}
 		if z.version != 0 {
@@ -172,9 +178,15 @@ func TestVaultPushRecoversLostBinding(t *testing.T) {
 			oldHook := vaultBeforeFinalCompare
 			t.Cleanup(func() { vaultBeforeFinalCompare = oldHook })
 			if failure == "file_busy" {
+				// Fail the baseline save, not the intent saved before the POST.
 				vaultBeforeFinalCompare = func() {
-					vaultBeforeFinalCompare = nil
-					vaultRecoveryEdit(t, n.path, "edited after create")
+					z.mu.Lock()
+					landed := z.posts > 0
+					z.mu.Unlock()
+					if landed {
+						vaultBeforeFinalCompare = nil
+						vaultRecoveryEdit(t, n.path, "edited after create")
+					}
 				}
 			}
 			flags := &rootFlags{maxChanges: -1}
@@ -437,4 +449,46 @@ func TestVaultPendingIntentClearedAfterRejectedRetry(t *testing.T) {
 	if patches != 2 {
 		t.Fatalf("PATCH count = %d, want initial request and retry", patches)
 	}
+}
+
+// TestVaultAdoptionNeverOverwritesAnUnprovenBody: binding a child note whose
+// text this file cannot prove it wrote must leave a conflict, not a clean
+// baseline that the next push overwrites.
+func TestVaultAdoptionNeverOverwritesAnUnprovenBody(t *testing.T) {
+	remote := markdownToNoteHTML(vaultRecoveryCite, "remote edit")
+	assertKept := func(t *testing.T, z *vaultRecoveryRemote, path string) {
+		t.Helper()
+		c := vaultRecoveryClient(t, z)
+		n := vaultRecoveryParse(t, path)
+		res := applyTestVaultPush(c, filepath.Dir(path), n, map[string]int{vaultRecoveryKey: 8}, &rootFlags{maxChanges: -1})
+		z.mu.Lock()
+		defer z.mu.Unlock()
+		if res.Status != "conflict" || z.html != remote || z.patches != 0 || z.posts != 0 {
+			t.Fatalf("push = %+v, posts=%d patches=%d remote=%q; want a conflict", res, z.posts, z.patches, z.html)
+		}
+	}
+
+	t.Run("no state comment", func(t *testing.T) {
+		z := &vaultRecoveryRemote{version: 8, html: remote}
+		n := vaultRecoveryFixture(t, "new text", pushState{})
+		first := applyTestVaultPush(vaultRecoveryClient(t, z), filepath.Dir(n.path), n, nil, &rootFlags{maxChanges: -1})
+		if first.Status != "conflict" {
+			t.Fatalf("first push = %+v, want conflict", first)
+		}
+		assertKept(t, z, n.path)
+	})
+
+	t.Run("recreate of a live note", func(t *testing.T) {
+		z := &vaultRecoveryRemote{version: 8, html: remote}
+		n := vaultRecoveryFixture(t, "local edit", vaultRecoveryBaseline("original"))
+		srv := httptest.NewServer(http.HandlerFunc(z.serve))
+		t.Cleanup(srv.Close)
+		t.Setenv("ZOTERO_BASE_URL", srv.URL)
+		t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+		out, err := vltRun(t, newVaultResolveCmd, rootFlags{yes: true, maxChanges: -1}, vaultRecoveryCite, "--recreate", "--vault", filepath.Dir(n.path))
+		if err == nil || ExitCode(err) != 9 {
+			t.Fatalf("resolve --recreate = %v\n%s; want a precondition refusal", err, out)
+		}
+		assertKept(t, z, n.path)
+	})
 }
