@@ -50,7 +50,23 @@ jobs:
       - name: Regenerate reference docs
         run: go run ./cmd/docs-gen
       - name: Check for drift
-        run: git diff --exit-code docs/reference
+        run: |
+          git diff --exit-code docs/reference
+          new="$(git ls-files --others --exclude-standard docs/reference)"
+          test -z "$new" || { echo "untracked generated pages: $new"; exit 1; }
+
+  # docs.yml installs this lock and builds the site only after a merge to main.
+  docs-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.15"
+      - name: Install Zensical
+        run: pip install --require-hashes -r docs/requirements.lock.txt
+      - name: Build site
+        run: zensical build
 
   # THIRD_PARTY_LICENSES.txt must match the modules the released binaries link.
   # Mirrors the docs-drift gate: regenerate and fail if anything changed, so a
@@ -87,7 +103,9 @@ jobs:
         with:
           go-version: '1.27.x'
       - name: Check Formatting
-        run: test -z "$(gofmt -l .)"
+        run: |
+          out="$(gofmt -l .)"
+          test -z "$out" || { echo "gofmt needed: $out"; exit 1; }
 
   lint:
     runs-on: ubuntu-latest
