@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -162,13 +163,13 @@ preprint-check fix.`,
 								return fmt.Errorf("clearing the workflow marker of completed run %s: %w", completedRunID, err)
 							}
 							pending = watchWorkflowOwed{}
-							fmt.Fprintf(cmd.ErrOrStderr(), "[watch] workflow run %s had already completed; its marker is cleared without running it again\n", completedRunID)
+							fmt.Fprintf(watchStatus(cmd, flags), "[watch] workflow run %s had already completed; its marker is cleared without running it again\n", completedRunID)
 						} else if err := refuseIncompleteWorkflowRun(workflowPath, pending.RunID); err != nil {
 							return err
 						}
 					}
 					if pending.Unknown {
-						fmt.Fprintf(cmd.ErrOrStderr(), "[watch] a previous watch stopped before its changes ran the workflow; it runs after the next complete cycle\n")
+						fmt.Fprintf(watchStatus(cmd, flags), "[watch] a previous watch stopped before its changes ran the workflow; it runs after the next complete cycle\n")
 					}
 				}
 				var summary *syncChangeSummary
@@ -199,10 +200,15 @@ preprint-check fix.`,
 				*synced = now
 				if workflowPath != "" {
 					if reason := watchWorkflowSkipReason(summary, pending); reason != "" {
-						fmt.Fprintf(cmd.ErrOrStderr(), "[watch] %s workflow skipped: %s\n", now.Format(time.RFC3339), reason)
+						// An incomplete sync is a warning, not a status.
+						out := watchStatus(cmd, flags)
+						if summary != nil && !summary.Complete {
+							out = cmd.ErrOrStderr()
+						}
+						fmt.Fprintf(out, "[watch] %s workflow skipped: %s\n", now.Format(time.RFC3339), reason)
 					} else {
 						if summary != nil {
-							fmt.Fprintf(cmd.ErrOrStderr(), "[watch] %s library changed: %d upserted, %d deleted row(s)\n",
+							fmt.Fprintf(watchStatus(cmd, flags), "[watch] %s library changed: %d upserted, %d deleted row(s)\n",
 								now.Format(time.RFC3339), pending.Upserted, pending.Deleted)
 						}
 						// Never start a run after a stop: it would only leave
@@ -257,7 +263,7 @@ preprint-check fix.`,
 						err = ctx.Err()
 					}
 					if err == nil {
-						fmt.Fprintf(cmd.ErrOrStderr(), "[watch] %s cycle complete\n", synced.Format(time.RFC3339))
+						fmt.Fprintf(watchStatus(cmd, flags), "[watch] %s cycle complete\n", synced.Format(time.RFC3339))
 					}
 				}
 				// A follow watcher told to stop did not fail; a --once run
@@ -294,7 +300,7 @@ preprint-check fix.`,
 					if lastCycleErr != nil {
 						return fmt.Errorf("watch stopped after a failed sync cycle: %w", lastCycleErr)
 					}
-					fmt.Fprintln(cmd.ErrOrStderr(), "\nShutting down gracefully...")
+					fmt.Fprintln(watchStatus(cmd, flags), "\nShutting down gracefully...")
 					return nil
 				case <-ticker.C:
 					follow()
@@ -316,6 +322,15 @@ preprint-check fix.`,
 	cmd.Flags().BoolVar(&workflowOnChange, "workflow-on-change", false, "With --workflow: run it only after a complete sync cycle that stored, rewrote, or reaped mirror rows; unchanged cycles log a skip")
 
 	return cmd
+}
+
+// watchStatus is where watch writes its success status lines: stderr, or
+// nowhere under --quiet.
+func watchStatus(cmd *cobra.Command, flags *rootFlags) io.Writer {
+	if flags.quiet {
+		return io.Discard
+	}
+	return cmd.ErrOrStderr()
 }
 
 // stoppedByCancel reports whether err is nothing but the cancellation of ctx:
@@ -400,10 +415,14 @@ func runTriggeredWorkflowE(ctx context.Context, cmd *cobra.Command, source, spec
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	status := cmd.ErrOrStderr()
+	if commandQuiet(cmd) {
+		status = io.Discard
+	}
 	if errors.Is(err, errWorkflowRunAlreadyCompleted) {
 		// The run this trigger asked for had already finished; its interrupted
 		// acknowledgement is what is being completed, so the trigger is done.
-		fmt.Fprintf(cmd.ErrOrStderr(), "[%s] %s workflow %s already completed run_id=%s; nothing ran again\n", source, now, mode, report.RunID)
+		fmt.Fprintf(status, "[%s] %s workflow %s already completed run_id=%s; nothing ran again\n", source, now, mode, report.RunID)
 		return nil
 	}
 	if err != nil {
@@ -411,9 +430,9 @@ func runTriggeredWorkflowE(ctx context.Context, cmd *cobra.Command, source, spec
 		return err
 	}
 	if report.RunID != "" {
-		fmt.Fprintf(cmd.ErrOrStderr(), "[%s] %s workflow %s ok run_id=%s\n", source, now, mode, report.RunID)
+		fmt.Fprintf(status, "[%s] %s workflow %s ok run_id=%s\n", source, now, mode, report.RunID)
 		return nil
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "[%s] %s workflow %s ok\n", source, now, mode)
+	fmt.Fprintf(status, "[%s] %s workflow %s ok\n", source, now, mode)
 	return nil
 }

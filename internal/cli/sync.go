@@ -89,6 +89,23 @@ func emitSyncResourceError(ctx context.Context, resource string, err error) {
 	})
 }
 
+// quietSyncEvents is the --quiet event sink: progress and success events are
+// dropped, failures and warnings go to w (stderr).
+type quietSyncEvents struct{ w io.Writer }
+
+func (q quietSyncEvents) Write(p []byte) (int, error) {
+	var event struct {
+		Event string `json:"event"`
+	}
+	if json.Unmarshal(p, &event) == nil {
+		switch event.Event {
+		case "sync_error", "sync_warning", "sync_anomaly":
+			return q.w.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
 // errSyncNotRun marks a resource the pool never executed. Cancellation is the
 // only way that happens today, but a nil error here would read as success, so
 // the result carries this instead of ctx.Err() when the context is somehow
@@ -322,7 +339,8 @@ Exit codes & warnings:
   {"event":"sync_summary",...} aggregates the run.
 
   An unknown or blank name in --resources exits 2 before any request. In JSON
-  output each failed resource has one {"event":"sync_error",...} line.
+  output each failed resource has one {"event":"sync_error",...} line. --quiet
+  prints no events on success; errors and warnings go to stderr.
 
   A dependent per-item-type schema resource exits 13 when any fan-out request
   fails after another request succeeds. An incremental sync whose deletion feed
@@ -370,6 +388,12 @@ Exit codes & warnings:
 			}
 			if err := validateSyncResources(requested); err != nil {
 				return err
+			}
+			// --quiet silences the human progress lines too: every report
+			// becomes an event, and quietSyncEvents keeps failures and warnings.
+			if flags.quiet {
+				defer func(saved bool) { humanFriendly = saved }(humanFriendly)
+				humanFriendly = false
 			}
 			c, err := flags.newClient()
 			if err != nil {
@@ -497,7 +521,11 @@ Exit codes & warnings:
 			}
 
 			ctx := context.WithValue(cmd.Context(), dependentSchemaPrerequisiteContextKey{}, dependentPrereqs)
-			ctx = context.WithValue(ctx, syncEventWriterContextKey{}, &syncEventWriter{w: cmd.OutOrStdout()})
+			events := cmd.OutOrStdout()
+			if flags.quiet {
+				events = quietSyncEvents{w: cmd.ErrOrStderr()}
+			}
+			ctx = context.WithValue(ctx, syncEventWriterContextKey{}, &syncEventWriter{w: events})
 			reapTally := &syncReapTally{}
 			ctx = context.WithValue(ctx, syncReapTallyContextKey{}, reapTally)
 			// On the Web API plane an incremental pass leaves its completion
