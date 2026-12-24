@@ -3,7 +3,11 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -110,5 +114,34 @@ func TestCreatorTemplateFieldsBranches(t *testing.T) {
 	partial := []string{"firstName"}
 	if got := creatorTemplateFields(partial); len(got) != 1 || got[0] != "firstName" {
 		t.Errorf("partial fields = %v, want passthrough", got)
+	}
+}
+
+// Zotero's schema gives a note no fields; its template still holds the text.
+func TestSchemaNewItemTemplateForNote(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	cmd := newSchemaNewItemTemplateCmd(&rootFlags{asJSON: true, noCache: true})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--item-type", "note"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Results []map[string]any `json:"results"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || len(got.Results) != 1 {
+		t.Fatalf("output = %s, %v; want one template", out.String(), err)
+	}
+	template := got.Results[0]
+	if text, ok := template["note"]; !ok || text != "" || template["itemType"] != "note" || len(template) != 5 {
+		t.Fatalf("template = %v, want itemType, an empty note, tags, collections and relations", template)
 	}
 }
