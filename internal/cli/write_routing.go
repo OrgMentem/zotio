@@ -162,7 +162,7 @@ func (f *rootFlags) resolveCreateRoute(ctx context.Context, collectionRequested 
 	}
 }
 
-var errMissingWriteKey = errors.New("writes require a Zotero Web API key: the local API is read-only; run zotio auth set-token --stdin or set ZOTERO_API_KEY")
+var errMissingWriteKey = errors.New("writes require a Zotero Web API key: zotio does not write through the local API; run zotio auth set-token --stdin or set ZOTERO_API_KEY")
 
 // writeGroupID names the group library a write belongs to: the --group selector,
 // or the group a base URL such as http://localhost:23119/api/groups/123 names.
