@@ -178,7 +178,8 @@ ${trigger.json:PATH} and "stdin_trigger": "PATH" select from
 Pass --yes once to apply the whole workflow. A step may declare
 --allow-destructive, but apply also requires --allow-destructive on workflow run.
 The preview marks destructive steps and shows their plans.
-Steps inherit --group and --config unless they set their own. --max-changes caps
+Steps inherit --group and --config unless they set their own; a group stored in
+a step's --profile counts as its own. --max-changes caps
 each mutation of every step; a step can only lower it. Resume requires the same
 outer group and config as the original run.
 Each mutation gets its own journal run_id. All mutations share a workflow_run_id
@@ -343,7 +344,7 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 			}
 			// A step can name its own --group or --config; its account can
 			// have changed since it ran, and its output is reused as is.
-			stepWarnings, err := requireWorkflowRunStepTargets(checkpointPath, completed)
+			stepWarnings, err := requireWorkflowRunStepTargets(checkpointPath, completed, spec.Steps, inv.Group)
 			if err != nil {
 				return workflowRunReport{}, err
 			}
@@ -1112,36 +1113,51 @@ type workflowRunStepTarget struct {
 	Group   string `json:"group,omitempty"`
 	Config  string `json:"config,omitempty"`
 	Library string `json:"library,omitempty"`
+	// Profile is the step's --profile when that, and not a --group of the
+	// step, decided between its stored group and the inherited one.
+	Profile string `json:"profile,omitempty"`
 }
 
-// workflowRunStepTargetFor reads the selectors a step's final argument vector
-// sets. A --profile can retarget the step in ways the arguments do not show,
-// and an invalid group names no library, so both return nil (unknown).
-func workflowRunStepTargetFor(args []string) *workflowRunStepTarget {
-	target := &workflowRunStepTarget{}
-	for i := 0; i < len(args); i++ {
-		if args[i] == "--" {
-			break
-		}
-		name, value, inline := strings.Cut(args[i], "=")
-		if name != "--group" && name != "--config" && name != "--profile" {
-			continue
-		}
-		if !inline {
-			if i+1 >= len(args) {
-				break
-			}
+// workflowRunStepFlagValue returns the last value a step's arguments give to a
+// value-taking root flag, or "" when they do not set it.
+func workflowRunStepFlagValue(args []string, flag string) string {
+	value := ""
+	for i := 0; i < len(args) && args[i] != "--"; i++ {
+		name, inline, isInline := strings.Cut(args[i], "=")
+		switch {
+		case name != flag:
+		case isInline:
+			value = inline
+		case i+1 < len(args):
 			i++
 			value = args[i]
 		}
-		switch name {
-		case "--group":
-			target.Group = value
-		case "--config":
-			target.Config = value
-		default:
-			return nil
-		}
+	}
+	return value
+}
+
+// workflowRunStepProfileGroup returns the group stored in the profile a step
+// names with --profile. An unknown profile is left to the step to report.
+func workflowRunStepProfileGroup(args []string) (string, error) {
+	name := workflowRunStepFlagValue(args, "--profile")
+	if name == "" {
+		return "", nil
+	}
+	profile, err := GetProfile(name)
+	if err != nil || profile == nil {
+		return "", err
+	}
+	return strings.TrimSpace(profile.Values["group"]), nil
+}
+
+// workflowRunStepTargetFor reads the selectors a step's final argument vector
+// sets. The runner puts the group of a step's --profile there, and a profile
+// never sets --config. An invalid group names no library and returns nil
+// (unknown).
+func workflowRunStepTargetFor(args []string) *workflowRunStepTarget {
+	target := &workflowRunStepTarget{
+		Group:  workflowRunStepFlagValue(args, "--group"),
+		Config: workflowRunStepFlagValue(args, "--config"),
 	}
 	if target.Group != "" {
 		if target.Group = canonicalGroupID(target.Group); target.Group == "" {
@@ -1160,9 +1176,12 @@ func workflowRunStepTargetFor(args []string) *workflowRunStepTarget {
 // step whose output it reuses recorded a library its selectors now prove to be
 // another. A library zotio cannot derive again offline is used as recorded,
 // with a warning.
-func requireWorkflowRunStepTargets(path string, completed []workflowRunCheckpointStep) ([]string, error) {
+func requireWorkflowRunStepTargets(path string, completed []workflowRunCheckpointStep, steps []workflowRunStepSpec, inherited string) ([]string, error) {
 	var warnings []string
 	for _, step := range completed {
+		if err := requireWorkflowRunStepProfileGroup(path, step, steps[step.Index-1].Args, inherited); err != nil {
+			return nil, err
+		}
 		if step.Target == nil || step.Target.Library == "" || step.Status == "failed" || step.Status == "blocked" {
 			continue
 		}
@@ -1178,6 +1197,39 @@ func requireWorkflowRunStepTargets(path string, completed []workflowRunCheckpoin
 		}
 	}
 	return warnings, nil
+}
+
+// requireWorkflowRunStepProfileGroup refuses a resume when the profile of a step
+// whose output it reuses selects another group now than when the step ran: the
+// remaining steps would write to another library. Before zotio recorded the
+// profile, a step ignored its group and ran against the inherited one.
+func requireWorkflowRunStepProfileGroup(path string, step workflowRunCheckpointStep, args []string, inherited string) error {
+	if step.Status != "ok" {
+		return nil
+	}
+	ran, name := canonicalGroupID(inherited), ""
+	switch {
+	case step.Target == nil:
+		if workflowRunStepFlagValue(args, "--group") == "" {
+			name = workflowRunStepFlagValue(args, "--profile")
+		}
+	default:
+		ran, name = step.Target.Group, step.Target.Profile
+	}
+	if name == "" {
+		return nil
+	}
+	group, err := workflowRunStepProfileGroup([]string{"--profile", name})
+	if err != nil {
+		return err
+	}
+	if group == "" {
+		group = inherited
+	}
+	if canonicalGroupID(group) == ran {
+		return nil
+	}
+	return usageErr(fmt.Errorf("workflow checkpoint %q records step %d as run against %s, but its --profile %s now selects %s; restore the profile, or reconcile the step's writes and delete the checkpoint to start over", path, step.Index, describeWorkflowRunScope(ran), name, describeWorkflowRunScope(group)))
 }
 
 type workflowRunExecution struct {
@@ -1643,16 +1695,40 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 		}
 		args := workflowRunStepArgs(execution.Mode, workflowRunStepIsReadOnlyWithRoot(root, resolvedArgs), resolvedArgs)
 		args = workflowRunStepAppendRuntimeFlags(args, execution.Agent, execution.NoInput)
+		profile := ""
 		if root.PersistentFlags().Lookup("group") != nil {
 			// Prepend even the empty default to suppress ZOTERO_GROUP. A step's
-			// explicit --group comes later, so it still wins.
-			args = append([]string{"--group=" + execution.Group}, args...)
+			// explicit --group comes later, so it still wins. The prepended
+			// flag also outranks a profile, so a group stored in the step's own
+			// --profile takes the place of the inherited one here.
+			group, err := workflowRunStepProfileGroup(args)
+			if err != nil {
+				stepReport.Status = "failed"
+				stepReport.Error = err.Error()
+				report.OK = false
+				if !spec.ContinueOnError {
+					stopped = true
+				}
+				workflowRunRememberStepResult(stepResults, step.Name, stepReport.Status, stepReport.Output)
+				report.Steps = append(report.Steps, stepReport)
+				continue
+			}
+			if group == "" {
+				group = execution.Group
+			}
+			if workflowRunStepFlagValue(args, "--group") == "" {
+				profile = workflowRunStepFlagValue(args, "--profile")
+			}
+			args = append([]string{"--group=" + group}, args...)
 		}
 		if execution.Config != "" && root.PersistentFlags().Lookup("config") != nil {
 			args = append([]string{"--config=" + execution.Config}, args...)
 		}
 		// The step's own library, recorded with every checkpoint of it.
 		target := workflowRunStepTargetFor(args)
+		if target != nil {
+			target.Profile = profile
+		}
 		if execution.Mode == workflowRunModeApply {
 			if err := checkpointWorkflowRunStep(execution, stepReport.Index, stepReport.Name, "in_progress", "", target); err != nil {
 				stepReport.Status = "failed"
