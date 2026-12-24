@@ -781,9 +781,10 @@ func TestParseWatchPreprintRecheck(t *testing.T) {
 
 // runFreshPreprintWatch is the first cycle of a new watch process, as --once
 // or a restart runs it, and returns its stdout.
-func runFreshPreprintWatch(t *testing.T, clock *time.Time, webhook string) string {
+func runFreshPreprintWatch(t *testing.T, clock *time.Time, webhook string, quiet bool) string {
 	t.Helper()
 	m := newWatchPreprintMonitor(t, clock, webhook)
+	m.flags.quiet = quiet
 	cmd, out, _ := watchPreprintCmd()
 	m.run(context.Background(), cmd, *clock)
 	return out.String()
@@ -796,10 +797,13 @@ func TestWatchHealthPreprintFoundOnFirstCycleIsReportedOnce(t *testing.T) {
 	clock := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	const line = `[health] new info preprint_published PRE1 "Preprint PRE1"`
 
-	if got := runFreshPreprintWatch(t, &clock, ""); !strings.Contains(got, line) {
-		t.Fatalf("first report stdout = %q, want %q", got, line)
+	if got := runFreshPreprintWatch(t, &clock, "", true); got != "" {
+		t.Fatalf("quiet stdout = %q, want nothing", got)
 	}
-	if got := runFreshPreprintWatch(t, &clock, ""); strings.Contains(got, "[health] new") {
+	if got := runFreshPreprintWatch(t, &clock, "", false); !strings.Contains(got, line) {
+		t.Fatalf("first report stdout = %q, want %q: a quiet run reports nothing", got, line)
+	}
+	if got := runFreshPreprintWatch(t, &clock, "", false); strings.Contains(got, "[health] new") {
 		t.Fatalf("restart stdout = %q, want no repeat", got)
 	}
 }
@@ -815,9 +819,9 @@ func TestWatchHealthPreprintStaysUnreportedUntilWebhookAccepts(t *testing.T) {
 	t.Cleanup(down.Close)
 	clock := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 
-	runFreshPreprintWatch(t, &clock, down.URL)
-	runFreshPreprintWatch(t, &clock, hookURL)
-	runFreshPreprintWatch(t, &clock, hookURL)
+	runFreshPreprintWatch(t, &clock, down.URL, false)
+	runFreshPreprintWatch(t, &clock, hookURL, false)
+	runFreshPreprintWatch(t, &clock, hookURL, false)
 
 	got := payloads()
 	if len(got) != 2 || len(got[0].New) != 1 || got[0].New[0].ItemKey != "PRE1" || len(got[1].New) != 0 {
@@ -837,7 +841,7 @@ func TestWatchHealthPreprintOldCacheEntryCountsAsReported(t *testing.T) {
 	}
 	clock := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 
-	got := runFreshPreprintWatch(t, &clock, "")
+	got := runFreshPreprintWatch(t, &clock, "", false)
 	if strings.Contains(got, "[health] new") || !strings.Contains(got, "info=1") {
 		t.Fatalf("stdout = %q, want the old publication counted but not announced", got)
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -180,12 +181,16 @@ func (m *watchHealthMonitor) run(ctx context.Context, cmd *cobra.Command, cycleA
 	current := watchHealthFindingSet(report.Findings)
 	firstCycle := !m.baseline
 	resolvedCount := 0
+	quiet := m.flags != nil && m.flags.quiet
 	stdout := cmd.OutOrStdout()
+	if quiet {
+		stdout = io.Discard
+	}
 	// printed collects the unreported publications stdout actually showed.
 	var printed []Finding
 	printNew := func(f Finding) {
 		_, err := fmt.Fprintf(stdout, "[health] new %s %s %s %q\n", f.Severity, f.Kind, watchHealthFindingDisplayKey(f), watchHealthFindingTitle(f))
-		if err == nil && m.preprints.unreported(f) {
+		if err == nil && !quiet && m.preprints.unreported(f) {
 			printed = append(printed, f)
 		}
 	}
@@ -293,6 +298,9 @@ func (m *watchHealthMonitor) reportSkipTransitions(cmd *cobra.Command, cycleAt t
 		}
 	}
 	slices.Sort(cleared)
+	if m.flags != nil && m.flags.quiet {
+		cleared = nil
+	}
 	for _, kind := range cleared {
 		fmt.Fprintf(cmd.ErrOrStderr(), "[health] %s skip cleared %s\n", stamp, kind)
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1382,6 +1383,38 @@ func TestSyncEveryFailedResourceHasOneErrorEvent(t *testing.T) {
 		if got := strings.Count(out, want); got != 1 {
 			t.Errorf("%s: %d sync_error events, want 1; stdout:\n%s", resource, got, out)
 		}
+	}
+}
+
+func TestQuietSyncAndWatchPrintOnlyFailures(t *testing.T) {
+	empty := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Last-Modified-Version", "1")
+		w.Header().Set("Total-Results", "0")
+		if r.URL.Query().Get("format") == "keys" {
+			return
+		}
+		_, _ = io.WriteString(w, `[]`)
+	}
+	for _, args := range [][]string{
+		{"sync", "--quiet", "--resources", "collections"},
+		{"sync", "--quiet", "--human-friendly", "--resources", "collections"},
+		{"watch", "collections", "--once", "--quiet", "--health"},
+	} {
+		out, errOut, err := runSyncPromiseCLI(t, empty, args...)
+		if err != nil || out != "" || strings.Contains(errOut, "cycle complete") || strings.Contains(errOut, `"event"`) {
+			t.Errorf("%q: err = %v, stdout = %q, stderr = %q; want silence", args, err, out, errOut)
+		}
+	}
+	out, errOut, _ := runSyncPromiseCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/searches") {
+			http.Error(w, "boom", http.StatusBadRequest)
+			return
+		}
+		empty(w, r)
+	}, "sync", "--quiet", "--resources", "collections,searches")
+	if out != "" || !strings.Contains(errOut, `"event":"sync_error","resource":"searches"`) {
+		t.Errorf("stdout = %q, stderr = %q; want the failure on stderr only", out, errOut)
 	}
 }
 
