@@ -997,6 +997,11 @@ func TestBibcheckLatexCitationCommandCoverage(t *testing.T) {
 		`\textcquote[10]{a}{quoted words}`:                                    {"a"},
 		`line\\cite{no} \citetext{priv. comm.} \citestyle{plain}`:             {},
 		"\\newcommand{\\c}[1]{\\cite{#1}}\n\\renewcommand\\cite[1]{[#1]}":     {},
+		`\verb|\cite{no}| \verb*+\cite{no2}+ \lstinline!\cite{no3}! \cite{a}`: {"a"},
+		`\url{http://x.org/a%20b} \cite{a}`:                                   {"a"},
+		`\href{http://x.org/a%20b}{see \cite{a}} \cite{b}`:                    {"a", "b"},
+		`\path|/tmp/100%| \nolinkurl{x%y} \cite{a}`:                           {"a"},
+		"\\url{http://x.org/{\\%}} % \\cite{no}\n\\cite{a}":                   {"a"},
 		"\\cite{a,\r\n b}\r\n\\cite\r\n[x]\r\n{c}":                            {"a", "b", "c"},
 		`\cite[unclosed {a} \cite{b}`:                                         {"b"},
 	}
@@ -1005,5 +1010,19 @@ func TestBibcheckLatexCitationCommandCoverage(t *testing.T) {
 		if len(got)+len(want) > 0 && !reflect.DeepEqual(got, want) {
 			t.Errorf("%q: keys = %q, want %q", content, got, want)
 		}
+	}
+}
+
+func TestBibcheckLatexURLPercentDoesNotHideInclude(t *testing.T) {
+	home := bibcheckIncludeFixture(t, map[string]string{
+		"root.tex":    "\\url{http://x.org/a%20b} \\input{chapter}\n\\verb|\\input{absent}|\n",
+		"chapter.tex": "\n\\cite{inChapter}\n",
+	})
+	got, findings, err := parseManuscriptFiles([]string{filepath.Join(home, "root.tex")}, true)
+	if err != nil || len(findings) != 0 {
+		t.Fatalf("err=%v findings=%+v", err, findings)
+	}
+	if len(got) != 1 || got[0].CiteKey != "inChapter" || got[0].Line != 2 {
+		t.Fatalf("occurrences = %+v, want inChapter at line 2", got)
 	}
 }
