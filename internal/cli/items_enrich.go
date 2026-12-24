@@ -10,6 +10,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1113,17 +1115,31 @@ SELECT
 	id AS key,
 	json_extract(data, '$.data.title') AS title,
 	json_extract(data, '$.data.itemType') AS item_type,
-	json_extract(data, '$.data.DOI') AS doi,
+	TRIM(COALESCE(json_extract(data, '$.data.DOI'), '')) AS doi,
+	COALESCE(json_extract(data, '$.data.extra'), '') AS extra,
 	json_extract(data, '$.data.dateAdded') AS date_added
 FROM resources
 WHERE resource_type = 'items'
 	AND ` + store.ItemNotTrashedSQL("resources") + `
-	AND json_extract(data, '$.data.DOI') IS NOT NULL
-	AND TRIM(json_extract(data, '$.data.DOI')) != ''`
+	AND (TRIM(COALESCE(json_extract(data, '$.data.DOI'), '')) != ''
+		OR json_extract(data, '$.data.extra') LIKE '%doi%')`
 	args := enrichCollectionFilterArgs(&query, "data", collection)
 	query += `
 ORDER BY date_added DESC`
-	return queryItemsAuditRows(ctx, db, query, limit, args...)
+	rows, err := queryItemsAuditRows(ctx, db, query, 0, args...)
+	if err != nil {
+		return nil, err
+	}
+	// A type without a DOI field, such as a book, keeps its DOI in Extra. SQL
+	// cannot parse that line, so the limit applies after it is read.
+	rows = slices.DeleteFunc(rows, func(row map[string]any) bool {
+		if sqlStringValue(row["doi"]) == "" {
+			row["doi"] = extraDOI(sqlStringValue(row["extra"]))
+		}
+		delete(row, "extra")
+		return row["doi"] == ""
+	})
+	return applyEnrichQueueLimit(rows, limit), nil
 }
 
 // Read-only discrepancy pass for stored DOI metadata without building mutation operations.
@@ -1170,7 +1186,8 @@ func validateEnrichItems(ctx context.Context, db localQueryStore, s *enrichSessi
 				return outcome{}, fmt.Errorf("loading validation item: %w", err)
 			}
 			_, data := enrichItemFields(raw)
-			doi := normalizeDOI(stringFromMap(data, "DOI"))
+			doiField := normalizeDOI(stringFromMap(data, "DOI"))
+			doi := cmp.Or(doiField, extraDOI(stringFromMap(data, "extra")))
 			if doi == "" {
 				return outcome{}, nil
 			}
@@ -1210,12 +1227,19 @@ func validateEnrichItems(ctx context.Context, db localQueryStore, s *enrichSessi
 				// blank. This is the measuring surface for the fields
 				// citationIncompletePredicate deliberately refuses to assert
 				// locally, so the fixer writes nothing no check has verified.
-				for _, field := range citationRenderFields[stringFromMap(data, "itemType")] {
-					if strings.TrimSpace(stringFromMap(data, field)) != "" {
+				for _, name := range citationRenderFields[stringFromMap(data, "itemType")] {
+					if strings.TrimSpace(stringFromMap(data, name)) != "" {
 						continue
 					}
-					if value := citationRenderFromCrossRef(field, work); value != "" {
-						result.findings = append(result.findings, enrichValidationFinding(key, stringFromMap(data, "title"), field, "", value, "crossref"))
+					if value := citationRenderFromCrossRef(name, work); value != "" {
+						result.findings = append(result.findings, enrichValidationFinding(key, stringFromMap(data, "title"), name, "", value, "crossref"))
+					}
+				}
+				for i := range result.findings {
+					if finding := &result.findings[i]; finding.Autofixable && doiField == "" {
+						// --missing-citation reads the DOI field only.
+						finding.Autofixable = false
+						finding.RecommendedAction = &RecommendedAction{Text: "Fill the field in Zotero from the provider record"}
 					}
 				}
 			}
@@ -1287,6 +1311,11 @@ func enrichValidationFinding(key, title, field, stored, provider, source string)
 
 // Validation mode emits machine-readable reports in JSON mode and a compact human summary otherwise.
 func renderEnrichValidationReport(cmd *cobra.Command, flags *rootFlags, report enrichValidationReport) error {
+	for _, finding := range report.Findings {
+		if action := finding.RecommendedAction; action != nil {
+			action.Command = libraryScopedCommand(flags, action.Command)
+		}
+	}
 	if flags.asJSON {
 		data, err := json.Marshal(report)
 		if err != nil {

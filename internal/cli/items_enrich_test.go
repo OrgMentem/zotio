@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"zotio/internal/client"
 	"zotio/internal/config"
 	"zotio/internal/mutation"
@@ -4140,6 +4142,60 @@ func TestItemsEnrichLinkedFileExistingAttachmentIsNoOp(t *testing.T) {
 	for _, op := range journaledOps(t) {
 		if op.Status != "no_op" || op.Key != "ABC" || len(op.Revert) != 0 {
 			t.Fatalf("journal op = %+v, want nothing for undo to reverse", op)
+		}
+	}
+}
+
+// Books, chapters and theses have no DOI field: their DOI stands in Extra.
+func TestEnrichValidationQueueReadsDOIsInExtra(t *testing.T) {
+	db := seedEnrichWorkQueueStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"BOOK","version":1,"data":{"key":"BOOK","itemType":"book","title":"B","extra":"tex.ids: x\nDOI: 10.1/book","dateAdded":"2026-01-01T00:00:00Z"}}`),
+		json.RawMessage(`{"key":"NONE","version":1,"data":{"key":"NONE","itemType":"book","title":"N","extra":"no doi known","dateAdded":"2026-01-03T00:00:00Z"}}`),
+		json.RawMessage(`{"key":"PAPER","version":1,"data":{"key":"PAPER","itemType":"journalArticle","title":"P","DOI":" 10.1/paper","dateAdded":"2025-01-01T00:00:00Z"}}`),
+	})
+	rows, err := queryEnrichValidationItems(context.Background(), db, 0, "")
+	if err != nil || len(rows) != 2 || rows[0]["doi"] != "10.1/book" || rows[1]["doi"] != "10.1/paper" {
+		t.Fatalf("rows = %v (err %v), want the book and the paper", rows, err)
+	}
+	if rows, err = queryEnrichValidationItems(context.Background(), db, 1, ""); err != nil || len(rows) != 1 || rows[0]["key"] != "BOOK" {
+		t.Fatalf("limited rows = %v (err %v), want the book", rows, err)
+	}
+}
+
+func TestEnrichValidationCommandKeepsTheGroup(t *testing.T) {
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	report := enrichValidationReport{Findings: []Finding{enrichValidationFinding("K", "T", "volume", "", "12", "crossref")}}
+	if err := renderEnrichValidationReport(cmd, &rootFlags{asJSON: true, group: "123"}, report); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "--keys-from - --group 123") {
+		t.Fatalf("output = %s, want the command to name the group", out.String())
+	}
+}
+
+func TestValidateEnrichItemsChecksADOIInExtra(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "metadata") {
+			_, _ = w.Write([]byte(`[{"doi":"10.1/chapter"}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"message":{"title":["Chapter"],"published":{"date-parts":[[2020]]},"page":"45-67"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	withBase(t, &enrichCrossRefBase, srv.URL)
+	withBase(t, &enrichOpenCitationsBase, srv.URL)
+	db := seedEnrichWorkQueueStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"CHAP","version":1,"data":{"key":"CHAP","itemType":"bookSection","title":"Chapter","date":"","bookTitle":"B","extra":"DOI: 10.1/chapter"}}`),
+	})
+	report, err := validateEnrichItems(context.Background(), db, testEnrichSession(http.DefaultClient), 0, "", nil)
+	if err != nil || report.Validated != 1 {
+		t.Fatalf("report = %+v (err %v), want the chapter validated", report, err)
+	}
+	for _, finding := range report.Findings {
+		if finding.Autofixable || finding.RecommendedAction.Command != "" {
+			t.Errorf("finding %+v names a fixer that skips this item", finding)
 		}
 	}
 }
