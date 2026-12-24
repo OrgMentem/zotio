@@ -329,7 +329,7 @@ func applyPulledRegion(path, newRegion, sourceHash string, st pushState) error {
 }
 
 // replaceNotesRegion swaps the content between the notes markers for newRegion,
-// keeping the markers themselves.
+// keeping the markers themselves and the file's line ending.
 func replaceNotesRegion(body, newRegion string) (string, bool) {
 	bi := strings.Index(body, vaultNotesBegin)
 	if bi < 0 {
@@ -341,7 +341,11 @@ func replaceNotesRegion(body, newRegion string) (string, bool) {
 		return body, false
 	}
 	endAbs := after + rel
-	return body[:after] + "\n" + strings.Trim(newRegion, "\n") + "\n" + body[endAbs:], true
+	region := "\n" + strings.Trim(newRegion, "\n") + "\n"
+	if strings.Contains(body, "\r\n") {
+		region = strings.ReplaceAll(region, "\n", "\r\n")
+	}
+	return body[:after] + region + body[endAbs:], true
 }
 
 // noteNode is one element or, when tag is "", one run of text.

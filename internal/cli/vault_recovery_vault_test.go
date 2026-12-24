@@ -492,3 +492,26 @@ func TestVaultAdoptionNeverOverwritesAnUnprovenBody(t *testing.T) {
 		assertKept(t, z, n.path)
 	})
 }
+
+// A note converted to CRLF (git autocrlf, a Windows editor) holds the same
+// text: push must not rewrite Zotero, and pull must keep the line ending.
+func TestVaultCRLFNoteKeepsBaselineAndLineEndings(t *testing.T) {
+	n := vaultRecoveryFixture(t, "one\ntwo", vaultRecoveryBaseline("one\ntwo"))
+	writeFile(t, n.path, strings.ReplaceAll(readNote(t, n.path), "\n", "\r\n"))
+	n = vaultRecoveryParse(t, n.path)
+	z := &vaultRecoveryRemote{version: 7, html: markdownToNoteHTML(vaultRecoveryCite, "one\ntwo")}
+	c := vaultRecoveryClient(t, z)
+	flags := &rootFlags{maxChanges: -1}
+	if plan := planVaultPush(c, "", n, map[string]int{vaultRecoveryKey: 7}, flags); plan.result.Status != "unchanged" {
+		t.Fatalf("push of a CRLF copy = %+v, want unchanged", plan.result)
+	}
+
+	z.mu.Lock()
+	z.version, z.html = 8, markdownToNoteHTML(vaultRecoveryCite, "three\nfour")
+	z.mu.Unlock()
+	res := pullOne(c, filepath.Dir(n.path), "", n, flags, false)
+	body := readNote(t, n.path)
+	if res.Status != "pulled" || !strings.Contains(body, vaultNotesBegin+"\r\nthree\r\nfour\r\n"+vaultNotesEnd) {
+		t.Fatalf("pull = %+v, note %q; want the region in CRLF", res, body)
+	}
+}
