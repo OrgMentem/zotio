@@ -4,6 +4,11 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -70,6 +75,51 @@ func TestPrintReadingListTruncatesTheTitleToTheSharedCellBudget(t *testing.T) {
 			if strings.HasPrefix(cell, "x") && displayWidth(cell) > advisoryCellWidth {
 				t.Fatalf("the title cell is %d columns wide, want at most %d:\n%q", displayWidth(cell), advisoryCellWidth, body)
 			}
+		}
+	}
+}
+
+// --limit 0 means the whole queue; Zotero serves at most 100 rows per request.
+func TestReadingListLimitZeroReadsEveryPage(t *testing.T) {
+	const total = 130
+	rows := make([]string, 0, total)
+	for i := range total {
+		key := fmt.Sprintf("ITM%03d", i)
+		rows = append(rows, `{"key":"`+key+`","data":{"key":"`+key+`","itemType":"journalArticle","dateAdded":"2026-01-01T00:00:00Z"}}`)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/users/0/items" {
+			t.Errorf("unexpected request %s", r.URL.String())
+		}
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit == 0 {
+			limit = 25
+		}
+		start, _ := strconv.Atoi(r.URL.Query().Get("start"))
+		from := min(start, total)
+		_, _ = w.Write([]byte("[" + strings.Join(rows[from:min(from+min(limit, 100), total)], ",") + "]"))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+
+	for _, limit := range []int{0, 120} {
+		cmd := newReadingListCmd(&rootFlags{asJSON: true, dataSource: "live", noCache: true})
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"--limit", strconv.Itoa(limit)})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("reading-list --limit %d: %v", limit, err)
+		}
+		want := limit
+		if want == 0 {
+			want = total
+		}
+		if env := decodeResultsArrayEnvelope(t, out.Bytes()); len(env.Results) != want {
+			t.Fatalf("--limit %d: got %d items, want %d", limit, len(env.Results), want)
 		}
 	}
 }
