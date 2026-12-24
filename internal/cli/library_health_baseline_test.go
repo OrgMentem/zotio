@@ -375,13 +375,13 @@ func assertHealthBaselineFileSchema(t *testing.T, path string, wantPreset string
 	if err := json.Unmarshal(data, &raw); err != nil {
 		t.Fatalf("decode baseline object: %v\n%s", err, string(data))
 	}
-	for _, key := range []string{"schema_version", "generated_at", "preset", "identities"} {
+	for _, key := range []string{"schema_version", "generated_at", "preset", "scope", "identities"} {
 		if _, ok := raw[key]; !ok {
 			t.Fatalf("baseline keys = %v, missing %q", raw, key)
 		}
 	}
-	if len(raw) != 4 {
-		t.Fatalf("baseline schema keys = %v, want exactly schema_version/generated_at/preset/identities", raw)
+	if len(raw) != 5 {
+		t.Fatalf("baseline schema keys = %v, want exactly schema_version/generated_at/preset/scope/identities", raw)
 	}
 	var baseline healthBaselineFile
 	if err := json.Unmarshal(data, &baseline); err != nil {

@@ -756,13 +756,13 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 				writeLibrary := library
 				if writeBaselinePath != "" {
 					var err error
-					if writeLibrary, err = healthBaselineWriteLibrary(writeBaselinePath, library, healthUnobservedChecks(report)); err != nil {
+					if writeLibrary, err = healthBaselineWriteLibrary(writeBaselinePath, library, healthObservedKinds(report)); err != nil {
 						return err
 					}
 					if writeLibrary == "" && newGateErr == nil {
 						reason := libraryIdentityUnknownHint
 						if library != "" {
-							reason = "it keeps the identities of skipped checks from an unbound baseline, which may be another library's; rerun when every check runs to bind it to " + library
+							reason = "it keeps the identities of checks that did not run from an unbound baseline, which may be another library's; rerun when every check runs to bind it to " + library
 						}
 						report.Warnings = append(report.Warnings, fmt.Sprintf("baseline %s is written without a library binding: %s", writeBaselinePath, reason))
 					}
@@ -817,7 +817,7 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 					exitErr = newGateErr
 				}
 				if writeBaselinePath != "" && !flags.dryRun && newGateErr == nil {
-					return writeHealthBaseline(writeBaselinePath, preset, writeLibrary, healthCurrentFindings(report), healthUnobservedChecks(report))
+					return writeHealthBaseline(writeBaselinePath, preset, report.Scope.Expr, writeLibrary, healthCurrentFindings(report), healthObservedKinds(report))
 				}
 				return nil
 			}
