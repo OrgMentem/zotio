@@ -291,6 +291,13 @@ func importFileViaConnector(cmd *cobra.Command, flags *rootFlags, filePath strin
 	if format == "csljson" && strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(string(content), utf8BOM)), "{") {
 		return usageErr(fmt.Errorf("%s holds a single CSL JSON object: CSL JSON import needs a top-level array of items, so wrap it in [ ]", filePath))
 	}
+	if format == "bibtex" {
+		// Zotero's translator reads past a broken entry and merges it with the
+		// next, so it would create items this run neither planned nor named.
+		if _, err := scanBibTeXBlocks(string(content)); err != nil {
+			return usageErr(err)
+		}
+	}
 	records := countImportFileRecords(string(content), format)
 	if records == 0 {
 		return fmt.Errorf("no items found in %s", filePath)
@@ -326,6 +333,9 @@ func importFileViaConnector(cmd *cobra.Command, flags *rootFlags, filePath strin
 	env, runErr := runMutation(cmd.Context(), flags, "import.file", ops, func(o *mutation.Options) {
 		o.ContinueOnError = true
 	})
+	if session.imported > records {
+		env.Warnings = append(env.Warnings, fmt.Sprintf("Zotero created %d items from %d counted records; the journal names only the first %d, so undo leaves the others: %s", session.imported, records, records, strings.Join(session.keys[records:], ", ")))
+	}
 	if session.sessionID != "" || session.ambiguousSession != "" {
 		// Journal every dispatched record before a slow mirror refresh.
 		refreshItemsFromLocalAPI(cmd.Context(), flags)
@@ -388,7 +398,7 @@ func (s *importFileConnectorSession) apply(cmd *cobra.Command, index int) (strin
 			// the engine journals ResultItem.Key, plus a human message so a
 			// retry can target filing only.
 			if index >= s.imported {
-				reason := fmt.Sprintf("translator returned %d item(s) for %d parsed record(s); record %d was not imported", s.imported, s.records, index+1)
+				reason := fmt.Sprintf("translator returned %d item(s) for %d parsed record(s), and Zotero does not say which record(s) it left out; compare the created items with the file", s.imported, s.records)
 				return "skipped", reason, nil
 			}
 			webKey := ""
@@ -424,7 +434,7 @@ func (s *importFileConnectorSession) apply(cmd *cobra.Command, index int) (strin
 	// indexing it by the response position can never attribute one record's
 	// key to another record.
 	if index >= s.imported {
-		reason := fmt.Sprintf("translator returned %d item(s) for %d parsed record(s); record %d was not imported", s.imported, s.records, index+1)
+		reason := fmt.Sprintf("translator returned %d item(s) for %d parsed record(s), and Zotero does not say which record(s) it left out; compare the created items with the file", s.imported, s.records)
 		return "skipped", reason, nil
 	}
 	webKey := ""
@@ -546,7 +556,7 @@ func (s *importFileConnectorSession) dispatch(cmd *cobra.Command, conn *connecto
 func countImportFileRecords(content, format string) int {
 	switch strings.ToLower(strings.TrimSpace(format)) {
 	case "bibtex":
-		// A malformed entry stops the walk; the translator reports it.
+		// The import itself refuses a file with a malformed entry.
 		blocks, _ := scanBibTeXBlocks(content)
 		count := 0
 		for _, block := range blocks {

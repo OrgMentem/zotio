@@ -21,6 +21,8 @@ import (
 
 	"zotio/internal/connector"
 	"zotio/internal/mutation"
+
+	"github.com/spf13/cobra"
 )
 
 // Stub the connector Import to return 2 items for a 3-record file: summary
@@ -482,5 +484,14 @@ func TestConnectorImportCanceledBeforeDispatchDoesNotBlockReplay(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) || session.ambiguousSession != "" {
 		t.Fatalf("undispatched import left replay guard: session=%q, stat err=%v", session.ambiguousSession, err)
+	}
+}
+
+// Zotero reads past a broken entry and creates items nobody planned.
+func TestImportFileConnectorRefusesABrokenBibTeXEntry(t *testing.T) {
+	content := "@article{good, title={Good}}\n@article{broken, title={Broken}\n@article{c, title={C}}\n"
+	err := importFileViaConnector(&cobra.Command{}, &rootFlags{via: "connector"}, "refs.bib", []byte(content), "bibtex", "", false)
+	if err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "line 2") {
+		t.Fatalf("err = %v, want a usage error that names line 2", err)
 	}
 }
