@@ -587,7 +587,7 @@ func saveSchemaBaseline(path string, snap schemaSnapshot) error {
 // run was not deep, the output says which part was compared.
 func renderSchemaDrift(cmd *cobra.Command, flags *rootFlags, captured, updated bool, deltas []schemaDelta, path string, live schemaSnapshot, baseVersion string, deep bool) error {
 	versionChanged := !captured && baseVersion != live.SchemaVersion
-	const globalOnly = "Compared only the global item-type, field and creator-field lists; run 'zotio schema drift --deep' to compare per-type fields and creator types."
+	const globalOnly = "Compared only the global item-type, field and creator-field lists; run 'zotio schema drift --deep' to compare per-type fields and creator types. A baseline captured without --deep holds none, so --deep then lists them all as added; record them with --deep --update."
 	if flags.asJSON {
 		if versionChanged && !deep {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: Zotero-Schema-Version differs from the baseline. %s\n", globalOnly)

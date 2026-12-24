@@ -558,10 +558,9 @@ func tagAuditCleanSpacing(tag string) bool {
 
 // tagAuditCanonicalName picks the group's canonical spelling for the given
 // (already-resolved) policy. Frequency picks the most-used spelling; among
-// equally used ones a trimmed, single-spaced spelling wins, so a clean tag is
-// never rewritten to a damaged one, and the alphabetic order of sort.Slice
-// above decides the rest. The
-// case policies instead rewrite the group's normalized name (lowercase,
+// equally used ones a trimmed, single-spaced spelling wins over a damaged one,
+// and the alphabetic order of sort.Slice above decides the rest. The case
+// policies instead rewrite the group's normalized name (lowercase,
 // single-spaced) into one consistent convention, independent of which
 // spelling happens to be most common -- that's the point of --prefer: one
 // convention across the whole library, not a per-group popularity contest.
