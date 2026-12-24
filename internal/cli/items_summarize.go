@@ -599,20 +599,33 @@ func itemGaps(meta vaultMeta, hasFulltext, fulltextSkipped bool) []string {
 	return gaps
 }
 
-// fulltextByParentItem streams stored attachment full text once and maps each
-// parent item key to its PDF's stored full text, avoiding a per-item rescan in
-// collection mode.
-
+// fulltextByParentItemWithErr maps each parent item key, and each standalone
+// attachment's own key, to the text fulltextForItem would pick for it: the
+// first PDF child with stored full text, or the standalone attachment's own.
+// One attachment listing serves the whole cohort.
 func fulltextByParentItemWithErr(ctx context.Context, db *store.Store) (map[string]string, error) {
 	out := make(map[string]string)
-	err := db.VisitSimilarityFulltextDocumentsContext(ctx, func(doc store.SimilarityFulltextDocument) error {
-		if c := strings.TrimSpace(fulltextContent(doc.Data)); c != "" {
-			out[doc.ParentItemKey] = c
-		}
-		return nil
-	})
+	attachments, err := db.QueryItemsContext(ctx, store.ItemQuery{ItemType: "attachment"})
 	if err != nil {
-		return out, fmt.Errorf("listing stored attachment full text: %w", err)
+		return out, fmt.Errorf("listing attachments: %w", err)
+	}
+	for _, raw := range attachments {
+		key, owner := jsonStringField(raw, "key"), jsonStringField(raw, "parentItem")
+		if owner == "" {
+			owner = key
+		} else if jsonStringField(raw, "contentType") != "application/pdf" {
+			continue
+		}
+		if _, done := out[owner]; done || key == "" {
+			continue
+		}
+		ft, ok, err := db.Fulltext(key)
+		if err != nil {
+			return out, fmt.Errorf("reading attachment %s: %w", key, err)
+		}
+		if ok {
+			out[owner] = fulltextContent(ft)
+		}
 	}
 	return out, nil
 }
