@@ -74,6 +74,9 @@ func TestJournalUndoCreateChecksLiveChildOwnership(t *testing.T) {
 						return
 					}
 					_, _ = fmt.Fprintf(w, `[{"key":%q,"data":{"itemType":%q,"dateAdded":%q}}]`, child, tc.childType, tc.added.Format(time.RFC3339))
+				case "GET " + prefix + child + "/children":
+					w.Header().Set("Total-Results", "0")
+					_, _ = w.Write([]byte(`[]`))
 				case "PATCH " + prefix + parent, "PATCH " + prefix + other:
 					if !applying.Load() || r.Header.Get("If-Unmodified-Since-Version") != "17" {
 						t.Errorf("unexpected or unguarded patch: %s", r.URL.Path)

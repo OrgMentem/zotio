@@ -255,3 +255,46 @@ func TestJournalUndoBatchRefusesFailFastFlags(t *testing.T) {
 		}
 	}
 }
+
+// A PDF the run attached is the run's own, but annotations the user made on it
+// afterwards are not. Trashing the parent would take them along, so the parent
+// stays, in preview and apply, per item and batched.
+func TestJournalUndoCreateKeepsParentWithForeignGrandchildren(t *testing.T) {
+	const parent, attachment, annotation = "PRNT2345", "ATCH2345", "ANNT2345"
+	for _, tc := range []struct {
+		name  string
+		extra []string
+	}{
+		{name: "per item"},
+		{name: "batch", extra: []string{"--batch"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setMutationCLIEndpoint(t, "")
+			installJournalIdentityRecorders(t)
+			plane := &undoBatchPlane{
+				t:     t,
+				items: map[string]map[string]any{parent: {"version": float64(40), "itemType": "book", "deleted": float64(0)}},
+				children: map[string][]map[string]any{
+					parent:     {{"key": attachment, "data": map[string]any{"itemType": "attachment"}}},
+					attachment: {{"key": annotation, "data": map[string]any{"itemType": "annotation"}}},
+				},
+			}
+			server := httptest.NewServer(http.HandlerFunc(plane.serve))
+			defer server.Close()
+			writeUndoBatchEntry(t, mutation.JournalEntry{
+				RunID: "import1", Library: "user", Timestamp: time.Now(),
+				Ops: []mutation.JournalOp{{ID: "c", Key: parent, Kind: "import_create", Status: "applied", CreatedChild: attachment, Changes: []mutation.Change{{Field: "item", Add: "created"}}}},
+			})
+			args := append([]string{"--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", "import1", "--json"}, tc.extra...)
+			for _, mode := range [][]string{nil, {"--yes"}} {
+				out, _, err := runJournalIdentityCommand(t, append(args, mode...)...)
+				if ExitCode(err) != 1 || !strings.Contains(out, `"foreign_children"`) || !strings.Contains(out, annotation) {
+					t.Fatalf("undo %v = exit %d (%v), want foreign_children naming %s; out=%s", mode, ExitCode(err), err, annotation, out)
+				}
+			}
+			if plane.patches != 0 || len(plane.posts) != 0 {
+				t.Fatalf("writes: %d PATCH, %d POST, want none", plane.patches, len(plane.posts))
+			}
+		})
+	}
+}
