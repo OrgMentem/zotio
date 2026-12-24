@@ -6,10 +6,13 @@ package cli
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"zotio/internal/client"
 	"zotio/internal/mutation"
 )
 
@@ -27,6 +30,17 @@ func pendingWritesTestKeys(t *testing.T, page []json.RawMessage) []string {
 		keys = append(keys, pendingWriteID("items", raw))
 	}
 	return keys
+}
+
+// pendingWritesTestPlane answers every request with body.
+func pendingWritesTestPlane(t *testing.T, body string) *client.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return syncTestClient(srv.URL)
 }
 
 // A deletion marker removes the key from the page instead of merging into it.
@@ -104,8 +118,9 @@ func TestPendingWriteAgeCheckKeepsAConfirmedDeletionMarkerPastItsTTL(t *testing.
 		t.Fatalf("age deletion marker: %v", err)
 	}
 
+	// No field marker expires, so the check reads nothing.
 	stderr := captureStderr(t, func() {
-		checkPendingWriteAges(t.Context(), db, "items")
+		checkPendingWriteAges(t.Context(), nil, db, "items")
 	})
 	if !strings.Contains(stderr, "STUCK") || !strings.Contains(stderr, "permanently deleted") {
 		t.Errorf("stderr = %q, want a warning naming the key and the unpropagated delete: an indefinite suppression the user is never told about is its own bug", stderr)
@@ -147,8 +162,9 @@ func TestPendingWriteAgeCheckRetiresAnExpiredFieldMarker(t *testing.T) {
 		t.Fatalf("age field marker: %v", err)
 	}
 
+	// The plane does not have the object, so only the marker goes.
 	stderr := captureStderr(t, func() {
-		checkPendingWriteAges(t.Context(), db, "items")
+		checkPendingWriteAges(t.Context(), pendingWritesTestPlane(t, "[]"), db, "items")
 	})
 	if !strings.Contains(stderr, "DRIFTED") {
 		t.Errorf("stderr = %q, want a warning naming the abandoned write", stderr)
@@ -176,7 +192,7 @@ func TestPendingWriteAgeCheckKeepsAFieldMarkerWithNoRecordedClock(t *testing.T) 
 		t.Fatalf("clear written_at: %v", err)
 	}
 
-	checkPendingWriteAges(t.Context(), db, "items")
+	checkPendingWriteAges(t.Context(), nil, db, "items")
 
 	pending, err := db.PendingWrites("items")
 	if err != nil {

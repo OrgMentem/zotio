@@ -560,6 +560,38 @@ An inverse-window key never reaches that code — the version GET fails first.
   and now also covers the item's earlier writes. Closing it needs the live item
   threaded to the write-through.
 
+Amendment 2026-12-25 (the evidence an incremental sync needs before it keeps
+or drops a row):
+
+- **A purged trash row takes its erased children with it.** The trash key
+  listing shows that the row is gone, not what was below it, and only that row
+  hid the children. Before the sweep, the mirrored subtree of each departing
+  row is read by key (`itemKey`, `includeTrashed=1`, 50 per request). Absent
+  keys are reaped with their full text and get no deletion marker, since the
+  plane already reports them gone. Present keys (moved away, or the parent
+  restored) are stored as read. Sweep, reaps and stores are one transaction. A
+  failed read keeps the trash row for the next sync. A key with an unconfirmed
+  create is never reaped on absence.
+- **A cascade marker records its parent.** This replaces "changes stays `'[]'`"
+  in decision 1 for descendants only: their marker holds
+  `{"cascadedFrom":"<parent>"}`. The mirrored link the cascade follows can be
+  stale. A listed row whose `parentItem` differs from the recorded parent had
+  moved before the delete: its markers retire and the row is stored. Keys
+  cascaded below it are then read by key, found from the markers themselves, so
+  a failed read is retried by any later sync. A present key is stored; an
+  absent one gets a plain `'[]'` marker. A lagging plane shows the old parent
+  and stays suppressed. The key a delete names records `'[]'`, which a cascade
+  never overwrites. Markers written without a parent keep the earlier rule.
+  Older binaries do not read `changes` on a deleted row, so no schema version
+  change is needed.
+- **An expired field marker takes the plane's copy with it.** Decision 8
+  retired the marker and left the replayed value in the row, which no
+  incremental pass rewrites when the object never changes again. Expiry now
+  reads the expired keys by key and, in the transaction that retires the
+  markers, replaces each row with the plane's copy at any version. A failed
+  read keeps the markers. A key the plane does not return only loses its
+  marker.
+
 ## References
 
 - ADR-0005 — Single-writer concurrency contract: the reap, the sweep and their

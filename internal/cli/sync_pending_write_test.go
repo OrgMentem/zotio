@@ -190,6 +190,10 @@ func TestSyncRetiresAnExpiredFieldMarkerItNeverSeesInAPage(t *testing.T) {
 	// mentions the marked key.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("itemKey") != "" {
+			_, _ = w.Write([]byte(`[]`)) // the plane does not have the marked key
+			return
+		}
 		_, _ = w.Write([]byte(`[{"key":"OTHER","version":9,"data":{"key":"OTHER","itemType":"book","title":"Edited elsewhere"}}]`))
 	}))
 	defer server.Close()

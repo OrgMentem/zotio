@@ -496,6 +496,12 @@ Exit codes & warnings:
 			if postponeTags {
 				workerResources = slices.DeleteFunc(slices.Clone(resources), func(r string) bool { return r == "tags" })
 			}
+			for _, resource := range []string{"items", "items-trash"} {
+				if slices.ContainsFunc(resources, func(r string) bool { return canonicalStoreResource(r) == resource }) {
+					retireExpiredWrites(ctx, c, db, resource)
+				}
+			}
+			ctx = context.WithValue(ctx, itemExpiryDoneKey{}, true)
 			work := make(chan string, len(resources))
 			results := make(chan syncResult, len(resources))
 
@@ -1735,7 +1741,7 @@ func syncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store, re
 	// It never confirms. Absence from a pass is not evidence the write landed,
 	// so confirmation stays with the SweepMissing call below and its
 	// total-observation precondition.
-	checkPendingWriteAges(ctx, db, storeResource)
+	checkPendingWriteAges(ctx, requestClient, db, storeResource)
 	if err := ctx.Err(); err != nil {
 		return syncResult{Resource: resource, Err: err, Duration: time.Since(started)}
 	}

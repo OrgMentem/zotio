@@ -761,7 +761,9 @@ func TestExpirePendingWritesRetiresAgedFieldMarkersAndNeverDeletionMarkers(t *te
 	}
 
 	cutoff := time.Now().Add(-24 * time.Hour)
-	expired, err := s.ExpirePendingWrites(t.Context(), "items", cutoff)
+	// Offering every id shows the store's own predicate spares the others.
+	expired, err := s.ExpirePendingWrites(t.Context(), "items", cutoff,
+		[]string{"AGED-FIELD", "NOCLOCK", "AGED-DELETE", "OTHER-RESOURCE"}, nil)
 	if err != nil {
 		t.Fatalf("ExpirePendingWrites: %v", err)
 	}
