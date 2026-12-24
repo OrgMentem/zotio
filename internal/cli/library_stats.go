@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -173,10 +174,12 @@ func sqliteLimit(n int) int {
 	return n
 }
 
+var leadingYearPattern = regexp.MustCompile(`^[12][0-9]{3}`)
+
 // queryItemYearCounts counts the item rows that match where, in total and by
 // publication year. Zotero dates are free text, so the year is read as `items
-// venues` reads it: meta.parsedDate, else data.date, through yearFromDate. An
-// item with no year counts in total only.
+// venues` reads it: meta.parsedDate, else data.date, through yearFromDate, else
+// a year the text starts with. An item with no year counts in total only.
 func queryItemYearCounts(db localQueryStore, where string, args ...any) (total int, byYear map[string]int, err error) {
 	rows, err := db.QueryRaw(`
 SELECT
@@ -192,7 +195,14 @@ GROUP BY raw_date`, args...)
 	for _, row := range rows {
 		count := sqlIntValue(row["count"])
 		total += count
-		if year := yearFromDate(sqlStringValue(row["raw_date"])); year != "" {
+		date := sqlStringValue(row["raw_date"])
+		year := yearFromDate(date)
+		if year == "" {
+			// yearFromDate knows 1500-2099 as a word of its own. A leading
+			// year also covers an incunable and a compact 20210315.
+			year = leadingYearPattern.FindString(date)
+		}
+		if year != "" {
 			byYear[year] += count
 		}
 	}
