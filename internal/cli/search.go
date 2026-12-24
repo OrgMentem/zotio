@@ -265,9 +265,15 @@ Items in the trash are not results on any data source, as in the live API.`,
 				return fmt.Errorf("opening local database: %w\nRun 'zotio sync' first to populate the local database.", err)
 			}
 			defer db.Close()
+			// The store reads 0 as its default page size; a negative limit is
+			// its "no limit", which --limit 0 asks for.
+			storeLimit := limit
+			if storeLimit == 0 {
+				storeLimit = -1
+			}
 			// The cohort resolves against this library's own mirror, so a
 			// `--group all` run scopes each library by its own keys.
-			fulltextSearch := store.FulltextSearch{Query: query, Limit: limit}
+			fulltextSearch := store.FulltextSearch{Query: query, Limit: storeLimit}
 			if scopeExpr != "" {
 				sel, scopeErr := resolveScopeSelection(cmd, flags, commandRegistryPath(cmd), localQueryStore{Store: db}, scopeExpr)
 				if scopeErr != nil {
@@ -299,7 +305,7 @@ Items in the trash are not results on any data source, as in the live API.`,
 			default:
 				// Default local search runs cross-resource FTS. Context-bound so
 				// a Ctrl+C aborts the SQLite read like the fulltext and MCP paths.
-				results, err = db.SearchContext(cmd.Context(), query, limit)
+				results, err = db.SearchContext(cmd.Context(), query, storeLimit)
 			}
 			if err != nil {
 				return fmt.Errorf("search failed: %w", err)
