@@ -656,6 +656,27 @@ func TestResolveReadLocalItemsRejectsUnreproducibleScopes(t *testing.T) {
 	}
 }
 
+// A sort the mirror cannot reproduce is refused like --since-version, never
+// answered in another order.
+func TestResolveReadLocalItemsUnreproducibleSortRequiresLive(t *testing.T) {
+	seedLocalQueryPlannerDB(t)
+	flags := &rootFlags{dataSource: "local", noCache: true, timeout: time.Second}
+	for _, field := range []string{"addedBy", "numItems"} {
+		_, _, err := resolveRead(context.Background(), nil, flags, "items", false, "/items", map[string]string{"sort": field}, nil)
+		if ExitCode(err) != 9 {
+			t.Errorf("sort=%s err = %v (exit %d), want exit 9", field, err, ExitCode(err))
+		}
+	}
+	// A field Zotero does not sort by either is a usage error, not a reason to
+	// go live.
+	for _, field := range []string{"type", "titel"} {
+		_, _, err := resolveRead(context.Background(), nil, flags, "items", false, "/items", map[string]string{"sort": field}, nil)
+		if ExitCode(err) != 2 {
+			t.Errorf("sort=%s err = %v (exit %d), want exit 2", field, err, ExitCode(err))
+		}
+	}
+}
+
 func TestResolveReadLocalCollectionItemsFormatRequiresLive(t *testing.T) {
 	seedLocalQueryPlannerDB(t)
 	flags := &rootFlags{asJSON: true, dataSource: "local", noCache: true, timeout: time.Second}

@@ -887,6 +887,13 @@ func resolveLocalItemList(ctx context.Context, db *store.Store, path string, par
 			return nil, true, preconditionErr(fmt.Errorf("--%s requires the live API; local item reads cannot reproduce this request", flag))
 		}
 	}
+	// Zotero also sorts by addedBy and numItems, which the mirror does not hold.
+	switch field := params["sort"]; {
+	case field == "addedBy" || field == "numItems":
+		return nil, true, preconditionErr(fmt.Errorf("--sort %s requires the live API; local item reads cannot reproduce this order", field))
+	case !store.SupportsItemSort(field):
+		return nil, true, usageErr(fmt.Errorf("unknown --sort field %q", field))
+	}
 	q := store.ItemQuery{
 		ItemType:   params["itemType"],
 		Tag:        params["tag"],

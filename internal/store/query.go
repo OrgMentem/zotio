@@ -13,6 +13,8 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"html"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -24,6 +26,32 @@ func init() {
 	// SQLite's LIKE, lower() and NOCASE fold ASCII only. Live tag filtering
 	// folds with strings.ToLower, so the local tag query calls the same.
 	sqlite.MustRegisterDeterministicScalarFunction("zotio_lower", 1, textFunction(strings.ToLower))
+	sqlite.MustRegisterDeterministicScalarFunction("zotio_note_title", 1, textFunction(noteTitle))
+}
+
+var (
+	noteBlockEnd   = regexp.MustCompile(`(</(?:h\d|p|div)+>)`)
+	noteLineBreak  = regexp.MustCompile(`<br\s*/?>`)
+	noteTag        = regexp.MustCompile(`<[^>]*>`)
+	noteOpeningTag = regexp.MustCompile(`^<[^>\n]+[^/]>\n`)
+)
+
+// noteTitle derives the title Zotero gives a note, which the API payload does
+// not carry: the first line of the note's text, at most 120 characters
+// (Zotero.Utilities.Item.noteToTitle).
+func noteTitle(note string) string {
+	original := strings.TrimSpace(note)
+	text := noteBlockEnd.ReplaceAllString(original, "$1\n")
+	text = noteLineBreak.ReplaceAllString(text, " ")
+	text = html.UnescapeString(noteTag.ReplaceAllString(text, ""))
+	if noteOpeningTag.MatchString(original) {
+		text = strings.TrimSpace(text)
+	}
+	if runes := []rune(text); len(runes) > 120 {
+		text = string(runes[:120])
+	}
+	line, _, _ := strings.Cut(text, "\n")
+	return line
 }
 
 // textFunction adapts a string transform to a one-argument SQL function. Any
@@ -50,20 +78,56 @@ type ItemQuery struct {
 	Start      int    // pagination offset
 }
 
-// itemSortColumns maps Zotero sort field names to a SQL ORDER BY expression
-// over the stored item payload. Unmapped fields order by dateModified
-// descending, then item key ascending.
+// itemSortColumns maps every Zotero sort field the mirror can reproduce to a
+// SQL ORDER BY expression over the stored item payload. A missing value sorts
+// as the empty string. Fields with type-specific spellings (Zotero base
+// fields) read all of them.
+//
+// "date" compares meta.parsedDate (year-first). A row without it falls back to
+// data.date when that starts or ends with a year. "creator" compares
+// meta.creatorSummary; the desktop compares the full names of the first three
+// primary creators, so items that share a first creator can order differently.
 var itemSortColumns = map[string]string{
-	"title":               "json_extract(r.data, '$.data.title')",
-	"date":                "json_extract(r.data, '$.data.date')",
-	"dateAdded":           "json_extract(r.data, '$.data.dateAdded')",
-	"dateModified":        "json_extract(r.data, '$.data.dateModified')",
-	"creator":             "json_extract(r.data, '$.data.creators[0].lastName')",
-	"type":                "r.item_type",
-	"itemType":            "r.item_type",
-	"publisher":           "json_extract(r.data, '$.data.publisher')",
-	"publicationTitle":    "json_extract(r.data, '$.data.publicationTitle')",
-	"journalAbbreviation": "json_extract(r.data, '$.data.journalAbbreviation')",
+	"title": `COALESCE(json_extract(r.data, '$.data.title'), json_extract(r.data, '$.data.caseName'),
+		json_extract(r.data, '$.data.nameOfAct'), json_extract(r.data, '$.data.subject'),
+		zotio_note_title(CASE WHEN r.item_type = 'note' THEN json_extract(r.data, '$.data.note') END))`,
+	"date": `COALESCE(NULLIF(json_extract(r.data, '$.meta.parsedDate'), ''), CASE
+		WHEN json_extract(r.data, '$.data.date') GLOB '[0-9][0-9][0-9][0-9]*' THEN json_extract(r.data, '$.data.date')
+		WHEN json_extract(r.data, '$.data.date') GLOB '*[0-9][0-9][0-9][0-9]' THEN substr(json_extract(r.data, '$.data.date'), -4)
+		END, '')`,
+	"dateAdded":    textSortColumn("dateAdded"),
+	"dateModified": textSortColumn("dateModified"),
+	"accessDate":   textSortColumn("accessDate"),
+	"creator": `COALESCE(json_extract(r.data, '$.meta.creatorSummary'),
+		json_extract(r.data, '$.data.creators[0].lastName'), json_extract(r.data, '$.data.creators[0].name'), '')`,
+	"itemType": "r.item_type",
+	"publisher": textSortColumn("publisher", "university", "institution", "repository", "company",
+		"label", "distributor", "studio", "network"),
+	"publicationTitle": textSortColumn("publicationTitle", "bookTitle", "proceedingsTitle", "websiteTitle",
+		"blogTitle", "forumTitle", "encyclopediaTitle", "dictionaryTitle", "programTitle", "sessionTitle"),
+	"journalAbbreviation": textSortColumn("journalAbbreviation"),
+	"language":            textSortColumn("language"),
+	"libraryCatalog":      textSortColumn("libraryCatalog"),
+	"callNumber":          textSortColumn("callNumber"),
+	"rights":              textSortColumn("rights"),
+}
+
+// textSortColumn reads the first present of the named data fields.
+func textSortColumn(fields ...string) string {
+	var sb strings.Builder
+	sb.WriteString("COALESCE(")
+	for _, field := range fields {
+		sb.WriteString("json_extract(r.data, '$.data." + field + "'), ")
+	}
+	sb.WriteString("'')")
+	return sb.String()
+}
+
+// SupportsItemSort reports whether QueryItemsContext can order by the Zotero
+// sort field; "" is Zotero's default, dateModified.
+func SupportsItemSort(field string) bool {
+	_, ok := itemSortColumns[field]
+	return ok || field == ""
 }
 
 // QueryItemsContext runs a scoped query over synced items (resource_type = 'items')
@@ -809,16 +873,17 @@ WHERE a.resource_type = 'items'
 
 // itemOrderBy builds the ORDER BY clause for a sort field + direction, always
 // appending the item key as a deterministic tiebreaker so ordering is stable.
+// As in the desktop local API, an absent or unknown sort field means
+// dateModified, and without a direction date* fields are descending and all
+// others ascending.
 func itemOrderBy(sortField, direction string) string {
-	dir := "ASC"
-	if strings.EqualFold(direction, "desc") {
-		dir = "DESC"
-	}
 	expr, ok := itemSortColumns[sortField]
 	if !ok {
-		// No (or unknown) sort field: order by the most recent modification,
-		// matching the Zotero default of dateModified-descending, then key.
-		return "json_extract(r.data, '$.data.dateModified') DESC, r.id ASC"
+		sortField, expr = "dateModified", itemSortColumns["dateModified"]
+	}
+	dir := "ASC"
+	if strings.EqualFold(direction, "desc") || (direction == "" && strings.HasPrefix(sortField, "date")) {
+		dir = "DESC"
 	}
 	return expr + " " + dir + ", r.id ASC"
 }
