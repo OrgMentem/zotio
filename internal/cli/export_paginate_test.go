@@ -250,3 +250,31 @@ func TestWriteExportCheckpointPublishesAtomically(t *testing.T) {
 	}
 	assertFileMode(t, file, 0o600)
 }
+
+// Zotero 7 to 9 keep the library version and the count across a local edit, so
+// a record that moves between pages shows only as a repeated key.
+func TestResumablePaginatedFetchRefusesARepeatedKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, _ := strconv.Atoi(r.URL.Query().Get("start"))
+		if start > 0 {
+			start-- // the moved record pushed one boundary record onto this page
+		}
+		rows := make([]string, 0, 100)
+		for i := start; i < start+100 && i < 150; i++ {
+			rows = append(rows, fmt.Sprintf(`{"key":"K%d"}`, i))
+		}
+		w.Header().Set("Last-Modified-Version", "7")
+		_, _ = fmt.Fprintf(w, "[%s]", strings.Join(rows, ","))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	c, err := (&rootFlags{}).newClient()
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	_, err = resumablePaginatedFetch(context.Background(), c, "/items", nil, 100, 0, "", "", func([]json.RawMessage) error { return nil }, "jsonl", nil)
+	if ExitCode(err) != 9 || !strings.Contains(err.Error(), "repeats K99") {
+		t.Fatalf("error = %v (exit %d), want a repeated-key refusal", err, ExitCode(err))
+	}
+}

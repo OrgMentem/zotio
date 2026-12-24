@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -409,7 +408,9 @@ func (w *collectionWalk) readPage(path string, start int, params map[string]stri
 	if err != nil {
 		return nil, err
 	}
-	const remedy = "nothing was exported; rerun the export"
+	// Text formats may already be on stdout, so the refusal claims nothing
+	// about what was written.
+	const remedy = "rerun the export"
 	if err := pinExportVersion(&w.pin, &w.versionPinned, path, start, headers, remedy); err != nil {
 		return nil, err
 	}
@@ -423,37 +424,54 @@ func exportCollection(ctx context.Context, c collectionExportClient, out io.Writ
 	w := newCollectionWalk(ctx, c, flat, pageSize)
 	if format == "csljson" {
 		items := make([]json.RawMessage, 0)
-		if err := w.walkRendered(collKey, format, func(data json.RawMessage) error {
-			page, err := decodeListPage[json.RawMessage](data, "CSL-JSON items of the collection export")
-			items = append(items, page...)
-			return err
+		if err := w.walk(collKey, format, func(page []json.RawMessage) error {
+			data, _, _, err := snapshotPageBytes(page, format, nil)
+			if err != nil || len(data) == 0 {
+				return err
+			}
+			var records []json.RawMessage
+			if err := json.Unmarshal([]byte("["+string(data)+"]"), &records); err != nil {
+				return apiErr(fmt.Errorf("decoding CSL-JSON of collection %s: %w", collKey, err))
+			}
+			items = append(items, records...)
+			return nil
 		}); err != nil {
 			return err
 		}
 		return json.NewEncoder(out).Encode(items)
 	}
 	citationKeys := make(map[string]bool)
-	return w.walkRendered(collKey, format, func(data json.RawMessage) error {
-		if isBlankExportPage(data) {
+	return w.walk(collKey, format, func(page []json.RawMessage) error {
+		var text bytes.Buffer
+		for _, item := range page {
+			data, entries, _, err := snapshotPageBytes([]json.RawMessage{item}, format, citationKeys)
+			if err != nil {
+				return err
+			}
+			text.Write(data)
+			// Each item is rendered alone, so its record must end its line.
+			if entries > 0 && !bytes.HasSuffix(data, []byte("\n")) {
+				text.WriteByte('\n')
+			}
+		}
+		if text.Len() == 0 {
 			return nil
 		}
-		if format == "bibtex" {
-			data = json.RawMessage(deduplicateBibTeXCitationKeys(string(data), citationKeys))
-		}
-		_, err := fmt.Fprintln(out, strings.TrimSpace(string(data)))
+		_, err := fmt.Fprintln(out, strings.TrimSpace(text.String()))
 		return err
 	})
 }
 
-// walkRendered hands emit the translator rendering of every item in the
-// subtree, one page at a time.
-func (w *collectionWalk) walkRendered(collKey, format string, emit func(json.RawMessage) error) error {
+// walk hands visit the items of the subtree not exported yet, one listing page
+// at a time. A non-empty format asks each item to carry that translator
+// rendering.
+func (w *collectionWalk) walk(collKey, format string, visit func([]json.RawMessage) error) error {
 	if w.visited[collKey] {
 		return nil
 	}
 	w.visited[collKey] = true
 
-	if err := w.forEachItemPage(collKey, format, emit); err != nil {
+	if err := w.forEachItemPage(collKey, format, visit); err != nil {
 		return err
 	}
 
@@ -466,7 +484,7 @@ func (w *collectionWalk) walkRendered(collKey, format string, emit func(json.Raw
 		return err
 	}
 	for _, key := range subcols {
-		if err := w.walkRendered(key, format, emit); err != nil {
+		if err := w.walk(key, format, visit); err != nil {
 			return fmt.Errorf("exporting subcollection %s: %w", key, err)
 		}
 	}
@@ -570,172 +588,79 @@ func bibTeXCitationKeyEnd(page string, start int) int {
 	return -1
 }
 
-// forEachItemPage walks every page of a collection's items in a translator
-// format, handing emit the rendering of the items not exported yet.
+// forEachItemPage walks every page of a collection's item listing. One JSON
+// page carries the keys, the items and, for a translator format, each item's
+// rendering, so nothing is read twice or selected by key from the server: the
+// desktop API answers an itemKey query with the items' children too.
 //
-// The rendering is opaque, so the keys of the same window say which items it
-// holds. Total-Results bounds the walk when the API sends it; without it the
-// first window with no keys ends the walk. The keys also verify that a server
-// honored start, because export bytes can repeat for distinct, unrenderable
-// items.
-func (w *collectionWalk) forEachItemPage(collKey, format string, emit func(json.RawMessage) error) error {
+// An empty format sends no format parameter, which lets the walk run through
+// resolveRead: its local item planner refuses a format it cannot render (see
+// resolveLocalItemList).
+func (w *collectionWalk) forEachItemPage(collKey, format string, visit func([]json.RawMessage) error) error {
 	// url-encode path param to prevent segment injection.
 	path := "/collections/" + url.PathEscape(collKey) + "/items"
 	w.pin.TotalResults = nil
-	seenPageKeys := make(map[string]bool)
+	listed := make(map[string]bool)
 	for start := 0; ; start += w.pageSize {
-		window := func(format string) (json.RawMessage, error) {
-			return w.readPage(path, start, map[string]string{
-				"format": format,
-				"limit":  strconv.Itoa(w.pageSize),
-				"start":  strconv.Itoa(start),
-			}, &w.pin)
-		}
-		data, err := window(format)
-		if err != nil {
-			return fmt.Errorf("fetching items for collection %s: %w", collKey, err)
-		}
-		total := w.pin.TotalResults
-		if total != nil {
-			if *total == 0 {
-				return nil
-			}
-			if start >= *total {
-				return fmt.Errorf("pagination for collection %s exceeded Total-Results %d", collKey, *total)
-			}
-		}
-		// Key responses remain countable even when an export translator omits
-		// an item entirely.
-		listing, err := window("keys")
-		if err != nil {
-			return fmt.Errorf("checking for item keys in collection %s: %w", collKey, err)
-		}
-		keys := parseExportKeys(listing)
-		if len(keys) == 0 {
-			if total := w.pin.TotalResults; total != nil {
-				return fmt.Errorf("pagination for collection %s ended before Total-Results %d", collKey, *total)
-			}
-			return nil
-		}
-		if seenPageKeys[keys[0]] {
-			return fmt.Errorf("pagination for collection %s ignored start %d", collKey, start)
-		}
-		seenPageKeys[keys[0]] = true
-		if err := w.emitUnseen(format, start, keys, data, emit); err != nil {
-			return fmt.Errorf("exporting items of collection %s: %w", collKey, err)
-		}
-		if total := w.pin.TotalResults; total != nil && start+w.pageSize >= *total {
-			return nil
-		}
-	}
-}
-
-// emitUnseen emits the page rendering as is when all its items are new, and
-// otherwise renders only the new ones by key.
-func (w *collectionWalk) emitUnseen(format string, start int, keys []string, page json.RawMessage, emit func(json.RawMessage) error) error {
-	fresh := make([]string, 0, len(keys))
-	for _, key := range keys {
-		if !w.seenItems[key] {
-			w.seenItems[key] = true
-			fresh = append(fresh, key)
-		}
-	}
-	if len(fresh) == len(keys) {
-		return emit(page)
-	}
-	for batch := range slices.Chunk(fresh, bibliographyChunkSize) {
-		want := len(batch)
-		data, err := w.readPage("/items", start, map[string]string{
-			"format":  format,
-			"itemKey": strings.Join(batch, ","),
-			"limit":   strconv.Itoa(want),
-		}, &exportCheckpoint{TotalResults: &want})
-		if err != nil {
-			return err
-		}
-		if err := emit(data); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// parseExportKeys reads a format=keys listing, one key per line.
-func parseExportKeys(data json.RawMessage) []string {
-	if isBlankExportPage(data) {
-		return nil
-	}
-	return strings.Fields(string(data))
-}
-
-// collectItems walks a collection subtree's structured item JSON, which both
-// the live API and the synced mirror serve. No format parameter is sent: that
-// is what lets this walk run through resolveRead, whose local item planner
-// refuses a format it cannot render (see resolveLocalItemList).
-func (w *collectionWalk) collectItems(collKey string, items *[]json.RawMessage) error {
-	if w.visited[collKey] {
-		return nil
-	}
-	w.visited[collKey] = true
-
-	pageSize := w.pageSize
-	w.pin.TotalResults = nil
-	// url-encode path param to prevent segment injection.
-	path := "/collections/" + url.PathEscape(collKey) + "/items"
-	var prev []byte
-	for start := 0; ; start += pageSize {
 		params := map[string]string{
-			"limit": strconv.Itoa(pageSize),
+			"limit": strconv.Itoa(w.pageSize),
 			"start": strconv.Itoa(start),
+		}
+		if format != "" {
+			params["format"] = "json"
+			params["include"] = "data," + format
 		}
 		data, err := w.readPage(path, start, params, &w.pin)
 		if err != nil {
 			return fmt.Errorf("fetching items for collection %s: %w", collKey, err)
 		}
-		if repeatedPage(prev, data) {
-			return fmt.Errorf("pagination for collection %s ignored start %d", collKey, start)
-		}
-		prev = data
-
 		page, err := decodeListPage[json.RawMessage](data, fmt.Sprintf("items for collection %s at start %d", collKey, start))
 		if err != nil {
 			return err
 		}
+		// Without Total-Results a short page is the last one.
+		done := len(page) < w.pageSize
+		if total := w.pin.TotalResults; total != nil {
+			next := start + len(page)
+			if next > *total || (done && next < *total) {
+				return apiErr(fmt.Errorf("items for collection %s at start %d disagree with Total-Results %d", collKey, start, *total))
+			}
+			done = next >= *total
+		}
+		fresh := make([]json.RawMessage, 0, len(page))
 		for _, item := range page {
-			var object struct {
-				Key string `json:"key"`
+			key := exportItemKey(item)
+			if key == "" {
+				return apiErr(fmt.Errorf("an item of collection %s has no key", collKey))
 			}
-			if err := json.Unmarshal(item, &object); err != nil {
-				return fmt.Errorf("decoding an item of collection %s: %w", collKey, err)
+			// A repeat inside one listing means the offsets moved, so another
+			// item was skipped. A repeat from another collection is one item
+			// filed twice.
+			if listed[key] {
+				return preconditionErr(fmt.Errorf("pagination for collection %s repeated item %s at start %d: the library changed during the export, or the server ignored start; rerun the export", collKey, key, start))
 			}
-			if object.Key != "" {
-				if w.seenItems[object.Key] {
-					continue
-				}
-				w.seenItems[object.Key] = true
+			listed[key] = true
+			if !w.seenItems[key] {
+				w.seenItems[key] = true
+				fresh = append(fresh, item)
 			}
-			*items = append(*items, item)
 		}
-		// Item JSON is a countable array, so a short page is the last page
-		// and no response header is needed to know it.
-		if len(page) < pageSize {
-			break
+		if err := visit(fresh); err != nil {
+			return fmt.Errorf("exporting items of collection %s: %w", collKey, err)
+		}
+		if done {
+			return nil
 		}
 	}
+}
 
-	if w.flat {
+// collectItems walks a collection subtree's structured item JSON, which both
+// the live API and the synced mirror serve.
+func (w *collectionWalk) collectItems(collKey string, items *[]json.RawMessage) error {
+	return w.walk(collKey, "", func(page []json.RawMessage) error {
+		*items = append(*items, page...)
 		return nil
-	}
-	subcols, err := fetchSubcollectionKeys(w.c, collKey)
-	if err != nil {
-		return err
-	}
-	for _, key := range subcols {
-		if err := w.collectItems(key, items); err != nil {
-			return fmt.Errorf("exporting subcollection %s: %w", key, err)
-		}
-	}
-	return nil
+	})
 }
 
 // fetchSubcollectionKeys returns every child collection key. The subcollection

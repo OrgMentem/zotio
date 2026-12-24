@@ -215,6 +215,7 @@ func walkExportPages(ctx context.Context, c *client.Client, flags *rootFlags, pa
 		return livePageFromHeaders(data, headers, err)
 	})
 	defer read.close()
+	listed := make(map[string]bool)
 	for !cp.Done {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -263,6 +264,18 @@ func walkExportPages(ctx context.Context, c *client.Client, flags *rootFlags, pa
 		if err := pinExportTotal(cp, path, start, headers, remedy); err != nil {
 			return err
 		}
+		// A record listed twice means the offsets moved, so another one was
+		// skipped. Tags carry no key.
+		for _, item := range page {
+			key := exportItemKey(item)
+			if key == "" {
+				continue
+			}
+			if listed[key] {
+				return preconditionErr(fmt.Errorf("%s page at start %d repeats %s: the library changed during the export, or the server ignored start; %s", path, start, key, remedy))
+			}
+			listed[key] = true
+		}
 		next := start + len(page)
 		capped := limit > 0 && cp.Fetched+len(page) >= limit
 		done := len(page) < thisLimit
@@ -287,8 +300,10 @@ func walkExportPages(ctx context.Context, c *client.Client, flags *rootFlags, pa
 // pinExportVersion holds one page of an offset walk to the library version the
 // walk started at. Offsets are only stable while the library is: every page,
 // and a resumed run, must report that version, or an edit that reorders the
-// listing duplicates one record and drops another. The desktop local API
-// reports no version, so there the pin only notices one appearing.
+// listing duplicates one record and drops another. Zotero 10's local API
+// changes it with every local transaction; Zotero 7 to 9 report the synced
+// library version, which a local edit leaves alone, so there a repeated key is
+// the evidence that remains.
 func pinExportVersion(cp *exportCheckpoint, pinned *bool, path string, start int, headers http.Header, remedy string) error {
 	version := strings.TrimSpace(headers.Get("Last-Modified-Version"))
 	if !*pinned {

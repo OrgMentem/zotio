@@ -76,7 +76,7 @@ func TestExportCollectionPropagatesRecursiveFailure(t *testing.T) {
 
 func TestExportCollectionHealthyOutputUnchanged(t *testing.T) {
 	client := exportClientStub{
-		"/collections/ROOT/items":       {data: json.RawMessage(`@article{one}`)},
+		"/collections/ROOT/items":       {data: json.RawMessage(`[{"key":"ONE","data":{"itemType":"book"},"bibtex":"@article{one}"}]`)},
 		"/collections/ROOT/collections": {data: json.RawMessage(`[]`)},
 	}
 	var out bytes.Buffer
@@ -90,9 +90,9 @@ func TestExportCollectionHealthyOutputUnchanged(t *testing.T) {
 
 func TestExportCollectionCSLJSONCombinesRecursiveItems(t *testing.T) {
 	client := exportClientStub{
-		"/collections/ROOT/items":       {data: json.RawMessage(`[{"id":"root"}]`)},
+		"/collections/ROOT/items":       {data: json.RawMessage(`[{"key":"R","data":{"itemType":"book"},"csljson":{"id":"root"}}]`)},
 		"/collections/ROOT/collections": {data: json.RawMessage(`[{"key":"SUB"}]`)},
-		"/collections/SUB/items":        {data: json.RawMessage(`[{"id":"sub"}]`)},
+		"/collections/SUB/items":        {data: json.RawMessage(`[{"key":"S","data":{"itemType":"book"},"csljson":"[{\"id\":\"sub\"}]"}]`)},
 		"/collections/SUB/collections":  {data: json.RawMessage(`[]`)},
 	}
 	var out bytes.Buffer
@@ -118,7 +118,6 @@ type exportPageStub struct {
 	noTotal         bool
 	ignoreStart     bool
 	clampLateStarts bool
-	formats         []string
 	starts          []string
 	limits          []string
 }
@@ -131,7 +130,6 @@ func (s *exportPageStub) resolve(path string, params map[string]string) (json.Ra
 	key, kind := parts[0], parts[1]
 	s.starts = append(s.starts, params["start"])
 	s.limits = append(s.limits, params["limit"])
-	s.formats = append(s.formats, params["format"])
 
 	limit, _ := strconv.Atoi(params["limit"])
 	start, _ := strconv.Atoi(params["start"])
@@ -159,33 +157,13 @@ func (s *exportPageStub) resolve(path string, params map[string]string) (json.Ra
 			total = ""
 		}
 		lo, hi := window(len(records))
-		// format=keys stays countable for every item type, which is exactly why
-		// the header-free walk asks for it.
-		if params["format"] == "keys" {
-			return json.RawMessage(strings.Join(records[lo:hi], "\n")), total, nil
-		}
-		if params["format"] == "csljson" {
-			page := make([]json.RawMessage, 0, hi-lo)
-			for _, id := range records[lo:hi] {
-				page = append(page, json.RawMessage(`{"id":"`+id+`"}`))
-			}
-			body, err := json.Marshal(page)
-			return body, total, err
-		}
-		var b strings.Builder
+		include := strings.TrimPrefix(params["include"], "data,")
+		page := make([]json.RawMessage, 0, hi-lo)
 		for _, id := range records[lo:hi] {
-			// An export format renders nothing for an item it cannot represent,
-			// so a page of these is blank without the collection having ended.
-			if strings.HasPrefix(id, "attachment") {
-				continue
-			}
-			if citationKey, ok := s.bibtex[id]; ok {
-				fmt.Fprintf(&b, "@article{%s,\n  title = {%s},\n}", citationKey, citationKey)
-				continue
-			}
-			fmt.Fprintf(&b, "@article{%s}", id)
+			page = append(page, stubExportItem(id, include, s.bibtex[id]))
 		}
-		return json.RawMessage(b.String()), total, nil
+		body, err := json.Marshal(page)
+		return body, total, err
 	case "collections":
 		children := s.subcols[key]
 		lo, hi := window(len(children))
@@ -207,6 +185,27 @@ func (s *exportPageStub) Get(path string, params map[string]string) (json.RawMes
 func (s *exportPageStub) GetWithResponseHeadersContext(_ context.Context, path string, params map[string]string) (json.RawMessage, http.Header, error) {
 	data, total, err := s.resolve(path, params)
 	return data, http.Header{"Total-Results": {total}}, err
+}
+
+// stubExportItem is one row of a format=json listing. An "attachment..." key
+// is a child item, which carries no translator rendering.
+func stubExportItem(key, include, citationKey string) json.RawMessage {
+	row := map[string]any{"key": key, "version": 1, "data": map[string]any{"key": key, "itemType": "journalArticle"}}
+	switch {
+	case strings.HasPrefix(key, "attachment"):
+		row["data"] = map[string]any{"key": key, "itemType": "attachment"}
+	case include == "bibtex":
+		row[include] = fmt.Sprintf("@article{%s}", key)
+		if citationKey != "" {
+			row[include] = fmt.Sprintf("@article{%s,\n  title = {%s},\n}", citationKey, citationKey)
+		}
+	case include == "ris":
+		row[include] = fmt.Sprintf("ID  - %s\nER  - \n", key)
+	case include == "csljson":
+		row[include] = map[string]string{"id": key}
+	}
+	body, _ := json.Marshal(row)
+	return body
 }
 
 func manyIDs(prefix string, n int) []string {
@@ -235,8 +234,8 @@ func TestExportCollectionWalksEveryItemPage(t *testing.T) {
 			t.Fatalf("export dropped %s", id)
 		}
 	}
-	if got := client.starts; len(got) != 6 || got[0] != "0" || got[1] != "0" || got[2] != "100" || got[3] != "100" || got[4] != "200" || got[5] != "200" {
-		t.Fatalf("item page starts = %v, want 0/0/100/100/200/200", got)
+	if got := client.starts; !reflect.DeepEqual(got, []string{"0", "100", "200"}) {
+		t.Fatalf("item page starts = %v, want one read per page: 0/100/200", got)
 	}
 }
 
@@ -255,10 +254,7 @@ func TestExportCollectionClampsPageSizeAndStillExportsEverything(t *testing.T) {
 	if !strings.Contains(out.String(), "@article{item249}") {
 		t.Fatal("export stopped before the last item")
 	}
-	for i, limit := range client.limits {
-		if client.formats[i] == "keys" {
-			continue
-		}
+	for _, limit := range client.limits {
 		if limit != "100" {
 			t.Fatalf("requested export limit = %s, want the API maximum of 100", limit)
 		}
@@ -800,13 +796,7 @@ func bibtexExportServer(t *testing.T, requests *int) *httptest.Server {
 			_, _ = w.Write([]byte(`[]`))
 		case strings.HasSuffix(path, "/items"):
 			w.Header().Set("Total-Results", "1")
-			switch {
-			case r.URL.Query().Get("format") == "keys" && r.URL.Query().Get("start") == "0":
-				_, _ = w.Write([]byte("IROOTAB2\n"))
-			case r.URL.Query().Get("format") == "keys":
-			default:
-				_, _ = w.Write([]byte("@article{rootitem}\n"))
-			}
+			_, _ = w.Write([]byte(`[{"key":"IROOTAB2","data":{"itemType":"journalArticle"},"bibtex":"@article{rootitem}\n"}]`))
 		default:
 			http.Error(w, "Collection not found", http.StatusNotFound)
 		}
@@ -985,7 +975,7 @@ func TestDeduplicateBibTeXCitationKeysAfterPercentInFieldValue(t *testing.T) {
 	}
 }
 
-// exportLibrary is a live API over collections of item keys. It honors format,
+// exportLibrary is a live API over collections of item keys. It honors include,
 // start, limit and itemKey, and reports Total-Results, so a walk is judged on
 // what it asks for rather than on a canned page.
 type exportLibrary struct {
@@ -993,8 +983,11 @@ type exportLibrary struct {
 	collections map[string][]string
 	children    map[string][]string
 	version     int
-	noVersion   bool // the desktop local API reports no library version
-	// onItemPage runs before each rendered (not format=keys) collection page;
+	// childItems are the attachments of a parent. Like the desktop API, an
+	// itemKey query returns them along with the requested parents.
+	childItems map[string][]string
+	noVersion  bool // the desktop local API reports no library version
+	// onItemPage runs before each collection item page;
 	// returning false cuts the response short.
 	onItemPage func(l *exportLibrary, collKey string, start int) bool
 }
@@ -1022,7 +1015,7 @@ func (l *exportLibrary) start(t *testing.T) {
 			fmt.Fprintf(w, "[%s]", strings.Join(rows, ","))
 			return
 		case len(parts) == 3 && parts[2] == "items":
-			if q.Get("format") != "keys" && l.onItemPage != nil && !l.onItemPage(l, parts[1], start) {
+			if l.onItemPage != nil && !l.onItemPage(l, parts[1], start) {
 				// A body cut short is what the client reports as a
 				// network failure.
 				w.Header().Set("Content-Length", "1024")
@@ -1032,7 +1025,9 @@ func (l *exportLibrary) start(t *testing.T) {
 			}
 			keys = l.collections[parts[1]]
 		case len(parts) == 1 && parts[0] == "items" && q.Get("itemKey") != "":
-			keys = strings.Split(q.Get("itemKey"), ",")
+			for _, key := range strings.Split(q.Get("itemKey"), ",") {
+				keys = append(append(keys, key), l.childItems[key]...)
+			}
 		default:
 			t.Errorf("unexpected live request %q", r.URL.String())
 			w.WriteHeader(http.StatusNotFound)
@@ -1047,27 +1042,15 @@ func (l *exportLibrary) start(t *testing.T) {
 			limit = len(keys)
 		}
 		page := keys[min(start, len(keys)):min(start+limit, len(keys))]
-		rows := make([]string, 0, len(page))
+		rows := make([]json.RawMessage, 0, len(page))
 		for _, key := range page {
-			switch q.Get("format") {
-			case "keys":
-				rows = append(rows, key)
-			case "bibtex":
-				rows = append(rows, fmt.Sprintf("@article{%s,\n}\n", key))
-			case "ris":
-				rows = append(rows, fmt.Sprintf("ID  - %s\nER  - \n", key))
-			case "csljson":
-				rows = append(rows, fmt.Sprintf(`{"id":%q}`, key))
-			default:
-				rows = append(rows, fmt.Sprintf(`{"key":%q,"version":1,"data":{"key":%q}}`, key, key))
-			}
+			rows = append(rows, stubExportItem(key, strings.TrimPrefix(q.Get("include"), "data,"), ""))
 		}
-		switch q.Get("format") {
-		case "keys", "bibtex", "ris":
-			fmt.Fprint(w, strings.Join(rows, "\n"))
-		default:
-			fmt.Fprintf(w, "[%s]", strings.Join(rows, ","))
+		body, err := json.Marshal(rows)
+		if err != nil {
+			t.Errorf("encode rows: %v", err)
 		}
+		_, _ = w.Write(body)
 	}))
 	t.Cleanup(srv.Close)
 	t.Setenv("HOME", t.TempDir())
@@ -1124,6 +1107,14 @@ func TestCollectionsExportRefusesAChangingCollection(t *testing.T) {
 			"removal":                   {hook: removeFirst},
 			"removal without a version": {noVersion: true, hook: removeFirst},
 			"edit between collections":  {hook: editBetweenCollections},
+			// Zotero 7 to 9: a local edit moves an item to the front while the
+			// version and the count stay as they were.
+			"reorder": {hook: func(l *exportLibrary, collKey string, start int) bool {
+				if keys := l.collections[collKey]; start > 0 && keys[0] == "item000" {
+					l.collections[collKey] = append([]string{keys[len(keys)-1]}, keys[:len(keys)-1]...)
+				}
+				return true
+			}},
 		} {
 			t.Run(format+"/"+name, func(t *testing.T) {
 				library := &exportLibrary{
@@ -1142,6 +1133,10 @@ func TestCollectionsExportRefusesAChangingCollection(t *testing.T) {
 					t.Fatal("export of a changing collection succeeded")
 				}
 				assertPreconditionExitCode(t, err, 9)
+				// Stdout exports may be partly written by now.
+				if strings.Contains(err.Error(), "nothing was exported") {
+					t.Fatalf("refusal claims nothing was exported: %v", err)
+				}
 				if data, readErr := os.ReadFile(output); readErr != nil || string(data) != "previous" {
 					t.Fatalf("previous artifact = %q, %v", data, readErr)
 				}
@@ -1153,7 +1148,7 @@ func TestCollectionsExportRefusesAChangingCollection(t *testing.T) {
 // An item filed in a collection and in its subcollection is one work: it must
 // appear once, or BibTeX gets a second key for it and CSL-JSON a duplicate id.
 func TestCollectionsExportListsASharedItemOnce(t *testing.T) {
-	// More than one itemKey batch of new items sits next to the shared one.
+	// New items with attachments sit next to the shared one.
 	fresh := manyIDs("fresh", 60)
 	for _, format := range []string{"bibtex", "ris", "csljson", "json"} {
 		t.Run(format, func(t *testing.T) {
@@ -1163,14 +1158,15 @@ func TestCollectionsExportListsASharedItemOnce(t *testing.T) {
 					"SUB":  append([]string{"shared"}, fresh...),
 					"SUB2": {"shared", "rootonly"},
 				},
-				children: map[string][]string{"ROOT": {"SUB", "SUB2"}},
+				children:   map[string][]string{"ROOT": {"SUB", "SUB2"}},
+				childItems: map[string][]string{"fresh000": {"attachment000"}},
 			}
 			library.start(t)
 			out, err := runCollectionsExportCmd(t, &rootFlags{dataSource: "live", noCache: true, timeout: 5 * time.Second}, "ROOT", "--format", format)
 			if err != nil {
 				t.Fatalf("export: %v", err)
 			}
-			marker := map[string]string{"bibtex": "@article{%s", "ris": "ID  - %s", "csljson": `"id":%q`, "json": `{"key":%q,"version"`}[format]
+			marker := map[string]string{"bibtex": "@article{%s", "ris": "ID  - %s", "csljson": `"id":%q`, "json": `{"data":{"itemType":"journalArticle","key":%q}`}[format]
 			for _, key := range append([]string{"shared", "rootonly"}, fresh...) {
 				if n := strings.Count(out, fmt.Sprintf(marker, key)); n != 1 {
 					t.Fatalf("%s appears %d times, want 1", key, n)
