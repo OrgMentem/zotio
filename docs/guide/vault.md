@@ -51,7 +51,7 @@ zotio vault pull --yes        # fold edits made in the Zotero app back in
 ```
 
 - **Vault reads local, note reads and writes cloud.** Vault files and ordinary library reads are local. `push` resolves the Web write target (`api.zotero.org`, needs a key — see [Authentication](authentication.md)) and reads the managed note's version and content from it in both preview and apply, so a preview also needs the key and network. Personal library by default; `--group` prints a one-time visibility warning.
-- **One managed child note per item.** First push creates it (with a deterministic write token so a retry can't duplicate it); later pushes PATCH the same note. Its first line is `Obsidian notes — <citekey>` so its origin is obvious in Zotero.
+- **One managed child note per item.** First push creates it. If that request ends without an answer, zotio does not send it again: it looks for the note under the item and adopts it if it landed. If it finds none, wait until the first request cannot still be running, then push again. Every push looks for an existing managed note before it creates one. Later pushes PATCH the same note. Its first line is `Obsidian notes — <citekey>` so its origin is obvious in Zotero.
 - **Verbatim renderer.** Markdown is reproduced as uninterpreted text with everything HTML-escaped — wikilinks, tables, callouts, and code are not rendered or rewritten. Blocks are split on blank lines, so runs of empty or whitespace-only lines collapse to a single paragraph break, including inside fenced code.
 
 !!! warning "Conflicts are never auto-merged"
