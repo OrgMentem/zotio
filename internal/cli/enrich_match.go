@@ -437,7 +437,9 @@ func enrichTypeGuard(itemType string, c enrichCandidate) (string, bool) {
 }
 
 // enrichNameParticles are family-name particles, dropped on both sides so
-// "van Beethoven" and "Beethoven" compare equal.
+// "van Beethoven" and "Beethoven" compare equal. A particle stands before the
+// family name, so a name's last word is never one: Du, Le, Da and Al are
+// family names there.
 var enrichNameParticles = map[string]bool{
 	"van": true, "von": true, "de": true, "der": true, "den": true, "del": true, "della": true,
 	"di": true, "da": true, "du": true, "la": true, "le": true, "dos": true, "das": true,
@@ -453,11 +455,23 @@ var enrichFoldReplacer = strings.NewReplacer(
 // enrichNameWords returns a name's words, diacritics folded and lowercased,
 // split on hyphens, spaces and punctuation, without particles.
 func enrichNameWords(name string) []string {
+	words := enrichAllNameWords(name)
+	kept := words[:0]
+	for i, word := range words {
+		if i == len(words)-1 || !enrichNameParticles[word] {
+			kept = append(kept, word)
+		}
+	}
+	return kept
+}
+
+// enrichAllNameWords is enrichNameWords with the particles left in.
+func enrichAllNameWords(name string) []string {
 	folded := norm.NFD.String(enrichFoldReplacer.Replace(name))
 	var words []string
 	var b strings.Builder
 	flush := func() {
-		if word := b.String(); word != "" && !enrichNameParticles[word] {
+		if word := b.String(); word != "" {
 			words = append(words, word)
 		}
 		b.Reset()
