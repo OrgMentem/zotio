@@ -80,7 +80,7 @@ local mirror when Zotero is unreachable.`,
 				summaries = append(summaries, row.Summary)
 			}
 			noteEmptyLocalAnnotations(cmd, result.Prov, len(summaries))
-			return printCommandJSONEnvelope(cmd.OutOrStdout(), summaries, flags, result.Prov)
+			return printAnnotationRows(cmd.OutOrStdout(), summaries, flags, result.Prov)
 		},
 	}
 	cmd.Flags().IntVar(&flagLimit, "limit", 50, "Maximum number of annotations to return (0 = no limit)")

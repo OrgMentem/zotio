@@ -5,12 +5,14 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -536,5 +538,40 @@ func TestAnnotationsExportMarkdownKeepsTextlessAnnotations(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("markdown lacks %q:\n%s", want, got)
 		}
+	}
+}
+
+// --csv and --plain used to be ignored: timeline and search printed the JSON
+// envelope. export groups annotations per item and has no tabular form.
+func TestAnnotationsTabularOutput(t *testing.T) {
+	annotationsExportTestServer(t)
+	cmd := newAnnotationsTimelineCmd(&rootFlags{csv: true, dataSource: "live", noCache: true})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs(nil)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("annotations timeline --csv: %v", err)
+	}
+	records, err := csv.NewReader(&out).ReadAll()
+	if err != nil || len(records) != 4 || !slices.Contains(records[0], "text") {
+		t.Fatalf("timeline --csv = %q (err %v), want a header and 3 rows", records, err)
+	}
+
+	search := newAnnotationsSearchCmd(&rootFlags{plain: true, dataSource: "live", noCache: true})
+	out.Reset()
+	search.SetOut(&out)
+	search.SetErr(&bytes.Buffer{})
+	search.SetArgs([]string{"text"})
+	if err := search.Execute(); err != nil {
+		t.Fatalf("annotations search --plain: %v", err)
+	}
+	if lines := strings.Split(strings.TrimSpace(out.String()), "\n"); len(lines) != 4 || !strings.Contains(lines[0], "\t") || strings.HasPrefix(lines[0], "{") {
+		t.Fatalf("search --plain = %q, want a header and 3 tab-separated rows", out.String())
+	}
+
+	if _, err := runAnnotationsExportTest(t, &rootFlags{csv: true, dataSource: "live", noCache: true}); ExitCode(err) != 2 {
+		t.Fatalf("export --csv err = %v, want usage error (exit 2)", err)
 	}
 }

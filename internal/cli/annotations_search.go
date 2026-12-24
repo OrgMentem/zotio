@@ -138,7 +138,7 @@ and annotations timeline.`,
 				}
 				prov := localProvenance(db, "annotations", reason)
 				noteEmptyLocalAnnotations(cmd, prov, len(results))
-				return true, printCommandJSONEnvelope(cmd.OutOrStdout(), results, flags, prov)
+				return true, printAnnotationRows(cmd.OutOrStdout(), results, flags, prov)
 			}
 
 			// searchLive searches through the Zotero API. It returns the raw
@@ -236,7 +236,7 @@ and annotations timeline.`,
 				for i, row := range rows {
 					filtered[i] = row.Summary
 				}
-				return printCommandJSONEnvelope(cmd.OutOrStdout(), filtered, flags, DataProvenance{Source: "live", Reason: reason, ResourceType: "annotations"})
+				return printAnnotationRows(cmd.OutOrStdout(), filtered, flags, DataProvenance{Source: "live", Reason: reason, ResourceType: "annotations"})
 			}
 
 			switch {
