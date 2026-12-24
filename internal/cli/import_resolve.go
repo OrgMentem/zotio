@@ -199,7 +199,33 @@ func buildImportManifestFromDir(cmd *cobra.Command, flags *rootFlags, dir string
 			})
 		}
 	}
+	skipRepeatedCreates(m.Entries)
 	return m, FanoutReportErrors(fanoutErrs)
+}
+
+// skipRepeatedCreates leaves one create per DOI: two files of one paper must
+// not become two items. Only a resolved create counts, since apply ignores the
+// others.
+func skipRepeatedCreates(entries []importManifestEntry) {
+	creates := map[string]int{}
+	for i := range entries {
+		entry := &entries[i]
+		doi := strings.ToLower(normalizeDOI(entry.Identifier))
+		if doi == "" || !importApplyCreates(*entry) {
+			continue
+		}
+		first, dup := creates[doi]
+		if !dup {
+			creates[doi] = i
+			continue
+		}
+		entry.Action = "skip"
+		entry.Item = nil
+		entry.Note = fmt.Sprintf("same DOI as entry %d, which creates the item", first+1)
+		if entry.Path != "" {
+			entry.Note += "; attach this file to it if it is a different document"
+		}
+	}
 }
 
 // importManifestEntryResolution keeps an unresolved entry beside its provider
@@ -305,7 +331,7 @@ func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m import
 		if ok && (entry.IdentifierType == "" || entry.IdentifierType == "doi") {
 			if li, found := idx.byDOI[strings.ToLower(doi)]; found {
 				status := "attach_candidate"
-				if li.hasPDF {
+				if li.hasPDF || entry.Path == "" { // nothing to attach without a file
 					status = "duplicate"
 				}
 				entry.Classification = status
@@ -375,6 +401,7 @@ func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m import
 		entry.Status = "resolved"
 		entry.Note = ""
 	}
+	skipRepeatedCreates(m.Entries)
 	return m, FanoutReportErrors(fanoutErrs)
 }
 
