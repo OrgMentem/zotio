@@ -17,7 +17,7 @@ import (
 // the URI, the normalized target type, and a human-readable library scope.
 //
 // The deep-link layer handles item/collection/attachment targets across personal
-// and group libraries. The library segment is the shared zoteroLibrarySegment()
+// and group libraries. The library segment is the shared zoteroLibrarySegmentFor()
 // convention used by vault backlinks. The key is percent-encoded as one path
 // segment so a key containing "/" cannot re-target a different desktop object.
 func zoteroDeepLink(targetType, key string) (uri, normType, libScope string, err error) {

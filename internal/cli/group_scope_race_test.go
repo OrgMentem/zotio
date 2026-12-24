@@ -139,16 +139,16 @@ func TestActiveGroupIDIsRaceFreeAgainstConcurrentGroupScopeWrites(t *testing.T) 
 					}
 				}
 
-				seg := zoteroLibrarySegment()
+				seg := zoteroLibrarySegmentFor(activeGroupIDLocked())
 				if seg != "library" && seg != "groups/11111" && seg != "groups/22222" {
 					select {
-					case errCh <- "zoteroLibrarySegment()=" + seg + " not in allowed set":
+					case errCh <- "active library segment=" + seg + " not in allowed set":
 					default:
 					}
 				}
 				if seg == "groups/" {
 					select {
-					case errCh <- "zoteroLibrarySegment()=groups/ is torn value":
+					case errCh <- "active library segment=groups/ is torn value":
 					default:
 					}
 				}
