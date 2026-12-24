@@ -124,7 +124,7 @@ func validateCompletedSnapshotPair(output, checkpoint string, lf exportLockfile,
 }
 
 func validateCompletedTranslatorOutput(output, format string, items []json.RawMessage) error {
-	rendered, _, _, err := snapshotPageBytes(items, format)
+	rendered, _, _, err := snapshotPageBytes(items, format, make(map[string]bool))
 	if err != nil {
 		return err
 	}

@@ -51,6 +51,9 @@ func exportTranslatorSnapshot(cmd *cobra.Command, flags *rootFlags, live *snapsh
 	// non-bibliographic items are fetched and manifested but never written, so
 	// the CSL-JSON separator must follow what the file actually holds.
 	entries, skipped := 0, 0
+	// One set across the resumed records and the new pages, so a resumed run
+	// renames repeated citation keys exactly as an uninterrupted run does.
+	citationKeys := make(map[string]bool)
 	// The data file is rebuilt from the committed items on every run (an
 	// interrupted page may have written bytes before the engine advanced the
 	// checkpoint), so it is staged in a temporary file and renamed into place
@@ -63,7 +66,7 @@ func exportTranslatorSnapshot(cmd *cobra.Command, flags *rootFlags, live *snapsh
 			}
 		}
 		if len(items) > 0 {
-			page, n, s, err := snapshotPageBytes(items, format)
+			page, n, s, err := snapshotPageBytes(items, format, citationKeys)
 			if err != nil {
 				return err
 			}
@@ -74,7 +77,7 @@ func exportTranslatorSnapshot(cmd *cobra.Command, flags *rootFlags, live *snapsh
 		}
 		onPage := func(page []json.RawMessage) error {
 			// Validate the whole page before writing any of it.
-			data, n, s, err := snapshotPageBytes(page, format)
+			data, n, s, err := snapshotPageBytes(page, format, citationKeys)
 			if err != nil {
 				return err
 			}
@@ -165,8 +168,10 @@ var nonBibliographicItemTypes = map[string]bool{"attachment": true, "note": true
 
 // snapshotPageBytes renders one page in a translator format and returns the
 // bytes, how many records they hold, and how many items were skipped as
-// non-bibliographic.
-func snapshotPageBytes(page []json.RawMessage, format string) ([]byte, int, int, error) {
+// non-bibliographic. citationKeys holds the BibTeX keys already written to the
+// same file: Zotero keeps them unique only inside one translator call, and each
+// item is rendered separately.
+func snapshotPageBytes(page []json.RawMessage, format string, citationKeys map[string]bool) ([]byte, int, int, error) {
 	var buf bytes.Buffer
 	entries, skipped := 0, 0
 	for _, item := range page {
@@ -208,6 +213,9 @@ func snapshotPageBytes(page []json.RawMessage, format string) ([]byte, int, int,
 		var text string
 		if err := json.Unmarshal(value, &text); err != nil || strings.TrimSpace(text) == "" {
 			return nil, 0, 0, apiErr(fmt.Errorf("item %q has invalid %s include field", key, format))
+		}
+		if format == "bibtex" {
+			text = deduplicateBibTeXCitationKeys(text, citationKeys)
 		}
 		buf.WriteString(text)
 		entries++

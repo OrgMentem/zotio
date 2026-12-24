@@ -342,3 +342,78 @@ func TestExportSnapshotMissingIncludeAndFormatMismatch(t *testing.T) {
 		t.Fatalf("unknown format error = %T %[1]v, want exit 2", err)
 	}
 }
+
+// Zotero keeps citation keys unique only inside one translator call, and a
+// snapshot renders each item separately. The third "same-1" is a real key that
+// collides with a generated suffix.
+func TestExportSnapshotBibTeXCitationKeysStayUniqueAcrossResume(t *testing.T) {
+	keys := []string{"same", "other", "same", "same-1", "last"}
+	item := func(i int) map[string]any {
+		it := snapshotFormatItem(i)
+		it["bibtex"] = fmt.Sprintf("\n@book{%s,\n\ttitle = {Title %d}\n}\n", keys[i], i)
+		return it
+	}
+	var mu sync.Mutex
+	fail := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, _ := strconv.Atoi(r.URL.Query().Get("start"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		mu.Lock()
+		broken := fail && start == 2
+		mu.Unlock()
+		if broken {
+			http.Error(w, "temporary failure", http.StatusBadRequest)
+			return
+		}
+		items := make([]map[string]any, 0)
+		for i := start; i < start+limit && i < len(keys); i++ {
+			items = append(items, item(i))
+		}
+		_ = json.NewEncoder(w).Encode(items)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+
+	var want strings.Builder
+	for i, key := range []string{"same", "other", "same-1", "same-1-1", "last"} {
+		fmt.Fprintf(&want, "\n@book{%s,\n\ttitle = {Title %d}\n}\n", key, i)
+	}
+	setFail := func(v bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		fail = v
+	}
+	for _, interrupted := range []bool{false, true} {
+		output := filepath.Join(t.TempDir(), "library.bib")
+		if interrupted {
+			setFail(true)
+			if err := runSnapshotFormat(output, "bibtex", false); err == nil {
+				t.Fatal("interrupted snapshot unexpectedly succeeded")
+			}
+			setFail(false)
+		}
+		if err := runSnapshotFormat(output, "bibtex", interrupted); err != nil {
+			t.Fatalf("interrupted=%v: %v", interrupted, err)
+		}
+		got, err := os.ReadFile(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want.String() {
+			t.Errorf("interrupted=%v output = %q, want %q", interrupted, got, want.String())
+		}
+		// A completed checkpoint is cleared only if a fresh render of the
+		// companion records reproduces the published bytes.
+		records := make([]json.RawMessage, len(keys))
+		for i := range keys {
+			records[i], err = json.Marshal(item(i))
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := validateCompletedTranslatorOutput(output, "bibtex", records); err != nil {
+			t.Errorf("interrupted=%v: completed checkpoint rejects the published file: %v", interrupted, err)
+		}
+	}
+}
