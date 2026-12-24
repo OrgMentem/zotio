@@ -356,3 +356,23 @@ func TestEnrichOneCharacterFamilyNamesAreEvidence(t *testing.T) {
 		t.Fatalf("wrong one-character author: %+v, want guarded", got)
 	}
 }
+
+// A family name that is also a particle word is still a family name: it must
+// not switch the name guard off or vanish from the end of a display name.
+func TestEnrichParticleWordFamilyNamesAreEvidence(t *testing.T) {
+	family := func(s string) enrichPerson { return enrichPerson{family: s} }
+	display := func(s string) enrichPerson { return enrichPerson{display: s} }
+	for _, tc := range []struct {
+		name       string
+		item, cand enrichPerson
+	}{
+		{"Du against Smith", family("Du"), family("Smith")},
+		{"Le against a display name", family("Le"), display("John Smith")},
+		{"Smith against Da", family("Smith"), family("Da")},
+		{"display name ending in Le", family("Nguyen"), display("Nguyen Le")},
+	} {
+		if known, agree := enrichFamiliesAgree(tc.item, tc.cand); !known || agree {
+			t.Errorf("%s: known=%v agree=%v, want a disagreement", tc.name, known, agree)
+		}
+	}
+}
