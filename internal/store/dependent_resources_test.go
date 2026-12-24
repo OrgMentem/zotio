@@ -384,7 +384,7 @@ func TestOpenWithContextPrivateFileModes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("permission bits are not portable on windows")
 	}
-	dir := filepath.Join(t.TempDir(), "store")
+	dir := filepath.Join(t.TempDir(), "zotio")
 	dbPath := filepath.Join(dir, "data.db")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -408,6 +408,28 @@ func TestOpenWithContextPrivateFileModes(t *testing.T) {
 
 	assertMode(t, dir, 0o700)
 	assertMode(t, dbPath, 0o600)
+}
+
+// --db can name a file in any folder, the home folder included. Only the files
+// are zotio's to protect there, and the WAL holds library content too.
+func TestOpenKeepsTheModeOfAForeignFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits are not portable on windows")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "z.db")
+	s, err := OpenWithContext(context.Background(), dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+	assertMode(t, dir, 0o755)
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		assertMode(t, dbPath+suffix, 0o600)
+	}
 }
 
 func TestAnnotationsForItemsChunksSQLiteVariables(t *testing.T) {

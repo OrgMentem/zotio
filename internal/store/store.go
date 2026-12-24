@@ -215,6 +215,11 @@ func readOnlyProbeBusyTimeout(ctx context.Context) time.Duration {
 	return min(time.Until(deadline), readOnlyReadinessTimeout())
 }
 
+// ownDatabaseName reports a file name zotio gives its own mirrors.
+func ownDatabaseName(name string) bool {
+	return name == "data.db" || name == "demo.db" || strings.HasPrefix(name, "data-group-")
+}
+
 // OpenWithContext opens or creates the SQLite store at dbPath. The
 // context is honored by the migration path: cancellation interrupts the
 // retry-on-SQLITE_BUSY loop and propagates ctx.Err() back to the caller
@@ -224,8 +229,24 @@ func OpenWithContext(ctx context.Context, dbPath string) (*Store, error) {
 	if err := os.MkdirAll(dbDir, 0o700); err != nil {
 		return nil, fmt.Errorf("creating db directory: %w", err)
 	}
-	if err := os.Chmod(dbDir, 0o700); err != nil {
-		return nil, fmt.Errorf("securing db directory: %w", err)
+	// Tighten zotio's own data directory only. A --db path can name a file in
+	// any folder of the user, whose mode is not zotio's to change.
+	if filepath.Base(dbDir) == "zotio" && ownDatabaseName(filepath.Base(dbPath)) {
+		if err := os.Chmod(dbDir, 0o700); err != nil {
+			return nil, fmt.Errorf("securing db directory: %w", err)
+		}
+	}
+	// SQLite gives the WAL and SHM files the mode of the database file, so a new
+	// file is private before SQLite opens it. An existing file is never opened
+	// here: closing it would drop the locks this process holds on it.
+	if _, err := os.Stat(dbPath); errors.Is(err, os.ErrNotExist) {
+		f, err := os.OpenFile(dbPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+		if err == nil {
+			err = f.Close()
+		}
+		if err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("creating database file: %w", err)
+		}
 	}
 
 	// busy_timeout first: it governs how the pragmas after it behave under
@@ -262,7 +283,6 @@ func OpenWithContext(ctx context.Context, dbPath string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("securing database file: %w", err)
 	}
-
 	return s, nil
 }
 
