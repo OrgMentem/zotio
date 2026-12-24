@@ -677,3 +677,14 @@ func TestImportManifestRoundTrips(t *testing.T) {
 		})
 	}
 }
+
+// An action import apply does not know would drop the entry without a word.
+func TestReadImportManifestRefusesUnknownAction(t *testing.T) {
+	for _, action := range []string{"Create", "", "delete"} {
+		body := fmt.Sprintf(`{"schema_version":2,"entries":[{"action":"skip"},{"action":%q,"status":"resolved"}]}`, action)
+		_, err := readImportManifest("-", strings.NewReader(body))
+		if err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "entry 2") {
+			t.Errorf("action %q: err = %v, want a usage error naming entry 2", action, err)
+		}
+	}
+}

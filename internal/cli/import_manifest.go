@@ -44,7 +44,7 @@ type importDiscovery struct {
 type importManifestEntry struct {
 	Path           string           `json:"path"`                      // absolute PDF path (for attach)
 	Classification string           `json:"classification"`            // new|duplicate|attach_candidate|unidentified|unreadable
-	Action         string           `json:"action"`                    // create|attach|skip
+	Action         string           `json:"action"`                    // create|attach|recognize|skip
 	IdentifierType string           `json:"identifier_type,omitempty"` // e.g. doi
 	Identifier     string           `json:"identifier,omitempty"`
 	MatchedKey     string           `json:"matched_key,omitempty"` // existing item key for attach
@@ -285,6 +285,13 @@ func readImportManifest(path string, stdin io.Reader) (importManifest, error) {
 	}
 	if m.SchemaVersion != 1 && m.SchemaVersion != importManifestSchemaVersion && m.SchemaVersion != importManifestCollectionSchemaVersion {
 		return importManifest{}, usageErr(fmt.Errorf("unsupported manifest schema_version %d (want 1, %d, or %d)", m.SchemaVersion, importManifestSchemaVersion, importManifestCollectionSchemaVersion))
+	}
+	for i, entry := range m.Entries {
+		switch entry.Action {
+		case "create", "attach", "recognize", "skip":
+		default:
+			return importManifest{}, usageErr(fmt.Errorf("manifest entry %d has action %q; want create, attach, recognize, or skip", i+1, entry.Action))
+		}
 	}
 	return m, nil
 }
