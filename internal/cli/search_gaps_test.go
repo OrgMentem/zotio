@@ -495,6 +495,40 @@ func TestSearchLocalUnsyncedMirrorEmptyAnswerIsAPrecondition(t *testing.T) {
 
 // trashParityPlane is a live item plane that lists only items outside the
 // trash, as /items does, with the Web API headers.
+func TestSearchLimitZeroReturnsEveryLocalMatch(t *testing.T) {
+	const matches = 60
+	items := make([]json.RawMessage, 0, 2*matches)
+	texts := map[string]json.RawMessage{}
+	for i := range matches {
+		parent, att := "P"+strconv.Itoa(1000+i), "A"+strconv.Itoa(1000+i)
+		items = append(items,
+			json.RawMessage(`{"key":"`+parent+`","version":1,"data":{"key":"`+parent+`","itemType":"book","title":"zebra"}}`),
+			json.RawMessage(`{"key":"`+att+`","version":1,"data":{"key":"`+att+`","itemType":"attachment","parentItem":"`+parent+`"}}`))
+		texts[att] = json.RawMessage(`{"content":"zebra"}`)
+	}
+	trashParityMirror(t, map[string][]json.RawMessage{"items": items}, func(db *store.Store) {
+		for key, text := range texts {
+			if _, err := db.UpsertFulltextContext(context.Background(), []string{key}, []json.RawMessage{text}, "test", map[string]int{key: 1}); err != nil {
+				t.Fatalf("seeding fulltext: %v", err)
+			}
+		}
+	})
+
+	for _, args := range [][]string{
+		{"search", "zebra", "--data-source", "local"},
+		{"search", "zebra", "--data-source", "local", "--fulltext"},
+	} {
+		// A parent and its attachment text are separate cross-resource hits.
+		want := matches
+		if !slices.Contains(args, "--fulltext") {
+			want = 2 * matches
+		}
+		if got := len(trashParityKeys(t, append(args, "--limit", "0")...)); got != want {
+			t.Errorf("%q --limit 0: %d results, want %d", args, got, want)
+		}
+	}
+}
+
 func trashParityPlane(t *testing.T, live ...string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
