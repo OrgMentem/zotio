@@ -45,6 +45,10 @@ func newReadingListCmd(flags *rootFlags) *cobra.Command {
 			if queueTag == "" {
 				queueTag = defaultTag
 			}
+			tagQuery, err := tagFilterQuery(queueTag)
+			if err != nil {
+				return err
+			}
 			c, err := flags.newClient()
 			if err != nil {
 				return err
@@ -56,7 +60,7 @@ func newReadingListCmd(flags *rootFlags) *cobra.Command {
 			// `--data-source local`, and still falls back to local in auto mode
 			// when the API is unreachable.
 			params := map[string]string{
-				"tag":       queueTag,
+				"tag":       tagQuery,
 				"sort":      "dateAdded",
 				"direction": "asc",
 			}

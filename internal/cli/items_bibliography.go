@@ -452,6 +452,17 @@ func bibliographyScopeSelection(c bibliographyGetter, spec scopeSpec, flags *roo
 
 var tagOrOperatorRE = regexp.MustCompile(`\s\|\|\s`)
 
+// tagFilterQuery returns a value for the /items `tag` filter that matches the
+// one tag name. Zotero, and the mirror's item list with it, reads "a || b" as OR
+// and a leading "-" as NOT; the hyphen has an escape, " || " has none. Without
+// spaces around it, "||" is literal.
+func tagFilterQuery(name string) (string, error) {
+	if tagOrOperatorRE.MatchString(name) {
+		return "", usageErr(fmt.Errorf("tag %q contains the search operator ' || '; Zotero's tag filter cannot match it literally", name))
+	}
+	return zoteroLiteralTagQuery(name), nil
+}
+
 func bibliographyScopePath(spec scopeSpec) (string, map[string]string, error) {
 	switch spec.Type {
 	case "library":
@@ -459,15 +470,9 @@ func bibliographyScopePath(spec scopeSpec) (string, map[string]string, error) {
 	case "collection":
 		return "/collections/" + url.PathEscape(spec.Value) + "/items", map[string]string{}, nil
 	case "tag":
-		// The Web API reads "a || b" as OR and "-a" as NOT, while a tag scope
-		// names one literal tag. A leading hyphen has an escape; " || " has
-		// none. Without spaces around it, "||" is literal.
-		tag := spec.Value
-		if tagOrOperatorRE.MatchString(tag) {
-			return "", nil, usageErr(fmt.Errorf("bibliography tag %q contains the search operator ' || '; the Web API cannot match it literally", tag))
-		}
-		if strings.HasPrefix(tag, "-") {
-			tag = `\` + tag
+		tag, err := tagFilterQuery(spec.Value)
+		if err != nil {
+			return "", nil, err
 		}
 		return "/items", map[string]string{"tag": tag}, nil
 	case "query":
