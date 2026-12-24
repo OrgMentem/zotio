@@ -1101,3 +1101,14 @@ func TestItemsAuditVerifyFilesRespectsScope(t *testing.T) {
 		t.Fatalf("scoped broken = %v, want ATIN only", got.Broken)
 	}
 }
+
+func TestItemsAuditVerifyFilesRefusesOtherChecks(t *testing.T) {
+	auditIsolateEnv(t, "")
+	auditSeedDB(t, []json.RawMessage{json.RawMessage(`{"key":"P1","data":{"itemType":"book"}}`)})
+	for _, other := range []string{"--missing-pdf", "--missing-abstract", "--missing-doi", "--missing-tags", "--missing-citation", "--duplicate-attachment-bytes"} {
+		_, _, err := runItemsAudit(t, &rootFlags{asJSON: true}, "--verify-files", other)
+		if err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "--verify-files") || !strings.Contains(err.Error(), other) {
+			t.Errorf("--verify-files %s: err = %v, want a usage error naming both flags", other, err)
+		}
+	}
+}

@@ -221,6 +221,29 @@ func newItemsAuditCmd(flags *rootFlags) *cobra.Command {
 			if err := validateLimitFlag("--limit", flagLimit); err != nil {
 				return err
 			}
+			// The file check replaces the report, so another check named
+			// beside it would be dropped and read as passed.
+			if flagVerifyFiles {
+				var others []string
+				for _, check := range []struct {
+					set  bool
+					flag string
+				}{
+					{flagMissingPDF, "--missing-pdf"},
+					{flagMissingAbstract, "--missing-abstract"},
+					{flagMissingDOI, "--missing-doi"},
+					{flagMissingTags, "--missing-tags"},
+					{flagCitations, "--missing-citation"},
+					{flagDuplicateAttachmentBytes, "--duplicate-attachment-bytes"},
+				} {
+					if check.set {
+						others = append(others, check.flag)
+					}
+				}
+				if len(others) > 0 {
+					return usageErr(fmt.Errorf("--verify-files cannot be combined with %s; run it on its own", strings.Join(others, ", ")))
+				}
+			}
 			rawDB, err := openStoreForRead(cmd.Context(), "zotio")
 			if err != nil {
 				return fmt.Errorf("opening database: %w", err)
