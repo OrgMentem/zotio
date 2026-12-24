@@ -171,3 +171,13 @@ func TestCollectionReparentRefusesCycles(t *testing.T) {
 		})
 	}
 }
+
+func TestCollectionsUpdateNullParentMeansTopLevel(t *testing.T) {
+	writes := semanticsServer(t, map[string]string{"/collections/AAAAAA23": `{"key":"AAAAAA23","version":7,"data":{}}`})
+	if _, err := runSemanticsCmd(newCollectionsUpdateCmd(semanticsFlags()), `{"parentCollection":null}`, "AAAAAA23", "--stdin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := writes(); len(got) != 1 || got[0].body != `{"parentCollection":false}` {
+		t.Fatalf("writes = %+v, want parentCollection false", got)
+	}
+}
