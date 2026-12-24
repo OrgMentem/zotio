@@ -1489,12 +1489,15 @@ func obsidianStrictListEntry(key string, vals []string) []string {
 
 // yamlScalar renders a YAML plain scalar, double-quoting when the value would
 // otherwise be ambiguous (contains ':', quotes, brackets, leading/trailing
-// space, line breaks, etc.).
+// space, control characters, a leading block indicator, etc.).
 func yamlScalar(s string) string {
 	if s == "" {
 		return `""`
 	}
-	if strings.ContainsAny(s, "\r\n:#\"'[]{}|>*&!%@`") || strings.HasPrefix(s, " ") || strings.HasSuffix(s, " ") {
+	// A leading "- ", "? " or "," is a YAML indicator, as is a lone "-" or "?".
+	if strings.ContainsAny(s, ":#\"'[]{}|>*&!%@`") || strings.HasPrefix(s, " ") || strings.HasSuffix(s, " ") ||
+		strings.HasPrefix(s, "- ") || strings.HasPrefix(s, "? ") || strings.HasPrefix(s, ",") || s == "-" || s == "?" ||
+		strings.IndexFunc(s, unicode.IsControl) >= 0 {
 		return strconv.Quote(s)
 	}
 	return s
@@ -1514,7 +1517,7 @@ func yamlStrictScalar(s string) string {
 	case "true", "false", "yes", "no", "on", "off", "y", "n", "null":
 		return strconv.Quote(s)
 	}
-	if strings.ContainsRune("+-?,.~=0123456789", rune(s[0])) || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+	if strings.ContainsRune("+-?,.~=0123456789", rune(s[0])) {
 		return strconv.Quote(s)
 	}
 	return s
