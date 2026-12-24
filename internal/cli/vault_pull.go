@@ -230,17 +230,26 @@ func pullOne(c *client.Client, outDir, targetLib string, n *pushNote, flags *roo
 	}
 
 	// Remote moved. A clean fast-forward is only safe when the local region has
-	// not changed since the last sync; otherwise both sides diverged.
-	if sha256hex(strings.TrimSpace(n.region)) != n.state.SourceHash {
+	// not changed since the last sync; otherwise both sides diverged. An older
+	// push that could not carry the region's whitespace counts as divergence:
+	// its remote body would flatten the local text.
+	why := ""
+	switch {
+	case !n.unchangedSince(n.state.SourceHash):
+		why = "local and remote both changed"
+	case n.olderRenderLostSpaces():
+		why = "remote changed, and the earlier push could not carry the indentation or repeated spaces of the local notes"
+	}
+	if why != "" {
 		res.Status = "would_conflict"
-		res.Note = "local and remote both changed"
+		res.Note = why
 		if !preview {
 			artifact, werr := writeConflictArtifact(outDir, n, liveVer, liveHTML)
 			res.Status = "conflict"
 			if werr != nil {
-				res.Note = "local and remote both changed; failed to write conflict artifact: " + werr.Error()
+				res.Note = why + "; failed to write conflict artifact: " + werr.Error()
 			} else {
-				res.Note = "local and remote both changed; see " + filepath.Base(artifact) + " (keep vault: " + vaultResolveCommand(n, "--keep-vault --allow-destructive") +
+				res.Note = why + "; see " + filepath.Base(artifact) + " (keep vault: " + vaultResolveCommand(n, "--keep-vault --allow-destructive") +
 					"; keep remote: " + vaultResolveCommand(n, "--keep-remote --allow-destructive") + ")"
 			}
 		}
@@ -271,7 +280,7 @@ func pullOne(c *client.Client, outDir, targetLib string, n *pushNote, flags *roo
 		RemoteHash:  sha256hex(liveHTML),
 		Renderer:    vaultRenderer,
 	}
-	if aerr := applyPulledRegion(n.path, newRegion, n.state.SourceHash, st); aerr != nil {
+	if aerr := applyPulledRegion(n.path, newRegion, sha256hex(strings.TrimSpace(n.region)), st); aerr != nil {
 		res.Status = "failed"
 		res.Note = aerr.Error()
 		if errors.Is(aerr, errVaultFileBusy) {
@@ -282,6 +291,20 @@ func pullOne(c *client.Client, outDir, targetLib string, n *pushNote, flags *roo
 	}
 	res.Status = "pulled"
 	return res
+}
+
+// olderRenderLostSpaces reports whether the baseline was rendered before
+// whitespace was carried and the region has whitespace that render lost.
+func (n *pushNote) olderRenderLostSpaces() bool {
+	if n.state.Renderer == vaultRenderer {
+		return false
+	}
+	for _, line := range strings.Split(strings.TrimRight(n.region, " \t\n"), "\n") {
+		if strings.TrimSpace(line) != "" && encodeNoteSpaces(line) != line {
+			return true
+		}
+	}
+	return false
 }
 
 // noteWrapperOpen is the element the Zotero editor saves a note inside:
@@ -423,7 +446,7 @@ func htmlNoteToMarkdown(noteHTML string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return escapeMarkdownHTML(md), nil
+	return escapeMarkdownHTML(noteSpaceDecoder.Replace(md)), nil
 }
 
 func isBlankText(n *noteNode) bool {
@@ -455,6 +478,22 @@ var errNoteNotMarkdown = errors.New("the note has content that Markdown cannot c
 
 func notMarkdown(n *noteNode) error {
 	return fmt.Errorf("%w (<%s>)", errNoteNotMarkdown, n.tag)
+}
+
+// hasNoteLayout reports the alignment, indent and direction the Zotero editor
+// puts on blocks. Markdown has no form for them.
+func hasNoteLayout(n *noteNode) bool {
+	for _, a := range n.attrs {
+		switch a.Name.Local {
+		case "style", "data-indent", "dir", "align":
+			return true
+		}
+	}
+	return false
+}
+
+func layoutNotMarkdown(n *noteNode) error {
+	return fmt.Errorf("%w (alignment, indent or direction on <%s>)", errNoteNotMarkdown, n.tag)
 }
 
 func isNoteBlock(n *noteNode) bool {
@@ -521,6 +560,9 @@ func collectMarkdownBlocks(blocks []markdownBlock, nodes []*noteNode) ([]markdow
 		if err := flush(); err != nil {
 			return nil, err
 		}
+		if hasNoteLayout(n) {
+			return nil, layoutNotMarkdown(n)
+		}
 		var text string
 		var err error
 		switch n.tag {
@@ -572,6 +614,9 @@ func markdownList(list *noteNode) (string, error) {
 		if li.tag != "li" {
 			return "", notMarkdown(list)
 		}
+		if hasNoteLayout(li) {
+			return "", layoutNotMarkdown(li)
+		}
 		blocks, err := collectMarkdownBlocks(nil, li.kids)
 		if err != nil {
 			return "", err
@@ -605,14 +650,11 @@ func markdownPre(pre *noteNode) (string, error) {
 	return strings.TrimSuffix(markdownFence("", code+"\n"), "\n"), nil
 }
 
-// The editor writes a run of spaces as space + no-break space pairs.
-var noteSpacePairs = strings.NewReplacer(" \u00a0", "  ")
-
 func markdownInline(nodes []*noteNode) (string, error) {
 	var b strings.Builder
 	for _, n := range nodes {
 		if n.tag == "" {
-			b.WriteString(noteSpacePairs.Replace(n.text))
+			b.WriteString(n.text)
 			continue
 		}
 		if n.tag == "br" {
@@ -633,7 +675,7 @@ func markdownInline(nodes []*noteNode) (string, error) {
 			(n.tag == "span" && style == "text-decoration:line-through"):
 			inner = wrapMarkdown("~~", inner)
 		case n.tag == "code":
-			inner = markdownCodeSpan(noteSpacePairs.Replace(n.textContent()))
+			inner = markdownCodeSpan(n.textContent())
 		case n.tag == "a":
 			if inner, err = markdownLink(n, inner); err != nil {
 				return "", err

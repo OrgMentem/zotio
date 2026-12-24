@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,31 @@ const (
 	vaultRecoveryKey    = "ABCD2345"
 	vaultRecoveryCite   = "recovery2026"
 )
+
+var (
+	cleanerSpaces    = regexp.MustCompile(`[ \t\r\n]+`)
+	cleanerBlockEdge = regexp.MustCompile(` ?(</?(?:h[1-6]|p|ul|ol|li|blockquote|div|table|tbody|tr|td)(?: [^<>]*)?>) ?`)
+	cleanerBlockEnd  = regexp.MustCompile(`</(?:h[1-6]|p|ul|ol|li|blockquote|div|table)>`)
+	cleanerPre       = regexp.MustCompile(`(?s)<pre[^>]*>.*?</pre>`)
+)
+
+// zoteroCleaned imitates what Zotero's note cleaner does to a stored note:
+// collapsed whitespace outside <pre>, newlines between blocks, <br /> and
+// literal quotes.
+func zoteroCleaned(noteHTML string) string {
+	clean := func(s string) string {
+		s = cleanerBlockEdge.ReplaceAllString(cleanerSpaces.ReplaceAllString(s, " "), "$1")
+		s = cleanerBlockEnd.ReplaceAllString(s, "$0\n")
+		return strings.NewReplacer("<br>", "<br />", "&#39;", "'", "&#34;", `"`).Replace(s)
+	}
+	var b strings.Builder
+	last := 0
+	for _, pre := range cleanerPre.FindAllStringIndex(noteHTML, -1) {
+		b.WriteString(clean(noteHTML[last:pre[0]]) + noteHTML[pre[0]:pre[1]])
+		last = pre[1]
+	}
+	return strings.TrimSpace(b.String() + clean(noteHTML[last:]))
+}
 
 type vaultRecoveryRemote struct {
 	mu           sync.Mutex
@@ -52,7 +78,7 @@ func (z *vaultRecoveryRemote) serve(w http.ResponseWriter, r *http.Request) {
 		rows := []map[string]any{}
 		if z.version != 0 {
 			rows = append(rows, map[string]any{"key": vaultRecoveryKey, "data": map[string]any{
-				"itemType": "note", "parentItem": vaultRecoveryParent, "note": z.html,
+				"itemType": "note", "parentItem": vaultRecoveryParent, "note": zoteroCleaned(z.html),
 			}})
 		}
 		_ = json.NewEncoder(w).Encode(rows)
@@ -74,7 +100,7 @@ func (z *vaultRecoveryRemote) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Last-Modified-Version", strconv.Itoa(z.version))
 		_ = json.NewEncoder(w).Encode(map[string]any{"key": vaultRecoveryKey, "version": z.version,
-			"data": map[string]any{"itemType": "note", "parentItem": vaultRecoveryParent, "note": z.html},
+			"data": map[string]any{"itemType": "note", "parentItem": vaultRecoveryParent, "note": zoteroCleaned(z.html)},
 		})
 	case r.Method == http.MethodPatch && r.URL.Path == "/items/"+vaultRecoveryKey:
 		if r.Header.Get("If-Unmodified-Since-Version") != strconv.Itoa(z.version) {
@@ -139,7 +165,7 @@ func vaultRecoveryEdit(t *testing.T, path, region string) {
 
 func vaultRecoveryBaseline(region string) pushState {
 	return pushState{Schema: noteStateSchema, NoteKey: vaultRecoveryKey, NoteVersion: 7,
-		SourceHash: sha256hex(region), RemoteHash: sha256hex(markdownToNoteHTML(vaultRecoveryCite, region)), Renderer: vaultRenderer}
+		SourceHash: sha256hex(region), RemoteHash: sha256hex(zoteroCleaned(markdownToNoteHTML(vaultRecoveryCite, region))), Renderer: vaultRenderer}
 }
 
 func TestVaultPullRejectsEditAfterSnapshot(t *testing.T) {
@@ -418,7 +444,7 @@ func TestVaultPendingIntentClearedAfterRejectedRetry(t *testing.T) {
 		}
 		if r.Method == http.MethodPatch {
 			patches++
-			if pending.PendingSourceHash != sha256hex("local edit") || pending.PendingRemoteHash != sha256hex(desired) {
+			if pending.PendingSourceHash != sha256hex("local edit") || pending.PendingRemoteHash != noteDigest(desired) {
 				t.Errorf("PATCH %d has no durable intent: %+v", patches, pending)
 			}
 			status := http.StatusPreconditionFailed
@@ -434,7 +460,7 @@ func TestVaultPendingIntentClearedAfterRejectedRetry(t *testing.T) {
 		w.Header().Set("Last-Modified-Version", "8")
 		_ = json.NewEncoder(w).Encode(map[string]any{"version": 8,
 			"data": map[string]any{"itemType": "note", "parentItem": vaultRecoveryParent,
-				"note": markdownToNoteHTML(vaultRecoveryCite, "original")},
+				"note": zoteroCleaned(markdownToNoteHTML(vaultRecoveryCite, "original"))},
 		})
 	}))
 	t.Cleanup(srv.Close)
@@ -513,5 +539,63 @@ func TestVaultCRLFNoteKeepsBaselineAndLineEndings(t *testing.T) {
 	body := readNote(t, n.path)
 	if res.Status != "pulled" || !strings.Contains(body, vaultNotesBegin+"\r\nthree\r\nfour\r\n"+vaultNotesEnd) {
 		t.Fatalf("pull = %+v, note %q; want the region in CRLF", res, body)
+	}
+}
+
+// Zotero collapses whitespace in what push sends, so indentation and repeated
+// spaces must travel in a form that survives and comes back.
+func TestVaultWhitespaceSurvivesZoteroCleaning(t *testing.T) {
+	const md = "    indented first line\n- one\n  - nested\n\n```\n    y  = \"1\"\n\tz  \n```\n\nit's a\u00a0b  c"
+	if got := pulledMarkdown(t, markdownToNoteHTML("k", md)); got != md {
+		t.Fatalf("round trip = %q, want %q", got, md)
+	}
+
+	// A lost binding is still recognised through the cleaner.
+	z := &vaultRecoveryRemote{}
+	c := vaultRecoveryClient(t, z)
+	n := vaultRecoveryFixture(t, md, pushState{})
+	flags := &rootFlags{maxChanges: -1}
+	if res := applyTestVaultPush(c, filepath.Dir(n.path), n, nil, flags); res.Status != "created" {
+		t.Fatalf("create = %+v", res)
+	}
+	lost := vaultRecoveryFixture(t, md, pushState{})
+	if res := applyTestVaultPush(c, filepath.Dir(lost.path), lost, nil, flags); res.Status != "converged" {
+		t.Fatalf("lost binding = %+v, want converged", res)
+	}
+}
+
+// A baseline from the render that lost whitespace stays unchanged, and a later
+// remote edit must not flatten the local text.
+func TestVaultOlderWhitespaceRenderIsNeverPulledOverTheRegion(t *testing.T) {
+	const region = "- one\n  - nested"
+	const oldBody = "<h1>Obsidian notes — recovery2026</h1>\n<p><em>Managed from the vault by zotio. Edit in Obsidian.</em></p>\n<p>- one<br /> - nested</p>"
+	st := vaultRecoveryBaseline(region)
+	st.Renderer, st.RemoteHash = "verbatim-v1", sha256hex(oldBody)
+	n := vaultRecoveryFixture(t, region, st)
+	z := &vaultRecoveryRemote{version: 7, html: oldBody}
+	c := vaultRecoveryClient(t, z)
+	flags := &rootFlags{maxChanges: -1}
+	if plan := planVaultPush(c, "", n, map[string]int{vaultRecoveryKey: 7}, flags); plan.result.Status != "unchanged" {
+		t.Fatalf("push = %+v, want unchanged", plan.result)
+	}
+	z.mu.Lock()
+	z.version, z.html = 8, strings.Replace(oldBody, "one", "uno", 1)
+	z.mu.Unlock()
+	res := pullOne(c, filepath.Dir(n.path), "", n, flags, false)
+	if after := vaultRecoveryParse(t, n.path); res.Status != "conflict" || after.region != region {
+		t.Fatalf("pull = %+v, region %q; want a conflict that keeps it", res, after.region)
+	}
+}
+
+// A baseline that an earlier version hashed from CRLF bytes is not an edit.
+func TestVaultCRLFEraBaselineStaysUnchanged(t *testing.T) {
+	st := vaultRecoveryBaseline("one\ntwo")
+	st.SourceHash = sha256hex("one\r\ntwo")
+	n := vaultRecoveryFixture(t, "one\ntwo", st)
+	writeFile(t, n.path, strings.ReplaceAll(readNote(t, n.path), "\n", "\r\n"))
+	n = vaultRecoveryParse(t, n.path)
+	c := vaultRecoveryClient(t, &vaultRecoveryRemote{version: 7})
+	if plan := planVaultPush(c, "", n, map[string]int{vaultRecoveryKey: 7}, &rootFlags{maxChanges: -1}); plan.result.Status != "unchanged" {
+		t.Fatalf("push = %+v, want unchanged", plan.result)
 	}
 }
