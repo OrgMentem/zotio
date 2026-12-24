@@ -159,8 +159,8 @@ func TestImportDiscoverMinCountAndLimit(t *testing.T) {
 	})
 	withImportDiscoverProviderMocks(t,
 		map[string][]string{
-			"10.6000/source1": {"10.2000/alpha", "10.2000/beta", "10.2000/single"},
-			"10.6000/source2": {"10.2000/alpha", "10.2000/beta"},
+			"10.6000/source1": {"10.2000/alpha", "10.2000/beta", "10.2000/gamma", "10.2000/single"},
+			"10.6000/source2": {"10.2000/alpha", "10.2000/beta", "10.2000/gamma"},
 		},
 		map[string]string{
 			"10.2000/alpha": "Alpha Limited",
@@ -178,8 +178,8 @@ func TestImportDiscoverMinCountAndLimit(t *testing.T) {
 	if manifest.Entries[0].Identifier != "10.2000/alpha" {
 		t.Fatalf("first entry DOI = %q, want ranked DOI 10.2000/alpha", manifest.Entries[0].Identifier)
 	}
-	if report.Summary.Entries != 1 || report.Summary.Candidates != 2 {
-		t.Fatalf("summary = %+v, want one emitted entry and two min-count candidates before limit stop", report.Summary)
+	if report.Summary.Entries != 1 || report.Summary.Candidates != 3 {
+		t.Fatalf("summary = %+v, want one emitted entry and all three min-count candidates counted", report.Summary)
 	}
 	if _, ok := importDiscoverEntriesByDOI(manifest.Entries)["10.2000/single"]; ok {
 		t.Fatalf("single-source DOI passed --min-count: %+v", manifest.Entries)
