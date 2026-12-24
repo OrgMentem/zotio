@@ -73,7 +73,8 @@ const deletedCollectionMembershipsQuery = `
 SELECT
 	r.id AS key,
 	json_extract(r.data, '$.data.title') AS title,
-	ce.value AS collection
+	ce.value AS collection,
+	json_extract(r.data, '$.data.collections') AS memberships
 FROM resources r, json_each(r.data, '$.data.collections') ce
 WHERE r.resource_type = 'items'
 	AND COALESCE(json_extract(r.data, '$.data.deleted'), 0) IN (0, '0', '')
@@ -146,7 +147,17 @@ func runItemInDeletedCollection(ctx context.Context, db localQueryStore, hc *hea
 			}
 			unknown = append(unknown, collection)
 		}
-		findings = append(findings, itemInDeletedCollectionFinding(key, sqlStringValue(rows[start]["title"]), trashed, unknown, hc.src))
+		var memberships []string
+		if err := json.Unmarshal([]byte(sqlStringValue(rows[start]["memberships"])), &memberships); err != nil {
+			return nil, nil, fmt.Errorf("reading collections of item %s: %w", key, err)
+		}
+		keep := make([]string, 0, len(memberships))
+		for _, collection := range memberships {
+			if _, ok := collections[collection]; ok && trashedVia[collection] == "" {
+				keep = append(keep, collection)
+			}
+		}
+		findings = append(findings, itemInDeletedCollectionFinding(key, sqlStringValue(rows[start]["title"]), trashed, unknown, keep, hc.src))
 		start = end
 	}
 	return findings, nil, nil
@@ -171,7 +182,9 @@ func trashedCollectionAncestor(collections map[string]mirroredCollection, key st
 	return ""
 }
 
-func itemInDeletedCollectionFinding(key, title string, trashed []staleCollectionRef, unknown []string, src FindingSource) Finding {
+// itemInDeletedCollectionFinding builds one item's finding; keep are its live
+// collections.
+func itemInDeletedCollectionFinding(key, title string, trashed []staleCollectionRef, unknown, keep []string, src FindingSource) Finding {
 	ev := map[string]any{}
 	var stale []string
 	text := "No collection listing shows this membership, and writes that name it fail with HTTP 409."
@@ -188,15 +201,17 @@ func itemInDeletedCollectionFinding(key, title string, trashed []staleCollection
 		text += " Unknown to the local mirror: " + strings.Join(unknown, ", ") +
 			" (trashed in Zotero desktop, which lists no trashed collection, or erased); run `zotio sync` first if the mirror may be stale."
 	}
-	commands := make([]string, 0, len(stale))
-	for _, col := range stale {
-		commands = append(commands, fmt.Sprintf("zotio items move %s --from %s", key, col))
-	}
-	action := &RecommendedAction{
-		Text: text + " Otherwise remove the membership: preview `" + strings.Join(commands, "`, `") + "`, then add --yes.",
-	}
-	if len(commands) == 1 {
-		action.Command = commands[0]
+	action := &RecommendedAction{}
+	if len(stale) == 1 {
+		action.Command = fmt.Sprintf("zotio items move %s --from %s", key, stale[0])
+		action.Text = text + " Otherwise remove the membership: preview `" + action.Command + "`, then add --yes."
+	} else {
+		// `items move` removes one membership and its write still names the
+		// others, so only replacing the whole list repairs the item.
+		// Marshalling a []string cannot fail.
+		list, _ := json.Marshal(keep)
+		action.Command = fmt.Sprintf("zotio items update %s --collections '%s'", key, list)
+		action.Text = text + " Otherwise remove the memberships: run `zotio sync`, preview `" + action.Command + "`, which replaces the whole collection list with the live ones, then add --yes."
 	}
 	return Finding{
 		Kind:              itemInDeletedCollectionKind,
@@ -256,8 +271,21 @@ func deletedCollectionRemediationSteps(findings []Finding) []healthRemediationPl
 		}
 		b.keys = append(b.keys, item)
 	}
+	var replace []healthRemediationPlanStep
 	for _, f := range findings {
 		if f.Kind != itemInDeletedCollectionKind || f.ItemKey == "" {
+			continue
+		}
+		refs, _ := f.Evidence["trashed_collections"].([]staleCollectionRef)
+		missing, _ := f.Evidence["unknown_collections"].([]string)
+		if len(refs)+len(missing) > 1 && f.RecommendedAction != nil {
+			replace = append(replace, healthRemediationPlanStep{
+				Kind:    itemInDeletedCollectionKind,
+				Command: f.RecommendedAction.Command,
+				Count:   1,
+				Preview: true,
+				Notes:   "Item " + f.ItemKey + " names several stale collections: run `zotio sync` first, restore any you want to keep, and add --yes only after reviewing the mutation preview.",
+			})
 			continue
 		}
 		if trashed, ok := f.Evidence["trashed_collections"].([]staleCollectionRef); ok {
@@ -294,5 +322,5 @@ func deletedCollectionRemediationSteps(findings []Finding) []healthRemediationPl
 			Notes:   notes,
 		})
 	}
-	return steps
+	return append(steps, replace...)
 }
