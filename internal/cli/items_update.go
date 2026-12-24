@@ -116,6 +116,12 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 				return apiErr(fmt.Errorf("decoding current item: %w", err))
 			}
 			currentData, _ := current["data"].(map[string]any)
+			// A collections write detaches a child unless the body asks for that.
+			if _, filing := body["collections"]; filing && body["parentItem"] != false {
+				if err := refuseChildFiling(args[0], currentBody); err != nil {
+					return err
+				}
+			}
 			changes := itemsUpdateChanges(body)
 			for i := range changes {
 				switch changes[i].Field {

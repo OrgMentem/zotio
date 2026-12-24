@@ -1,0 +1,129 @@
+// Copyright 2026 OrgMentem. Licensed under MIT. See LICENSE.
+// Regressions for writes the Zotero server answers with something other than
+// what the request reads like.
+
+package cli
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/spf13/cobra"
+)
+
+type semanticsWrite struct{ method, path, body string }
+
+// semanticsServer serves GET bodies by path (under /users/0) and records writes.
+func semanticsServer(t *testing.T, reads map[string]string) func() []semanticsWrite {
+	t.Helper()
+	var mu sync.Mutex
+	var writes []semanticsWrite
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/users/0")
+		if r.Method != http.MethodGet {
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			writes = append(writes, semanticsWrite{r.Method, path, string(body)})
+			mu.Unlock()
+			if r.Method == http.MethodPost {
+				_, _ = w.Write([]byte(`{"success":{"0":"NEWCAB23"},"successful":{},"unchanged":{},"failed":{}}`))
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		body, ok := reads[path]
+		if !ok {
+			http.Error(w, "Not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Last-Modified-Version", "7")
+		w.Header().Set("Total-Results", strconv.Itoa(strings.Count(body, `"key":`)))
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_API_KEY", "testkey")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	return func() []semanticsWrite {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]semanticsWrite(nil), writes...)
+	}
+}
+
+func semanticsFlags() *rootFlags { return &rootFlags{asJSON: true, yes: true, maxChanges: -1} }
+
+func runSemanticsCmd(cmd *cobra.Command, stdin string, args ...string) (string, error) {
+	var out bytes.Buffer
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetIn(strings.NewReader(stdin))
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return out.String(), err
+}
+
+func wantRefusal(t *testing.T, err error, writes []semanticsWrite, mention string) {
+	t.Helper()
+	if err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), mention) {
+		t.Errorf("err = %v, want a usage error mentioning %q", err, mention)
+	}
+	if len(writes) != 0 {
+		t.Errorf("writes = %+v, want none", writes)
+	}
+}
+
+const semanticsChild = `{"key":"CHLDAB23","version":7,"data":{"key":"CHLDAB23","itemType":"note","parentItem":"PRNTAB23","tags":[]}}`
+
+func TestFilingAChildItemIsRefused(t *testing.T) {
+	cases := []struct {
+		name  string
+		cmd   func(*rootFlags) *cobra.Command
+		stdin string
+		args  []string
+	}{
+		{"move", newItemsMoveCmd, "", []string{"CHLDAB23", "--to", "CLLCAB23"}},
+		{"add-to-collection", newItemsAddToCollectionCmd, "", []string{"CHLDAB23", "--collection-name", "New"}},
+		{"update flag", newItemsUpdateCmd, "", []string{"CHLDAB23", "--collections", `["CLLCAB23"]`}},
+		{"update stdin", newItemsUpdateCmd, `{"collections":["CLLCAB23"]}`, []string{"CHLDAB23", "--stdin"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			writes := semanticsServer(t, map[string]string{"/items/CHLDAB23": semanticsChild, "/collections": `[]`})
+			_, err := runSemanticsCmd(tc.cmd(semanticsFlags()), tc.stdin, tc.args...)
+			wantRefusal(t, err, writes(), "PRNTAB23")
+		})
+	}
+}
+
+func TestFilingAChildGuardsSharedApply(t *testing.T) {
+	writes := semanticsServer(t, map[string]string{"/items/CHLDAB23": semanticsChild})
+	c, err := semanticsFlags().newWriteClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, _, err := applyItemCollectionMove(c, "/items/CHLDAB23", "", "CLLCAB23")
+	if status != "failed" {
+		t.Errorf("status = %q, want failed", status)
+	}
+	wantRefusal(t, err, writes(), "PRNTAB23")
+}
+
+func TestItemsUpdateFilesAChildThatIsDetachedOnPurpose(t *testing.T) {
+	writes := semanticsServer(t, map[string]string{"/items/CHLDAB23": semanticsChild})
+	if _, err := runSemanticsCmd(newItemsUpdateCmd(semanticsFlags()), `{"collections":["CLLCAB23"],"parentItem":false}`, "CHLDAB23", "--stdin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := writes(); len(got) != 1 || got[0].method != http.MethodPatch {
+		t.Fatalf("writes = %+v, want one PATCH", got)
+	}
+}
