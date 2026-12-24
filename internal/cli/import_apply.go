@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -793,6 +794,14 @@ func storedConnectorCommittedDetail(res itemCreateResult, entryTitle, sourceURL,
 	}
 }
 
+// shellQuotePath quotes a file path for the shell a user pastes it into.
+// cmd.exe knows only double quotes, which no Windows path can contain.
+func shellQuotePath(path string) string {
+	if runtime.GOOS == "windows" {
+		return `"` + path + `"`
+	}
+	return shellSingleQuote(path)
+}
 // Build mutation ops without network or disk I/O.
 func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Client, storedClient *client.Client, m importManifest, attachMode string, fetchPDF bool, defaultCollection string) []mutation.Op {
 	ops := make([]mutation.Op, 0, len(m.Entries))
@@ -988,7 +997,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 								if cause == nil {
 									cause = fmt.Errorf("attachment upload %s: %v", status, reason)
 								}
-								resume := renderFollowUpCommand(flags.group, strconv.Quote, commandText("attachments add "+res.WebKey), commandValue(req.Path), commandText("--attach-mode stored --via web --yes"))
+								resume := renderFollowUpCommand(flags.group, shellQuotePath, commandText("attachments add "+res.WebKey), commandValue(req.Path), commandText("--attach-mode stored --via web --yes"))
 								recovery := fmt.Errorf("item %q was created, but the file upload did not finish with a confirmed outcome: %w; resume with %s; do not delete the parent and rerun the manifest", entryTitle, cause, resume)
 								detail["message"] = recovery.Error()
 								if err != nil {
