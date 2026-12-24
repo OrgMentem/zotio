@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1081,6 +1082,19 @@ func TestVaultSyncLogseqTrimmedEmptyPropertyKeepsIdentity(t *testing.T) {
 	report, err := syncVaultRun(t, args...)
 	if err != nil || len(report.Results) != 1 || report.Results[0].File != "a.md" || report.Results[0].Status == "created" {
 		t.Fatalf("sync of a trimmed note = %+v, %v; want a.md reused", report.Results, err)
+	}
+}
+
+func TestYAMLScalarQuotesLeadingIndicators(t *testing.T) {
+	for _, in := range []string{"- To read", "? maybe", ",archive", "-", "?", "a\tb"} {
+		if got, want := yamlScalar(in), strconv.Quote(in); got != want {
+			t.Errorf("yamlScalar(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, in := range []string{"-1", "a - b", "?x"} {
+		if got := yamlScalar(in); got != in {
+			t.Errorf("yamlScalar(%q) = %q, want it plain", in, got)
+		}
 	}
 }
 
