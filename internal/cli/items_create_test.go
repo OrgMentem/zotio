@@ -1554,6 +1554,8 @@ func TestConnectorCreateAmbiguousRecovery(t *testing.T) {
 	var saved atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/connector/getSelectedCollection":
+			servePersonalSelection(w)
 		case "/connector/saveItems":
 			saved.Store(true)
 			http.Error(w, `{"error":"save failed"}`, http.StatusInternalServerError)

@@ -118,6 +118,10 @@ func TestConnectorMissingRecoveryIsJournaledUnknown(t *testing.T) {
 					}
 					return
 				}
+				if r.URL.Path == "/connector/getSelectedCollection" {
+					servePersonalSelection(w)
+					return
+				}
 				_, _ = w.Write([]byte("[]"))
 			}))
 			defer srv.Close()
@@ -186,6 +190,10 @@ func TestConnectorCreateInvalidatesLibraryListings(t *testing.T) {
 			created = true
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte("{}"))
+			return
+		}
+		if r.URL.Path == "/connector/getSelectedCollection" {
+			servePersonalSelection(w)
 			return
 		}
 		reads[r.URL.Path]++

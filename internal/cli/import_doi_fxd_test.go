@@ -41,6 +41,8 @@ func TestFxdImportDoiUnconfirmableConnectorCreateIsJournaledConflict(t *testing.
 		switch r.URL.Path {
 		case "/connector/ping":
 			w.WriteHeader(http.StatusOK)
+		case "/connector/getSelectedCollection":
+			servePersonalSelection(w)
 		case "/connector/saveItems":
 			http.Error(w, `{"error":"save failed"}`, http.StatusInternalServerError)
 		case "/api/users/0/items/top":
