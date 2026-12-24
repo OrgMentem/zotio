@@ -304,6 +304,8 @@ func TestAnnotationsSearchScopeKeepsStandaloneAttachmentAnnotations(t *testing.T
 			searches++
 			mu.Unlock()
 			_, _ = w.Write([]byte(`[{"key":"SOLOA","version":1,"data":{"key":"SOLOA","itemType":"annotation","parentItem":"SLPDF234","annotationText":"needle in a standalone pdf"}}]`))
+		case r.URL.Path == "/users/0/items/SLPDF234":
+			_, _ = w.Write([]byte(`{"key":"SLPDF234","data":{"key":"SLPDF234","itemType":"attachment","title":"Solo PDF"}}`))
 		case r.URL.Path == "/users/0/items" && q.Get("itemKey") == "SLPDF234":
 			// A standalone attachment carries no parentItem field.
 			_, _ = w.Write([]byte(`[{"key":"SLPDF234","version":1,"data":{"key":"SLPDF234","itemType":"attachment","title":"Solo PDF","collections":["CDEF2345"]}}]`))
@@ -578,6 +580,10 @@ func TestAnnotationsSearchUnknownScopeTargetIsNotFound(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	_, _, err = db.UpsertBatch("collections", []json.RawMessage{json.RawMessage(`{"key":"CDEF2345","data":{"key":"CDEF2345"}}`)})
+	if err == nil {
+		// Collections that were never synced say nothing about a key.
+		err = db.SaveSyncState("collections", "", 1)
+	}
 	if closeErr := db.Close(); err != nil || closeErr != nil {
 		t.Fatalf("seed collections: %v / %v", err, closeErr)
 	}
@@ -598,6 +604,43 @@ func TestAnnotationColorMatchesMagentaAndGray(t *testing.T) {
 	for name, hex := range map[string]string{"magenta": "#e56eee", "gray": "#aaaaaa"} {
 		if !annotationColorMatches(hex, name) {
 			t.Errorf("--color %s does not match %s", name, hex)
+		}
+	}
+}
+
+// A live search scoped to an item that the mirror does not hold yet must ask
+// the API, not report "not found" from the mirror.
+func TestAnnotationsSearchLiveScopeItemNewerThanMirror(t *testing.T) {
+	seedAnnotationSearchStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"PAPR2345","data":{"key":"PAPR2345","itemType":"journalArticle"}}`),
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/users/0/items/NEWP2345":
+			_, _ = w.Write([]byte(`{"key":"NEWP2345","data":{"key":"NEWP2345","itemType":"journalArticle"}}`))
+		case "/users/0/items":
+			_, _ = w.Write([]byte("[]"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+
+	for key, want := range map[string]int{"NEWP2345": 0, "ZZZZ2345": 3} {
+		cmd := newAnnotationsSearchCmd(&rootFlags{asJSON: true, dataSource: "live", noCache: true})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"needle", "--scope", "item:" + key})
+		err := cmd.Execute()
+		got := 0
+		if err != nil {
+			got = ExitCode(err)
+		}
+		if got != want {
+			t.Fatalf("--scope item:%s: exit %d (%v), want %d", key, got, err, want)
 		}
 	}
 }
