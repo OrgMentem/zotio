@@ -112,6 +112,10 @@ wins over --yes.`,
 				}
 			}
 
+			if err := refuseUnusableConnectorTarget(cmd.Context(), flags); err != nil {
+				return err
+			}
+
 			item, err := fetchDOIItem(cmd, flags.timeout, doi)
 			if err != nil {
 				return err

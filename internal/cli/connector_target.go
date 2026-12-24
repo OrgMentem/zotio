@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"zotio/internal/config"
 	"zotio/internal/connector"
 )
 
@@ -47,6 +48,41 @@ func connectorCollectionKeyFromItem(item map[string]any) string {
 		}
 	}
 	return ""
+}
+
+// refuseConnectorTargetOnWebRoute refuses --connector-target for a create that
+// goes through the Web API: it has no save targets, so the item would land in
+// the library root instead.
+func refuseConnectorTargetOnWebRoute(flags *rootFlags, via string) error {
+	if via != "web" || strings.TrimSpace(flags.connectorTarget) == "" {
+		return nil
+	}
+	reason := "the desktop connector did not answer"
+	switch {
+	case flags.via == "web":
+		reason = "--via web"
+	case flags.group != "":
+		reason = "--group, which the connector cannot honor"
+	default:
+		if cfg, err := config.Load(flags.configPath); err == nil && !isLocalZoteroAPI(cfg.BaseURL) {
+			reason = "the base URL is not a local Zotero API"
+		}
+	}
+	return usageErr(fmt.Errorf("--connector-target needs the desktop connector, but this create goes through the Web API (%s); start Zotero desktop, or use --to KEY", reason))
+}
+
+// refuseUnusableConnectorTarget applies refuseConnectorTargetOnWebRoute before
+// a command plans or writes anything. It resolves the route only when
+// --connector-target is set, so a preview refuses what apply would.
+func refuseUnusableConnectorTarget(ctx context.Context, flags *rootFlags) error {
+	if strings.TrimSpace(flags.connectorTarget) == "" {
+		return nil
+	}
+	via, err := flags.resolveCreateVia(ctx, true)
+	if err != nil {
+		return err
+	}
+	return refuseConnectorTargetOnWebRoute(flags, via)
 }
 
 // connectorDropsCollections reports whether a connector create would lose some
