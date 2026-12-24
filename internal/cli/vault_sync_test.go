@@ -932,6 +932,40 @@ func TestVaultSyncLogseqKeepsUserProperties(t *testing.T) {
 	}
 }
 
+// A damaged annotation marker pair leaves no byte range that is safe to
+// replace or append beside, so the note must not change on any run.
+func TestVaultSyncDamagedAnnotationMarkersLeaveNoteAlone(t *testing.T) {
+	for _, format := range []string{"obsidian", "logseq"} {
+		for name, damage := range map[string]func(string) string{
+			"end lost":   func(s string) string { return strings.Replace(s, vaultAnnEnd+"\n", "", 1) },
+			"begin lost": func(s string) string { return strings.Replace(s, vaultAnnBegin+"\n", "", 1) },
+			"end moved below notes": func(s string) string {
+				return strings.Replace(s, vaultAnnEnd+"\n", "", 1) + vaultAnnEnd + "\n"
+			},
+			"block duplicated": func(s string) string { return s + "\n" + vaultAnnBegin + "\n" + vaultAnnEnd + "\n" },
+		} {
+			t.Run(format+"/"+name, func(t *testing.T) {
+				seedVaultStore(t)
+				vault := t.TempDir()
+				args := []string{"--vault", vault, "--format", format}
+				runVaultSync(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1, allowDestructive: true}, args)
+				path := filepath.Join(vault, "vaswani2017.md")
+				setVaultNotesRegion(t, path, "my own notes")
+				damaged := damage(readNote(t, path))
+				writeFile(t, path, damaged)
+
+				for run := 1; run <= 2; run++ {
+					report, err := syncVaultRun(t, args...)
+					if err == nil || len(report.Results) != 1 || report.Results[0].Status != "skipped" {
+						t.Errorf("run %d = %+v, %v; want one skipped note", run, report.Results, err)
+					}
+					vltAssertUnchanged(t, path, []byte(damaged))
+				}
+			})
+		}
+	}
+}
+
 func TestVaultSyncLogseqTrimmedEmptyPropertyKeepsIdentity(t *testing.T) {
 	seedVaultLibraries(t, "42", []json.RawMessage{vaultLibraryItem(personalLibraryJSON, "AAAA1111", "a", "A", "")}, nil)
 	vault := t.TempDir()
