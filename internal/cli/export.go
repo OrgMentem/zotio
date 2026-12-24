@@ -119,7 +119,7 @@ backwards-compatible resource exports.`,
   # Pipe to another tool
   zotio export items | jq '.key'`,
 		Annotations: map[string]string{"mcp:writes-files": "true"},
-		Args:        cobra.MinimumNArgs(1),
+		Args:        cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			validResources := map[string]bool{
 				"collections": true,
