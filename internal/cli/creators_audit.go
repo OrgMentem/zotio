@@ -18,6 +18,8 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
+
+	"zotio/internal/store"
 )
 
 type creatorVariantTier string
@@ -280,7 +282,8 @@ SELECT
 	COALESCE(TRIM(json_extract(creator.value,'$.name')),'') AS name
 FROM resources i, json_each(json_extract(i.data,'$.data.creators')) AS creator
 WHERE i.resource_type='items'
-	AND json_extract(i.data,'$.data.itemType') NOT IN ('attachment','note','annotation')`
+	AND json_extract(i.data,'$.data.itemType') NOT IN ('attachment','note','annotation')
+	AND ` + store.ItemNotTrashedSQL("i")
 	args := make([]any, 0, len(scope.Keys))
 	if !scope.All {
 		query += "\n\tAND i.id IN (" + placeholders(len(scope.Keys)) + ")"
