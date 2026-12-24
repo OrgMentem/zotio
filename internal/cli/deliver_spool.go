@@ -43,6 +43,26 @@ type deliverSpool struct {
 	lock *cliutil.WriterLock
 }
 
+// deliverOutputFlags lists, by command path, every flag that names a path the
+// command writes under its own <path>.lock. A new output flag belongs here.
+// Input-only paths such as `library health --baseline` take no lock.
+var deliverOutputFlags = map[string][]string{
+	"annotations export": {"output"},
+	"collections bundle": {"output-dir"},
+	"collections export": {"output"},
+	"export":             {"output"},
+	"export snapshot":    {"output"},
+	"import discover":    {"output"},
+	"import monitor":     {"output"},
+	"library health":     {"report", "write-baseline"},
+	"library wrapped":    {"card"},
+	"schema drift":       {"baseline"},
+	"vault pull":         {"vault"},
+	"vault push":         {"vault"},
+	"vault resolve":      {"vault"},
+	"vault sync":         {"vault"},
+}
+
 // Delivery outlives RunE and does not yet share its ownership chain. Refuse
 // overlapping output roles before either lock is acquired, not as contention.
 func validateDeliverOutputTarget(cmd *cobra.Command, flags *rootFlags) error {
@@ -60,44 +80,60 @@ func validateDeliverOutputTarget(cmd *cobra.Command, flags *rootFlags) error {
 	flags.deliverFileTarget = canonicalDelivery
 
 	commandPath := commandRegistryPath(cmd)
-	outputFlag := "output"
-	if commandPath == "collections bundle" {
-		outputFlag = "output-dir"
-	}
-	output, err := cmd.Flags().GetString(outputFlag)
-	if err != nil || output == "" {
-		return nil
-	}
-	var targets []string
-	if commandPath == "collections bundle" {
-		if strings.TrimSpace(output) == "" {
-			return nil
+	for _, name := range deliverOutputFlags[commandPath] {
+		output, err := cmd.Flags().GetString(name)
+		if err != nil {
+			return err
 		}
-		dir, err := canonicalOutputPath(output)
+		targets, err := deliverOverlapTargets(commandPath, output)
 		if err != nil {
 			return usageErr(err)
 		}
-		targets = collectionBundleOutputTargets(dir)
-	} else {
-		if commandPath == "export snapshot" && strings.TrimSpace(output) == "" {
-			return nil
-		}
-		target, err := canonicalOutputFilePath(output)
-		if err != nil {
-			return usageErr(err)
-		}
-		if commandPath == "export snapshot" {
-			targets = snapshotOutputTargets(target)
-		} else {
-			targets = []string{target}
-		}
-	}
-	for _, target := range targets {
-		if target == canonicalDelivery {
-			return usageErr(fmt.Errorf("--%s and --deliver file: must name different files (both use %q)", outputFlag, target))
+		for _, target := range targets {
+			if target == canonicalDelivery {
+				return usageErr(fmt.Errorf("--%s and --deliver file: must name different files (both use %q)", name, target))
+			}
 		}
 	}
 	return nil
+}
+
+// deliverOverlapTargets returns the paths a command locks for one output flag
+// value.
+func deliverOverlapTargets(commandPath, output string) ([]string, error) {
+	// schema drift publishes its default baseline when the flag is unset.
+	if commandPath == "schema drift" && output == "" {
+		path, err := schemaBaselinePath()
+		if err != nil {
+			return nil, err
+		}
+		output = path
+	}
+	if strings.TrimSpace(output) == "" {
+		return nil, nil
+	}
+	switch commandPath {
+	case "collections bundle":
+		dir, err := canonicalOutputPath(output)
+		if err != nil {
+			return nil, err
+		}
+		return collectionBundleOutputTargets(dir), nil
+	case "vault pull", "vault push", "vault resolve", "vault sync":
+		// The vault flag names a directory, which may carry a trailing slash.
+		dir, err := canonicalOutputPath(output)
+		return []string{dir}, err
+	case "library health":
+		output = strings.TrimSpace(output)
+	}
+	target, err := canonicalOutputFilePath(output)
+	if err != nil {
+		return nil, err
+	}
+	if commandPath == "export snapshot" {
+		return snapshotOutputTargets(target), nil
+	}
+	return []string{target}, nil
 }
 
 func canonicalDeliverTarget(path string) (string, error) {
