@@ -733,3 +733,19 @@ func TestCreatorsAuditKeepsDistinctInstitutionsApart(t *testing.T) {
 		t.Fatalf("groups = %+v, want only the initial/full-name pair John Doe", report.Groups)
 	}
 }
+
+func TestCreatorsAuditORCIDPromotionNeedsEveryAlias(t *testing.T) {
+	occurrences := []*creatorOccurrence{
+		creatorAuditTestOccurrence("James Smith", "K1"),
+		creatorAuditTestOccurrence("John Smith", "K2"),
+		creatorAuditTestOccurrence("J. Smith", "K3"),
+	}
+	for _, occ := range occurrences[1:] {
+		occ.ORCIDs = []creatorORCIDAttribution{{ORCID: "0000-0002-1825-0097"}}
+	}
+	for _, group := range buildCreatorVariantGroups(occurrences) {
+		if group.Tier != creatorVariantTierAmbiguous {
+			t.Fatalf("group %+v promoted although James Smith shares no ORCID", group)
+		}
+	}
+}
