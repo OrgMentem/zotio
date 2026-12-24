@@ -402,3 +402,17 @@ func TestItemsBibliographyRefusesLargeManuscriptBib(t *testing.T) {
 		t.Fatalf("err = %v, output = %q, renders = %v; want exit 2 and nothing rendered", err, out.String(), api.snapshot())
 	}
 }
+
+func TestItemsBibliographyRenamesRepeatedEntryKeys(t *testing.T) {
+	isolateCSLTestEnv(t)
+	mbSeedCiteKeys(t, map[string]string{"ITEMA": "alpha", "ITEMB": "beta"})
+	bibFeed(t, []string{bibRow("ITEMA", "book", ""), bibRow("ITEMB", "book", "")}, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"key":"ITEMA","bibtex":"\n@book{doe_t_2020,\n}\n"},{"key":"ITEMB","bibtex":"\n@book{doe_t_2020,\n}\n"}]`))
+	})
+	path := filepath.Join(t.TempDir(), "paper.md")
+	writeTestFile(t, path, "@alpha @beta\n")
+	out, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography", "--manuscript", path, "--format", "bibtex"})
+	if want := "@book{doe_t_2020-1,"; err != nil || !strings.Contains(out.String(), want) || strings.Count(out.String(), "@book{doe_t_2020,") != 1 {
+		t.Fatalf("err = %v, output = %q; want one doe_t_2020 and one doe_t_2020-1", err, out.String())
+	}
+}
