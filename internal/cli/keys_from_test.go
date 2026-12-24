@@ -35,6 +35,17 @@ func TestResolveKeys(t *testing.T) {
 			want:        []string{"KEYAAAA2", "KEYAAAA3"},
 		},
 		{
+			name:        "line file with a byte order mark",
+			fileContent: ptr("\ufeffKEYAAAA2\r\nKEYAAAA3\r\n"),
+			want:        []string{"KEYAAAA2", "KEYAAAA3"},
+		},
+		{
+			name:     "stdin json with a byte order mark",
+			keysFrom: "-",
+			stdin:    strings.NewReader("\ufeff[\"KEYAAAA2\"]"),
+			want:     []string{"KEYAAAA2"},
+		},
+		{
 			name:     "stdin lines",
 			keysFrom: "-",
 			stdin:    strings.NewReader("KEYAAAA2\nKEYAAAA3\n"),
