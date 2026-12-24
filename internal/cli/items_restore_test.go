@@ -24,7 +24,7 @@ func TestItemsRestoreSendsVersionHeader(t *testing.T) {
 			}
 			getIssued = true
 			w.Header().Set("Last-Modified-Version", "42")
-			_, _ = w.Write([]byte(`{"key":"K","version":42,"data":{}}`))
+			_, _ = w.Write([]byte(`{"key":"K","version":42,"data":{"deleted":1}}`))
 		case http.MethodPatch:
 			if !getIssued {
 				t.Error("PATCH issued before GET; want GET-then-PATCH ordering")

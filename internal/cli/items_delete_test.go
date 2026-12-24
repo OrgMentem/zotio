@@ -162,11 +162,16 @@ func TestItemMutationsRenderEnvelopeOnFailedWrite(t *testing.T) {
 		{name: "restore", new: newItemsRestoreCmd, args: []string{"K"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			// Restore plans a write only for an item that is in the trash.
+			deleted := "0"
+			if tt.name == "restore" {
+				deleted = "1"
+			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method {
 				case http.MethodGet:
 					w.Header().Set("Last-Modified-Version", "42")
-					_, _ = w.Write([]byte(`{"key":"K","version":42,"data":{"key":"K","version":42}}`))
+					_, _ = w.Write([]byte(`{"key":"K","version":42,"data":{"key":"K","version":42,"deleted":` + deleted + `}}`))
 				case http.MethodPatch, http.MethodDelete:
 					http.Error(w, "stale version", http.StatusPreconditionFailed)
 				default:

@@ -5,6 +5,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -231,14 +232,29 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 // since the worst consequence of a false negative is a redundant PATCH, while
 // a false positive would silently skip a real trash.
 func itemAlreadyTrashed(body json.RawMessage) bool {
+	trashed, _ := itemTrashState(body)
+	return trashed
+}
+
+// itemTrashState reads an item's data.deleted flag. readable is false when the
+// body does not say either way; an absent flag is how a live item reads.
+func itemTrashState(body json.RawMessage) (trashed, readable bool) {
 	var envelope struct {
-		Data struct {
-			Deleted json.Number `json:"deleted"`
-		} `json:"data"`
+		Data map[string]any `json:"data"`
 	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return false
+	if err := json.Unmarshal(body, &envelope); err != nil || envelope.Data == nil {
+		return false, false
 	}
-	n, err := envelope.Data.Deleted.Int64()
-	return err == nil && n != 0
+	switch v := envelope.Data["deleted"].(type) {
+	case nil:
+		return false, true
+	case bool:
+		return v, true
+	case float64:
+		return v != 0, true
+	case string:
+		n, err := strconv.ParseInt(v, 10, 64)
+		return err == nil && n != 0, err == nil
+	}
+	return false, false
 }
