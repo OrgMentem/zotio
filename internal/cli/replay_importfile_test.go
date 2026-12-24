@@ -309,6 +309,10 @@ func TestImportPDFUnknownSaveJournalsAndRefusesReplay(t *testing.T) {
 			importfileJournal(t)
 			var saves atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/connector/getSelectedCollection" {
+					servePersonalSelection(w)
+					return
+				}
 				if r.URL.Path != "/connector/saveStandaloneAttachment" {
 					_, _ = io.WriteString(w, `[]`)
 					return

@@ -56,7 +56,7 @@ func TestResolveImportPDFKeysRecognized(t *testing.T) {
 		Title:    "Attention Is All You Need",
 		ItemType: "journalArticle",
 	}
-	resolveImportPDFKeys(flags, &result, "paper.pdf", importPDFTestFloor())
+	resolveImportPDFKeys(flags, &result, "paper.pdf", importPDFTestFloor(), nil)
 
 	if result.KeysNote != "" {
 		t.Fatalf("keys_note = %q, want keys resolved cleanly", result.KeysNote)
@@ -90,7 +90,7 @@ func TestResolveImportPDFKeysUnrecognizedStandalone(t *testing.T) {
 
 	flags := &rootFlags{configPath: testConfigFile(t, srv.URL+"/users/0")}
 	result := importPDFResult{Status: "unrecognized"}
-	resolveImportPDFKeys(flags, &result, "scan.pdf", importPDFTestFloor())
+	resolveImportPDFKeys(flags, &result, "scan.pdf", importPDFTestFloor(), nil)
 
 	if result.KeysNote != "" {
 		t.Fatalf("keys_note = %q, want the standalone resolved", result.KeysNote)
@@ -121,7 +121,7 @@ func TestResolveImportPDFKeysAmbiguousReportsNoKey(t *testing.T) {
 
 	flags := &rootFlags{configPath: testConfigFile(t, srv.URL+"/users/0")}
 	result := importPDFResult{Status: "recognized", Title: "Twice Imported", ItemType: "journalArticle"}
-	resolveImportPDFKeys(flags, &result, "dup.pdf", importPDFTestFloor())
+	resolveImportPDFKeys(flags, &result, "dup.pdf", importPDFTestFloor(), nil)
 
 	if result.ItemKey != "" || result.AttachmentKey != "" {
 		t.Fatalf("resolved keys %q/%q from an ambiguous match", result.ItemKey, result.AttachmentKey)
@@ -149,7 +149,7 @@ func TestResolveImportPDFKeysIgnoresOlderTitleMatch(t *testing.T) {
 
 	flags := &rootFlags{configPath: testConfigFile(t, srv.URL+"/users/0")}
 	result := importPDFResult{Status: "recognized", Title: "Trust in leadership", ItemType: "journalArticle"}
-	resolveImportPDFKeys(flags, &result, "trust.pdf", importPDFTestFloor())
+	resolveImportPDFKeys(flags, &result, "trust.pdf", importPDFTestFloor(), nil)
 
 	if result.ItemKey != "" {
 		t.Fatalf("item_key = %q: reported an item this import did not create", result.ItemKey)
@@ -171,7 +171,7 @@ func TestResolveImportPDFKeysRejectsMissingDateAdded(t *testing.T) {
 
 	flags := &rootFlags{configPath: testConfigFile(t, srv.URL+"/users/0")}
 	result := importPDFResult{Status: "recognized", Title: "No Date", ItemType: "journalArticle"}
-	resolveImportPDFKeys(flags, &result, "nodate.pdf", importPDFTestFloor())
+	resolveImportPDFKeys(flags, &result, "nodate.pdf", importPDFTestFloor(), nil)
 
 	if result.ItemKey != "" {
 		t.Fatalf("item_key = %q from an item with no dateAdded", result.ItemKey)
@@ -188,7 +188,7 @@ func TestResolveImportPDFKeysReadFailureIsNotFatal(t *testing.T) {
 
 	flags := &rootFlags{configPath: testConfigFile(t, srv.URL+"/users/0")}
 	result := importPDFResult{Status: "recognized", Title: "Any Paper", ItemType: "journalArticle"}
-	resolveImportPDFKeys(flags, &result, "any.pdf", importPDFTestFloor())
+	resolveImportPDFKeys(flags, &result, "any.pdf", importPDFTestFloor(), nil)
 
 	if result.KeysNote == "" {
 		t.Fatal("read failure left keys_note empty")

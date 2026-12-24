@@ -4,21 +4,22 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"zotio/internal/client"
 	"zotio/internal/connector"
 	"zotio/internal/mutation"
 )
@@ -61,12 +62,6 @@ type importPDFResult struct {
 	pendingPath string
 }
 
-// zoteroCollectionKeyRE matches Zotero's real key format (8 uppercase
-// alphanumerics). --to is a key; --collection-name is always a name. Only this
-// shape is trusted as a key, since a human-chosen name could otherwise collide
-// with it.
-var zoteroCollectionKeyRE = regexp.MustCompile(`^[A-Z0-9]{8}$`)
-
 // Import pdf is connector-only because PDF recognition exists only in Zotero desktop.
 func newImportPDFCmd(flags *rootFlags) *cobra.Command {
 	var toFlag string
@@ -95,12 +90,11 @@ completed run is journaled and rendered. An interrupted or uncertain import
 refuses another save. Check the library and reconcile the earlier session
 before removing the guard file named in the refusal.
 
---to <key> files the created item into the collection with that key after import.
+--to <key> files the created item into the collection with that key.
 --collection-name <name> does the same by exact name, creating the collection
-when it does not exist (like 'items add-to-collection'). Pass at most one. This
-is a separate step, not part of the connector call: the saveStandaloneAttachment
-endpoint saves into whatever the desktop pane currently targets and accepts no
-collection parameter.
+when it does not exist (like 'items add-to-collection'), which needs a Web API
+key. Pass at most one. Zotero saves a PDF into the library that is selected in
+its window, so the import is refused while a group library is selected there.
 
 --via connector hands work to the running Zotero desktop, which surfaces its
 own progress UI; zotio cannot dismiss it and the connector protocol exposes no
@@ -149,14 +143,20 @@ does not pace connector calls.`,
 				}
 				inputs = append(inputs, pdfInput{path: path, scan: classifyPDF(cmd.Context(), path, idx, nil)})
 			}
+			// A key, or a name that exists, is filed by the connector session
+			// itself; only a name to create needs the Web API afterwards.
+			sessionCollection := ""
+			if !collectionIsName {
+				collection, sessionCollection = "", collection
+			}
 			buildOps := func(conn *connector.Client) []mutation.Op {
 				ops := make([]mutation.Op, 0, len(inputs))
 				for i, in := range inputs {
 					ops = append(ops, importPDFOpWithOptions(cmd, flags, conn, in.path, filepath.Base(in.path), i+1, importPDFOptions{
-						Collection:       collection,
-						CollectionIsName: collectionIsName,
-						OnDuplicate:      dupMode,
-						Duplicate:        in.scan,
+						Collection:        collection,
+						SessionCollection: sessionCollection,
+						OnDuplicate:       dupMode,
+						Duplicate:         in.scan,
 					}))
 				}
 				return ops
@@ -180,6 +180,18 @@ does not pace connector calls.`,
 				conn, err := flags.newConnector()
 				if err != nil {
 					return err
+				}
+				// Settled before any PDF is sent, so that an ambiguous name or
+				// a missing key does not leave an unfiled item behind.
+				creates := slices.ContainsFunc(inputs, func(in pdfInput) bool { return dupMode == "create" || !isImportPDFDuplicate(in.scan) })
+				if collection != "" && creates {
+					key, err := importPDFNamedCollection(flags, collection)
+					if err != nil {
+						return err
+					}
+					if key != "" {
+						collection, sessionCollection = "", key
+					}
 				}
 				ops = buildOps(conn)
 			}
@@ -230,12 +242,9 @@ func renderImportPDFMutationResult(cmd *cobra.Command, flags *rootFlags, env mut
 // apply's manifest-driven "recognize" step uses only SessionCollection — the
 // manifest's own review step already decided what to do with each file.
 type importPDFOptions struct {
-	// Collection is the destination: a collection key (--to) or, when
-	// CollectionIsName is set, a collection name (--collection-name). Empty
-	// disables filing.
+	// Collection is the name of a collection to create and file the new item
+	// into through the Web API (--collection-name). Empty disables that step.
 	Collection string
-	// CollectionIsName marks Collection as a name to look up or create.
-	CollectionIsName bool
 	// SessionCollection is a verified collection key that the recognition's
 	// own connector save session files the new item into (updateSession),
 	// the way a stored create's session is filed. It is mapped to a desktop
@@ -278,8 +287,8 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 	if opts.Collection != "" {
 		changes = append(changes, mutation.Change{Field: "collection", Add: opts.Collection})
 	}
-	if opts.SessionCollection != "" {
-		changes = append(changes, mutation.Change{Field: "collection", Add: opts.SessionCollection})
+	if destination := importPDFSessionDestination(flags, opts); destination != "" {
+		changes = append(changes, mutation.Change{Field: "collection", Add: strings.TrimPrefix(destination, "collection ")})
 	}
 	op := mutation.Op{
 		ID:      fmt.Sprintf("import.pdf.%03d", index),
@@ -301,13 +310,13 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 						DuplicateOf:   opts.Duplicate.ItemKey,
 						DuplicateNote: fmt.Sprintf("DOI %s already has an item %s (%s); not creating a duplicate (use --on-duplicate attach or create to override)", opts.Duplicate.DOI, opts.Duplicate.ItemKey, pdfNote),
 					}
-					if opts.Collection != "" {
+					if opts.Collection != "" || opts.SessionCollection != "" {
 						result.CollectionNote = "not filed: skipped duplicate, no new item was created"
 					}
 					return "skipped", result, nil
 				case "attach":
 					status, reason, err := applyImportPDFAttach(cmd.Context(), flags, path, opts.Duplicate)
-					if opts.Collection != "" {
+					if opts.Collection != "" || opts.SessionCollection != "" {
 						if result, ok := reason.(importPDFResult); ok {
 							result.CollectionNote = "not filed: the destination only applies to newly created items"
 							reason = result
@@ -335,20 +344,35 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 			}
 			// The destination is mapped to a desktop target before the PDF is
 			// sent, so a key the desktop cannot address writes nothing.
-			sessionTarget := ""
-			if opts.SessionCollection != "" {
-				sessionTarget = strings.TrimSpace(flags.connectorTarget)
-				if sessionTarget == "" {
-					sessionTarget, err = resolveConnectorTarget(cmd.Context(), flags, activeConn, opts.SessionCollection)
-					if err != nil {
-						return "failed", nil, err
-					}
-				}
+			sessionTarget := strings.TrimSpace(flags.connectorTarget)
+			if sessionTarget == "" && opts.SessionCollection != "" {
+				sessionTarget, err = resolveConnectorTarget(cmd.Context(), flags, activeConn, opts.SessionCollection)
+			}
+			// The PDF goes into the library selected in Zotero's window.
+			library := sessionTarget
+			if err == nil && library == "" {
+				library, err = connectorUnfiledTarget(cmd.Context(), flags, activeConn)
+			}
+			if err == nil {
+				err = refuseMoveBetweenLibraries(cmd.Context(), activeConn, library)
+			}
+			if err != nil {
+				return "failed", nil, err
 			}
 			// Anchor key resolution to a wall-clock floor captured BEFORE the
 			// item exists. Zotero sets dateAdded at import time, so anything
 			// older than this cannot be what this op created.
 			importedAfter := time.Now().UTC().Add(-importPDFClockSkew)
+			// What is there now is not this import's result. Without the list
+			// no key is reported.
+			prior, priorErr := snapshotRecentParents(cmd.Context(), flags, importedAfter)
+			resolveKeys := func(result *importPDFResult) {
+				if priorErr != nil {
+					result.KeysNote = "keys unresolved: " + priorErr.Error()
+					return
+				}
+				resolveImportPDFKeys(flags, result, filepath.Base(path), importedAfter, prior)
+			}
 			pendingPath, identity, err := importFilePendingPath(data, "pdf")
 			if err != nil {
 				return "failed", nil, err
@@ -368,7 +392,7 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 					// The desktop may have saved the PDF before losing its
 					// reply. Keep the guard and journal the unknown outcome.
 					result := importPDFResult{File: path, Session: sessionID, Status: "recognition_unknown", ImportedAfter: importedAfter.Format(time.RFC3339)}
-					return importPDFCommittedConflict(flags, result, filepath.Base(path), importedAfter, opts, err, errors.Is(err, connector.ErrCommitted))
+					return importPDFCommittedConflict(result, resolveKeys, opts, err, errors.Is(err, connector.ErrCommitted))
 				}
 				_ = os.Remove(pendingPath)
 				return "failed", nil, err
@@ -382,7 +406,7 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 					// error, timeout or Ctrl-C cannot un-save it, so report the
 					// committed session instead of a clean failure.
 					result.Status = "recognition_unknown"
-					return importPDFCommittedConflict(flags, result, filepath.Base(path), importedAfter, opts, err, true)
+					return importPDFCommittedConflict(result, resolveKeys, opts, err, true)
 				}
 				if recognized {
 					result.Status = "recognized"
@@ -405,11 +429,13 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 				if filingErr = activeConn.UpdateSession(cmd.Context(), sessionID, sessionTarget, nil, ""); filingErr != nil {
 					result.CollectionNote = "not filed: " + filingErr.Error()
 				} else {
-					result.CollectionKey = opts.SessionCollection
-					result.CollectionNote = "filed into collection " + opts.SessionCollection
+					if strings.TrimSpace(flags.connectorTarget) == "" {
+						result.CollectionKey = opts.SessionCollection
+					}
+					result.CollectionNote = "filed into " + importPDFSessionDestination(flags, opts)
 				}
 			}
-			resolveImportPDFKeys(flags, &result, filepath.Base(path), importedAfter)
+			resolveKeys(&result)
 			if filingErr != nil {
 				// The item exists but sits wherever the desktop pointed, so
 				// this is a committed conflict, never a clean failure that
@@ -424,7 +450,7 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 				result.CollectionNote = "not filed: item key could not be resolved (see keys_note)"
 				return "applied", result, nil
 			}
-			collectionKey, status, note := fileImportPDFIntoCollection(flags, result.ItemKey, opts.Collection, opts.CollectionIsName)
+			collectionKey, status, note := fileImportPDFIntoCollection(flags, result.ItemKey, opts.Collection)
 			result.CollectionKey = collectionKey
 			result.CollectionNote = note
 			if status != "applied" && status != "no_op" {
@@ -437,6 +463,11 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 		op.InvalidReason = fmt.Sprintf("cannot read PDF %q: %v", path, err)
 	} else if info.IsDir() {
 		op.InvalidReason = fmt.Sprintf("PDF path %q is a directory; for a folder use `zotio import scan`", path)
+	} else if head, err := readFileHead(path, 1024); err != nil {
+		op.InvalidReason = fmt.Sprintf("cannot read PDF %q: %v", path, err)
+	} else if !bytes.Contains(head, []byte("%PDF-")) {
+		// Zotero would save any bytes as application/pdf.
+		op.InvalidReason = fmt.Sprintf("%q is not a PDF: it has no %%PDF- header", path)
 	}
 	return op
 }
@@ -444,11 +475,11 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 // importPDFCommittedConflict reports a PDF that Zotero saved or may have saved
 // before a failure. It resolves keys where possible and returns a conflict with
 // committed evidence, so the journal retains the session for reconciliation.
-func importPDFCommittedConflict(flags *rootFlags, result importPDFResult, filename string, importedAfter time.Time, opts importPDFOptions, cause error, confirmed bool) (string, any, error) {
+func importPDFCommittedConflict(result importPDFResult, resolveKeys func(*importPDFResult), opts importPDFOptions, cause error, confirmed bool) (string, any, error) {
 	if opts.Collection != "" || opts.SessionCollection != "" {
 		result.CollectionNote = "not filed: the PDF save or a later step could not be confirmed"
 	}
-	resolveImportPDFKeys(flags, &result, filename, importedAfter)
+	resolveKeys(&result)
 	detail := importPDFCommittedDetail(result, cause)
 	if !confirmed {
 		detail["outcome"] = "unknown"
@@ -540,16 +571,65 @@ func applyImportPDFAttach(ctx context.Context, flags *rootFlags, path string, sc
 	return status, result, err
 }
 
-// fileImportPDFIntoCollection resolves the destination to a key (creating a
-// same-named collection when a name is absent, like 'items add-to-collection')
+// importPDFSessionDestination names what the connector session files the item
+// into: --connector-target, or a collection key. It is "" for neither.
+func importPDFSessionDestination(flags *rootFlags, opts importPDFOptions) string {
+	if target := strings.TrimSpace(flags.connectorTarget); target != "" {
+		return "connector target " + target
+	}
+	if opts.SessionCollection != "" {
+		return "collection " + opts.SessionCollection
+	}
+	return ""
+}
+
+func readFileHead(path string, n int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, n))
+}
+
+// importPDFNamedCollection returns the key of the collection with this name, or
+// "" when it must be created, for which a write client must be available.
+func importPDFNamedCollection(flags *rootFlags, name string) (string, error) {
+	c, err := flags.newClient()
+	if err != nil {
+		return "", err
+	}
+	key, err := topLevelCollectionKey(c, name)
+	var ambiguous *ambiguousCollectionNameError
+	switch {
+	case errors.As(err, &ambiguous):
+		return "", usageErr(fmt.Errorf("%w; pass --to KEY instead of --collection-name", err))
+	case err != nil:
+		return "", classifyAPIError(fmt.Errorf("looking up collection %q: %w", name, err), flags)
+	case key != "":
+		return key, nil
+	}
+	c, err = flags.newWriteClient()
+	if err == nil && flags.zoteroApply() && c.ResolveWriteBase != nil {
+		err = preconditionErr(errMissingWriteKey) // the client defers this refusal
+	}
+	return "", err
+}
+
+// fileImportPDFIntoCollection resolves the name to a key (creating the
+// collection when it is absent, like 'items add-to-collection')
 // and adds itemKey to it, reusing the same membership writer as 'items move'
 // (applyItemCollectionMove) instead of a second PATCH path.
-func fileImportPDFIntoCollection(flags *rootFlags, itemKey, collectionValue string, isName bool) (collectionKey, status, note string) {
+func fileImportPDFIntoCollection(flags *rootFlags, itemKey, name string) (collectionKey, status, note string) {
 	c, err := flags.newWriteClient()
 	if err != nil {
 		return "", "failed", err.Error()
 	}
-	collectionKey, err = resolveImportPDFCollectionKey(c, collectionValue, isName)
+	// Looked up again: an earlier PDF of this run may have created it.
+	collectionKey, err = topLevelCollectionKey(c, name)
+	if err == nil && collectionKey == "" {
+		collectionKey, err = createCollectionByName(c, name)
+	}
 	if err != nil {
 		return "", "failed", err.Error()
 	}
@@ -571,25 +651,6 @@ func fileImportPDFIntoCollection(flags *rootFlags, itemKey, collectionValue stri
 	return collectionKey, status, note
 }
 
-// resolveImportPDFCollectionKey resolves the destination to a collection key.
-// A name (--collection-name) is looked up, and created when absent, the same
-// way 'items add-to-collection' resolves --collection-name. Otherwise a value
-// in Zotero's real key shape is trusted as a key outright; anything else is
-// treated as a name.
-func resolveImportPDFCollectionKey(c *client.Client, value string, isName bool) (string, error) {
-	if !isName && zoteroCollectionKeyRE.MatchString(value) {
-		return value, nil
-	}
-	collections, err := collectionsByName(c)
-	if err != nil {
-		return "", fmt.Errorf("looking up collection %q: %w", value, err)
-	}
-	if key := collections[value]; key != "" {
-		return key, nil
-	}
-	return createCollectionByName(c, value)
-}
-
 // resolveImportPDFKeys fills in the keys Zotero just created. The connector
 // cannot supply them: /connector/getRecognizedItem answers with title and
 // itemType only (Zotero server_connector.js GetRecognizedItem), so the keys are
@@ -608,7 +669,7 @@ func resolveImportPDFCollectionKey(c *client.Client, value string, isName bool) 
 // Resolution is best-effort and never fails the import: the write already
 // succeeded, so an unresolvable key is reported in keys_note rather than
 // turning an applied op into a failure.
-func resolveImportPDFKeys(flags *rootFlags, result *importPDFResult, filename string, importedAfter time.Time) {
+func resolveImportPDFKeys(flags *rootFlags, result *importPDFResult, filename string, importedAfter time.Time, prior map[string]bool) {
 	wantTitle, wantType := result.Title, result.ItemType
 	if result.Status != "recognized" {
 		// No parent item was created, so the standalone attachment is itself
@@ -652,7 +713,7 @@ func resolveImportPDFKeys(flags *rootFlags, result *importPDFResult, filename st
 		if jsonStringField(entry, "itemType") != wantType {
 			continue
 		}
-		if !addedAfter(entry, importedAfter) {
+		if prior[jsonStringField(entry, "key")] || !addedAfter(entry, importedAfter) {
 			staleTitleMatches++
 			continue
 		}

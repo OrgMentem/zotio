@@ -219,9 +219,9 @@ func selectedCollectionJSON(targets []fakeConnectorTarget) string {
 }
 
 // servePersonalSelection answers getSelectedCollection for a desktop with only
-// the personal library, selected.
+// the personal library, selected, and one collection in it.
 func servePersonalSelection(w http.ResponseWriter) {
-	_, _ = w.Write([]byte(selectedCollectionJSON([]fakeConnectorTarget{{id: "L1", name: "My Library"}})))
+	_, _ = w.Write([]byte(selectedCollectionJSON([]fakeConnectorTarget{{id: "L1", name: "My Library"}, {id: "C1", name: "Reading", level: 1}})))
 }
 
 // apiCollectionRowJSON renders one Web API collection row. Zotero reports a
