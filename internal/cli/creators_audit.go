@@ -824,17 +824,16 @@ func creatorFullnessScore(name string) int {
 	return score
 }
 
+// creatorCaseQualityScore is 0 for a name written all upper or all lower case
+// and 1 otherwise, including scripts without case. It does not count capitals:
+// "van" and "Van" are both mixed case, and item count decides between them.
 func creatorCaseQualityScore(name string) int {
-	score := 0
-	for _, r := range name {
-		if unicode.IsUpper(r) {
-			score += 2
-		}
-		if unicode.IsLower(r) {
-			score++
-		}
+	upper := strings.ContainsFunc(name, unicode.IsUpper)
+	lower := strings.ContainsFunc(name, unicode.IsLower)
+	if upper != lower {
+		return 0
 	}
-	return score
+	return 1
 }
 
 func creatorPunctuationCount(name string) int {
