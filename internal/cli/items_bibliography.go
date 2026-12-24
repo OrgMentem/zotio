@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,14 +44,12 @@ type bibliographySelection struct {
 	ItemTypes map[string]string
 	// Feed is the one request that renders the whole selection, for scopes
 	// the Web API can list itself; nil for key-only selections.
-	Feed     *bibliographyFeed
-	topLevel int // rows of a decoded page with no parent item
+	Feed *bibliographyFeed
 }
 
 type bibliographyFeed struct {
 	path   string
 	params map[string]string
-	size   int // items the request covers, against bibliographyBibLimit
 }
 
 type bibliographyCiteKeyError struct {
@@ -413,7 +412,6 @@ func bibliographyScopeSelection(c bibliographyGetter, spec scopeSpec, flags *roo
 		CiteKeys:  make(map[string]string),
 		ItemTypes: make(map[string]string),
 	}
-	topLevel := 0
 	for start := 0; ; {
 		pageParams := cloneStringMap(params)
 		pageParams["format"] = "json"
@@ -433,7 +431,6 @@ func bibliographyScopeSelection(c bibliographyGetter, spec scopeSpec, flags *roo
 			break
 		}
 		selection.Keys = append(selection.Keys, page.Keys...)
-		topLevel += page.topLevel
 		for key, citeKey := range page.CiteKeys {
 			selection.CiteKeys[key] = citeKey
 			selection.ItemTypes[key] = page.ItemTypes[key]
@@ -443,15 +440,11 @@ func bibliographyScopeSelection(c bibliographyGetter, spec scopeSpec, flags *roo
 		}
 		start += len(page.Keys)
 	}
-	selection.Feed = &bibliographyFeed{path: path, params: params, size: len(selection.Keys)}
-	// Regular items are never children, so the top-level listing renders the
-	// same entries for a library or collection and spends none of the bib
-	// limit on child notes and attachments. A tag or query can match a child.
-	if spec.Type == "library" || spec.Type == "collection" {
-		selection.Feed.path, selection.Feed.size = path+"/top", topLevel
-	}
+	selection.Feed = &bibliographyFeed{path: path, params: params}
 	return selection, nil
 }
+
+var tagOrOperatorRE = regexp.MustCompile(`\s\|\|\s`)
 
 func bibliographyScopePath(spec scopeSpec) (string, map[string]string, error) {
 	switch spec.Type {
@@ -461,10 +454,11 @@ func bibliographyScopePath(spec scopeSpec) (string, map[string]string, error) {
 		return "/collections/" + url.PathEscape(spec.Value) + "/items", map[string]string{}, nil
 	case "tag":
 		// The Web API reads "a || b" as OR and "-a" as NOT, while a tag scope
-		// names one literal tag. A leading hyphen has an escape; "||" has none.
+		// names one literal tag. A leading hyphen has an escape; " || " has
+		// none. Without spaces around it, "||" is literal.
 		tag := spec.Value
-		if strings.Contains(tag, "||") {
-			return "", nil, usageErr(fmt.Errorf("bibliography tag %q contains the search operator '||'; the Web API cannot match it literally", tag))
+		if tagOrOperatorRE.MatchString(tag) {
+			return "", nil, usageErr(fmt.Errorf("bibliography tag %q contains the search operator ' || '; the Web API cannot match it literally", tag))
 		}
 		if strings.HasPrefix(tag, "-") {
 			tag = `\` + tag
@@ -493,9 +487,6 @@ func decodeBibliographySelection(data json.RawMessage) (bibliographySelection, e
 			continue
 		}
 		selection.Keys = append(selection.Keys, key)
-		if jsonStringFieldFromMap(row, "parentItem") == "" {
-			selection.topLevel++
-		}
 		selection.CiteKeys[key] = resolveCiteKey(
 			jsonStringFieldFromMap(row, "citationKey"),
 			jsonStringFieldFromMap(row, "extra"),
@@ -624,6 +615,8 @@ func renderedBibliography(c bibliographyGetter, keys []string, format, style str
 	}
 
 	var out bytes.Buffer
+	bibTeX := format == "bibtex" || format == "biblatex"
+	emitted := make(map[string]bool)
 	for start := 0; start < len(keys); start += bibliographyChunkSize {
 		end := start + bibliographyChunkSize
 		if end > len(keys) {
@@ -657,6 +650,15 @@ func renderedBibliography(c bibliographyGetter, keys []string, format, style str
 			}
 			for _, key := range keys[start:end] {
 				text := exports[key]
+				if bibTeX {
+					// The manuscript cites this key, so another item must not
+					// have taken it.
+					renamed := deduplicateBibTeXCitationKeys(text, emitted)
+					if cited := "{" + citeKeys[key] + ","; citeKeys[key] != "" && strings.Contains(text, cited) && !strings.Contains(renamed, cited) {
+						return nil, fmt.Errorf("nothing written: another cited item exports the citation key %q of item %s; give those items distinct citation keys in Zotero", citeKeys[key], key)
+					}
+					text = renamed
+				}
 				if out.Len() > 0 && out.Bytes()[out.Len()-1] != '\n' {
 					out.WriteByte('\n')
 				}
@@ -664,16 +666,14 @@ func renderedBibliography(c bibliographyGetter, keys []string, format, style str
 			}
 			continue
 		}
+		if bibTeX {
+			// Zotero makes generated keys unique only within one request.
+			data = json.RawMessage(deduplicateBibTeXCitationKeys(string(data), emitted))
+		}
 		out.Write(data)
 		if end < len(keys) && len(data) > 0 && data[len(data)-1] != '\n' {
 			out.WriteByte('\n')
 		}
-	}
-	// Zotero makes generated entry keys unique within one export run only:
-	// one request, or one record for the per-item manuscript export. Rename a
-	// repeat across runs the way Zotero does inside one, as collections export does.
-	if format == "bibtex" || format == "biblatex" {
-		return []byte(deduplicateBibTeXCitationKeys(out.String(), make(map[string]bool))), nil
 	}
 	return out.Bytes(), nil
 }
@@ -681,11 +681,14 @@ func renderedBibliography(c bibliographyGetter, keys []string, format, style str
 // renderBibliographyFeed renders a selection too large for one itemKey batch
 // with a single request over its scope listing, or refuses.
 func renderBibliographyFeed(c bibliographyGetter, feed *bibliographyFeed, entries int, style string, flags *rootFlags) (json.RawMessage, error) {
-	if feed == nil || feed.size > bibliographyBibLimit {
+	if feed == nil || entries > bibliographyBibLimit {
 		return nil, usageErr(fmt.Errorf("cannot render %d entries as one sorted bibliography: the Zotero Web API takes %d item keys per request, and %d items only for a library, collection, tag or query scope; narrow the selection, or export with --format csljson, bibtex, biblatex or ris", entries, bibliographyChunkSize, bibliographyBibLimit))
 	}
 	params := cloneStringMap(feed.params)
 	params["format"] = "bib"
+	// format=bib renders a note or an attachment as an entry of its own, and
+	// counts it against the limit.
+	params["itemType"] = "-attachment || note || annotation"
 	if style = strings.TrimSpace(style); style != "" {
 		params["style"] = style
 	}
