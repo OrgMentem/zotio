@@ -185,7 +185,7 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 								"message": "item was removed between the version read and the write; --ignore-missing treats this as already done",
 							}, nil
 						}
-						applyErr = writeErr
+						applyErr = classifyAPIError(writeErr, flags)
 						return status, detail, writeErr
 					}
 					return status, detail, nil
@@ -201,9 +201,6 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 				ops = append(ops, op)
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "items.delete", ops)
-			if runErr != nil && applyErr != nil && !isJournalBarrier(runErr) {
-				runErr = classifyAPIError(applyErr, flags)
-			}
 			if permanent && env.Mode == "preview" && !flags.quiet && wantsHumanTable(cmd.OutOrStdout(), flags) {
 				for _, op := range ops {
 					for _, change := range op.Changes {
@@ -216,7 +213,7 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 					}
 				}
 			}
-			return renderMutationResult(cmd, flags, env, runErr, nil)
+			return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, applyErr), nil)
 		},
 	}
 
