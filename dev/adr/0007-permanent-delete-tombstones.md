@@ -535,9 +535,10 @@ An inverse-window key never reaches that code — the version GET fails first.
   earlier change to that list. An entry the rule cannot read, and creator
   renames (relative to each other), are kept. A deletion marker still outranks
   every field change. A journal undo is the exception: it is a reconciliation
-  against the live write-plane item, so its marker is **replaced** by exactly
-  what the undo sent (`mutation.Op.Reconciles`, `Store.ReconcileMirroredWrite`),
-  never accumulated. Accumulating would keep an entry the undo skipped (a field
+  against the live write-plane item, so the first write of an undo to an item
+  **replaces** its marker with exactly what it sent (`mutation.Op.Reconciles`,
+  `Store.ReconcileMirroredWrite`); later writes of the same undo to that item
+  add to it, so no reversal loses its protection. Accumulating from the start would keep an entry the undo skipped (a field
   the user corrected after the run) and replay it over the user's edit on the
   next sync. The cost is that an unrelated write still unconfirmed on the read
   plane loses its marker entry when an undo touches the same item; the mirror
