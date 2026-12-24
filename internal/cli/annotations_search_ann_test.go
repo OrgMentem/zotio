@@ -58,6 +58,11 @@ func TestAnnAnnotationsSearchLiveMatchesAnnotationOwnFields(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		q := r.URL.Query()
+		// The owner lookup; a deleted attachment leaves the row without an owner.
+		if strings.HasPrefix(r.URL.Path, "/users/0/items/PDF") {
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path != "/users/0/items" || q.Get("itemType") != "annotation" {
 			t.Errorf("unexpected request %s", r.URL.String())
 			http.Error(w, "unexpected request", http.StatusNotFound)
@@ -107,6 +112,11 @@ func TestAnnAnnotationsSearchLiveColorPagesPastFetchCap(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		q := r.URL.Query()
+		// The owner lookup; a deleted attachment leaves the row without an owner.
+		if strings.HasPrefix(r.URL.Path, "/users/0/items/PDF") {
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path != "/users/0/items" || q.Get("itemType") != "annotation" {
 			t.Errorf("unexpected request %s", r.URL.String())
 			http.Error(w, "unexpected request", http.StatusNotFound)

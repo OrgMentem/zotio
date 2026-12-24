@@ -219,6 +219,11 @@ func TestAnnotationsSearchLiveScopeFiltersByAttachmentParent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		q := r.URL.Query()
+		// The owner lookup; a deleted attachment leaves the row without an owner.
+		if strings.HasPrefix(r.URL.Path, "/users/0/items/") {
+			http.NotFound(w, r)
+			return
+		}
 		switch {
 		case r.URL.Path == "/users/0/items" && q.Get("itemType") == "annotation":
 			_, _ = w.Write([]byte("[" + strings.Join(anns, ",") + "]"))
@@ -288,6 +293,11 @@ func TestAnnotationsSearchScopeKeepsStandaloneAttachmentAnnotations(t *testing.T
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		q := r.URL.Query()
+		// The owner lookup; a deleted attachment leaves the row without an owner.
+		if strings.HasPrefix(r.URL.Path, "/users/0/items/") {
+			http.NotFound(w, r)
+			return
+		}
 		switch {
 		case r.URL.Path == "/users/0/items" && q.Get("itemType") == "annotation":
 			mu.Lock()
@@ -531,5 +541,27 @@ func TestAnnotationReaderResolveCohortIntersectsMirrorArms(t *testing.T) {
 	single, _, err := reader.resolveCohort(context.Background(), "query:Alpha")
 	if err != nil || len(single) != 2 {
 		t.Fatalf("single-arm cohort = %+v, %v; want ALPH1 and BOTH1", single, err)
+	}
+}
+
+// A search the user sends live carries the owner fields like any other.
+func TestAnnotationsSearchLiveNamesOwners(t *testing.T) {
+	annotationsExportTestServer(t)
+	cmd := newAnnotationsSearchCmd(&rootFlags{asJSON: true, dataSource: "live", noCache: true})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"text"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("annotations search: %v", err)
+	}
+	var env struct {
+		Results []annotationSummary `json:"results"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatalf("decode: %v; output=%q", err, out.String())
+	}
+	if len(env.Results) != 3 || env.Results[0].ItemKey != "PAPER1" || env.Results[0].ItemTitle != "A Paper" {
+		t.Fatalf("results = %+v, want owner PAPER1 \"A Paper\"", env.Results)
 	}
 }
