@@ -3,11 +3,13 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -223,6 +225,7 @@ func runRetractionCheckCached(ctx context.Context, db localQueryStore, httpClien
 			report.Summary.Unregistered++
 			continue
 		}
+		first := len(report.Findings)
 		for _, notice := range notices {
 			report.Findings = append(report.Findings, retractionCheckFinding{
 				ItemKey:    key,
@@ -236,9 +239,35 @@ func runRetractionCheckCached(ctx context.Context, db localQueryStore, httpClien
 				Source:     strings.TrimSpace(notice.Source),
 			})
 		}
+		slices.SortFunc(report.Findings[first:], compareRetractionNotices)
 	}
 	report.Summary.Flagged = len(report.Findings)
 	return report, nil
+}
+
+// compareRetractionNotices orders one item's notices most severe first, then
+// newest first, so a consumer that keeps one notice per item gets the same,
+// worst one whatever order CrossRef listed them in.
+func compareRetractionNotices(a, b retractionCheckFinding) int {
+	return cmp.Or(
+		cmp.Compare(retractionNoticeRank(a), retractionNoticeRank(b)),
+		cmp.Compare(b.UpdateDate, a.UpdateDate),
+		cmp.Compare(a.NoticeDOI, b.NoticeDOI),
+		cmp.Compare(a.UpdateType, b.UpdateType),
+	)
+}
+
+func retractionNoticeRank(f retractionCheckFinding) int {
+	switch {
+	case f.Status == "retracted":
+		return 0
+	case strings.EqualFold(f.UpdateType, "partial_retraction"):
+		return 1
+	case f.Status == "concern":
+		return 2
+	default:
+		return 3
+	}
 }
 
 // lookupCrossrefRetractionNotices makes CrossRef DOI lookups context-aware, capped, and testable by base URL.
@@ -305,9 +334,9 @@ func crossrefRetractionWorksURL(doi string) string {
 func classifyCrossrefUpdateStatus(updateType string) string {
 	lower := strings.ToLower(strings.TrimSpace(updateType))
 	switch {
-	case lower == "retraction":
+	case lower == "retraction" || lower == "withdrawal" || lower == "removal":
 		return "retracted"
-	case lower == "expression_of_concern" || strings.Contains(lower, "concern"):
+	case lower == "partial_retraction" || strings.Contains(lower, "concern"):
 		return "concern"
 	default:
 		return "correction"

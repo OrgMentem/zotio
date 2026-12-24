@@ -353,3 +353,40 @@ func TestBibcheckCheckRetractionsHumanOutput(t *testing.T) {
 		}
 	}
 }
+
+// CrossRef marks a paper that is gone with withdrawal or removal as well as
+// retraction. Where several notices exist, the most severe one is the finding,
+// whatever order CrossRef lists them in.
+func TestBibcheckCheckRetractionsGatesEveryWithdrawingNoticeOncePerItem(t *testing.T) {
+	const concern = `{"DOI":"10.777/concern","type":"expression_of_concern","updated":{"date-parts":[[2025]]}}`
+	cases := []struct {
+		name, notices, kind, updateType string
+	}{
+		{"withdrawal", `[{"type":"withdrawal"}]`, "retracted_item", "withdrawal"},
+		{"removal", `[{"type":"removal"}]`, "retracted_item", "removal"},
+		{"partial", `[{"type":"partial_retraction"}]`, "expression_of_concern", "partial_retraction"},
+		{"partial over concern", `[` + concern + `,{"type":"partial_retraction","updated":{"date-parts":[[2020]]}}]`, "expression_of_concern", "partial_retraction"},
+		{"retraction after concern", `[` + concern + `,{"type":"retraction","updated":{"date-parts":[[2020]]}}]`, "retracted_item", "retraction"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := bibcheckIsolatedHome(t)
+			seedBibcheckItems(t, []json.RawMessage{bibcheckRetractionItem("CITED1", "alpha", "10.777/work")})
+			stub := newBibcheckCrossrefStub(t)
+			stub.notices["10.777/work"] = tc.notices
+			manuscript := filepath.Join(home, "paper.tex")
+			writeTestFile(t, manuscript, "\\cite{alpha}\n")
+
+			report, _, err := runBibcheckJSON(t, manuscript, "--check-retractions", "--fail-on", "high")
+			if err == nil || ExitCode(err) != 11 {
+				t.Fatalf("err = %v, want gate exit 11", err)
+			}
+			if len(report.Findings) != 1 || report.Findings[0].Kind != tc.kind || evidenceString(t, report.Findings[0], "update_type") != tc.updateType {
+				t.Fatalf("findings = %+v, want one %s from %s", report.Findings, tc.kind, tc.updateType)
+			}
+			if report.Retractions.Flagged != 1 {
+				t.Fatalf("flagged = %d, want 1 cited item flagged", report.Retractions.Flagged)
+			}
+		})
+	}
+}
