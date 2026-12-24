@@ -67,16 +67,19 @@ func textFunction(transform func(string) string) func(*sqlite.FunctionContext, [
 // ItemQuery describes a scoped local item query mirroring the parameters of the
 // Zotero item list endpoints.
 type ItemQuery struct {
-	ItemType   string   // data.itemType filter (indexed column)
-	Tag        string   // data.tags[].tag membership
-	Collection string   // data.collections[] membership (collection key)
-	TopOnly    bool     // exclude child items (data.parentItem present)
-	Parent     string   // data.parentItem == this key (children of an item)
-	Keys       []string // item keys the caller's own search selected; nil = no restriction
-	Sort       string   // Zotero sort field name
-	Direction  string   // "asc" | "desc"
-	Limit      int      // 0 = no limit
-	Start      int      // pagination offset
+	ItemType   string // data.itemType filter (indexed column)
+	Tag        string // data.tags[].tag membership
+	Collection string // data.collections[] membership (collection key)
+	// CollectionChildren adds the members' child attachments and notes to a
+	// Collection scope, as the live collection item lists do.
+	CollectionChildren bool
+	TopOnly            bool     // exclude child items (data.parentItem present)
+	Parent             string   // data.parentItem == this key (children of an item)
+	Keys               []string // item keys the caller's own search selected; nil = no restriction
+	Sort               string   // Zotero sort field name
+	Direction          string   // "asc" | "desc"
+	Limit              int      // 0 = no limit
+	Start              int      // pagination offset
 
 	// Filters are applied in order after the scope above, as the desktop
 	// local API applies its itemType and tag parameters.
@@ -212,6 +215,17 @@ func SupportsItemSort(field string) bool {
 	return ok || field == ""
 }
 
+// collectionItemSQL selects the rows aliased alias that the desktop lists for
+// a collection: its members and their child attachments and notes, never
+// annotations. It takes the collection key twice.
+func collectionItemSQL(alias string) string {
+	return strings.ReplaceAll(`((COALESCE(@.item_type, '') != 'annotation'
+		AND EXISTS (SELECT 1 FROM json_each(@.data, '$.data.collections') ce WHERE ce.value = ?))
+		OR (@.item_type IN ('attachment', 'note') AND @.parent_key IN (
+			SELECT m.id FROM resources m, json_each(m.data, '$.data.collections') mc
+			WHERE m.resource_type = 'items' AND mc.value = ?)))`, "@", alias)
+}
+
 // QueryItemsContext runs a scoped query over synced items (resource_type = 'items')
 // and returns the matching payloads in the requested order. An empty result is
 // not an error — it mirrors a live list that matched nothing. It retries
@@ -245,8 +259,13 @@ func (s *Store) QueryItemsContext(ctx context.Context, q ItemQuery) ([]json.RawM
 		args = append(args, q.Tag)
 	}
 	if q.Collection != "" {
-		sb.WriteString(" AND EXISTS (SELECT 1 FROM json_each(r.data, '$.data.collections') ce WHERE ce.value = ?)")
-		args = append(args, q.Collection)
+		if q.CollectionChildren {
+			sb.WriteString(" AND " + collectionItemSQL("r"))
+			args = append(args, q.Collection, q.Collection)
+		} else {
+			sb.WriteString(" AND EXISTS (SELECT 1 FROM json_each(r.data, '$.data.collections') ce WHERE ce.value = ?)")
+			args = append(args, q.Collection)
+		}
 	}
 	if q.TopOnly {
 		sb.WriteString(" AND json_extract(r.data, '$.data.parentItem') IS NULL")
@@ -497,18 +516,14 @@ WHERE t.resource_type = 'tags'`)
 	}
 
 	if q.Collection != "" {
+		// The tags of the items the desktop's collection item list returns.
 		sb.WriteString(`
-AND EXISTS (
-	SELECT 1
-	FROM resources i
-	JOIN json_each(i.data, '$.data.collections') c
-	JOIN json_each(i.data, '$.data.tags') it
-	WHERE i.resource_type = 'items'
-		AND c.value = ?
-		AND json_extract(it.value, '$.tag') = ` + tagName + `
-		AND COALESCE(json_extract(it.value, '$.type'), 0) = ` + tagType + `
+AND (` + tagName + `, ` + tagType + `) IN (
+	SELECT json_extract(it.value, '$.tag'), COALESCE(json_extract(it.value, '$.type'), 0)
+	FROM resources i, json_each(i.data, '$.data.tags') it
+	WHERE i.resource_type = 'items' AND ` + ItemNotTrashedSQL("i") + ` AND ` + collectionItemSQL("i") + `
 )`)
-		args = append(args, q.Collection)
+		args = append(args, q.Collection, q.Collection)
 	}
 
 	sb.WriteString("\nORDER BY " + tagName + " COLLATE NOCASE ASC, " + tagName + " ASC, " + tagType + " ASC, t.id ASC")

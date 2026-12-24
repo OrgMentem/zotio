@@ -902,10 +902,13 @@ func resolveLocalItemList(ctx context.Context, db *store.Store, path string, par
 	q := store.ItemQuery{
 		Filters:    filters,
 		Collection: collectionKey,
-		Parent:     parentKey,
-		TopOnly:    topOnly,
-		Sort:       params["sort"],
-		Direction:  params["direction"],
+		// The desktop's collection item lists carry the members' child
+		// attachments and notes; /top then restricts to top-level items.
+		CollectionChildren: true,
+		Parent:             parentKey,
+		TopOnly:            topOnly,
+		Sort:               params["sort"],
+		Direction:          params["direction"],
 	}
 	limit, start, err := parseLocalPagination(params)
 	if err != nil {
@@ -1054,7 +1057,6 @@ item:
 			if matches(it) {
 				continue
 			}
-
 			if parent := byKey[it.parent]; topOnly || !it.canHaveParentLink() || parent == nil || !matches(parent) {
 				continue item
 			}
