@@ -20,6 +20,9 @@ type healthBaselineFile struct {
 	SchemaVersion int    `json:"schema_version"`
 	GeneratedAt   string `json:"generated_at"`
 	Preset        string `json:"preset"`
+	// Scope is the cohort expression the identities were observed in. Files
+	// written before it existed have none.
+	Scope string `json:"scope,omitempty"`
 	// Library is the users/<id> or groups/<id> library the identities were
 	// observed in. Files written before it existed have none.
 	Library    string   `json:"library,omitempty"`
@@ -63,6 +66,12 @@ func applyHealthBaseline(report *healthReport, path, library string) error {
 	currentIDs := make(map[string]struct{}, len(current))
 	for _, finding := range current {
 		currentIDs[watchHealthFindingKey(finding)] = struct{}{}
+	}
+
+	// Another cohort's identities that are absent here were not looked at.
+	otherScope := established && baseline.Scope != "" && baseline.Scope != report.Scope.Expr
+	if otherScope {
+		report.Warnings = append(report.Warnings, fmt.Sprintf("baseline %s was written for scope %q, but this run checks scope %q: resolved findings are not counted, and --write-baseline replaces the file with this run's scope", path, baseline.Scope, report.Scope.Expr))
 	}
 
 	status := "not_found"
@@ -114,10 +123,11 @@ func applyHealthBaseline(report *healthReport, path, library string) error {
 		out.New = append(out.New, finding)
 		out.NewIDs[identity] = struct{}{}
 	}
-	skippedKinds := healthSkippedKinds(healthUnobservedChecks(*report))
+	observed := healthObservedKinds(*report)
 	for identity := range baselineIDs {
-		if _, skipped := skippedKinds[healthIdentityKind(identity)]; skipped {
-			// A skipped check observed nothing; its known findings are not resolved.
+		// A check that did not run observed nothing; its known findings are
+		// not resolved.
+		if otherScope || !observed[healthIdentityKind(identity)] {
 			continue
 		}
 		if !matched[identity] {
@@ -151,9 +161,9 @@ func checkHealthBaselineLibrary(path, recorded, current string) (string, error) 
 // consents to that, so the run is refused and the message says to delete the
 // file. The new file stays unbound when this library is unknown (an unbound
 // or bound destination is then replaced as before), or when it would carry
-// identities forward for skipped checks from an unbound file, which may be
+// identities forward for unobserved checks from an unbound file, which may be
 // another library's.
-func healthBaselineWriteLibrary(path, library string, skipped []healthSkip) (string, error) {
+func healthBaselineWriteLibrary(path, library string, observed map[string]bool) (string, error) {
 	prior, ok, err := readHealthBaseline(path)
 	if err != nil || !ok {
 		// Unreadable is replaced as before; missing is a new file.
@@ -164,18 +174,17 @@ func healthBaselineWriteLibrary(path, library string, skipped []healthSkip) (str
 		return "", nil
 	case prior.Library != "" && prior.Library != library:
 		return "", usageErr(fmt.Errorf("--write-baseline %s belongs to library %s, but this run checks library %s; write this library's baseline to another file, or delete %s to replace it", path, prior.Library, library, path))
-	case prior.Library == "" && healthBaselineCarriesForward(prior, skipped):
+	case prior.Library == "" && healthBaselineCarriesForward(prior, observed):
 		return "", nil
 	}
 	return library, nil
 }
 
 // healthBaselineCarriesForward reports whether writing over prior keeps any
-// of its identities because their check was skipped this run.
-func healthBaselineCarriesForward(prior healthBaselineFile, skipped []healthSkip) bool {
-	skippedKinds := healthSkippedKinds(skipped)
+// of its identities because their check did not run this time.
+func healthBaselineCarriesForward(prior healthBaselineFile, observed map[string]bool) bool {
 	for _, id := range prior.Identities {
-		if _, ok := skippedKinds[healthIdentityKind(id)]; ok && id != "" {
+		if id != "" && !observed[healthIdentityKind(id)] {
 			return true
 		}
 	}
@@ -207,74 +216,68 @@ func healthIdentityKind(identity string) string {
 	return kind
 }
 
-// healthUnobservedChecks lists the checks that observed nothing this run: a
-// skipped check and a not-applicable one alike leave the baseline identities
-// of their kind neither resolved nor dropped, so a baseline written on one
-// plane keeps what a run on the other plane cannot see.
-func healthUnobservedChecks(report healthReport) []healthSkip {
-	if len(report.NotApplicable) == 0 {
-		return report.Skipped
+// healthObservedKinds are the kinds whose check ran to completion. A skipped,
+// not-applicable or unselected check observed nothing: the baseline identities
+// of its kind are neither resolved nor dropped, so a run of one preset or
+// plane keeps what only another can see.
+func healthObservedKinds(report healthReport) map[string]bool {
+	observed := make(map[string]bool, len(report.Checks))
+	for _, check := range report.Checks {
+		if check.Ran {
+			observed[check.Kind] = true
+		}
 	}
-	out := make([]healthSkip, 0, len(report.Skipped)+len(report.NotApplicable))
-	out = append(out, report.Skipped...)
-	for _, n := range report.NotApplicable {
-		out = append(out, healthSkip{Kind: n.Kind})
-	}
-	return out
-}
-
-func healthSkippedKinds(skipped []healthSkip) map[string]struct{} {
-	kinds := make(map[string]struct{}, len(skipped))
-	for _, skip := range skipped {
-		kinds[skip.Kind] = struct{}{}
-	}
-	return kinds
+	return observed
 }
 
 // writeHealthBaseline atomically persists current watch-health identities for
-// future deltas. A check that was skipped this run made no observation, so the
+// future deltas. A check that did not run this time made no observation, so the
 // identities the file being replaced holds for that check's kind are carried
-// forward unchanged: a transient CrossRef failure must neither erase known
-// retractions (the next healthy run would re-alert them as new) nor count them
-// as resolved.
+// forward: a transient CrossRef failure or a narrower preset must neither
+// erase known retractions (the next full run would re-alert them as new) nor
+// count them as resolved.
+//
+// For the checks that ran, the file holds exactly this run's findings, also
+// when the replaced file had another scope. Merging the two cohorts would keep
+// identities this run cannot tell from resolved ones, and a finding that
+// regressed would then pass as known. Replacing can only report an
+// out-of-scope finding as new again.
 //
 // library binds the file to the library the identities were observed in. The
 // carried-forward identities come from the file being replaced unless it is
 // bound to a proven different library: another library's findings are not
 // this library's. When this library is unknown (library ""), the file is
 // carried over as a same-library rewrite would carry it.
-func writeHealthBaseline(path, preset, library string, findings []Finding, skipped []healthSkip) error {
+func writeHealthBaseline(path, preset, scope, library string, findings []Finding, observed map[string]bool) error {
 	identities := FindingIdentities(findings)
-	if len(skipped) > 0 {
-		if prior, ok, err := readHealthBaseline(path); err == nil && ok && (prior.Library == "" || library == "" || prior.Library == library) {
-			skippedKinds := healthSkippedKinds(skipped)
-			set := make(map[string]struct{}, len(identities))
-			for _, id := range identities {
+	if prior, ok, err := readHealthBaseline(path); err == nil && ok && (prior.Library == "" || library == "" || prior.Library == library) {
+		set := make(map[string]struct{}, len(identities))
+		for _, id := range identities {
+			set[id] = struct{}{}
+		}
+		// A status-less identity of an item this run did observe is replaced
+		// by the precise one, or it would hide a later change.
+		superseded := make(map[string]bool)
+		for _, finding := range findings {
+			superseded[watchHealthLegacyFindingKey(finding)] = true
+		}
+		for _, id := range prior.Identities {
+			id = canonicalHealthIdentity(id)
+			if id != "" && !observed[healthIdentityKind(id)] && !superseded[id] {
 				set[id] = struct{}{}
 			}
-			// A status-less identity of an item this run did observe is
-			// replaced by the precise one, or it would hide a later change.
-			superseded := make(map[string]bool)
-			for _, finding := range findings {
-				superseded[watchHealthLegacyFindingKey(finding)] = true
-			}
-			for _, id := range prior.Identities {
-				id = canonicalHealthIdentity(id)
-				if _, skippedKind := skippedKinds[healthIdentityKind(id)]; skippedKind && id != "" && !superseded[id] {
-					set[id] = struct{}{}
-				}
-			}
-			identities = identities[:0]
-			for id := range set {
-				identities = append(identities, id)
-			}
-			sort.Strings(identities)
 		}
+		identities = identities[:0]
+		for id := range set {
+			identities = append(identities, id)
+		}
+		sort.Strings(identities)
 	}
 	payload := healthBaselineFile{
 		SchemaVersion: 1,
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 		Preset:        preset,
+		Scope:         scope,
 		Library:       library,
 		Identities:    identities,
 	}
