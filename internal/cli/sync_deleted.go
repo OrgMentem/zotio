@@ -293,7 +293,24 @@ const keyedReadBatchSize = 50
 // the only feed keys that are gone now. Each response must report a library
 // version at or above the feed's, so it describes the state the feed does.
 func confirmAbsent(ctx context.Context, c syncHTTPClient, path, keyParam string, extra map[string]string, keys []string, feedVersion int) ([]string, error) {
-	present := map[string]bool{}
+	present, err := readByKey(ctx, c, path, keyParam, extra, keys, feedVersion)
+	if err != nil {
+		return nil, err
+	}
+	absent := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if _, ok := present[k]; !ok {
+			absent = append(absent, k)
+		}
+	}
+	return absent, nil
+}
+
+// readByKey returns the requested objects the library holds, by key. A key
+// missing from the result was not returned; any error means nothing is known.
+// Every response must report a library version at or above minVersion.
+func readByKey(ctx context.Context, c syncHTTPClient, path, keyParam string, extra map[string]string, keys []string, minVersion int) (map[string]json.RawMessage, error) {
+	present := map[string]json.RawMessage{}
 	for start := 0; start < len(keys); start += keyedReadBatchSize {
 		chunk := keys[start:min(start+keyedReadBatchSize, len(keys))]
 		requested := make(map[string]bool, len(chunk))
@@ -308,10 +325,10 @@ func confirmAbsent(ctx context.Context, c syncHTTPClient, path, keyParam string,
 		if err != nil {
 			return nil, fmt.Errorf("GET %s?%s=…: %w", path, keyParam, err)
 		}
-		if version < feedVersion {
-			return nil, fmt.Errorf("GET %s?%s=… reported library version %d, below the feed's %d", path, keyParam, version, feedVersion)
+		if version < minVersion {
+			return nil, fmt.Errorf("GET %s?%s=… reported library version %d, below the feed's %d", path, keyParam, version, minVersion)
 		}
-		rows, err := decodeListPage[json.RawMessage](data, "keyed read of deleted keys")
+		rows, err := decodeListPage[json.RawMessage](data, "keyed read")
 		if err != nil {
 			return nil, err
 		}
@@ -325,16 +342,10 @@ func confirmAbsent(ctx context.Context, c syncHTTPClient, path, keyParam string,
 			if !requested[obj.Key] {
 				return nil, fmt.Errorf("GET %s?%s=… returned object %q that was not requested", path, keyParam, obj.Key)
 			}
-			present[obj.Key] = true
+			present[obj.Key] = raw
 		}
 	}
-	absent := make([]string, 0, len(keys))
-	for _, k := range keys {
-		if !present[k] {
-			absent = append(absent, k)
-		}
-	}
-	return absent, nil
+	return present, nil
 }
 
 // heldFeedKeys keeps the feed keys the mirror holds under resourceTypes, in

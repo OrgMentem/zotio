@@ -73,6 +73,8 @@ import (
 type incrementalReapOutcome struct {
 	collectionsReaped int
 	trashReaped       int
+	itemsReaped       int // erased with a purged trash row above them
+	deletedUpstream   []store.UpstreamDeletedWrite
 	membersRefreshed  int
 	membersSkipped    int
 	requests          int
@@ -105,7 +107,7 @@ func reconcileIncrementalSync(ctx context.Context, c syncHTTPClient, db *store.S
 		return out
 	}
 	if inSet["items-trash"] && clean["items-trash"] {
-		sweepIncrementalResource(ctx, c, db, "items-trash", &out)
+		sweepIncrementalTrash(ctx, c, db, &out)
 	}
 	if len(plan.confirmed) == 0 {
 		return out
@@ -147,13 +149,26 @@ func reapErasedFulltext(ctx context.Context, c syncHTTPClient, db *store.Store) 
 	return db.ReapOrphanFulltextContext(ctx, erased)
 }
 
-// sweepIncrementalResource reaps mirrored rows of one resource absent from a
-// complete key listing. It reuses SweepMissing, so deletion markers retire
-// exactly as on a full pass (ADR-0007): a marker whose key the complete
-// listing stopped carrying is confirmed, one the listing still carries keeps
-// suppressing.
-func sweepIncrementalResource(ctx context.Context, c syncHTTPClient, db *store.Store, resource string, out *incrementalReapOutcome) {
-	storeResource := canonicalStoreResource(resource)
+// sweepIncrementalTrash reaps mirrored trash rows absent from the complete key
+// listing. It reuses SweepMissing, so deletion markers retire exactly as on a
+// full pass (ADR-0007): a marker whose key the complete listing stopped
+// carrying is confirmed, one the listing still carries keeps suppressing.
+//
+// A purge also erases everything below the item, which no incremental pass
+// reports, and only the trash row above those children hides them. So the
+// keys below a departing row are read by key first: the absent ones go with
+// the row, the present ones (moved away, or the parent restored) are stored
+// as read, in the transaction that sweeps the row. A failed read keeps the
+// row, and with it the children hidden, for the next sync.
+//
+// The desktop also lists the unflagged children of trashed items in the trash,
+// and restoring the parent does not change them. There every departing row is
+// read, leaf or not.
+//
+// Reads are settled batch by batch, so one that keeps failing does not hold the
+// rest back.
+func sweepIncrementalTrash(ctx context.Context, c syncHTTPClient, db *store.Store, out *incrementalReapOutcome) {
+	const resource = "items-trash"
 	path, err := syncResourcePath(resource)
 	if err != nil {
 		out.warn(ctx, resource, fmt.Sprintf("could not reconcile deleted %s rows: %v", resource, err))
@@ -164,20 +179,217 @@ func sweepIncrementalResource(ctx context.Context, c syncHTTPClient, db *store.S
 		// fetchPlaneKeySet already warned with the reason.
 		return
 	}
-	reaped, err := db.SweepMissingContext(ctx, storeResource, seen)
+	c = syncClientForResource(c, "items")
+	batches, err := planPurgedTrash(ctx, db, seen, isLocalZoteroAPI(c.Plane()))
 	if err != nil {
-		out.warn(ctx, resource, fmt.Sprintf("could not reap deleted %s rows: %v; kept them", storeResource, err))
+		out.warn(ctx, resource, fmt.Sprintf("could not reap deleted %s rows: %v; kept them", resource, err))
 		return
 	}
-	switch resource {
-	case "collections":
-		out.collectionsReaped += reaped
-	case "items-trash":
-		out.trashReaped += reaped
+	// A key waiting for its read counts as listed until the read answers.
+	for _, batch := range batches {
+		for _, id := range batch {
+			seen[id] = true
+		}
 	}
-	if reaped > 0 && humanFriendly {
-		fmt.Fprintf(os.Stderr, "  reaped %d %s row(s) for objects that no longer exist\n", reaped, storeResource)
+	var swept, reaped int
+	defer func() {
+		out.trashReaped += swept
+		out.itemsReaped += reaped
+		if swept > 0 && humanFriendly {
+			fmt.Fprintf(os.Stderr, "  reaped %d %s row(s) for objects that no longer exist\n", swept, resource)
+		}
+		if reaped > 0 && humanFriendly {
+			fmt.Fprintf(os.Stderr, "  reaped %d item(s) erased with them\n", reaped)
+		}
+	}()
+	sweep := func(erased []string, present []store.MirrorRow) error {
+		return trackSyncRowChanges(ctx, db, func() []syncRowRef { return mirrorRowRefs(present) }, func(ctx context.Context) error {
+			n, m, dropped, err := db.SweepEmptiedTrashContext(ctx, seen, erased, present)
+			swept += n
+			reaped += m
+			out.deletedUpstream = append(out.deletedUpstream, dropped...)
+			reportDeletedUpstream(ctx, dropped, "a purge of the trash erased it; dropped the local write zotio had not seen confirmed")
+			return err
+		})
 	}
+	// Rows that hide nothing go first.
+	if err := sweep(nil, nil); err != nil {
+		out.warn(ctx, resource, fmt.Sprintf("could not reap deleted %s rows: %v; kept them", resource, err))
+		return
+	}
+	reader := &keyReader{c: c}
+	var unsettled int
+	var firstErr error
+	for _, batch := range batches {
+		if ctx.Err() != nil {
+			return
+		}
+		out.requests++
+		erased, present, err := readPurgedBatch(ctx, reader, db, batch)
+		if err == nil {
+			for _, id := range batch {
+				delete(seen, id)
+			}
+			err = sweep(erased, present)
+		}
+		if err != nil {
+			unsettled += len(batch)
+			firstErr = cmp.Or(firstErr, err)
+			for _, id := range batch {
+				seen[id] = true
+			}
+		}
+	}
+	if firstErr != nil {
+		out.warn(ctx, resource, fmt.Sprintf("could not check %d item(s) at or below purged trash items: %v; kept them for the next sync", unsettled, firstErr))
+	}
+}
+
+// planPurgedTrash groups the keys to read before the trash rows the listing no
+// longer carries may go, in batches of about one keyed read that never split a
+// row from what hangs below it. A row zotio created and the plane has not
+// listed yet is added to listed and left alone.
+func planPurgedTrash(ctx context.Context, db *store.Store, listed map[string]bool, desktop bool) ([][]string, error) {
+	mirrored, err := db.ResourceIDs("items-trash")
+	if err != nil {
+		return nil, err
+	}
+	var departing []string
+	for id := range mirrored {
+		if !listed[id] {
+			departing = append(departing, id)
+		}
+	}
+	if len(departing) == 0 {
+		return nil, nil
+	}
+	sort.Strings(departing)
+	created, err := unlistedCreates(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	// A departing row with full text of its own needs the read as much as one
+	// with children: a restore must not cost the text.
+	texts, err := db.HeldKeysContext(ctx, []string{"fulltext"}, departing)
+	if err != nil {
+		return nil, err
+	}
+	var batches [][]string
+	var batch []string
+	planned := map[string]bool{}
+	for _, root := range departing {
+		if created[root] {
+			listed[root] = true
+			continue
+		}
+		if planned[root] {
+			continue
+		}
+		below, err := db.MirroredDescendantsContext(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+		if !desktop && len(below) == 0 && !texts[root] {
+			continue
+		}
+		for _, id := range append([]string{root}, below...) {
+			if !planned[id] && !listed[id] && !created[id] {
+				planned[id] = true
+				batch = append(batch, id)
+			}
+		}
+		if len(batch) >= keyedReadBatchSize {
+			batches = append(batches, batch)
+			batch = nil
+		}
+	}
+	if len(batch) > 0 {
+		batches = append(batches, batch)
+	}
+	return batches, nil
+}
+
+// readPurgedBatch reads one batch by key, returning the erased keys and the
+// rows to store.
+func readPurgedBatch(ctx context.Context, reader *keyReader, db *store.Store, batch []string) (erased []string, present []store.MirrorRow, err error) {
+	found, err := reader.read(ctx, "/items", "itemKey", map[string]string{"includeTrashed": "1"}, batch, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows := make([]json.RawMessage, 0, len(found))
+	for _, id := range batch {
+		if raw, ok := found[id]; ok {
+			rows = append(rows, raw)
+		} else {
+			erased = append(erased, id)
+		}
+	}
+	rows, _, err = reconcilePendingWrites(ctx, db, "items", rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, raw := range rows {
+		present = append(present, planeItemRow(pendingWriteID("items", raw), raw))
+	}
+	return erased, present, nil
+}
+
+// planeItemRow files a plane item object under the state its own flag names.
+func planeItemRow(key string, raw json.RawMessage) store.MirrorRow {
+	row := store.MirrorRow{ResourceType: "items", ID: key, Data: raw}
+	if planeItemTrashed(raw) {
+		row.ResourceType = "items-trash"
+	}
+	return row
+}
+
+func mirrorRowRefs(rows []store.MirrorRow) []syncRowRef {
+	refs := make([]syncRowRef, 0, len(rows))
+	for _, row := range rows {
+		refs = append(refs, syncRowRef{resource: row.ResourceType, id: row.ID})
+	}
+	return refs
+}
+
+// unlistedCreates names the items zotio created that no listing has confirmed:
+// their absence from a read is not evidence they were erased.
+func unlistedCreates(ctx context.Context, db *store.Store) (map[string]bool, error) {
+	created := map[string]bool{}
+	for _, resource := range []string{"items", "items-trash"} {
+		pending, err := db.PendingWritesContext(ctx, resource)
+		if err != nil {
+			return nil, fmt.Errorf("reading pending writes for %s: %w", resource, err)
+		}
+		for id, mark := range pending {
+			if mark.Deleted {
+				continue
+			}
+			// An unreadable marker is kept on the side of the row.
+			if _, hadCreate, err := withoutCreateEntries(mark.Changes); hadCreate || err != nil {
+				created[id] = true
+			}
+		}
+	}
+	return created, nil
+}
+
+// planeItemTrashed reports whether a plane item object is in the trash.
+func planeItemTrashed(raw json.RawMessage) bool {
+	var obj struct {
+		Data struct {
+			Deleted any `json:"deleted"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(raw, &obj) != nil {
+		return false
+	}
+	switch v := obj.Data.Deleted.(type) {
+	case bool:
+		return v
+	case float64:
+		return v != 0
+	}
+	return false
 }
 
 // collectionReapPlan is what sweepIncrementalCollections hands to the member
