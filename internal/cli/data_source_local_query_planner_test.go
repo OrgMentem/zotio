@@ -436,7 +436,7 @@ func TestResolveReadLocalCollectionsTopReportsUnsupportedScope(t *testing.T) {
 	if err == nil {
 		t.Fatalf("resolveRead collections top data = %q, want unsupported-scope error", string(data))
 	}
-	if !strings.Contains(err.Error(), `unsupported local scope "/collections/top"`) {
+	if ExitCode(err) != 9 || !strings.Contains(err.Error(), "top-level collections") {
 		t.Fatalf("collections top error = %q, want explicit unsupported-local-scope error", err)
 	}
 }

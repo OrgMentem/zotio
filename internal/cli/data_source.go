@@ -504,7 +504,7 @@ func resolveLocal(ctx context.Context, resourceType string, isList bool, path st
 	// /collections/top is a scoped endpoint, not a collection keyed "top".
 	// Local parity for top-level collection filtering is not implemented.
 	if resourceType == "collections" && strings.Trim(path, "/") == "collections/top" {
-		return nil, DataProvenance{}, fmt.Errorf("unsupported local scope %q: top-level collections are not implemented", path)
+		return nil, DataProvenance{}, preconditionErr(fmt.Errorf("the local mirror cannot list top-level collections only; use --data-source live, or 'zotio collections list' for all collections"))
 	}
 
 	// Warn only when this generic read carries filters local data can't
