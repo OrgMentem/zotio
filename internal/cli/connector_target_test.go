@@ -716,6 +716,13 @@ func TestConnectorTargetRefusedOnWebRoute(t *testing.T) {
 		{name: "import doi", via: "web", reason: "--via web", run: func(flags *rootFlags) error {
 			return execute(newImportDoiCmd(flags), "10.1234/x")
 		}},
+		{name: "import file", via: "auto", reason: "--via connector", run: func(flags *rootFlags) error {
+			bib := filepath.Join(t.TempDir(), "one.bib")
+			if err := os.WriteFile(bib, []byte("@book{k, title={From File}}\n"), 0o600); err != nil {
+				return err
+			}
+			return execute(newImportFileCmd(flags), bib)
+		}},
 		{name: "import apply metadata only", via: "auto", reason: "--attach-mode stored", run: func(flags *rootFlags) error {
 			return execute(newImportApplyCmd(flags), manifest)
 		}},
@@ -809,7 +816,20 @@ func TestUnfiledConnectorCreateStaysInPersonalLibrary(t *testing.T) {
 			t.Run(fmt.Sprintf("%s library %d selected", name, tc.library), func(t *testing.T) {
 				fake := startLocalZoteroFake(t)
 				fake.selectedLib = tc.library
-				if err := run(fake.flags(t, "connector")); err != nil {
+				flags := fake.flags(t, "connector")
+				if name == "import file" && tc.library != 1 {
+					// Moving imported items to another library gives them new
+					// keys, so the reported ones would name erased items.
+					env, err := importfileRunCommand(t, context.Background(), newImportFileCmd(flags), bib)
+					if err == nil || env.Result == nil || len(env.Result.Items) != 1 {
+						t.Fatalf("err = %v, result = %+v; want one refused record", err, env.Result)
+					}
+					if reason := fmt.Sprint(env.Result.Items[0].Reason); !strings.Contains(reason, "goes to another library") || fake.saveItems != 0 {
+						t.Fatalf("reason = %s, saves = %d; want a refusal before the import", reason, fake.saveItems)
+					}
+					return
+				}
+				if err := run(flags); err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
 				if fake.saveItems != 1 || !reflect.DeepEqual(fake.targets, tc.want) {

@@ -94,6 +94,9 @@ check the library and explicitly pass --reimport.`,
 			if flags.via == "connector" {
 				return importFileViaConnector(cmd, flags, filePath, content, format, flagCollection, flagReimport)
 			}
+			if strings.TrimSpace(flags.connectorTarget) != "" {
+				return usageErr(fmt.Errorf("--connector-target needs --via connector: import file writes through the Web API otherwise; add --via connector, or use --to KEY"))
+			}
 			items, err := parseImportFileItems(string(content), format, flagCollection, cmd.ErrOrStderr())
 			if err != nil {
 				return err
@@ -473,6 +476,9 @@ func (s *importFileConnectorSession) run(cmd *cobra.Command) error {
 		target, err = connectorUnfiledTarget(cmd.Context(), flags, conn)
 	}
 	if err != nil {
+		return err
+	}
+	if err := refuseMoveBetweenLibraries(cmd.Context(), conn, target); err != nil {
 		return err
 	}
 	return s.dispatch(cmd, conn, target)
