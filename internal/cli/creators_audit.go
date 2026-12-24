@@ -641,13 +641,20 @@ func creatorFirstTokenCompatible(a, b string) bool {
 	if a == b {
 		return true
 	}
-	if len([]rune(a)) == 1 && strings.HasPrefix(b, a) {
+	if creatorTokenIsInitial(a) && strings.HasPrefix(b, a) {
 		return true
 	}
-	if len([]rune(b)) == 1 && strings.HasPrefix(a, b) {
+	if creatorTokenIsInitial(b) && strings.HasPrefix(a, b) {
 		return true
 	}
 	return false
+}
+
+// creatorTokenIsInitial reports a one-letter abbreviation. One Han, Hangul or
+// kana character is a whole given name, not an initial.
+func creatorTokenIsInitial(token string) bool {
+	r := []rune(token)
+	return len(r) == 1 && !unicode.In(r[0], unicode.Han, unicode.Hangul, unicode.Hiragana, unicode.Katakana)
 }
 
 func creatorVariantAmbiguousPair(a, b *creatorNameVariant, commonLastName bool) bool {
