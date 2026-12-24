@@ -34,6 +34,9 @@ func cliTestSeedItemsStore(t *testing.T, items []json.RawMessage) {
 		_ = db.Close()
 		t.Fatalf("seed items: %v", err)
 	}
+	if err := db.SaveSyncState("items", "", len(items)); err != nil {
+		t.Fatalf("mark items synced: %v", err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close seeded store: %v", err)
 	}

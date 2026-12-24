@@ -31,6 +31,20 @@ var localQueryPlannerItems = []json.RawMessage{
 
 func seedLocalQueryPlannerDB(t *testing.T) {
 	t.Helper()
+	seedLocalQueryPlannerRows(t)
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer db.Close()
+	if err := db.SaveSyncState("items", "", len(localQueryPlannerItems)); err != nil {
+		t.Fatalf("mark items synced: %v", err)
+	}
+}
+
+// seedLocalQueryPlannerRows stores the planner items without a completed sync.
+func seedLocalQueryPlannerRows(t *testing.T) {
+	t.Helper()
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
@@ -77,6 +91,9 @@ func childrenParitySeedLocalDB(t *testing.T) *rootFlags {
 	if _, _, err := db.UpsertBatch("items", childrenParityItems); err != nil {
 		t.Fatalf("seed child items: %v", err)
 	}
+	if err := db.SaveSyncState("items", "", len(childrenParityItems)); err != nil {
+		t.Fatalf("mark items synced: %v", err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
@@ -104,6 +121,9 @@ func seedLocalParityDB(t *testing.T, resource string, rows ...string) {
 	}
 	if _, _, err := db.UpsertBatch(resource, raw); err != nil {
 		t.Fatalf("seed %s: %v", resource, err)
+	}
+	if err := db.SaveSyncState(resource, "", len(raw)); err != nil {
+		t.Fatalf("mark %s synced: %v", resource, err)
 	}
 }
 
@@ -1201,9 +1221,11 @@ func seedLocalTagParityDB(t *testing.T) *rootFlags {
 		_ = db.Close()
 		t.Fatalf("seed collections: %v", err)
 	}
-	if err := db.SaveSyncState("collections", "", 1); err != nil {
-		_ = db.Close()
-		t.Fatalf("save collections sync state: %v", err)
+	for _, resource := range []string{"collections", "items", "tags"} {
+		if err := db.SaveSyncState(resource, "", 1); err != nil {
+			_ = db.Close()
+			t.Fatalf("save %s sync state: %v", resource, err)
+		}
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
@@ -1507,7 +1529,7 @@ func TestResolveReadLocalSubcollectionsPaginateAndRejectUnsupportedParams(t *tes
 // A keyed read missing from a synced mirror is not-found (exit 3); an absent
 // or never-synced mirror is the synced_store precondition (exit 9).
 func TestResolveLocalKeyedReadExitCodes(t *testing.T) {
-	seedLocalQueryPlannerDB(t)
+	seedLocalQueryPlannerRows(t)
 	flags := &rootFlags{dataSource: "local", noCache: true, timeout: time.Second}
 
 	// Items rows exist but no sync completed: the mirror cannot answer.

@@ -203,6 +203,7 @@ func resolveReadViaClient(ctx context.Context, c *client.Client, flags *rootFlag
 	switch flags.dataSource {
 	case "local":
 		data, prov, err := resolveLocal(ctx, resourceType, isList, path, params, "user_requested")
+		noteIncompleteMirror(flags, prov, err)
 		return data, attachFreshness(prov, flags), err
 
 	case "live":
@@ -252,6 +253,7 @@ func resolveReadViaClient(ctx context.Context, c *client.Client, flags *rootFlag
 			}
 			return nil, DataProvenance{}, preconditionErr(fmt.Errorf("Zotero API unreachable and the local mirror cannot answer (%w). Run 'zotio sync' to enable offline access.\n\nOriginal error: %w", fallbackErr, err))
 		}
+		noteIncompleteMirror(flags, fallbackProv, nil)
 		if !flags.quiet {
 			fmt.Fprintf(os.Stderr, "note: Zotero API unreachable; serving the local mirror (synced %s)\n", mirrorAge(fallbackProv.SyncedAt))
 		}
@@ -455,6 +457,10 @@ func resolveLocal(ctx context.Context, resourceType string, isList bool, path st
 	defer db.Close()
 
 	prov := localProvenanceContext(ctx, db, resourceType, reason)
+	unfinished, err := requireLocalListSynced(ctx, db, path)
+	if err != nil {
+		return nil, DataProvenance{}, err
+	}
 
 	// Zotero-aware local item query planner. For item-list reads
 	// (/items, /items/top, /collections/{key}/items[/top]) it applies the
@@ -468,6 +474,7 @@ func resolveLocal(ctx context.Context, resourceType string, isList bool, path st
 		}
 		itemProv := localProvenanceContext(ctx, db, "items", reason)
 		itemProv.Scoped = true
+		itemProv.unfinishedPass = unfinished
 		return data, itemProv, nil
 	}
 
@@ -477,6 +484,7 @@ func resolveLocal(ctx context.Context, resourceType string, isList bool, path st
 		}
 		tagProv := localProvenanceContext(ctx, db, "tags", reason)
 		tagProv.Scoped = true
+		tagProv.unfinishedPass = unfinished
 		return data, tagProv, nil
 	}
 
@@ -715,11 +723,6 @@ func resolveLocalTagList(ctx context.Context, db *store.Store, path string, para
 	if !isList {
 		return nil, false, nil
 	}
-	if collectionKey != "" {
-		if err := requireLocalResourceHydrated(ctx, db, "items"); err != nil {
-			return nil, true, fmt.Errorf("collection tag scope: %w", err)
-		}
-	}
 	supported := map[string]bool{"q": true, "qmode": true, "limit": true, "start": true}
 	for key, value := range params {
 		if value != "" && !supported[key] {
@@ -742,9 +745,6 @@ func resolveLocalTagList(ctx context.Context, db *store.Store, path string, para
 		return nil, true, fmt.Errorf("local tag query: %w", err)
 	}
 	if len(rows) == 0 {
-		if err := requireLocalResourceHydrated(ctx, db, "tags"); err != nil {
-			return nil, true, err
-		}
 		return json.RawMessage("[]"), true, nil
 	}
 	data, err := json.Marshal(rows)
@@ -880,6 +880,61 @@ func requireLocalResourceHydrated(ctx context.Context, db *store.Store, resource
 		return preconditionErr(fmt.Errorf("no local data for %q. Run 'zotio sync' first", resourceType))
 	}
 	return nil
+}
+
+// requireLocalListSynced gates a local item, children, tag or collection
+// member list on the sync state of the resource it lists. Rows alone are no
+// evidence: live reads cache single objects into a mirror no sync ever
+// filled. A resource with no completed pass and no unfinished one holding rows
+// is an exit-9 precondition; an unfinished first pass answers with its prefix
+// and reports the resource so the caller can say so. Other paths pass.
+func requireLocalListSynced(ctx context.Context, db *store.Store, path string) (unfinished string, err error) {
+	var resource string
+	var states []string
+	if _, _, topOnly, isList := parseItemListPath(path); isList {
+		resource, states = "items", []string{"items"}
+		if topOnly {
+			states = append(states, "items-top")
+		}
+	} else if collectionKey, isTagList, tagErr := parseTagListPath(path); tagErr == nil && isTagList {
+		resource = "tags"
+		if collectionKey != "" {
+			resource = "items"
+		}
+		states = []string{resource}
+	} else {
+		return "", nil
+	}
+	started := false
+	for _, state := range states {
+		cursor, lastSynced, _, err := db.GetSyncStateContext(ctx, state)
+		if err != nil {
+			return "", fmt.Errorf("querying local %s sync state: %w", state, err)
+		}
+		if !lastSynced.IsZero() {
+			return "", nil
+		}
+		started = started || cursor != ""
+	}
+	if started {
+		rows, err := db.CountContext(ctx, resource)
+		if err != nil {
+			return "", fmt.Errorf("counting local %s: %w", resource, err)
+		}
+		if rows > 0 {
+			return resource, nil
+		}
+	}
+	return "", preconditionErr(fmt.Errorf("no local data for %q. Run 'zotio sync' first", resource))
+}
+
+// noteIncompleteMirror says on stderr that a local list answered from the
+// prefix an unfinished first sync stored.
+func noteIncompleteMirror(flags *rootFlags, prov DataProvenance, err error) {
+	if err != nil || prov.unfinishedPass == "" || flags.quiet {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "note: the local mirror is incomplete: the first sync of %s has not finished; run '%s' to complete it\n", prov.unfinishedPass, libraryScopedCommand(flags, "zotio sync"))
 }
 
 // resolveLocalTrashList reproduces the live /items/trash list's default order

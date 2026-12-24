@@ -598,6 +598,9 @@ func seedCollectionExportStore(t *testing.T) {
 	if _, _, err := db.UpsertBatch("collections", collectionExportFixtureCollections); err != nil {
 		t.Fatalf("seed collections: %v", err)
 	}
+	if err := db.SaveSyncState("items", "", len(collectionExportFixtureItems)); err != nil {
+		t.Fatalf("save items sync state: %v", err)
+	}
 	if err := db.SaveSyncState("collections", "", len(collectionExportFixtureCollections)); err != nil {
 		t.Fatalf("save collections sync state: %v", err)
 	}
