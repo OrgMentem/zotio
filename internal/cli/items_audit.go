@@ -798,13 +798,42 @@ func citationVenueFieldSQL() string {
 	return citationVenueExpr(func(field string) string { return "'" + field + "'" })
 }
 
+// citationDateFields lists the data fields that hold an item's date: `date`
+// itself plus the type-specific fields Zotero maps to it. The title's list is
+// savedSearchTextFields["title"].
+var citationDateFields = []string{"date", "dateDecided", "dateEnacted", "issueDate"}
+
+// citationExemptTypes lists, per core field, the item types that are not held
+// to it: legal sources are cited by name and need no author, and Zotero's
+// podcast type had no date field before its schema added one, so users of those
+// versions cannot fill it.
+var citationExemptTypes = map[string][]string{
+	"creators": {"bill", "case", "hearing", "statute"},
+	"date":     {"podcast"},
+}
+
+// citationRequiredSQL is true for a row whose item type is held to field.
+func citationRequiredSQL(field string) string {
+	return "COALESCE(json_extract(data, '$.data.itemType'), '') NOT IN ('" + strings.Join(citationExemptTypes[field], "', '") + "')"
+}
+
+// citationTextSQL is the SQL for the first non-blank value among fields.
+func citationTextSQL(fields []string) string {
+	values := make([]string, len(fields))
+	for i, field := range fields {
+		values[i] = "NULLIF(TRIM(COALESCE(json_extract(data, '$.data." + field + "'), '')), '')"
+	}
+	return "COALESCE(" + strings.Join(values, ", ") + ", '')"
+}
+
 // citationIncompletePredicate matches citeable items missing a core citation
 // field. Shared by the audit summary scan and the
 // --missing-citation listing so the count and the list never drift.
 var citationIncompletePredicate = `(
-	COALESCE(json_array_length(json_extract(data, '$.data.creators')), 0) = 0
-	OR TRIM(COALESCE(json_extract(data, '$.data.title'), '')) = ''
-	OR TRIM(COALESCE(json_extract(data, '$.data.date'), '')) = ''
+	(` + citationRequiredSQL("creators") + `
+		AND COALESCE(json_array_length(json_extract(data, '$.data.creators')), 0) = 0)
+	OR ` + citationTextSQL(savedSearchTextFields["title"]) + ` = ''
+	OR (` + citationRequiredSQL("date") + ` AND ` + citationTextSQL(citationDateFields) + ` = '')
 	OR (` + citationVenueFieldSQL() + ` <> '' AND ` + citationVenueValueSQL() + ` = '')
 )`
 
@@ -829,10 +858,10 @@ func queryCitationRows(ctx context.Context, db localQueryStore, predicate string
 	query := `
 SELECT
 	id AS key,
-	COALESCE(json_extract(data, '$.data.title'), '') AS title,
+	` + citationTextSQL(savedSearchTextFields["title"]) + ` AS title,
 	json_extract(data, '$.data.itemType') AS item_type,
 	COALESCE(json_array_length(json_extract(data, '$.data.creators')), 0) AS n_creators,
-	TRIM(COALESCE(json_extract(data, '$.data.date'), '')) AS date,
+	` + citationTextSQL(citationDateFields) + ` AS date,
 	` + citationVenueValueSQL() + ` AS venue,
 	` + citationVenueFieldSQL() + ` AS venue_field,
 	json_extract(data, '$.data.dateAdded') AS date_added
@@ -866,13 +895,16 @@ ORDER BY date_added DESC`
 // produced by queryCitationIncompleteItems.
 func citationMissingFields(r map[string]any) []string {
 	var missing []string
-	if sqlIntValue(r["n_creators"]) == 0 {
+	required := func(field string) bool {
+		return !slices.Contains(citationExemptTypes[field], sqlStringValue(r["item_type"]))
+	}
+	if sqlIntValue(r["n_creators"]) == 0 && required("creators") {
 		missing = append(missing, "creators")
 	}
 	if sqlStringValue(r["title"]) == "" {
 		missing = append(missing, "title")
 	}
-	if sqlStringValue(r["date"]) == "" {
+	if sqlStringValue(r["date"]) == "" && required("date") {
 		missing = append(missing, "date")
 	}
 	if field := sqlStringValue(r["venue_field"]); field != "" && sqlStringValue(r["venue"]) == "" {
