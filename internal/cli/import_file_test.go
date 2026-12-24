@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -695,49 +696,24 @@ func TestImportFile_RIS(t *testing.T) {
 
 	t.Run("authorShapes", func(t *testing.T) {
 		for _, tc := range []struct {
-			name      string
-			raw       string
-			wantFirst string
-			wantLast  string
+			raw  string
+			want map[string]any
 		}{
-			{name: "LastCommaFirst", raw: "Smith, John", wantFirst: "John", wantLast: "Smith"},
-			{name: "LastCommaFirstWithMiddle", raw: "Doe, Jane A.", wantFirst: "Jane A.", wantLast: "Doe"},
-			{name: "FirstLast", raw: "Jane Doe", wantFirst: "Jane", wantLast: "Doe"},
-			{name: "FirstMiddleLast", raw: "First Middle Last", wantFirst: "First Middle", wantLast: "Last"},
-			{name: "SingleName", raw: "Plato", wantFirst: "", wantLast: "Plato"},
+			{"Smith, John", map[string]any{"creatorType": "author", "firstName": "John", "lastName": "Smith"}},
+			{"Doe, Jane A.", map[string]any{"creatorType": "author", "firstName": "Jane A.", "lastName": "Doe"}},
+			{"King, Martin, Jr.", map[string]any{"creatorType": "author", "firstName": "Martin", "lastName": "King, Jr."}},
+			// The Web API refuses a lone lastName.
+			{"Plato", map[string]any{"creatorType": "author", "name": "Plato"}},
+			{"Plato,", map[string]any{"creatorType": "author", "name": "Plato"}},
+			{"World Health Organization", map[string]any{"creatorType": "author", "name": "World Health Organization"}},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
-				ris := "TY  - JOUR\nAU  - " + tc.raw + "\nER  -\n"
-				items, err := parseRISItems(ris, "", io.Discard)
-				if err != nil {
-					t.Fatalf("parseRISItems author %q = %v, want nil", tc.raw, err)
-				}
-				creators := risCreators(t, items[0])
-				if len(creators) != 1 {
-					t.Fatalf("creators len = %d, want 1 for %q", len(creators), tc.raw)
-				}
-				gotLast := creators[0]["lastName"]
-				if gotLast != tc.wantLast {
-					t.Fatalf("lastName for %q = %v, want %v", tc.raw, gotLast, tc.wantLast)
-				}
-				gotFirst, _ := creators[0]["firstName"].(string)
-				if gotFirst != tc.wantFirst {
-					t.Fatalf("firstName for %q = %v, want %v", tc.raw, gotFirst, tc.wantFirst)
-				}
-				if got := creators[0]["creatorType"]; got != "author" {
-					t.Fatalf("creatorType for %q = %v, want %v", tc.raw, got, "author")
-				}
-				// Field-by-field shape: only creatorType, lastName, and optionally firstName.
-				if len(creators[0]) != 2 && tc.wantFirst == "" {
-					// Single name: creatorType + lastName.
-					if len(creators[0]) != 2 {
-						t.Fatalf("creator fields for %q = %v, want 2 keys (creatorType, lastName)", tc.raw, creators[0])
-					}
-				}
-				if tc.wantFirst != "" && len(creators[0]) != 3 {
-					t.Fatalf("creator fields for %q = %v, want 3 keys (creatorType, firstName, lastName)", tc.raw, creators[0])
-				}
-			})
+			items, err := parseRISItems("TY  - JOUR\nAU  - "+tc.raw+"\nER  -\n", "", io.Discard)
+			if err != nil {
+				t.Fatalf("%q: %v", tc.raw, err)
+			}
+			if creators := risCreators(t, items[0]); len(creators) != 1 || !reflect.DeepEqual(creators[0], tc.want) {
+				t.Errorf("creators of %q = %v, want %v", tc.raw, creators, tc.want)
+			}
 		}
 	})
 
@@ -754,14 +730,11 @@ func TestImportFile_RIS(t *testing.T) {
 		if got := creators[0]["lastName"]; got != "Smith" {
 			t.Fatalf("creators[0] lastName = %v, want %v", got, "Smith")
 		}
-		if got := creators[1]["firstName"]; got != "Jane" {
-			t.Fatalf("creators[1] firstName = %v, want %v", got, "Jane")
+		if got := creators[1]["name"]; got != "Jane Doe" {
+			t.Fatalf("creators[1] name = %v, want %v", got, "Jane Doe")
 		}
-		if got := creators[1]["lastName"]; got != "Doe" {
-			t.Fatalf("creators[1] lastName = %v, want %v", got, "Doe")
-		}
-		if got := creators[2]["lastName"]; got != "Plato" {
-			t.Fatalf("creators[2] lastName = %v, want %v", got, "Plato")
+		if got := creators[2]["name"]; got != "Plato" {
+			t.Fatalf("creators[2] name = %v, want %v", got, "Plato")
 		}
 	})
 

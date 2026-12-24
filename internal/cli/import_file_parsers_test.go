@@ -82,6 +82,16 @@ func TestParseBibTeXItemsDefects(t *testing.T) {
 			want: `[{"itemType":"journalArticle","title":"Alzheimer’s <i> {\\foo}bar"}]`,
 		},
 		{
+			name: "one name and an organisation",
+			bib:  `@book{a, author={Plato and {World Health Organization} and Madonna,}}`,
+			want: `[{"itemType":"book","creators":[{"creatorType":"author","name":"Plato"},{"creatorType":"author","name":"World Health Organization"},{"creatorType":"author","name":"Madonna"}]}]`,
+		},
+		{
+			name: "resolver address in the doi field",
+			bib:  `@article{a, doi={https://doi.org/10.1000/a}}`,
+			want: `[{"itemType":"journalArticle","DOI":"10.1000/a"}]`,
+		},
+		{
 			name: "letters that end in a space byte",
 			bib:  `@article{a, author={Carles Vilà and Per Åström and Jan Šíma}}`,
 			want: `[{"itemType":"journalArticle","creators":[{"creatorType":"author","lastName":"Vilà","firstName":"Carles"},{"creatorType":"author","lastName":"Åström","firstName":"Per"},{"creatorType":"author","lastName":"Šíma","firstName":"Jan"}]}]`,

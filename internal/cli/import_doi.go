@@ -426,17 +426,11 @@ func crossRefItemType(crossRefType string) string {
 func crossRefCreators(authors []crossRefAuthor) []map[string]any {
 	creators := make([]map[string]any, 0, len(authors))
 	for _, author := range authors {
-		creator := map[string]any{"creatorType": "author"}
-		if author.Family == "" && author.Given == "" && author.Name != "" {
-			creator["name"] = author.Name
+		creator := importCreator("author", author.Given, author.Family)
+		if creator == nil {
+			creator = importCreator("author", "", author.Name)
 		}
-		if author.Given != "" {
-			creator["firstName"] = author.Given
-		}
-		if author.Family != "" {
-			creator["lastName"] = author.Family
-		}
-		if len(creator) > 1 {
+		if creator != nil {
 			creators = append(creators, creator)
 		}
 	}

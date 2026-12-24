@@ -533,13 +533,11 @@ func pubmedCreators(raw any) []map[string]any {
 		if name == "" {
 			continue
 		}
-		creator := map[string]any{"creatorType": "author"}
-		if last, initials, ok := splitPubmedName(name); ok && importIdentifierString(rec["authtype"]) != "CollectiveName" {
-			creator["lastName"], creator["firstName"] = last, initials
-		} else {
-			creator["name"] = name
+		last, initials, ok := splitPubmedName(name)
+		if !ok || importIdentifierString(rec["authtype"]) == "CollectiveName" {
+			last, initials = name, ""
 		}
-		creators = append(creators, creator)
+		creators = append(creators, importCreator("author", initials, last))
 	}
 	return creators
 }

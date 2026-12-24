@@ -239,7 +239,6 @@ func dataCiteItemType(resourceTypeGeneral string) string {
 func dataCiteCreators(creators []dataCiteCreator) []map[string]any {
 	out := make([]map[string]any, 0, len(creators))
 	for _, c := range creators {
-		creator := map[string]any{"creatorType": "author"}
 		given := strings.TrimSpace(c.GivenName)
 		family := strings.TrimSpace(c.FamilyName)
 		name := strings.TrimSpace(c.Name)
@@ -247,11 +246,9 @@ func dataCiteCreators(creators []dataCiteCreator) []map[string]any {
 		// An organisation is one indivisible name, not a split personal name.
 		// Zotero models that as a single-field creator.
 		if strings.EqualFold(strings.TrimSpace(c.NameType), "organizational") {
-			if name == "" {
-				continue
+			if creator := importCreator("author", "", name); creator != nil {
+				out = append(out, creator)
 			}
-			creator["name"] = name
-			out = append(out, creator)
 			continue
 		}
 		if given == "" && family == "" {
@@ -267,13 +264,7 @@ func dataCiteCreators(creators []dataCiteCreator) []map[string]any {
 				family = name
 			}
 		}
-		if given != "" {
-			creator["firstName"] = given
-		}
-		if family != "" {
-			creator["lastName"] = family
-		}
-		if len(creator) > 1 {
+		if creator := importCreator("author", given, family); creator != nil {
 			out = append(out, creator)
 		}
 	}

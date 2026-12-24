@@ -169,7 +169,7 @@ func risItemFromFields(itemType string, fields []risField, warnings *importWarni
 		}
 		switch tag {
 		case "AU", "A1", "A2", "ED", "A3", "A4":
-			if creator := parseRISCreator(value, importCreatorType(itemType, risRoles[tag])); len(creator) > 1 {
+			if creator := parseRISCreator(value, importCreatorType(itemType, risRoles[tag])); creator != nil {
 				creators = append(creators, creator)
 			}
 		case "PY", "Y1", "DA":
@@ -344,27 +344,19 @@ func risDate(value string) (string, int) {
 	return date, precision
 }
 
-// parseRISCreator reads "Last, First, Suffix", or "First Last" without commas.
+// parseRISCreator reads "Last, First, Suffix". RIS writes a person that way, so
+// a name without a comma is kept whole, as Zotero's own import does: "World
+// Health Organization" has no first name.
 // Zotero has no suffix field, so the suffix stays with the last name.
 func parseRISCreator(raw, creatorType string) map[string]any {
-	creator := map[string]any{"creatorType": creatorType}
-	if strings.Contains(raw, ",") {
-		parts := strings.SplitN(raw, ",", 3)
-		last := strings.TrimSpace(parts[0])
-		if len(parts) == 3 {
-			if suffix := strings.TrimSpace(parts[2]); suffix != "" {
-				last += ", " + suffix
-			}
-		}
-		setImportString(creator, "lastName", last)
-		setImportString(creator, "firstName", parts[1])
-		return creator
+	last, rest, comma := strings.Cut(raw, ",")
+	if !comma {
+		return importCreator(creatorType, "", strings.Join(strings.Fields(raw), " "))
 	}
-	words := strings.Fields(raw)
-	if len(words) == 0 {
-		return creator
+	first, suffix, _ := strings.Cut(rest, ",")
+	last = strings.TrimSpace(last)
+	if suffix = strings.TrimSpace(suffix); suffix != "" {
+		last += ", " + suffix
 	}
-	setImportString(creator, "firstName", strings.Join(words[:len(words)-1], " "))
-	creator["lastName"] = words[len(words)-1]
-	return creator
+	return importCreator(creatorType, first, last)
 }

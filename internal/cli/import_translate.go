@@ -603,14 +603,12 @@ func parseCreatorName(name string) map[string]any {
 		return nil
 	}
 	if comma := strings.Index(name, ","); comma >= 0 {
-		last := strings.TrimSpace(name[:comma])
-		first := strings.TrimSpace(name[comma+1:])
-		return map[string]any{"creatorType": "author", "lastName": last, "firstName": first}
+		return importCreator("author", name[comma+1:], name[:comma])
 	}
 	if sp := strings.LastIndex(name, " "); sp >= 0 {
-		return map[string]any{"creatorType": "author", "firstName": strings.TrimSpace(name[:sp]), "lastName": strings.TrimSpace(name[sp+1:])}
+		return importCreator("author", name[:sp], name[sp+1:])
 	}
-	return map[string]any{"creatorType": "author", "name": name}
+	return importCreator("author", "", name)
 }
 
 // --- bot-challenge detection ---
@@ -1111,21 +1109,14 @@ func jsonldPerson(m map[string]any) map[string]any {
 	name := jsonldString(m, "name")
 	given := jsonldString(m, "givenName")
 	if family := jsonldString(m, "familyName"); family != "" {
-		c := map[string]any{"creatorType": "author", "lastName": family}
-		if given != "" {
-			c["firstName"] = given
-		}
-		return c
+		return importCreator("author", given, family)
 	}
 	if name == "" {
 		name = given
 	} else if !strings.Contains(strings.ToLower(fmt.Sprint(m["@type"])), "organization") {
 		return parseCreatorName(name)
 	}
-	if name == "" {
-		return nil
-	}
-	return map[string]any{"creatorType": "author", "name": name}
+	return importCreator("author", "", name)
 }
 
 // jsonldVenue reads the container name from isPartOf (object, name, or
