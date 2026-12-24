@@ -331,6 +331,15 @@ func writeThroughCacheForPath(ctx context.Context, c *client.Client, resourceTyp
 	}
 	defer db.Close()
 
+	// Object versions are per plane, so a row from another plane than the
+	// mirror's can outrank every copy later syncs read and freeze it.
+	if c != nil {
+		plane, err := db.RecordedPlaneContext(ctx, target)
+		if err != nil || (plane != "" && plane != c.Plane()) {
+			return
+		}
+	}
+
 	// Collect candidate rows to upsert from various response shapes
 	var candidates []json.RawMessage
 

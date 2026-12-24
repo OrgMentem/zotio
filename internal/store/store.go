@@ -3453,6 +3453,23 @@ func (s *Store) PlaneChanged(resourceType, source string) (bool, error) {
 	return stored.String != source, nil
 }
 
+// RecordedPlaneContext returns the plane resourceType's rows were synced
+// from: the plane of its checkpoint, else the one an unfinished first pass
+// names in its resume cursor, else "".
+func (s *Store) RecordedPlaneContext(ctx context.Context, resourceType string) (string, error) {
+	var plane sql.NullString
+	err := s.QueryRowContext(ctx,
+		`SELECT COALESCE(NULLIF(cursor_source, ''),
+			CASE WHEN json_valid(cursor_scope) THEN json_extract(cursor_scope, '$.plane') END)
+		 FROM sync_state WHERE resource_type = ?`,
+		resourceType,
+	).Scan(&plane)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return plane.String, err
+}
+
 // ClearResourceVersionsContext strips the stored Zotero object version from
 // every row of a resource type, honouring cancellation while waiting on the
 // SQLite write.
