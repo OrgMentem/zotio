@@ -349,8 +349,8 @@ func ensureLinkedAttachment(c *client.Client, req storedUploadRequest, flags *ro
 				continue
 			}
 			return "", false, &storedConflictError{fmt.Sprintf(
-				"write token for linked file %q under %s was already submitted but no matching attachment was found; review the item manually",
-				req.Path, req.ParentKey)}
+				"the create of linked file %q under %s may have been submitted, but no matching attachment was found; review the item manually: %v",
+				req.Path, req.ParentKey, err)}
 		}
 		return "", false, classifyAPIError(err, flags)
 	}
@@ -704,8 +704,8 @@ func createStoredAttachmentChild(c *client.Client, req storedUploadRequest, flag
 				}
 			}
 			return "", &storedConflictError{fmt.Sprintf(
-				"write token for %q under %s was already submitted but no matching attachment was found; review the item manually",
-				req.Filename, req.ParentKey)}
+				"the create of %q under %s may have been submitted, but no matching attachment was found; review the item manually: %v",
+				req.Filename, req.ParentKey, err)}
 		}
 		return "", classifyStoredUploadError("creating stored attachment item", err, flags)
 	}
