@@ -83,6 +83,42 @@ func childrenParitySeedLocalDB(t *testing.T) *rootFlags {
 	return &rootFlags{dataSource: "local", noCache: true, timeout: time.Second}
 }
 
+// seedLocalParityDB seeds one resource of a throwaway mirror from raw rows.
+func seedLocalParityDB(t *testing.T, resource string, rows ...string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1/api/users/0") // unused in local mode
+	dbPath := helpersTestDefaultDBPath(t, "zotio")
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	db, err := store.OpenWithContext(context.Background(), dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer db.Close()
+	raw := make([]json.RawMessage, len(rows))
+	for i, row := range rows {
+		raw[i] = json.RawMessage(row)
+	}
+	if _, _, err := db.UpsertBatch(resource, raw); err != nil {
+		t.Fatalf("seed %s: %v", resource, err)
+	}
+}
+
+func assertLocalItemKeys(t *testing.T, path string, params map[string]string, want string) {
+	t.Helper()
+	data, _, err := resolveLocal(context.Background(), "items", false, path, params, "user_requested")
+	if err != nil {
+		t.Errorf("%s %v: %v", path, params, err)
+		return
+	}
+	if got := strings.Join(itemKeysFromRawList(t, data), ","); got != want {
+		t.Errorf("%s %v = %q, want %q", path, params, got, want)
+	}
+}
+
 func itemKeysFromRawList(t *testing.T, data json.RawMessage) []string {
 	t.Helper()
 	var got []struct {
@@ -653,6 +689,40 @@ func TestResolveReadLocalItemsRejectsUnreproducibleScopes(t *testing.T) {
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
+	}
+}
+
+// itemType and tag take the API search syntax, tags match ignoring case and
+// accents, and a filter also reaches the children of the listed items.
+func TestResolveReadLocalItemsSearchSyntax(t *testing.T) {
+	seedLocalParityDB(t, "items",
+		`{"key":"BOOK","data":{"key":"BOOK","itemType":"book","title":"b","dateModified":"2026-01-05T00:00:00Z","tags":[{"tag":"Read"}]}}`,
+		`{"key":"ART","data":{"key":"ART","itemType":"journalArticle","title":"a","dateModified":"2026-01-04T00:00:00Z","tags":[{"tag":"todo"},{"tag":"-dash"}]}}`,
+		`{"key":"ATT","data":{"key":"ATT","itemType":"attachment","parentItem":"BOOK","title":"f","dateModified":"2026-01-03T00:00:00Z","tags":[{"tag":"Éco"}]}}`,
+		`{"key":"ANN","data":{"key":"ANN","itemType":"annotation","parentItem":"ATT","dateModified":"2026-01-02T00:00:00Z"}}`,
+	)
+	for _, tc := range []struct {
+		path   string
+		params map[string]string
+		want   string
+	}{
+		{"/items", map[string]string{"itemType": "-attachment"}, "BOOK,ART"},
+		{"/items", map[string]string{"itemType": "-nosuchtype"}, "BOOK,ART,ATT"},
+		{"/items", map[string]string{"itemType": "nosuchtype"}, ""},
+		{"/items", map[string]string{"itemType": "book", "tag": "eco"}, "ATT"},
+		{"/items", map[string]string{"itemType": "BOOK || journalArticle"}, "BOOK,ART"},
+		{"/items", map[string]string{"tag": "read"}, "BOOK"},
+		{"/items", map[string]string{"tag": "-Read"}, "ART,ATT"},
+		{"/items", map[string]string{"tag": "Read || todo"}, "BOOK,ART"},
+		{"/items", map[string]string{"tag": `\-dash`}, "ART"},
+		{"/items", map[string]string{"tag": "eco"}, "ATT"},
+		{"/items/top", map[string]string{"tag": "eco"}, "ATT"},
+		{"/items/top", map[string]string{"itemType": "annotation"}, "ANN"},
+		{"/items/top", map[string]string{"itemType": "book", "tag": "todo"}, ""},
+		{"/items/BOOK/children", map[string]string{"itemType": "annotation"}, "ANN"},
+		{"/items/BOOK/children", map[string]string{"itemType": "-note"}, "ATT"},
+	} {
+		assertLocalItemKeys(t, tc.path, tc.params, tc.want)
 	}
 }
 

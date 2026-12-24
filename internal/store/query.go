@@ -10,6 +10,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
@@ -76,6 +77,87 @@ type ItemQuery struct {
 	Direction  string // "asc" | "desc"
 	Limit      int    // 0 = no limit
 	Start      int    // pagination offset
+
+	// Filters are applied in order after the scope above, as the desktop
+	// local API applies its itemType and tag parameters.
+	Filters []ItemFilter
+}
+
+// ItemFilter is one itemType or tag parameter in the Zotero API search syntax:
+// alternative terms, possibly negated. A term is the set of stored spellings
+// that satisfy it: every mirrored type name (see ItemTypeNames) or tag name
+// (see ItemTagNames) Zotero folds to the searched one.
+type ItemFilter struct {
+	Tag    bool // match data.tags; otherwise the item type
+	Negate bool
+	Terms  [][]string
+}
+
+// sql renders the filter over the row aliased r. As in the desktop local API,
+// negated alternatives are ORed ("lacks a, or lacks b"; api.zotero.org instead
+// requires both to be absent) and a negation never selects an annotation.
+func (f ItemFilter) sql() (string, []any, error) {
+	// An exact comparison, so that the item_type index serves an unscoped list.
+	match := "r.item_type IN (SELECT value FROM json_each(?))"
+	if f.Tag {
+		match = "EXISTS (SELECT 1 FROM json_each(r.data, '$.data.tags') te WHERE json_extract(te.value, '$.tag') IN (SELECT value FROM json_each(?)))"
+	}
+	if f.Negate {
+		match = "NOT " + match
+	}
+	conditions := make([]string, len(f.Terms))
+	args := make([]any, len(f.Terms))
+	for i, names := range f.Terms {
+		encoded, err := json.Marshal(names)
+		if err != nil {
+			return "", nil, err
+		}
+		conditions[i], args[i] = match, string(encoded)
+	}
+	clause := "(" + strings.Join(conditions, " OR ") + ")"
+	if f.Negate {
+		clause += " AND COALESCE(r.item_type, '') != 'annotation'"
+	}
+	return clause, args, nil
+}
+
+// ItemTypeNames returns every item type in the mirror, by stepping the
+// item_type index from one value to the next instead of reading every row.
+func (s *Store) ItemTypeNames(ctx context.Context) ([]string, error) {
+	rows, err := s.queryWithBusyRetryContext(ctx, `WITH RECURSIVE types(name) AS (
+		SELECT min(item_type) FROM resources
+		UNION ALL
+		SELECT (SELECT min(item_type) FROM resources WHERE item_type > types.name) FROM types WHERE types.name IS NOT NULL
+	) SELECT name FROM types WHERE name IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	return scanStrings(rows)
+}
+
+// ItemTagNames returns every distinct tag name on a mirrored item.
+func (s *Store) ItemTagNames(ctx context.Context) ([]string, error) {
+	rows, err := s.queryWithBusyRetryContext(ctx, `SELECT DISTINCT json_extract(te.value, '$.tag')
+		FROM resources r, json_each(r.data, '$.data.tags') te
+		WHERE r.resource_type = 'items' AND json_extract(te.value, '$.tag') IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	return scanStrings(rows)
+}
+
+// scanStrings collects and closes a one-column text result.
+func scanStrings(rows *sql.Rows) ([]string, error) {
+	defer rows.Close()
+	var values []string
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	return values, rows.Err()
 }
 
 // itemSortColumns maps every Zotero sort field the mirror can reproduce to a
@@ -148,8 +230,8 @@ func (s *Store) QueryItemsContext(ctx context.Context, q ItemQuery) ([]json.RawM
 	if useFTS {
 		sb.WriteString(" JOIN resources_fts f ON r.id = f.id AND r.resource_type = f.resource_type")
 	}
-	sb.WriteString(" WHERE r.resource_type = 'items'")
-	sb.WriteString(" AND " + ItemNotTrashedSQL("r"))
+	inScope := " WHERE r.resource_type = 'items' AND " + ItemNotTrashedSQL("r")
+	sb.WriteString(inScope)
 
 	if useFTS {
 		sb.WriteString(" AND resources_fts MATCH ?")
@@ -170,9 +252,69 @@ func (s *Store) QueryItemsContext(ctx context.Context, q ItemQuery) ([]json.RawM
 	if q.TopOnly {
 		sb.WriteString(" AND json_extract(r.data, '$.data.parentItem') IS NULL")
 	}
+	// Parent scopes go through ids so that the parent_key index serves them; the
+	// unary + keeps the far less selective type index out of the lookup.
+	const childIDs = "SELECT c.id FROM resources c WHERE c.parent_key = ? AND +c.resource_type = 'items'"
 	if q.Parent != "" {
-		sb.WriteString(" AND json_extract(r.data, '$.data.parentItem') = ?")
-		args = append(args, q.Parent)
+		if len(q.Filters) > 0 {
+			// The parent is part of the searched scope, so that the filters
+			// reach the annotations of its attachments; it is dropped below.
+			sb.WriteString(" AND r.id IN (SELECT ? UNION ALL " + childIDs + ")")
+			args = append(args, q.Parent, q.Parent)
+		} else {
+			sb.WriteString(" AND r.id IN (" + childIDs + ")")
+			args = append(args, q.Parent)
+		}
+	}
+
+	filters := q.Filters
+	// Without a scope the first filter searches every live item, whose children
+	// are live items too, so it needs no sub-search.
+	if len(filters) > 0 && q.Keys == nil && q.ItemType == "" && q.Tag == "" && q.Collection == "" && !q.TopOnly && q.Parent == "" {
+		clause, filterArgs, err := filters[0].sql()
+		if err != nil {
+			return nil, err
+		}
+		sb.WriteString(" AND " + clause)
+		args = append(args, filterArgs...)
+		filters = filters[1:]
+	}
+
+	if len(filters) > 0 {
+		// Each filter searches the previous result plus its child attachments,
+		// notes and annotations (the desktop's scoped sub-search), so a
+		// matching child is returned even from a top-level list.
+		scope := sb.String()
+		sb.Reset()
+		sb.WriteString("WITH s0 AS MATERIALIZED (" + strings.Replace(scope, "SELECT r.data", "SELECT r.id", 1) + ")")
+		for i, filter := range filters {
+			clause, filterArgs, err := filter.sql()
+			if err != nil {
+				return nil, err
+			}
+			// The candidates are reached from the previous result through the
+			// parent_key index, so only they are filtered and trash-checked.
+			// CROSS JOIN fixes the loop order and each unary + keeps a type
+			// index from taking a lookup: joined through item_type, a large
+			// scope costs the product of two item types.
+			fmt.Fprintf(&sb, `, s%[1]d AS MATERIALIZED (SELECT r.id FROM (
+				SELECT id FROM s%[2]d
+				UNION
+				SELECT c.id FROM s%[2]d p CROSS JOIN resources c ON c.parent_key = p.id
+					WHERE +c.item_type IN ('attachment', 'note', 'annotation')
+				UNION
+				SELECT n.id FROM s%[2]d p
+					CROSS JOIN resources a ON a.parent_key = p.id AND +a.item_type = 'attachment' AND +a.resource_type = 'items'
+					CROSS JOIN resources n ON n.parent_key = a.id AND +n.item_type = 'annotation'
+				) x CROSS JOIN resources r ON r.id = x.id%[3]s AND %[4]s)`,
+				i+1, i, inScope, clause)
+			args = append(args, filterArgs...)
+		}
+		fmt.Fprintf(&sb, " SELECT r.data FROM resources r WHERE r.resource_type = 'items' AND r.id IN (SELECT id FROM s%d)", len(filters))
+		if q.Parent != "" {
+			sb.WriteString(" AND r.id != ?")
+			args = append(args, q.Parent)
+		}
 	}
 
 	sb.WriteString(" ORDER BY ")
