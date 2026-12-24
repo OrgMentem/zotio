@@ -779,6 +779,70 @@ func TestParseWatchPreprintRecheck(t *testing.T) {
 	}
 }
 
+// runFreshPreprintWatch is the first cycle of a new watch process, as --once
+// or a restart runs it, and returns its stdout.
+func runFreshPreprintWatch(t *testing.T, clock *time.Time, webhook string) string {
+	t.Helper()
+	m := newWatchPreprintMonitor(t, clock, webhook)
+	cmd, out, _ := watchPreprintCmd()
+	m.run(context.Background(), cmd, *clock)
+	return out.String()
+}
+
+func TestWatchHealthPreprintFoundOnFirstCycleIsReportedOnce(t *testing.T) {
+	seedWatchPreprintEnv(t, []json.RawMessage{watchPreprintItem("PRE1", "2401.00001")})
+	providers := newFakePreprintProviders(t)
+	providers.publish("2401.00001", "10.2000/published")
+	clock := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	const line = `[health] new info preprint_published PRE1 "Preprint PRE1"`
+
+	if got := runFreshPreprintWatch(t, &clock, ""); !strings.Contains(got, line) {
+		t.Fatalf("first report stdout = %q, want %q", got, line)
+	}
+	if got := runFreshPreprintWatch(t, &clock, ""); strings.Contains(got, "[health] new") {
+		t.Fatalf("restart stdout = %q, want no repeat", got)
+	}
+}
+
+func TestWatchHealthPreprintStaysUnreportedUntilWebhookAccepts(t *testing.T) {
+	seedWatchPreprintEnv(t, []json.RawMessage{watchPreprintItem("PRE1", "2401.00001")})
+	providers := newFakePreprintProviders(t)
+	providers.publish("2401.00001", "10.2000/published")
+	hookURL, payloads := watchPreprintHook(t)
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(down.Close)
+	clock := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+
+	runFreshPreprintWatch(t, &clock, down.URL)
+	runFreshPreprintWatch(t, &clock, hookURL)
+	runFreshPreprintWatch(t, &clock, hookURL)
+
+	got := payloads()
+	if len(got) != 2 || len(got[0].New) != 1 || got[0].New[0].ItemKey != "PRE1" || len(got[1].New) != 0 {
+		t.Fatalf("payloads = %+v, want PRE1 new exactly once after the failed delivery", got)
+	}
+}
+
+func TestWatchHealthPreprintOldCacheEntryCountsAsReported(t *testing.T) {
+	stateDir := seedWatchPreprintEnv(t, []json.RawMessage{watchPreprintItem("PRE1", "2401.00001")})
+	newFakePreprintProviders(t)
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := `{"schema_version":1,"entries":{"2401.00001":{"published":true,"doi":"10.2000/published","checked_at":"2026-09-01T00:00:00Z"}}}`
+	if err := os.WriteFile(filepath.Join(stateDir, watchPreprintCacheName), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+
+	got := runFreshPreprintWatch(t, &clock, "")
+	if strings.Contains(got, "[health] new") || !strings.Contains(got, "info=1") {
+		t.Fatalf("stdout = %q, want the old publication counted but not announced", got)
+	}
+}
+
 func TestWatchHealthCheckPreprintsFlagValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name string

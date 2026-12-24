@@ -180,13 +180,29 @@ func (m *watchHealthMonitor) run(ctx context.Context, cmd *cobra.Command, cycleA
 	current := watchHealthFindingSet(report.Findings)
 	firstCycle := !m.baseline
 	resolvedCount := 0
+	stdout := cmd.OutOrStdout()
+	// printed collects the unreported publications stdout actually showed.
+	var printed []Finding
+	printNew := func(f Finding) {
+		_, err := fmt.Fprintf(stdout, "[health] new %s %s %s %q\n", f.Severity, f.Kind, watchHealthFindingDisplayKey(f), watchHealthFindingTitle(f))
+		if err == nil && m.preprints.unreported(f) {
+			printed = append(printed, f)
+		}
+	}
 	if !m.baseline {
 		m.baseline = true
-		fmt.Fprintf(cmd.OutOrStdout(), "[health] baseline %s total=%d critical=%d high=%d info=%d skipped=%d\n", m.preset, report.Summary.Total, report.Summary.Critical, report.Summary.High, report.Summary.Info, len(report.Skipped))
+		fmt.Fprintf(stdout, "[health] baseline %s total=%d critical=%d high=%d info=%d skipped=%d\n", m.preset, report.Summary.Total, report.Summary.Critical, report.Summary.High, report.Summary.Info, len(report.Skipped))
+		// A publication is news until it is reported once, so the baseline
+		// does not absorb it.
+		for _, f := range report.Findings {
+			if m.preprints.unreported(f) {
+				printNew(f)
+			}
+		}
 	} else {
 		for _, f := range report.Findings {
 			if _, ok := m.previous[watchHealthFindingKey(f)]; !ok {
-				fmt.Fprintf(cmd.OutOrStdout(), "[health] new %s %s %s %q\n", f.Severity, f.Kind, watchHealthFindingDisplayKey(f), watchHealthFindingTitle(f))
+				printNew(f)
 			}
 		}
 		for key := range m.previous {
@@ -194,7 +210,11 @@ func (m *watchHealthMonitor) run(ctx context.Context, cmd *cobra.Command, cycleA
 				resolvedCount++
 			}
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "[health] resolved_count %d\n", resolvedCount)
+		fmt.Fprintf(stdout, "[health] resolved_count %d\n", resolvedCount)
+	}
+	// With a webhook, only its 2xx counts as the report.
+	if m.webhook == "" {
+		m.markPreprintsReported(cmd, cycleAt, printed)
 	}
 	m.previous = current
 	m.reportSkipTransitions(cmd, cycleAt, report.Skipped)
@@ -205,10 +225,17 @@ func (m *watchHealthMonitor) run(ctx context.Context, cmd *cobra.Command, cycleA
 			// fails. Later cycles can report changes relative to this snapshot
 			// without calling it acknowledged before a 2xx response.
 			m.pendingBaseline = current
-			if err := m.deliverWebhook(ctx, cmd, cycleAt, nil, 0, report.Summary); err == nil {
+			var unreported []Finding
+			for _, f := range report.Findings {
+				if m.preprints.unreported(f) {
+					unreported = append(unreported, f)
+				}
+			}
+			if err := m.deliverWebhook(ctx, cmd, cycleAt, unreported, 0, report.Summary); err == nil {
 				m.acked = current
 				m.ackedBaseline = true
 				m.pendingBaseline = nil
+				m.markPreprintsReported(cmd, cycleAt, unreported)
 			}
 			return
 		}
@@ -219,7 +246,7 @@ func (m *watchHealthMonitor) run(ctx context.Context, cmd *cobra.Command, cycleA
 		var webhookNew []Finding
 		webhookResolved := 0
 		for _, f := range report.Findings {
-			if _, ok := baseline[watchHealthFindingKey(f)]; !ok {
+			if _, ok := baseline[watchHealthFindingKey(f)]; !ok || m.preprints.unreported(f) {
 				webhookNew = append(webhookNew, f)
 			}
 		}
@@ -232,7 +259,16 @@ func (m *watchHealthMonitor) run(ctx context.Context, cmd *cobra.Command, cycleA
 			m.acked = current
 			m.ackedBaseline = true
 			m.pendingBaseline = nil
+			m.markPreprintsReported(cmd, cycleAt, webhookNew)
 		}
+	}
+}
+
+// markPreprintsReported saves the reported marks. A failed save keeps them in
+// memory for the next cycle.
+func (m *watchHealthMonitor) markPreprintsReported(cmd *cobra.Command, cycleAt time.Time, delivered []Finding) {
+	if err := m.preprints.markReported(m.flags, delivered); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "[health] %s preprint report mark not saved, so a restart may report it again: %v\n", cycleAt.Format(time.RFC3339), err)
 	}
 }
 
