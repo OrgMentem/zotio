@@ -688,7 +688,7 @@
   },
   {
     "name": "creators_audit_fix",
-    "description": "Apply safe creator variant renames from creators audit through the shared\nmutation preview/apply envelope.\n\nBy default this previews item writes without sending network mutations. Pass --yes\nto apply. Tier-1 exact-normalized groups are planned automatically. Tier-2\ninitial/full-name groups are planned only for explicit repeatable mappings such\nas --map \"J. Smith=John Smith\". Tier-3 ambiguous groups are never planned.\n\nCreator renames PATCH each affected item with its full creators array and a\nversion precondition, preserving creatorType, creator order, and unrelated\ncreators. Applied creator renames are journaled for audit history, but journal\nundo does not reverse them because ordered creator-array inverses are not\nsupported.",
+    "description": "Apply safe creator variant renames from creators audit through the shared\nmutation preview/apply envelope.\n\nBy default this previews item writes without sending network mutations. Pass --yes\nto apply. Tier-1 exact-normalized groups are planned automatically. Tier-2\ninitial/full-name groups are planned only for explicit repeatable mappings such\nas --map \"J. Smith=John Smith\". A mapping replaces the automatic rename of its\nalias, and automatic renames onto that alias follow it. Tier-3 ambiguous groups\nare never planned.\n\nCreator renames PATCH each affected item with its full creators array and a\nversion precondition, preserving creatorType, creator order, and unrelated\ncreators. Applied creator renames are journaled for audit history, but journal\nundo does not reverse them because ordered creator-array inverses are not\nsupported.",
     "inputSchema": {
       "properties": {
         "allow-destructive": {
@@ -737,7 +737,7 @@
   },
   {
     "name": "creators_rename",
-    "description": "Rename a creator's display name across every item in scope that carries it.\n\nThis is the fix half of creators audit: run creators audit first to find variant\ngroups, then apply the rename it suggests (or any alias/canonical pair of your\nown choosing) with this command.\n\nThe rename PATCHes each affected item with its full creators array and a\nversion precondition, preserving creatorType, creator order, and unrelated\ncreators. It handles both creator shapes: firstName/lastName and a single name\nfield.",
+    "description": "Rename a creator's display name across every item in scope that carries it.\n\nThis is the fix half of creators audit: run creators audit first to find variant\ngroups, then apply the rename it suggests (or any alias/canonical pair of your\nown choosing) with this command.\n\nThe rename PATCHes each affected item with its full creators array and a\nversion precondition, preserving creatorType, creator order, and unrelated\ncreators. It handles both creator shapes: firstName/lastName and a single name\nfield.\n\nA display name does not say where the surname starts. Write --to as\n\"Last, First\" to set the split. Otherwise a record takes the split that records\nalready named --to store, then keeps its own surname when --to ends with it. A\nsingle-field or surname-only name stays that way. Renaming a name to itself\nchanges nothing.",
     "inputSchema": {
       "properties": {
         "allow-destructive": {

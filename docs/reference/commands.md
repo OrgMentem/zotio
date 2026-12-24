@@ -803,7 +803,9 @@ mutation preview/apply envelope.
 By default this previews item writes without sending network mutations. Pass --yes
 to apply. Tier-1 exact-normalized groups are planned automatically. Tier-2
 initial/full-name groups are planned only for explicit repeatable mappings such
-as --map "J. Smith=John Smith". Tier-3 ambiguous groups are never planned.
+as --map "J. Smith=John Smith". A mapping replaces the automatic rename of its
+alias, and automatic renames onto that alias follow it. Tier-3 ambiguous groups
+are never planned.
 
 Creator renames PATCH each affected item with its full creators array and a
 version precondition, preserving creatorType, creator order, and unrelated
@@ -843,6 +845,12 @@ The rename PATCHes each affected item with its full creators array and a
 version precondition, preserving creatorType, creator order, and unrelated
 creators. It handles both creator shapes: firstName/lastName and a single name
 field.
+
+A display name does not say where the surname starts. Write --to as
+"Last, First" to set the split. Otherwise a record takes the split that records
+already named --to store, then keeps its own surname when --to ends with it. A
+single-field or surname-only name stays that way. Renaming a name to itself
+changes nothing.
 
 ```
 zotio creators rename --from <oldName> --to <newName> [flags]
