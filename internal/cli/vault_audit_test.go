@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"zotio/internal/store"
@@ -160,5 +161,18 @@ func TestVaultAuditStaleComparesChildNoteVersion(t *testing.T) {
 		if f.Evidence["issue"] == vaultAuditIssueStale && f.Title != "advanced.md" {
 			t.Fatalf("stale finding on %q, want advanced.md", f.Title)
 		}
+	}
+}
+
+func TestVaultAuditTextReportsTruncation(t *testing.T) {
+	cmd := newVaultAuditCmd(&rootFlags{})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	report := vaultAuditReport{Vault: "vault", Status: "ok", Scanned: 1, Truncated: true, Counts: newVaultAuditCounts()}
+	if err := printVaultAuditReport(cmd, report, &rootFlags{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "truncated") {
+		t.Fatalf("text report hides truncation:\n%s", out.String())
 	}
 }
