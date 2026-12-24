@@ -93,13 +93,15 @@ func TestLibraryStatsReadsYearsFromFreeformDates(t *testing.T) {
 		json.RawMessage(`{"key":"D","meta":{"parsedDate":"2019-05"},"data":{"key":"D","itemType":"book","date":"5/19","collections":["COL"]}}`),
 		json.RawMessage(`{"key":"E","data":{"key":"E","itemType":"book","date":"5/2019","collections":["COL"]}}`),
 		json.RawMessage(`{"key":"F","data":{"key":"F","itemType":"book","date":"n.d.","collections":["COL"]}}`),
+		json.RawMessage(`{"key":"G","data":{"key":"G","itemType":"book","date":"1455","collections":["COL"]}}`),
+		json.RawMessage(`{"key":"H","data":{"key":"H","itemType":"book","date":"20210315","collections":["COL"]}}`),
 	})
 
 	stats, err := queryLibraryStats(db, 10, 3, "")
 	if err != nil {
 		t.Fatalf("query library stats: %v", err)
 	}
-	want := []libraryYearCount{{Year: "2020", Count: 1}, {Year: "2019", Count: 2}, {Year: "2017", Count: 1}}
+	want := []libraryYearCount{{Year: "2021", Count: 1}, {Year: "2020", Count: 1}, {Year: "2019", Count: 2}}
 	if !slices.Equal(stats.ItemsByYear, want) {
 		t.Fatalf("items_by_year = %+v, want %+v", stats.ItemsByYear, want)
 	}
@@ -108,8 +110,8 @@ func TestLibraryStatsReadsYearsFromFreeformDates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query collection stats: %v", err)
 	}
-	if total != 6 || minYear != "1998" || maxYear != "2020" {
-		t.Fatalf("collection summary = %d %q-%q, want 6 1998-2020", total, minYear, maxYear)
+	if total != 8 || minYear != "1455" || maxYear != "2021" {
+		t.Fatalf("collection summary = %d %q-%q, want 8 1455-2021", total, minYear, maxYear)
 	}
 }
 
