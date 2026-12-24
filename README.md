@@ -533,7 +533,7 @@ An explicit `--config` path must exist, or the command exits 10. Exceptions are 
 | `ZOTERO_QUEUE_TAG` | `to-read` | Tag that `reading-list` uses as its queue. |
 | `ZOTERO_CONFIG_DIR`, `ZOTERO_DATA_DIR`, `ZOTERO_STATE_DIR`, `ZOTERO_CACHE_DIR` | platform default | Absolute directory for that kind of file. Each takes precedence over `ZOTERO_HOME` and the XDG variables. |
 | `ZOTERO_HOME` | unset | Absolute base directory; `config`, `data`, `state`, and `cache` subdirectories live under it. |
-| `ZOTIO_DEMO` | unset | Any value other than empty or `0` selects the bundled demo store and ignores your config, API key and `ZOTERO_BASE_URL`. Add `--data-source local`: the default `auto` source can still read a running Zotero desktop. |
+| `ZOTIO_DEMO` | unset | Any value other than empty or `0` selects the bundled demo store and ignores your config, API key and `ZOTERO_BASE_URL`. Add `--data-source local`: the default `auto` source can still read a running Zotero desktop. `init`, `auth set-token`, and `auth logout` refuse with exit 10 while it is set. |
 | `UNPAYWALL_EMAIL` | unset | Contact email that `items enrich` uses for Unpaywall lookups. |
 | `OPENALEX_API_KEY` | unset | OpenAlex key for `items enrich`. Without it, requests share a free daily budget; when that is spent, OpenAlex is skipped and the warning says when the budget resets. |
 | `SEMANTIC_SCHOLAR_API_KEY` | unset | Semantic Scholar key for `items enrich`. Without it, Semantic Scholar is tried once per lookup and skipped after three refusals in a row. |
