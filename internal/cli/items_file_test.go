@@ -261,3 +261,18 @@ func TestItemsFileUnknownKeyIsNotFound(t *testing.T) {
 		t.Fatalf("exit code = %d, want 3 (err=%v)", got, err)
 	}
 }
+
+func TestLocalPathFromFileURL(t *testing.T) {
+	cases := []struct{ goos, url, want string }{
+		{"darwin", "file:///Users/x/a%20b.pdf", "/Users/x/a b.pdf"},
+		{"linux", "file://localhost/home/x/a.pdf", "/home/x/a.pdf"},
+		{"windows", "file:///C:/Users/me/a%20b.pdf", `C:\Users\me\a b.pdf`},
+		{"windows", "file://C:/Users/me/a.pdf", `C:\Users\me\a.pdf`},
+		{"windows", "file://server/share/a.pdf", `\\server\share\a.pdf`},
+	}
+	for _, tc := range cases {
+		if got := localPathFromFileURL(tc.goos, strings.TrimPrefix(tc.url, "file://")); got != tc.want {
+			t.Errorf("%s %s = %q, want %q", tc.goos, tc.url, got, tc.want)
+		}
+	}
+}

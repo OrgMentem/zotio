@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -148,10 +149,37 @@ func fileURLToPath(u string) string {
 	if !strings.HasPrefix(u, "file://") {
 		return u
 	}
-	p := strings.TrimPrefix(u, "file://")
-	// Drop an empty authority component: file:///Users/x -> /Users/x.
-	if decoded, err := url.PathUnescape(p); err == nil {
-		return decoded
+	return localPathFromFileURL(runtime.GOOS, strings.TrimPrefix(u, "file://"))
+}
+
+// localPathFromFileURL turns the part of a file URL after "file://" into a path
+// for goos. An empty or localhost authority names this machine. On Windows a
+// drive letter loses its leading slash (/C:/x) and any other authority is a UNC
+// server.
+func localPathFromFileURL(goos, rest string) string {
+	if decoded, err := url.PathUnescape(rest); err == nil {
+		rest = decoded
 	}
-	return p
+	host, path := rest, ""
+	if i := strings.Index(rest, "/"); i >= 0 {
+		host, path = rest[:i], rest[i:]
+	}
+	if strings.EqualFold(host, "localhost") {
+		host = ""
+	}
+	if goos != "windows" {
+		return host + path
+	}
+	isDrive := func(s string) bool {
+		return len(s) >= 2 && s[1] == ':' && (s[0]|0x20 >= 'a' && s[0]|0x20 <= 'z')
+	}
+	switch {
+	case host == "" && strings.HasPrefix(path, "/") && isDrive(path[1:]):
+		path = path[1:]
+	case host != "" && isDrive(host):
+		path = host + path
+	case host != "":
+		path = "//" + host + path
+	}
+	return strings.ReplaceAll(path, "/", `\`)
 }
