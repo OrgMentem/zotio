@@ -146,6 +146,12 @@ func newTagsRenameCmd(flags *rootFlags) *cobra.Command {
 			if flagPageSize <= 0 {
 				return usageErr(fmt.Errorf("invalid --page-size %d: must be greater than zero", flagPageSize))
 			}
+			// The server stores the new name trimmed and drops a blank one, which
+			// would delete the tag from every carrier. --from matches exactly.
+			flagTo = trimTagName(flagTo)
+			if flagTo == "" {
+				return usageErr(fmt.Errorf("--to is blank; use 'tags delete' to remove a tag"))
+			}
 			// Renaming a tag to itself used to PATCH every carrier: item versions
 			// bumped, the journal gained a meaningless run, and other clients saw
 			// spurious modifications — all to change nothing. No selection query

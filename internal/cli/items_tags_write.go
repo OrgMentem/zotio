@@ -69,6 +69,14 @@ const batchTagFlagHelp = "Write up to 50 items per request instead of one reques
 	"are rejected rather than ignored. Each item still reports its own status and its own conflict."
 
 func runItemsTagsMutation(cmd *cobra.Command, flags *rootFlags, operation, kind string, rawTags []string, keysFrom string, args []string, add, automatic, batch bool) error {
+	if add {
+		// New names are stored trimmed. Names to remove must match exactly.
+		trimmed := make([]string, len(rawTags))
+		for i, name := range rawTags {
+			trimmed[i] = trimTagName(name)
+		}
+		rawTags = trimmed
+	}
 	tagNames, err := normalizeTagNames(rawTags)
 	if err != nil {
 		return err
@@ -222,6 +230,11 @@ func runTagsMutationForKeys(cmd *cobra.Command, flags *rootFlags, operation, kin
 		}
 	}
 	return renderMutationResult(cmd, flags, env, runErr, itemTagsSingleLine(add, tagNames))
+}
+
+// trimTagName trims a new tag name the way the Zotero server does (PHP trim).
+func trimTagName(name string) string {
+	return strings.Trim(name, " \t\n\r\x00\x0B")
 }
 
 func normalizeTagNames(rawTags []string) ([]string, error) {
