@@ -349,3 +349,16 @@ func TestItemsSummarizeScopeAndCollectionMustAgree(t *testing.T) {
 		t.Fatalf("agreeing --scope/--collection was refused: %v", err)
 	}
 }
+
+func TestBuildItemBundleCapsAfterDroppingEmptyAnnotations(t *testing.T) {
+	raw := json.RawMessage(`{"key":"K1","data":{"key":"K1","itemType":"book","title":"B"}}`)
+	ann := []json.RawMessage{
+		json.RawMessage(`{"data":{"itemType":"annotation","annotationPageLabel":"1"}}`),
+		json.RawMessage(`{"data":{"itemType":"annotation","annotationPageLabel":"2"}}`),
+		json.RawMessage(`{"data":{"itemType":"annotation","annotationText":"kept","annotationPageLabel":"3"}}`),
+	}
+	b := buildItemBundle(raw, ann, "", summarizeOpts{maxAnnotations: 2})
+	if len(b.Annotations) != 1 || b.Annotations[0].Text != "kept" || b.Truncated.Annotations {
+		t.Fatalf("annotations = %+v, truncated = %+v; want the one highlight, untruncated", b.Annotations, b.Truncated)
+	}
+}
