@@ -587,6 +587,27 @@ func TestVaultOlderWhitespaceRenderIsNeverPulledOverTheRegion(t *testing.T) {
 	}
 }
 
+// A recovered push of today's render ends the older baseline's whitespace
+// caution, or the next Zotero edit would be a false conflict.
+func TestVaultRecoveredPushRecordsTheRenderer(t *testing.T) {
+	const region = "- one\n  - nested"
+	st := vaultRecoveryBaseline("before")
+	st.Renderer = "verbatim-v1"
+	n := vaultRecoveryFixture(t, region, st)
+	c := vaultRecoveryClient(t, &vaultRecoveryRemote{version: 8, html: zoteroCleaned(markdownToNoteHTML(vaultRecoveryCite, region))})
+	res := applyTestVaultPush(c, filepath.Dir(n.path), n, map[string]int{vaultRecoveryKey: 8}, &rootFlags{maxChanges: -1})
+	if after := vaultRecoveryParse(t, n.path); res.Status != "converged" || after.state.Renderer != vaultRenderer {
+		t.Fatalf("recovery = %+v, renderer %q; want converged under %q", res, after.state.Renderer, vaultRenderer)
+	}
+}
+
+func TestVaultPullKeepsTypedNoBreakSpaces(t *testing.T) {
+	const body = "<p>10\u00a0km a\u00a0b\u00a0c \u00a0 end</p>"
+	if got, want := pulledMarkdown(t, body), "10\u00a0km a\u00a0b\u00a0c   end"; got != want {
+		t.Fatalf("pulled = %q, want %q", got, want)
+	}
+}
+
 // A baseline that an earlier version hashed from CRLF bytes is not an edit.
 func TestVaultCRLFEraBaselineStaysUnchanged(t *testing.T) {
 	st := vaultRecoveryBaseline("one\ntwo")

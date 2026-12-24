@@ -524,6 +524,10 @@ func convergeNote(n *pushNote, res pushResult, liveVer int, liveHTML, srcHash st
 	n.state.SourceHash = srcHash
 	n.state.PendingSourceHash = ""
 	n.state.PendingRemoteHash = ""
+	if noteDigest(liveHTML) == noteDigest(n.render()) {
+		// Today's renderer wrote this body, whatever wrote the baseline.
+		n.state.Renderer = vaultRenderer
+	}
 	if werr := writeNoteState(n.path, n.state); werr != nil {
 		res.Status = "failed"
 		res.Note = werr.Error()
@@ -1756,14 +1760,27 @@ func markdownToNoteHTML(citekey, md string) string {
 }
 
 // The cleaner and the editor keep these forms; htmlNoteToMarkdown decodes them
-// with noteSpaceDecoder. U+2063 (invisible separator) marks a tab and a typed
+// with decodeNoteSpaces. U+2063 (invisible separator) marks a tab and a typed
 // no-break space apart from the plain space carriers.
 const (
 	noteTab  = "\u2003\u2063"
 	noteNBSP = "\u00a0\u2063"
 )
 
-var noteSpaceDecoder = strings.NewReplacer(noteTab, "\t", noteNBSP, "\u00a0", "\u00a0", " ")
+// bareNBSP is a no-break space alone between two words. A space carrier always
+// touches other whitespace or a line edge, so this one was typed in Zotero.
+var (
+	bareNBSP         = regexp.MustCompile(`([^\s\x{00a0}\x{2003}\x{2063}])\x{00a0}([^\s\x{00a0}\x{2003}\x{2063}])`)
+	noteSpaceDecoder = strings.NewReplacer(noteTab, "\t", noteNBSP, "\u00a0", "\u00a0", " ")
+)
+
+func decodeNoteSpaces(md string) string {
+	// Twice: matches cannot overlap, as in "a\u00a0b\u00a0c".
+	for range 2 {
+		md = bareNBSP.ReplaceAllString(md, "$1"+noteNBSP+"$2")
+	}
+	return noteSpaceDecoder.Replace(md)
+}
 
 // encodeNoteSpaces carries the whitespace of one line through Zotero, which
 // collapses runs and trims line edges. A single space between words, the
