@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -121,5 +123,51 @@ func TestReadingListLimitZeroReadsEveryPage(t *testing.T) {
 		if env := decodeResultsArrayEnvelope(t, out.Bytes()); len(env.Results) != want {
 			t.Fatalf("--limit %d: got %d items, want %d", limit, len(env.Results), want)
 		}
+	}
+}
+
+// A queue tag or tag scope that starts with a hyphen names that tag; Zotero's
+// tag filter would otherwise select every item that does NOT carry it.
+func TestTagFiltersMatchHyphenTagLiterally(t *testing.T) {
+	var mu sync.Mutex
+	var tags []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if tag := r.URL.Query().Get("tag"); tag != "" {
+			mu.Lock()
+			tags = append(tags, tag)
+			mu.Unlock()
+		}
+		_, _ = w.Write([]byte("[]"))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	flags := func() *rootFlags { return &rootFlags{asJSON: true, dataSource: "live", noCache: true} }
+
+	for _, run := range []struct {
+		cmd  *cobra.Command
+		args []string
+	}{
+		{newReadingListCmd(flags()), []string{"--tag=-draft"}},
+		{newAnnotationsExportCmd(flags()), []string{"--scope", "tag:-draft"}},
+	} {
+		run.cmd.SetOut(&bytes.Buffer{})
+		run.cmd.SetErr(&bytes.Buffer{})
+		run.cmd.SetArgs(run.args)
+		if err := run.cmd.Execute(); err != nil {
+			t.Fatalf("%s %v: %v", run.cmd.Name(), run.args, err)
+		}
+	}
+	if !slices.Equal(tags, []string{`\-draft`, `\-draft`}) {
+		t.Fatalf("tag filters = %q, want the escaped literal tag twice", tags)
+	}
+
+	cmd := newReadingListCmd(flags())
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{"--tag", "a || b"})
+	if err := cmd.Execute(); ExitCode(err) != 2 {
+		t.Fatalf("--tag 'a || b': err = %v, want usage error (exit 2)", err)
 	}
 }

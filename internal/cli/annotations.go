@@ -513,7 +513,11 @@ func (r *annotationReader) armItems(ctx context.Context, arm scopeSpec) ([]annot
 		}
 		return r.listCohort(ctx, "/collections/"+escaped+"/items/top", nil)
 	case "tag":
-		return r.listCohort(ctx, "/items/top", map[string]string{"tag": arm.Value})
+		tag, err := tagFilterQuery(arm.Value)
+		if err != nil {
+			return nil, err
+		}
+		return r.listCohort(ctx, "/items/top", map[string]string{"tag": tag})
 	default:
 		return r.mirrorCohort(ctx, arm)
 	}
