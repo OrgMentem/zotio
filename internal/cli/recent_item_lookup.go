@@ -5,6 +5,7 @@ package cli
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,7 +23,8 @@ const recentItemLookupLimit = 50
 const recentItemClockSkew = 2 * time.Minute
 
 // findRecentlyAddedItemKey resolves the key of an item created after floor that
-// matches title and itemType, returning "" unless the match is unambiguous.
+// matches title and itemType and is not in prior (the keys seen before the
+// write), returning "" unless the match is unambiguous.
 //
 // Used where a write succeeded but its own response could not name the key:
 // Zotero's connector reports only a title for a recognised PDF, and can return
@@ -33,11 +35,12 @@ const recentItemClockSkew = 2 * time.Minute
 //
 // Returns the key and how many recently added items matched the title, so a
 // caller can distinguish "not there" from "ambiguous" and refuse to guess.
-func findRecentlyAddedItemKey(c *client.Client, title, itemType string, floor time.Time) (key string, matched int, err error) {
+func findRecentlyAddedItemKey(c *client.Client, title, itemType string, floor time.Time, prior map[string]bool) (key string, matched int, err error) {
 	keys, err := findRecentlyAddedItemKeys(c, title, itemType, floor)
 	if err != nil {
 		return "", 0, err
 	}
+	keys = slices.DeleteFunc(keys, func(key string) bool { return prior[key] })
 	if len(keys) != 1 {
 		return "", len(keys), nil
 	}

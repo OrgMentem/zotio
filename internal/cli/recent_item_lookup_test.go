@@ -82,7 +82,7 @@ func TestFindRecentlyAddedItemKey(t *testing.T) {
 			t.Cleanup(srv.Close)
 
 			c := client.New(&config.Config{BaseURL: srv.URL + "/users/0"}, time.Second, 0)
-			key, matched, err := findRecentlyAddedItemKey(c, "Paper", "journalArticle", floor)
+			key, matched, err := findRecentlyAddedItemKey(c, "Paper", "journalArticle", floor, nil)
 			if err != nil {
 				t.Fatalf("findRecentlyAddedItemKey: %v", err)
 			}

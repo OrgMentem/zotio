@@ -490,6 +490,8 @@ type localZoteroFake struct {
 	saved       []map[string]any
 	updateFails bool
 	pingStatus  int
+	existing    []string // titles of books the library held before any save
+	saveLost    bool     // saveItems never makes the item visible
 }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
@@ -550,7 +552,9 @@ func (f *localZoteroFake) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.saveItems++
-		f.saved = append(f.saved, body.Items...)
+		if !f.saveLost {
+			f.saved = append(f.saved, body.Items...)
+		}
 		if f.saveStatus != 0 {
 			http.Error(w, `{"error":"save failed"}`, f.saveStatus)
 			return
@@ -573,6 +577,12 @@ func (f *localZoteroFake) handle(w http.ResponseWriter, r *http.Request) {
 			rows = append(rows, map[string]any{"key": "SAVEDKEY", "data": map[string]any{
 				"key": "SAVEDKEY", "title": item["title"], "itemType": item["itemType"],
 				"dateAdded": time.Now().UTC().Format(time.RFC3339),
+			}})
+		}
+		for i, title := range f.existing {
+			rows = append(rows, map[string]any{"key": fmt.Sprintf("OLDITEM%d", i+2), "data": map[string]any{
+				"title": title, "itemType": "book",
+				"dateAdded": time.Now().UTC().Add(-30 * time.Second).Format(time.RFC3339),
 			}})
 		}
 		_ = json.NewEncoder(w).Encode(rows)
@@ -720,5 +730,37 @@ func TestConnectorTargetRefusedOnWebRoute(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An item with the same title and type, added minutes earlier, is never
+// reported as the one this save created.
+func TestConnectorCreateIgnoresItemsFromBeforeTheSave(t *testing.T) {
+	cases := []struct {
+		name       string
+		saveStatus int
+		saveLost   bool
+		wantKey    string
+		wantErr    string
+	}{
+		{name: "failed save creates nothing", saveStatus: http.StatusInternalServerError, saveLost: true, wantErr: "unresolved"},
+		{name: "new item not yet visible", saveLost: true},
+		{name: "failed save that did commit", saveStatus: http.StatusInternalServerError, wantKey: "SAVEDKEY"},
+		{name: "saved", wantKey: "SAVEDKEY"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := startLocalZoteroFake(t)
+			fake.existing = []string{"Editorial"}
+			fake.saveStatus, fake.saveLost = tc.saveStatus, tc.saveLost
+			res, err := routeCreateItemVia(context.Background(), fake.flags(t, "connector"), "connector", nil,
+				map[string]any{"title": "Editorial", "itemType": "book"}, "", false)
+			if (err != nil) != (tc.wantErr != "") || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+			if res.WebKey != tc.wantKey {
+				t.Fatalf("key = %q, want %q", res.WebKey, tc.wantKey)
+			}
+		})
 	}
 }
