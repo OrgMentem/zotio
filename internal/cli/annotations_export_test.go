@@ -417,3 +417,22 @@ func TestAnnotationsExportPagesThroughAttachmentsAndAnnotations(t *testing.T) {
 		t.Fatalf("exported %d annotations, want all %d across pages", got, total)
 	}
 }
+
+// --compact used to apply the flat list allow-list to the grouped rows, which
+// dropped "annotations": the export succeeded and carried no annotation.
+func TestAnnotationsExportCompactKeepsAnnotations(t *testing.T) {
+	annotationsExportTestServer(t)
+	out, err := runAnnotationsExportTest(t, &rootFlags{asJSON: true, compact: true, dataSource: "live", noCache: true})
+	if err != nil {
+		t.Fatalf("annotations export --compact: %v", err)
+	}
+	var env struct {
+		Results []annotationExportItem `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("decode envelope: %v; output=%q", err, out)
+	}
+	if len(env.Results) != 1 || len(env.Results[0].Annotations) != 3 || env.Results[0].Annotations[0].Text != "text ANN3" {
+		t.Fatalf("results = %+v, want PAPER1 with its 3 annotations", env.Results)
+	}
+}
