@@ -158,7 +158,7 @@ Skipped (precondition unmet)
     Fix: zotio library health --for quick --verify-files
 
 Remediation plan (preview-first)
-  duplicate_candidates — zotio items duplicates resolve --doi (preview first; add --yes after review)
+  duplicate_candidates — zotio items duplicates resolve --doi (preview first; the apply also needs --allow-destructive)
 ```
 
 Three properties make it suitable for gating:
@@ -169,10 +169,11 @@ Three properties make it suitable for gating:
 
 ### CI for your bibliography
 
-`--badge` renders any health run as a [shields.io endpoint](https://shields.io/badges/endpoint-badge) JSON artifact — `healthy` green, findings yellow, gate-failure red, `setup required` orange, and grey `no findings (N checks skipped)` when a selected check did not run:
+`--badge` renders any health run as a [shields.io endpoint](https://shields.io/badges/endpoint-badge) JSON artifact — `healthy` green, findings yellow, gate-failure red, `setup required` orange, and grey `no findings (N checks skipped)` when a check was skipped:
 
 ```yaml
 # .github/workflows/bibliography.yml (excerpt)
+# job env: ZOTERO_API_KEY, and ZOTERO_BASE_URL=https://api.zotero.org/users/<id>
 - run: zotio sync
 - run: zotio library health --for citation --fail-on high --badge > badge.json
   # exit 11 fails the job when the bar isn't met; badge.json says why
@@ -194,7 +195,7 @@ Mutation-envelope writes — `items enrich`, `tags audit fix`, `items duplicates
 
 - **Preview is the default.** You get a plan/result envelope with zero changes. `--yes` applies; `--dry-run` always wins.
 - **A preview predicts the apply.** It runs the same reads and evaluates the same gates (`--max-changes`, `--allow-destructive`, local input checks) as `--yes`. A preview that apply would refuse prints `ok:false` with `error:{code,message}` and exits with the code apply would use. A destructive preview shows `ok:true` only with `--allow-destructive`; a conflict exits `1` in preview and apply alike.
-- **`--dry-run` suppresses command writes.** No Zotero write, command output file or its `.lock` sibling, config save, or mirror write-through. Reads still run. Delivery is separate: `--deliver file:<path>` still locks and writes its target, and webhook delivery still sends the output. `sync`, `watch`, and `init` cannot preview and reject `--dry-run` with exit 2.
+- **`--dry-run` suppresses command writes.** No Zotero write, command output file or its `.lock` sibling, config save, or mirror write-through. Reads still run. Delivery is separate: `--deliver file:<path>` still locks and writes its target, and webhook delivery still sends the output. `sync`, `workflow archive`, `watch`, and `init` cannot preview and reject `--dry-run` with exit 2.
 - **`--agent` does *not* auto-apply.** Agent mode sets JSON + non-interactive defaults, but a write still needs an explicit `--yes`.
 - **Gates cap the blast radius.** `--max-changes` defaults to 500 (50 under `--agent`); irreversible ops (merge, permanent delete, collection delete, `import snapshot` updates, `creators rename`, `creators audit fix`, `vault resolve --keep-vault|--keep-remote`) refuse to run without `--allow-destructive`.
 - **Read-your-writes.** Supported mutation-envelope writes update an existing local mirror when they apply; a follow-up mirror read can see the change without another `sync`.
@@ -432,7 +433,7 @@ Install the `zotio-mcp` binary and add to `~/Library/Application Support/Claude/
 
 </details>
 
-The `ZOTERO_API_KEY` is optional for read-only local-desktop use (the local API needs no key); set it to enable writes and reach group libraries.
+The `ZOTERO_API_KEY` is optional for reads and new items through the desktop app; set it to edit items and to write to group libraries.
 
 ---
 
@@ -448,7 +449,7 @@ The `ZOTERO_API_KEY` is optional for read-only local-desktop use (the local API 
 printf %s "$ZOTERO_API_KEY" | zotio auth set-token --stdin     # or export ZOTERO_API_KEY=<key>
 ```
 
-Generate a key at <https://www.zotero.org/settings/keys>. The first Web API write prints a one-time stderr notice naming the target. A key is also needed for remote Web API reads, including group libraries. Supported `--data-source local` reads use a synced mirror without the desktop app or a key. Run `zotio doctor` to see a `writes:` line reporting whether write-back is available.
+Generate a key at <https://www.zotero.org/settings/keys>. The first Web API write prints a one-time stderr notice naming the target. To read while the desktop app is closed, set a key and `ZOTERO_BASE_URL=https://api.zotero.org/users/<id>`. Supported `--data-source local` reads use a synced mirror without the desktop app or a key. Run `zotio doctor` to see a `writes:` line reporting whether write-back is available.
 
 ---
 
@@ -523,9 +524,9 @@ An explicit `--config` path must exist, or the command exits 10. Exceptions are 
 
 | Variable | Default | Description |
 |---|---|---|
-| `ZOTERO_API_KEY` | unset | Required for writes (routed to the Zotero Web API), group libraries, and access while the desktop app is closed. Local desktop reads need no key. Configure once by piping the token into `zotio auth set-token --stdin`. |
+| `ZOTERO_API_KEY` | unset | Required for writes that go to the Zotero Web API and for Web API reads (see `ZOTERO_BASE_URL`). Local desktop reads need no key. Configure once by piping the token into `zotio auth set-token --stdin`. |
 | `ZOTERO_USER_ID` | from config | Overrides the Web API user ID, so writes route without a `keys/current` lookup. |
-| `ZOTERO_BASE_URL` | config value | Overrides the API base URL (used for tests and mock servers). |
+| `ZOTERO_BASE_URL` | config value | Overrides the API base URL. Set `https://api.zotero.org/users/<id>` to read from the Web API while the desktop app is closed. |
 | `ZOTERO_CONFIG` | `config.toml` in the config directory | Path of the config file to load. |
 | `ZOTERO_PROFILE` | unset | Profile name; the `--profile` flag takes precedence. `zotio-mcp` also reports it at startup. |
 | `ZOTERO_PROFILE_DIR` | auto-discovered | Pins the Zotero desktop profile directory instead of discovering it. |

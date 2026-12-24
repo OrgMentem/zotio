@@ -58,7 +58,7 @@ If your library has items without PDFs, [*papio*](https://github.com/orgmentem/p
 - **[Use in a coding agent](guide/agent-skill.md)** — drive the CLI from Claude Code or any agent (or via MCP).
 - **[Highlights](reference/highlights.md)** — the hero features `zotio which` resolves against.
 - **[Capabilities & trust model](reference/capabilities.md)** — read/write classification for every command.
-- **[Zotero API behavior](concepts/zotero-api.md)** — local vs. Web API, GET-only, schema.
+- **[Zotero API behavior](concepts/zotero-api.md)** — local vs. Web API, writes, schema.
 - **[Safe-by-default writes](concepts/write-safety.md)** — how the mutation engine protects your library.
 
 </div>
