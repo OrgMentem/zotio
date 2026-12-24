@@ -1539,3 +1539,50 @@ func TestResolveLocalKeyedReadExitCodes(t *testing.T) {
 		t.Fatalf("absent mirror err = %v (exit %d), want exit 9", err, ExitCode(err))
 	}
 }
+
+// Every schema command labels its read "schema" whichever endpoint it reads, so
+// the mirror must answer from that endpoint's own rows.
+func TestResolveReadLocalSchema(t *testing.T) {
+	seedLocalParityDB(t, "schema", `{"itemType":"book","localized":"Book"}`)
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.UpsertBatch("schema-item-fields", []json.RawMessage{json.RawMessage(`{"field":"title","localized":"Title"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertKeyed("schema-item-type-fields", []string{"book"}, []json.RawMessage{json.RawMessage(`[{"field":"ISBN"}]`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	flags := &rootFlags{dataSource: "local", noCache: true, timeout: time.Second}
+	for _, tc := range []struct {
+		path     string
+		itemType string
+		want     string
+	}{
+		{"/itemTypes", "", `"book"`},
+		{"/itemFields", "", `"title"`},
+		{"/itemTypeFields", "book", `"ISBN"`},
+		{"/itemTypeFields", "map", ""},
+		{"/itemTypeCreatorTypes", "book", ""},
+		{"/creatorFields", "", ""},
+	} {
+		// The template command passes isList, the schema commands do not.
+		for _, isList := range []bool{false, true} {
+			data, _, err := resolveRead(context.Background(), nil, flags, "schema", isList, tc.path, map[string]string{"itemType": tc.itemType}, nil)
+			if tc.want == "" {
+				if err == nil || ExitCode(err) != 9 {
+					t.Errorf("%s %s: got %s, %v; want exit 9 for rows never mirrored", tc.path, tc.itemType, data, err)
+				}
+				continue
+			}
+			var rows []map[string]any
+			if err != nil || json.Unmarshal(data, &rows) != nil || len(rows) != 1 || !strings.Contains(string(data), tc.want) {
+				t.Errorf("%s %s = %s, %v; want one row with %s", tc.path, tc.itemType, data, err, tc.want)
+			}
+		}
+	}
+}

@@ -497,6 +497,9 @@ func resolveLocal(ctx context.Context, resourceType string, isList bool, path st
 		trashProv.Scoped = true
 		return data, trashProv, nil
 	}
+	if resourceType == "schema" {
+		return resolveLocalSchema(ctx, db, path, params, reason)
+	}
 	// /collections/top is a scoped endpoint, not a collection keyed "top".
 	// Local parity for top-level collection filtering is not implemented.
 	if resourceType == "collections" && strings.Trim(path, "/") == "collections/top" {
@@ -587,6 +590,45 @@ func resolveLocal(ctx context.Context, resourceType string, isList bool, path st
 		return nil, DataProvenance{}, fmt.Errorf("querying local store: %w", err)
 	}
 	return item, prov, nil
+}
+
+// localSchemaResources names the mirrored resource of each schema endpoint.
+var localSchemaResources = map[string]string{
+	"/itemTypes":            "schema",
+	"/itemFields":           "schema-item-fields",
+	"/creatorFields":        "schema-creator-fields",
+	"/itemTypeFields":       "schema-item-type-fields",
+	"/itemTypeCreatorTypes": "schema-item-type-creator-types",
+}
+
+// resolveLocalSchema answers a schema endpoint from the mirror. Every schema
+// command labels its read "schema", so the path decides the resource. The two
+// per-type endpoints are mirrored as one whole response per item type.
+func resolveLocalSchema(ctx context.Context, db *store.Store, path string, params map[string]string, reason string) (json.RawMessage, DataProvenance, error) {
+	resource, ok := localSchemaResources[path]
+	if !ok {
+		return nil, DataProvenance{}, preconditionErr(fmt.Errorf("%s is not mirrored; it requires the live API", path))
+	}
+	var data json.RawMessage
+	var err error
+	if itemType := params["itemType"]; itemType != "" {
+		data, err = db.GetContext(ctx, resource, itemType)
+	} else {
+		var rows []json.RawMessage
+		if rows, err = db.ListContext(ctx, resource, 0); err == nil && len(rows) == 0 {
+			err = store.ErrNotFound
+		}
+		if err == nil {
+			data, err = json.Marshal(rows)
+		}
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, DataProvenance{}, preconditionErr(fmt.Errorf("%s is not in the local mirror for this request; run 'zotio sync --resources %s' first", path, resource))
+	}
+	if err != nil {
+		return nil, DataProvenance{}, fmt.Errorf("querying local store: %w", err)
+	}
+	return data, localProvenanceContext(ctx, db, resource, reason), nil
 }
 
 // reproducibleLocalParams are request params a generic local list read can
