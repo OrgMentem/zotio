@@ -293,7 +293,11 @@ func checkSyncedStorePrecondition(ctx context.Context, _ *rootFlags, cmd *cobra.
 	// These commands inspect items, not arbitrary mirrored resources. An
 	// empty completed items pass is ready; an unfinished first pass is not.
 	if commandNeedsItemsMirror(cmd) {
-		return importItemsMirrorReady(ctx, s)
+		ready, detail, err := importItemsMirrorReady(ctx, s)
+		if !ready && err == nil && !strings.HasPrefix(commandRegistryPath(cmd), "import ") {
+			detail = "the items mirror has no completed sync pass, so results would cover only part of the library"
+		}
+		return ready, detail, err
 	}
 	state, err := readSyncHintState(s, "")
 	if err != nil {
@@ -316,10 +320,17 @@ func checkSyncedStorePrecondition(ctx context.Context, _ *rootFlags, cmd *cobra.
 	return true, "", nil
 }
 
+// commandNeedsItemsMirror lists the commands whose answer is wrong, not just
+// short, on a partial items mirror: an audit that saw no items reports none
+// broken.
 func commandNeedsItemsMirror(cmd *cobra.Command) bool {
 	if cmd != nil {
 		switch commandRegistryPath(cmd) {
-		case "import scan", "import resolve", "import discover", "import monitor", "items find", "items duplicates resolve":
+		case "import scan", "import resolve", "import discover", "import monitor", "items find",
+			"items duplicates", "items duplicates resolve",
+			"items audit", "items authors", "items bibcheck", "items retract-check",
+			"tags audit", "tags audit fix", "tags inventory",
+			"creators audit", "creators audit fix", "creators rename":
 			return true
 		}
 	}
