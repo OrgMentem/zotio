@@ -27,9 +27,14 @@ const citationHTML = `<!doctype html><html><head>
 
 func TestExtractDOIFromURL(t *testing.T) {
 	cases := map[string]string{
-		"https://doi.org/10.1234/abc.def":                  "10.1234/abc.def",
-		"https://publisher.example/articles/10.5555/x.pdf": "10.5555/x",
-		"https://example.com/no-doi-here":                  "",
+		"https://doi.org/10.1234/abc.def":                                                               "10.1234/abc.def",
+		"https://publisher.example/articles/10.5555/x.pdf":                                              "10.5555/x",
+		"https://example.com/no-doi-here":                                                               "",
+		"https://journals.plos.org/plosone/article/file?id=10.1371/journal.pone.0012345&type=printable": "10.1371/journal.pone.0012345",
+		"https://www.frontiersin.org/articles/10.3389/fpsyg.2020.00001/pdf":                             "10.3389/fpsyg.2020.00001",
+		"https://www.biorxiv.org/content/10.1101/2020.01.01.123456v2.full.pdf":                          "10.1101/2020.01.01.123456",
+		"https://link.example/10.1016%2FS0140-6736%2820%2930183-5":                                      "10.1016/S0140-6736(20)30183-5",
+		"https://doi.org/10.1000/a/full":                                                                "10.1000/a/full",
 	}
 	for in, want := range cases {
 		if got := extractDOIFromURL(in); got != want {

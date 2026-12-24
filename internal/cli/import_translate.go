@@ -27,9 +27,12 @@ import (
 )
 
 var (
-	doiInURLRE  = regexp.MustCompile(`10\.\d{4,9}/[^\s"'<>?#]+`)
-	doiShapeRE  = regexp.MustCompile(`^10\.\d{4,9}/\S+$`)
-	doiOrgURLRE = regexp.MustCompile(`(?i)^(?:https?://(?:dx\.)?doi\.org/|doi:\s*|info:doi/|urn:doi:)\S+`)
+	doiInURLRE = regexp.MustCompile(`10\.\d{4,9}/[^\s"'<>?#]+`)
+	urlDOIRE   = regexp.MustCompile(`10\.\d{4,9}(?:/|%2[Ff])[^\s"'<>?#&]+`)
+	// bioRxiv and medRxiv links name a version of the preprint after its DOI.
+	bioRxivVersionRE = regexp.MustCompile(`^(10\.(?:1101|64898)/.*\d)v\d+$`)
+	doiShapeRE       = regexp.MustCompile(`^10\.\d{4,9}/\S+$`)
+	doiOrgURLRE      = regexp.MustCompile(`(?i)^(?:https?://(?:dx\.)?doi\.org/|doi:\s*|info:doi/|urn:doi:)\S+`)
 	// A '>' inside a quoted attribute value does not end the tag.
 	metaTagRE      = regexp.MustCompile(`(?is)<meta\b(?:=\s*"[^"]*"|=\s*'[^']*'|[^>])*?>`)
 	metaCharsetRE  = regexp.MustCompile(`(?i)\bcharset\s*=\s*["']?\s*([a-z0-9_:.-]+)`)
@@ -168,16 +171,19 @@ func fallbackWebpageItem(rawURL, accessDate string) map[string]any {
 }
 
 // extractDOIFromURL pulls a DOI out of a URL (e.g. publisher article or PDF
-// links), trimming a trailing .pdf and stray punctuation.
+// links), without what the link adds: a query, ".pdf", "/full", a version.
 func extractDOIFromURL(rawURL string) string {
-	m := doiInURLRE.FindString(rawURL)
-	if m == "" {
+	m, err := url.PathUnescape(urlDOIRE.FindString(rawURL))
+	if err != nil || m == "" {
 		return ""
+	}
+	if parsed, err := url.Parse(rawURL); err != nil || !isDOIResolverHost(parsed.Hostname()) {
+		m = trimDOIURLSuffix(m)
 	}
 	m = strings.TrimSuffix(m, ".pdf")
 	m = strings.TrimSuffix(m, ".full")
-	m = strings.TrimRight(m, ".,);]")
-	return normalizeDOI(m)
+	m = bioRxivVersionRE.ReplaceAllString(m, "$1")
+	return normalizeDOI(trimUnbalancedClosers(strings.TrimRight(m, ".,;]")))
 }
 
 // crossRefItemFromDOI fetches a work by DOI and maps it to a Zotero item,
