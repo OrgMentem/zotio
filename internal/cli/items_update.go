@@ -95,6 +95,10 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 				}
 			}
 
+			if err := trimBodyTags(body); err != nil {
+				return err
+			}
+
 			// Keep the planning read live in both modes: a missing item still
 			// fails, and previews can show the current values of replaced lists.
 			// A preview can leave expected_version at 0 when the read has no
@@ -178,6 +182,24 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&stdinBody, "stdin", false, "Read request body as JSON from stdin")
 
 	return cmd
+}
+
+// trimBodyTags trims the tag names an update body writes, as the server will,
+// so the plan, journal and mirror hold the names that are stored. The server
+// drops a blank name, so one is refused.
+func trimBodyTags(body map[string]any) error {
+	tags, _ := body["tags"].([]any)
+	for _, raw := range tags {
+		tag, _ := raw.(map[string]any)
+		name, ok := tag["tag"].(string)
+		if !ok {
+			continue
+		}
+		if tag["tag"] = trimTagName(name); tag["tag"] == "" {
+			return usageErr(fmt.Errorf("tag must not be blank"))
+		}
+	}
+	return nil
 }
 
 // itemsUpdateChanges derives one mutation.Change per field the update body

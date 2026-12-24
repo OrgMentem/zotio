@@ -181,3 +181,38 @@ func TestCollectionsUpdateNullParentMeansTopLevel(t *testing.T) {
 		t.Fatalf("writes = %+v, want parentCollection false", got)
 	}
 }
+
+func TestNewTagNamesAreTrimmedAsTheServerDoes(t *testing.T) {
+	item := `{"key":"ITEMAB23","version":7,"data":{"key":"ITEMAB23","tags":[{"tag":"old"}]}}`
+	reads := map[string]string{"/items": "[" + item + "]", "/items/ITEMAB23": item}
+	add := func(f *rootFlags) *cobra.Command { return newItemsTagsAddCmd(f) }
+	for name, tc := range map[string]struct {
+		cmd  func(*rootFlags) *cobra.Command
+		args []string
+		want string // tag name written; empty means refused
+	}{
+		"rename":       {newTagsRenameCmd, []string{"--from", "old", "--to", " bar \t"}, "bar"},
+		"rename blank": {newTagsRenameCmd, []string{"--from", "old", "--to", " "}, ""},
+		"add":          {add, []string{"ITEMAB23", "--tag", "foo \n"}, "foo"},
+		"add blank":    {add, []string{"ITEMAB23", "--tag", " "}, ""},
+		"update":       {newItemsUpdateCmd, []string{"ITEMAB23", "--tags", `[{"tag":" baz "}]`}, "baz"},
+		"update blank": {newItemsUpdateCmd, []string{"ITEMAB23", "--tags", `[{"tag":" "}]`}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			writes := semanticsServer(t, reads)
+			_, err := runSemanticsCmd(tc.cmd(semanticsFlags()), "", tc.args...)
+			got := writes()
+			if tc.want == "" {
+				mention := "blank"
+				if name == "add blank" {
+					mention = "empty"
+				}
+				wantRefusal(t, err, got, mention)
+				return
+			}
+			if err != nil || len(got) != 1 || !strings.Contains(got[0].body, `{"tag":"`+tc.want+`"}`) {
+				t.Fatalf("err = %v, writes = %+v, want tag %q", err, got, tc.want)
+			}
+		})
+	}
+}
