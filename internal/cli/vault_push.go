@@ -1180,6 +1180,10 @@ func writeNoteState(path string, st pushState) error {
 // it after the notes-end marker (outside the user region), else at EOF.
 func replaceOrInsertStateComment(body string, st pushState) string {
 	comment := stateComment(st)
+	eol := "\n"
+	if strings.Contains(body, "\r\n") {
+		eol = "\r\n"
+	}
 	if i := strings.Index(body, vaultStatePrefix); i >= 0 {
 		if rel := strings.Index(body[i:], " -->"); rel >= 0 {
 			return body[:i] + comment + body[i+rel+len(" -->"):]
@@ -1189,16 +1193,16 @@ func replaceOrInsertStateComment(body string, st pushState) string {
 		// stub in place and inserting a second comment that would make the next
 		// parse span both.
 		lineEnd := len(body)
-		if nl := strings.IndexByte(body[i:], '\n'); nl >= 0 {
+		if nl := strings.Index(body[i:], eol); nl >= 0 {
 			lineEnd = i + nl
 		}
 		return body[:i] + comment + body[lineEnd:]
 	}
 	if ei := strings.Index(body, vaultNotesEnd); ei >= 0 {
 		insertAt := ei + len(vaultNotesEnd)
-		return body[:insertAt] + "\n" + comment + body[insertAt:]
+		return body[:insertAt] + eol + comment + body[insertAt:]
 	}
-	return strings.TrimRight(body, "\n") + "\n" + comment + "\n"
+	return strings.TrimRight(body, "\r\n") + eol + comment + eol
 }
 
 // --- conflict artifacts ---

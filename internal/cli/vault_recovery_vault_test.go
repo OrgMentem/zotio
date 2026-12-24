@@ -628,3 +628,19 @@ func TestVaultCRLFEraBaselineStaysUnchanged(t *testing.T) {
 		t.Fatalf("push = %+v, want unchanged", plan.result)
 	}
 }
+
+// Every way to write the state comment keeps a CRLF note CRLF, or the next sync
+// would rewrite the note only for its line endings.
+func TestVaultStateCommentKeepsCRLF(t *testing.T) {
+	st := vaultRecoveryBaseline("one")
+	for name, lines := range map[string][]string{
+		"after the notes": {"# T", vaultNotesBegin, "one", vaultNotesEnd, "tail", ""},
+		"end of file":     {"# T", "tail", ""},
+		"truncated":       {"# T", vaultStatePrefix + "{", "tail", ""},
+	} {
+		got := replaceOrInsertStateComment(strings.Join(lines, "\r\n"), st)
+		if strings.Contains(strings.ReplaceAll(got, "\r\n", ""), "\n") || !strings.Contains(got, stateComment(st)+"\r\n") {
+			t.Errorf("%s: mixed line endings in %q", name, got)
+		}
+	}
+}
