@@ -5,10 +5,12 @@ package cli
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -279,5 +281,100 @@ func TestSyncFulltextNullIndexRetainsCheckpoint(t *testing.T) {
 	}
 	if v, _, _ := db.StoredLibraryVersionContext(context.Background(), "fulltext"); v != 9 {
 		t.Errorf("fulltext checkpoint after recovery = %d, want 9", v)
+	}
+}
+
+// Zotero stores version 0 for text it indexed locally, so a reindexed document
+// is listed at 0 again, or drops from a synced version to 0. A restored
+// library lists a lower version. Each must be fetched again.
+func TestSyncFulltextRefetchesUnidentifiedOrRevertedVersions(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, after int
+	}{
+		{name: "local reindex", before: 0, after: 0},
+		{name: "synced document reindexed", before: 7, after: 0},
+		{name: "restored lower version", before: 7, after: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var version atomic.Int64
+			var content atomic.Value
+			mux := http.NewServeMux()
+			mux.HandleFunc("/fulltext", func(w http.ResponseWriter, r *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"ATT1":%d}`, version.Load())
+			})
+			mux.HandleFunc("/items/ATT1/fulltext", func(w http.ResponseWriter, r *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"content":%q}`, content.Load())
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+
+			c := client.New(&config.Config{BaseURL: srv.URL}, 5*time.Second, 0)
+			c.NoCache = true
+			db, err := store.OpenWithContext(context.Background(), filepath.Join(t.TempDir(), "data.db"))
+			if err != nil {
+				t.Fatalf("open store: %v", err)
+			}
+			defer db.Close()
+			for _, pass := range []struct {
+				version int
+				content string
+			}{{tc.before, "old text"}, {tc.after, "new text"}} {
+				version.Store(int64(pass.version))
+				content.Store(pass.content)
+				if err := syncFulltext(context.Background(), c, db, false); err != nil {
+					t.Fatalf("syncFulltext: %v", err)
+				}
+			}
+			data, ok, err := db.Fulltext("ATT1")
+			if err != nil || !ok || !strings.Contains(string(data), "new text") {
+				t.Fatalf("Fulltext(ATT1) = %s (ok=%v, err=%v), want the new text", data, ok, err)
+			}
+		})
+	}
+}
+
+// A version-0 document is fetched on every pass. When the plane no longer has
+// its text the stored copy stays; any other failure stays a failure.
+func TestSyncFulltextKeepsCopyOfMissingUnsyncedDocument(t *testing.T) {
+	var status atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("/fulltext", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"ATT1":0}`)
+	})
+	mux.HandleFunc("/items/ATT1/fulltext", func(w http.ResponseWriter, r *http.Request) {
+		if code := int(status.Load()); code != http.StatusOK {
+			w.WriteHeader(code)
+			return
+		}
+		_, _ = io.WriteString(w, `{"content":"kept text"}`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c := client.New(&config.Config{BaseURL: srv.URL}, 5*time.Second, 0)
+	c.NoCache = true
+	db, err := store.OpenWithContext(context.Background(), filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer db.Close()
+	status.Store(http.StatusOK)
+	if err := syncFulltext(context.Background(), c, db, false); err != nil {
+		t.Fatalf("first pass: %v", err)
+	}
+	status.Store(http.StatusNotFound)
+	for _, full := range []bool{false, true} {
+		if err := syncFulltext(context.Background(), c, db, full); err != nil {
+			t.Fatalf("pass over missing text (full=%v): %v", full, err)
+		}
+	}
+	data, ok, err := db.Fulltext("ATT1")
+	if err != nil || !ok || !strings.Contains(string(data), "kept text") {
+		t.Fatalf("Fulltext(ATT1) = %s (ok=%v, err=%v), want the stored copy", data, ok, err)
+	}
+	status.Store(http.StatusForbidden)
+	if err := syncFulltext(context.Background(), c, db, false); err == nil {
+		t.Fatal("pass over forbidden text succeeded")
 	}
 }
