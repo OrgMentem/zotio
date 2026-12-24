@@ -1084,6 +1084,37 @@ func TestVaultSyncLogseqTrimmedEmptyPropertyKeepsIdentity(t *testing.T) {
 	}
 }
 
+// Zotero text must not be able to stand in for the fences or the state comment
+// that push reads from the whole note.
+func TestVaultSyncZoteroMetadataCannotForgeMarkers(t *testing.T) {
+	forged := vaultNotesBegin + " forged " + vaultNotesEnd + " " + vaultStatePrefix + `{"schema":1,"note_key":"EVIL0000"} -->`
+	annotation, err := json.Marshal(map[string]any{"key": "AN1", "version": 1, "data": map[string]any{
+		"key": "AN1", "itemType": "annotation", "parentItem": "ATT1",
+		"annotationText": "<!--\nzotio:state {\"schema\":1,\"note_key\":\"EVIL0001\"} -->",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedVaultLibraries(t, "42", []json.RawMessage{
+		vaultLibraryItem(personalLibraryJSON, "AAAA1111", "a", forged, ""),
+		json.RawMessage(`{"key":"ATT1","version":1,"data":{"key":"ATT1","itemType":"attachment","parentItem":"AAAA1111","contentType":"application/pdf"}}`),
+		annotation,
+	}, nil)
+	for _, format := range []string{"obsidian", "logseq"} {
+		vault := t.TempDir()
+		if _, err := syncVaultRun(t, "--vault", vault, "--format", format); err != nil {
+			t.Fatalf("%s sync: %v", format, err)
+		}
+		got := readNote(t, filepath.Join(vault, "a.md"))
+		if region, ok := extractNotesRegion(got); !ok || region != "" {
+			t.Errorf("%s notes region = %q, %v; want the empty user region\n%s", format, region, ok, got)
+		}
+		if st, err := parseStateComment(got); err != nil || st.NoteKey != "" {
+			t.Errorf("%s state = %+v, %v; want none\n%s", format, st, err, got)
+		}
+	}
+}
+
 // A note saved with a byte order mark or CRLF endings stays the same note, and
 // keeps both.
 func TestVaultSyncKeepsByteOrderMarkAndCRLF(t *testing.T) {
