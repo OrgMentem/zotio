@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -55,6 +56,43 @@ func TestReadFirstWritesWaitForAnotherWriter(t *testing.T) {
 		}
 		if err := <-released; err != nil {
 			t.Fatalf("%s: release peer: %v", tc.name, err)
+		}
+	}
+}
+
+// written_at is UTC text, so a marker's age must not depend on the local zone.
+func TestPendingWriteAgeIgnoresTheLocalZone(t *testing.T) {
+	local := time.Local
+	t.Cleanup(func() { time.Local = local })
+
+	for _, offset := range []int{10, -10} {
+		time.Local = time.FixedZone("test", offset*3600)
+		ctx := context.Background()
+		s, err := OpenWithContext(ctx, filepath.Join(t.TempDir(), "data.db"))
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer s.Close()
+		if err := s.RecordPendingWrite("items", "EDITED", []byte(`[{"field":"title","add":"x"}]`)); err != nil {
+			t.Fatalf("record field marker: %v", err)
+		}
+		if err := s.ReapMirroredItem("PURGED"); err != nil {
+			t.Fatalf("record deletion marker: %v", err)
+		}
+
+		past := time.Now().Add(-time.Hour)
+		if got, err := s.UnconfirmedDeletions(ctx, "items", past); err != nil || len(got) != 0 {
+			t.Errorf("UTC%+d: new deletion marker reported as old: %v, %v", offset, got, err)
+		}
+		if got, err := s.ExpirePendingWrites(ctx, "items", past); err != nil || len(got) != 0 {
+			t.Errorf("UTC%+d: new field marker expired early: %v, %v", offset, got, err)
+		}
+		future := time.Now().Add(time.Hour)
+		if got, err := s.UnconfirmedDeletions(ctx, "items", future); err != nil || !slices.Equal(got, []string{"PURGED"}) {
+			t.Errorf("UTC%+d: aged deletion markers = %v, %v; want [PURGED]", offset, got, err)
+		}
+		if got, err := s.ExpirePendingWrites(ctx, "items", future); err != nil || !slices.Equal(got, []string{"EDITED"}) {
+			t.Errorf("UTC%+d: expired field markers = %v, %v; want [EDITED]", offset, got, err)
 		}
 	}
 }
