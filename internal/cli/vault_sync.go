@@ -878,6 +878,7 @@ func sanitizeManagedFenceMarkers(s string) string {
 		vaultAnnEnd, "[zotio annotations marker removed]",
 		vaultNotesBegin, "[zotio notes marker removed]",
 		vaultNotesEnd, "[zotio notes marker removed]",
+		vaultStatePrefix, "[zotio state marker removed] ",
 	)
 	return replacer.Replace(s)
 }
@@ -1257,9 +1258,12 @@ func renderAnnotationBlockIn(library string, anns []annotationSummary) string {
 
 func renderAnnotationLine(library string, a annotationSummary) string {
 	// Annotation content is Zotero-derived text rendered inside a managed region;
-	// neutralize markers.
-	text := strings.TrimSpace(sanitizeManagedFenceMarkers(a.Text))
-	comment := strings.TrimSpace(sanitizeManagedFenceMarkers(a.Comment))
+	// neutralize markers. Flatten first: joining lines can complete a marker.
+	flatten := func(s string) string {
+		return strings.TrimSpace(sanitizeManagedFenceMarkers(strings.ReplaceAll(s, "\n", " ")))
+	}
+	text := flatten(a.Text)
+	comment := flatten(a.Comment)
 	main := text
 	if main == "" {
 		main = comment
@@ -1271,7 +1275,7 @@ func renderAnnotationLine(library string, a annotationSummary) string {
 
 	var b strings.Builder
 	b.WriteString("- ")
-	b.WriteString(strings.ReplaceAll(main, "\n", " "))
+	b.WriteString(main)
 	if a.ParentItem != "" && a.Key != "" {
 		label := "link"
 		if a.Page != "" {
@@ -1281,7 +1285,7 @@ func renderAnnotationLine(library string, a annotationSummary) string {
 	}
 	b.WriteByte('\n')
 	if comment != "" {
-		b.WriteString("  - Note: " + strings.ReplaceAll(comment, "\n", " ") + "\n")
+		b.WriteString("  - Note: " + comment + "\n")
 	}
 	return b.String()
 }
@@ -1312,6 +1316,17 @@ func managedObsidianFrontmatter(meta vaultMeta) []fmEntry {
 	if meta.Library != "" {
 		entries = append(entries, fmEntry{"zotero_library", []string{"zotero_library: " + yamlScalar(meta.Library)}})
 	}
+	return sanitizeEntries(entries)
+}
+
+// sanitizeEntries neutralizes managed markers in rendered Zotero metadata: push
+// searches the whole note for them, properties included.
+func sanitizeEntries(entries []fmEntry) []fmEntry {
+	for _, e := range entries {
+		for i, ln := range e.lines {
+			e.lines[i] = sanitizeManagedFenceMarkers(ln)
+		}
+	}
 	return entries
 }
 
@@ -1336,7 +1351,7 @@ func managedLogseqProps(meta vaultMeta) []fmEntry {
 	if meta.Library != "" {
 		props = append(props, fmEntry{"zotero-library", []string{"zotero-library:: " + logseqPropScalar(meta.Library)}})
 	}
-	return props
+	return sanitizeEntries(props)
 }
 
 // vaultConfig returns the [vault] config section, or nil when unset.
