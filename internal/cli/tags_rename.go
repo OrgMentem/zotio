@@ -42,19 +42,66 @@ type tagRenameUpdate struct {
 // remove the B the user had before.
 type tagRenameLanding struct {
 	targetPresent bool
+	// The manual(0)/automatic(1) types found at apply time. targetType is
+	// meaningful only when targetPresent.
+	aliasType, targetType int
+}
+
+// mergedType is the type of the tag the rename leaves: manual when either side
+// of a merge was manual.
+func (l tagRenameLanding) mergedType() int {
+	if l.targetPresent && l.targetType == 0 {
+		return 0
+	}
+	return l.aliasType
+}
+
+// effective returns what the rename did when that differs from the planned
+// remove/add pair, else nil (see mutation.Op.Effective). The mirror replay
+// keeps an existing target's type, so a type change is spelled out.
+func (u tagRenameUpdate) effective(oldName, newName string) []mutation.Change {
+	l := u.landing
+	if l == nil {
+		return nil
+	}
+	merged := l.mergedType()
+	switch {
+	case l.targetPresent && l.targetType != merged:
+		return []mutation.Change{
+			{Field: "tags", Remove: newName, TagType: l.targetType},
+			{Field: "tags", Remove: oldName, Add: newName, TagType: merged},
+		}
+	case l.aliasType != merged:
+		return []mutation.Change{
+			{Field: "tags", Remove: oldName, TagType: l.aliasType},
+			{Field: "tags", Add: newName, TagType: merged},
+		}
+	case l.aliasType != u.tagType:
+		return []mutation.Change{{Field: "tags", Remove: oldName, Add: newName, TagType: l.aliasType}}
+	}
+	return nil
 }
 
 // revert returns the changes that undo this rename once it was applied, or nil
 // when the apply never recorded what it found on the write plane. Nil leaves
 // the op to journal undo's own inversion, which refuses a replace pair.
 func (u tagRenameUpdate) revert(oldName, newName string) []mutation.Change {
-	if u.landing == nil {
+	l := u.landing
+	if l == nil {
 		return nil
 	}
-	restore := mutation.Change{Field: "tags", Add: oldName, TagType: u.tagType}
-	if !u.landing.targetPresent {
+	restore := mutation.Change{Field: "tags", Add: oldName, TagType: l.aliasType}
+	switch {
+	case !l.targetPresent:
 		// The rename created the target tag, so undo takes it away again.
 		restore.Remove = newName
+	case l.targetType != l.mergedType():
+		// The merge turned an automatic target manual (so the alias was
+		// manual): drop the manual tag, then put the automatic one back. The
+		// first change removes and adds at once, which makes undoing this undo
+		// refuse; replaying it change by change would drop the target tag.
+		restore.Remove = newName
+		return []mutation.Change{restore, {Field: "tags", Add: newName, TagType: l.targetType}}
 	}
 	return []mutation.Change{restore}
 }
@@ -70,6 +117,7 @@ func tagRenameOp(id string, update tagRenameUpdate, oldName, newName string, app
 		Changes:         []mutation.Change{{Field: "tags", Remove: oldName, Add: newName, TagType: update.tagType}},
 		Destructive:     false,
 		Revert:          func() []mutation.Change { return update.revert(oldName, newName) },
+		Effective:       func() []mutation.Change { return update.effective(oldName, newName) },
 		Apply: func() (string, any, error) {
 			return apply(update)
 		},
@@ -84,7 +132,9 @@ func newTagsRenameCmd(flags *rootFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rename --from <oldTag> --to <newTag>",
 		Short: "Rename a tag across matching items",
-		Args:  cobra.NoArgs,
+		Long: "Rename a tag on every item that carries it. When an item already carries the new name, " +
+			"the two tags merge; the merged tag is manual if either one was manual.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if flagFrom == "" {
 				return usageErr(fmt.Errorf("required flag %q not set", "from"))
@@ -234,13 +284,20 @@ func applyTagRenameUpdate(c *client.Client, update tagRenameUpdate) (string, any
 		wrapped := fmt.Errorf("parsing item %s from the write plane: %w", update.key, err)
 		return "failed", wrapped.Error(), wrapped
 	}
-	tags, changed, _, targetPresent, err := renamedItemTags(current, update.oldTag, update.newTag)
+	tags, changed, aliasType, targetPresent, err := renamedItemTags(current, update.oldTag, update.newTag)
 	if err != nil {
 		wrapped := fmt.Errorf("item %s: %w", update.key, err)
 		return "failed", wrapped.Error(), wrapped
 	}
 	if update.landing != nil {
-		update.landing.targetPresent = targetPresent
+		before, err := itemDataTags(currentData)
+		if err != nil {
+			return "failed", err.Error(), err
+		}
+		*update.landing = tagRenameLanding{targetPresent: targetPresent, aliasType: aliasType}
+		if targetPresent && !itemHasTagType(before, update.newTag, 0) {
+			update.landing.targetType = 1
+		}
 	}
 	if !changed {
 		return "no_op", map[string]any{
@@ -356,7 +413,7 @@ func buildTagRenameUpdates(data json.RawMessage, oldTag, newTag string) ([]tagRe
 // renamedItemTags returns the item's tag list with oldTag renamed to newTag, and
 // whether that changed anything. targetPresent reports that the item already
 // carried newTag before the rename, so the rename merged into it instead of
-// creating it.
+// creating it. A merged tag is manual if either side was, whatever the order.
 func renamedItemTags(item map[string]any, oldTag, newTag string) (renamed []any, changed bool, tagType int, targetPresent bool, err error) {
 	dataObj, ok := item["data"].(map[string]any)
 	if !ok {
@@ -368,7 +425,7 @@ func renamedItemTags(item map[string]any, oldTag, newTag string) (renamed []any,
 	}
 
 	renamed = make([]any, 0, len(rawTags))
-	seen := make(map[string]struct{}, len(rawTags))
+	seen := make(map[string]int, len(rawTags)) // name -> index in renamed
 	for _, rawTag := range rawTags {
 		tagObj, ok := rawTag.(map[string]any)
 		if !ok {
@@ -392,10 +449,13 @@ func renamedItemTags(item map[string]any, oldTag, newTag string) (renamed []any,
 			targetPresent = true
 		}
 		if ok {
-			if _, exists := seen[tagName]; exists {
+			if at, exists := seen[tagName]; exists {
+				if kept, ok := renamed[at].(map[string]any); ok && tagName == newTag && itemTagType(copied) == 0 && itemTagType(kept) != 0 {
+					renamed[at] = copied
+				}
 				continue
 			}
-			seen[tagName] = struct{}{}
+			seen[tagName] = len(renamed)
 		}
 		renamed = append(renamed, copied)
 	}
