@@ -706,3 +706,17 @@ func TestCreatorsAuditCanonicalPrefersMixedCaseThenCount(t *testing.T) {
 		}
 	}
 }
+
+func TestCreatorsAuditOneRuneCJKGivenNameIsNotAnInitial(t *testing.T) {
+	for _, pair := range [][2]string{{"王, 伟", "王, 伟明"}, {"김, 민", "김, 민수"}, {"佐藤, あ", "佐藤, あい"}} {
+		groups := buildCreatorVariantGroups([]*creatorOccurrence{
+			creatorAuditTestOccurrence(pair[0], "K1"),
+			creatorAuditTestOccurrence(pair[1], "K2"),
+		})
+		for _, group := range groups {
+			if group.Tier != creatorVariantTierAmbiguous {
+				t.Errorf("%q and %q grouped as %s, want review-only at most", pair[0], pair[1], group.Tier)
+			}
+		}
+	}
+}
