@@ -294,3 +294,17 @@ func TestExportRefusesSymlinkOutput(t *testing.T) {
 		t.Fatalf("referent was modified: %q", got)
 	}
 }
+
+// An extra positional argument used to be dropped: only the first key was
+// exported and the run reported success.
+func TestExportRejectsExtraPositionalArgument(t *testing.T) {
+	cmd := newExportCmd(&rootFlags{dataSource: "local"})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"items", "KEYAAAA2", "KEYBBBB2"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "accepts between 1 and 2 arg(s)") {
+		t.Fatalf("export with two ids: error = %v, want an argument-count refusal", err)
+	}
+}
