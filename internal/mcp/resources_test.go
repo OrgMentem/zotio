@@ -236,6 +236,9 @@ func seedStore(t *testing.T) {
 	if err := db.Upsert("collections", "COL1", json.RawMessage(`{"key":"COL1","version":1,"data":{"key":"COL1","name":"Reading"}}`)); err != nil {
 		t.Fatalf("seed collection: %v", err)
 	}
+	if err := db.SaveSyncState("items", "", len(items)); err != nil {
+		t.Fatalf("seed items checkpoint: %v", err)
+	}
 }
 
 func TestMCPLibraryResourcesFrameLibraryData(t *testing.T) {
@@ -946,6 +949,9 @@ func TestMCPHealthTagScopePreservesTrailingSlash(t *testing.T) {
 		json.RawMessage(`{"key":"PLAIN123","version":1,"data":{"key":"PLAIN123","itemType":"book","tags":[{"tag":"review"}]}}`),
 	}
 	_, _, err = db.UpsertBatch("items", items)
+	if err == nil {
+		err = db.SaveSyncState("items", "", len(items))
+	}
 	closeErr := db.Close()
 	if err != nil {
 		t.Fatal(err)
