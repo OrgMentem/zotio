@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -980,5 +981,115 @@ func TestDeduplicateBibTeXCitationKeysAfterPercentInFieldValue(t *testing.T) {
 	want := "@article{a,\n\turl = {https://x.org/a%20},\n}\n@article{a-1,\n}\n"
 	if got := deduplicateBibTeXCitationKeys(input, make(map[string]bool)); got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// exportLibrary is a live API over collections of item keys. It honors format,
+// start, limit and itemKey, and reports Total-Results, so a walk is judged on
+// what it asks for rather than on a canned page.
+type exportLibrary struct {
+	mu          sync.Mutex
+	collections map[string][]string
+	children    map[string][]string
+	version     int
+	noVersion   bool // the desktop local API reports no library version
+	// onItemPage runs before each rendered (not format=keys) collection page;
+	// returning false drops the connection.
+	onItemPage func(l *exportLibrary, collKey string, start int) bool
+}
+
+func (l *exportLibrary) start(t *testing.T) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		q := r.URL.Query()
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/users/0/"), "/")
+		start, _ := strconv.Atoi(q.Get("start"))
+		var keys []string
+		switch {
+		case len(parts) == 2 && parts[0] == "collections":
+			fmt.Fprintf(w, `{"key":%q,"version":1,"data":{"key":%q,"name":"c"}}`, parts[1], parts[1])
+			return
+		case len(parts) == 3 && parts[2] == "collections":
+			rows := make([]string, 0)
+			if start == 0 {
+				for _, child := range l.children[parts[1]] {
+					rows = append(rows, fmt.Sprintf(`{"key":%q}`, child))
+				}
+			}
+			fmt.Fprintf(w, "[%s]", strings.Join(rows, ","))
+			return
+		case len(parts) == 3 && parts[2] == "items":
+			if q.Get("format") != "keys" && l.onItemPage != nil && !l.onItemPage(l, parts[1], start) {
+				panic(http.ErrAbortHandler)
+			}
+			keys = l.collections[parts[1]]
+		case len(parts) == 1 && parts[0] == "items" && q.Get("itemKey") != "":
+			keys = strings.Split(q.Get("itemKey"), ",")
+		default:
+			t.Errorf("unexpected live request %q", r.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Total-Results", strconv.Itoa(len(keys)))
+		if !l.noVersion {
+			w.Header().Set("Last-Modified-Version", strconv.Itoa(l.version+1))
+		}
+		limit, err := strconv.Atoi(q.Get("limit"))
+		if err != nil {
+			limit = len(keys)
+		}
+		page := keys[min(start, len(keys)):min(start+limit, len(keys))]
+		rows := make([]string, 0, len(page))
+		for _, key := range page {
+			switch q.Get("format") {
+			case "keys":
+				rows = append(rows, key)
+			case "bibtex":
+				rows = append(rows, fmt.Sprintf("@article{%s,\n}\n", key))
+			case "ris":
+				rows = append(rows, fmt.Sprintf("ID  - %s\nER  - \n", key))
+			case "csljson":
+				rows = append(rows, fmt.Sprintf(`{"id":%q}`, key))
+			default:
+				rows = append(rows, fmt.Sprintf(`{"key":%q,"version":1,"data":{"key":%q}}`, key, key))
+			}
+		}
+		switch q.Get("format") {
+		case "keys", "bibtex", "ris":
+			fmt.Fprint(w, strings.Join(rows, "\n"))
+		default:
+			fmt.Fprintf(w, "[%s]", strings.Join(rows, ","))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+}
+
+// Live and mirror offsets do not address the same rows, so one walk must not
+// change source after its first page.
+func TestCollectionsExportJSONDoesNotMixLiveAndMirrorPages(t *testing.T) {
+	seedCollectionExportStore(t)
+	library := &exportLibrary{
+		collections: map[string][]string{"ROOT": manyIDs("item", 150)},
+		onItemPage:  func(_ *exportLibrary, _ string, start int) bool { return start == 0 },
+	}
+	srv := library
+	home, config := os.Getenv("HOME"), os.Getenv("ZOTERO_CONFIG")
+	srv.start(t)
+	t.Setenv("HOME", home)
+	t.Setenv("ZOTERO_CONFIG", config)
+
+	output := filepath.Join(t.TempDir(), "items.json")
+	_, err := runCollectionsExportCmd(t, &rootFlags{dataSource: "auto", noCache: true, quiet: true, timeout: 5 * time.Second}, "ROOT", "--format", "json", "--flat", "-o", output)
+	if err == nil {
+		data, _ := os.ReadFile(output)
+		t.Fatalf("export mixed live and mirror pages and succeeded with %d rows", len(exportedItemKeys(t, string(data))))
+	}
+	if _, statErr := os.Stat(output); !os.IsNotExist(statErr) {
+		t.Fatalf("partial export was published: %v", statErr)
 	}
 }
