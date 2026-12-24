@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -795,8 +796,10 @@ const fulltextPersistChunkSize = 50
 // fulltext-typed rows so 'items fulltext' and 'search' can read it offline.
 // It persists each fetched chunk with its source and fulltext version before
 // fetching the next. Incremental retries skip documents already stored at the
-// listed version; --full still fetches every document. The pass checkpoint
-// advances only after every changed attachment has been fetched and persisted.
+// listed version; --full still fetches every document. Version 0 is text that
+// Zotero indexed locally and has not synced: it names no content, so such a
+// document is fetched on every pass. The pass checkpoint advances only after
+// every changed attachment has been fetched and persisted.
 func syncFulltext(ctx context.Context, c *client.Client, db *store.Store, full bool) error {
 	cursor := 0
 	if !full {
@@ -861,7 +864,9 @@ func syncFulltext(ctx context.Context, c *client.Client, db *store.Store, full b
 		}
 		keys := make([]string, 0, len(changed))
 		for k := range changed {
-			if stored, ok := storedVersions[k]; ok && stored >= changed[k] {
+			// Equality, not order: a local reindex drops a version to 0 and a
+			// restored library lists a lower one.
+			if stored, ok := storedVersions[k]; ok && changed[k] > 0 && stored == changed[k] {
 				continue
 			}
 			keys = append(keys, k)
@@ -897,6 +902,17 @@ func syncFulltext(ctx context.Context, c *client.Client, db *store.Store, full b
 				ids := make([]string, 0, len(results))
 				payloads := make([]json.RawMessage, 0, len(results))
 				for _, r := range results {
+					// Version 0 text is fetched on every pass; unchanged
+					// text needs no index rewrite.
+					if stored, ok := storedVersions[r.Source]; ok && stored == 0 && changed[r.Source] == 0 {
+						old, found, err := db.Fulltext(r.Source)
+						if err != nil {
+							return fmt.Errorf("reading stored fulltext: %w", err)
+						}
+						if found && bytes.Equal(old, r.Value) {
+							continue
+						}
+					}
 					ids = append(ids, r.Source)
 					payloads = append(payloads, r.Value)
 				}
@@ -904,7 +920,22 @@ func syncFulltext(ctx context.Context, c *client.Client, db *store.Store, full b
 					return fmt.Errorf("persisting fulltext: %w", uerr)
 				}
 			}
-			failed += len(errs)
+			for _, e := range errs {
+				// The index can list a document whose text the plane no
+				// longer has. At version 0 it is fetched on every pass, so
+				// keep the stored copy instead of failing every run.
+				var apiErr *client.APIError
+				if changed[e.Source] == 0 && errors.As(e.Err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+					_, found, err := db.Fulltext(e.Source)
+					if err != nil {
+						return fmt.Errorf("reading stored fulltext: %w", err)
+					}
+					if found {
+						continue
+					}
+				}
+				failed++
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
