@@ -306,3 +306,25 @@ func TestItemsFulltextNotFoundTellsMissingItemFromUnindexedPDF(t *testing.T) {
 		})
 	}
 }
+
+func TestItemsFulltextLiveSkipsUnindexedPDF(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/items/PARENTAB":
+			_, _ = w.Write([]byte(`{"key":"PARENTAB","data":{"key":"PARENTAB"}}`))
+		case "/items/PARENTAB/children":
+			_, _ = w.Write([]byte(`[{"key":"PDFONEAB","itemType":"attachment","contentType":"application/pdf","parentItem":"PARENTAB"},{"key":"PDFTWOAB","itemType":"attachment","contentType":"application/pdf","parentItem":"PARENTAB"}]`))
+		case "/items/PDFTWOAB/fulltext":
+			_, _ = w.Write([]byte(`{"content":"second text"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL)
+	out, err := runRootCommandOffline(t, "items", "fulltext", "PARENTAB", "--refresh")
+	if err != nil || !strings.Contains(out, "second text") {
+		t.Fatalf("err = %v, output = %q; want the second PDF's text", err, out)
+	}
+}

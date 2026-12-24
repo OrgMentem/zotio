@@ -76,25 +76,33 @@ func newItemsFulltextCmd(flags *rootFlags) *cobra.Command {
 			if _, err := c.Get(replacePathParam("/items/{itemKey}", "itemKey", itemKey), nil); err != nil {
 				return classifyAPIError(err, flags)
 			}
-			pdfKey, err := findParentPDFAttachmentKey(c, itemKey)
+			// As on the local path, a PDF without indexed text does not hide
+			// a later PDF that has it.
+			var data json.RawMessage
+			var unindexed []string
+			err = eachParentPDFAttachment(c, itemKey, func(pdfKey string) (bool, error) {
+				got, err := c.Get(replacePathParam("/items/{pdfKey}/fulltext", "pdfKey", pdfKey), nil)
+				if apiStatus(err) == http.StatusNotFound {
+					unindexed = append(unindexed, pdfKey)
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				data = got
+				return true, nil
+			})
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}
-			if pdfKey == "" {
-				return notFoundErr(fmt.Errorf("no PDF attachment found for item %s", itemKey))
-			}
-
-			fulltextPath := "/items/{pdfKey}/fulltext"
-			fulltextPath = replacePathParam(fulltextPath, "pdfKey", pdfKey)
-			data, err := c.Get(fulltextPath, nil)
-			if apiStatus(err) == http.StatusNotFound {
-				// The item and its PDF were both just read, so a 404 here means
-				// Zotero holds no indexed text for that PDF, not a missing key.
+			if data == nil {
+				if len(unindexed) == 0 {
+					return notFoundErr(fmt.Errorf("no PDF attachment found for item %s", itemKey))
+				}
+				// The item and its PDFs were just read, so each 404 means
+				// Zotero holds no indexed text, not a missing key.
 				return notFoundErr(fmt.Errorf("item %s has a PDF attachment (%s) but Zotero has no indexed full text for it"+
-					"\nhint: open the PDF in Zotero desktop, or right-click the attachment and choose Reindex Item; Zotero indexes only PDF and EPUB files that carry a text layer, so a scanned PDF needs OCR first", itemKey, pdfKey))
-			}
-			if err != nil {
-				return classifyAPIError(err, flags)
+					"\nhint: open the PDF in Zotero desktop, or right-click the attachment and choose Reindex Item; Zotero indexes only PDF and EPUB files that carry a text layer, so a scanned PDF needs OCR first", itemKey, strings.Join(unindexed, ", ")))
 			}
 			if flagSearch != "" {
 				data, err = filterFulltextLines(data, flagSearch)
@@ -140,11 +148,22 @@ func localPDFFulltext(ctx context.Context, db *store.Store, itemKey string) (jso
 	return ft, ok, nil
 }
 
-// findParentPDFAttachmentKey pages the children of parentKey and returns the
-// first PDF attachment key, or "" when none exists. Zotero serves 25 children
+// findParentPDFAttachmentKey returns the first PDF attachment key under
+// parentKey, or "" when none exists.
+func findParentPDFAttachmentKey(c *client.Client, parentKey string) (string, error) {
+	var first string
+	err := eachParentPDFAttachment(c, parentKey, func(key string) (bool, error) {
+		first = key
+		return true, nil
+	})
+	return first, err
+}
+
+// eachParentPDFAttachment pages the children of parentKey and calls visit for
+// each PDF attachment key until visit reports done. Zotero serves 25 children
 // by default, so a single unpaged read would miss a PDF that sits past the
 // first page of a heavily annotated or multi-attachment item.
-func findParentPDFAttachmentKey(c *client.Client, parentKey string) (string, error) {
+func eachParentPDFAttachment(c *client.Client, parentKey string, visit func(key string) (done bool, err error)) error {
 	// replacePathParam encodes the user-supplied key as one Zotero path segment.
 	childrenPath := replacePathParam("/items/{itemKey}/children", "itemKey", parentKey)
 	var prev []byte
@@ -154,40 +173,51 @@ func findParentPDFAttachmentKey(c *client.Client, parentKey string) (string, err
 			"start": strconv.Itoa(start),
 		})
 		if err != nil {
-			return "", err
+			return err
 		}
 		if repeatedPage(prev, data) {
-			return "", apiErr(fmt.Errorf("pagination for the children of %s ignored start %d", parentKey, start))
+			return apiErr(fmt.Errorf("pagination for the children of %s ignored start %d", parentKey, start))
 		}
 		prev = data
 		page, err := decodeListPage[json.RawMessage](data, fmt.Sprintf("children of %s at start %d", parentKey, start))
 		if err != nil {
-			return "", err
+			return err
 		}
 		if len(page) > 0 {
-			if key, err := findPDFAttachmentKeyForParent(data, parentKey); err != nil || key != "" {
-				return key, err
+			keys, err := pdfAttachmentKeys(data, parentKey)
+			if err != nil {
+				return err
+			}
+			for _, key := range keys {
+				if done, err := visit(key); err != nil || done {
+					return err
+				}
 			}
 		}
 		if len(page) < connectorChildrenPageSize {
-			return "", nil
+			return nil
 		}
 	}
 }
 
 func findPDFAttachmentKey(data json.RawMessage) (string, error) {
-	return findPDFAttachmentKeyForParent(data, "")
+	keys, err := pdfAttachmentKeys(data, "")
+	if len(keys) == 0 {
+		return "", err
+	}
+	return keys[0], nil
 }
 
-// findPDFAttachmentKeyForParent returns the first PDF attachment key in data.
-// When parentKey is not empty, only attachments whose parentItem equals
-// parentKey qualify, so a response that lists other items' attachments (the
-// Zotero local API does this for an unknown parent) cannot leak their text.
-func findPDFAttachmentKeyForParent(data json.RawMessage, parentKey string) (string, error) {
+// pdfAttachmentKeys returns the PDF attachment keys in data. When parentKey is
+// not empty, only attachments whose parentItem equals parentKey qualify, so a
+// response that lists other items' attachments (the Zotero local API does this
+// for an unknown parent) cannot leak their text.
+func pdfAttachmentKeys(data json.RawMessage, parentKey string) ([]string, error) {
 	var items []json.RawMessage
 	if err := json.Unmarshal(data, &items); err != nil {
-		return "", fmt.Errorf("parsing child items response: %w", err)
+		return nil, fmt.Errorf("parsing child items response: %w", err)
 	}
+	var keys []string
 	for _, item := range items {
 		if jsonStringField(item, "itemType") != "attachment" {
 			continue
@@ -199,10 +229,10 @@ func findPDFAttachmentKeyForParent(data json.RawMessage, parentKey string) (stri
 			continue
 		}
 		if key := jsonStringField(item, "key"); key != "" {
-			return key, nil
+			keys = append(keys, key)
 		}
 	}
-	return "", nil
+	return keys, nil
 }
 
 func filterFulltextLines(data json.RawMessage, query string) (json.RawMessage, error) {
