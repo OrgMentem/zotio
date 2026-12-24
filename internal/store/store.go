@@ -987,9 +987,10 @@ func (s *Store) migrate(ctx context.Context) error {
 		//
 		// deleted=1 turns the row into a DELETION marker: the key no longer
 		// exists on the write plane, so a row the read plane still reports for
-		// it must be dropped rather than merged (ADR-0007). changes stays '[]'
-		// there — a deletion is not expressible as a field change, which is why
-		// the flag is a column and not a sentinel inside the JSON.
+		// it must be dropped rather than merged (ADR-0007). changes is never
+		// replayed there ('[]', or the parent a cascade went through) — a
+		// deletion is not expressible as a field change, which is why the flag
+		// is a column and not a sentinel inside the JSON.
 		//
 		// That column DID require a bump, to version 8, and the earlier "no
 		// bump required" reasoning does not extend to it. An older binary does
@@ -3015,20 +3016,86 @@ func (s *Store) CreateMirroredItem(key string, data json.RawMessage, changes []b
 	return tx.Commit()
 }
 
+// cascadeMarker is the changes payload of a deletion marker the reap wrote for
+// a descendant: the parent it was reached through. The mirrored link can be
+// stale, so the marker stays open to proof that the item had moved away. A
+// direct deletion records '[]' and nothing reopens it.
+type cascadeMarker struct {
+	CascadedFrom string `json:"cascadedFrom"`
+}
+
+// CascadedFrom returns the parent a deletion marker's cascade went through, or
+// "" for a direct deletion.
+func CascadedFrom(changes []byte) string {
+	var marker cascadeMarker
+	if json.Unmarshal(changes, &marker) != nil {
+		return ""
+	}
+	return marker.CascadedFrom
+}
+
+// recordedParentLocked returns the parent a new deletion marker for id may
+// record, given the one the cascade went through. It returns "", a deletion
+// nothing reopens, when a direct deletion is already recorded, or when an
+// unconfirmed write moved the item: the mirror is then ahead of the plane, so a
+// different parent there proves nothing. It must run before the reap, which
+// drops the markers it reads.
+func recordedParentLocked(ctx context.Context, tx *sql.Tx, id, parent string) (string, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT changes, deleted FROM pending_writes WHERE id = ? AND resource_type IN ('items', 'items-trash')`, id)
+	if err != nil {
+		return "", fmt.Errorf("reading pending writes of %s: %w", id, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var changes string
+		var deleted bool
+		if err := rows.Scan(&changes, &deleted); err != nil {
+			return "", err
+		}
+		if deleted {
+			if CascadedFrom([]byte(changes)) == "" {
+				parent = ""
+			}
+			continue
+		}
+		var entries []struct {
+			Field string `json:"field"`
+		}
+		if json.Unmarshal([]byte(changes), &entries) != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.Field == "parentItem" {
+				parent = ""
+			}
+		}
+	}
+	return parent, rows.Err()
+}
+
 // markPendingDeletionLocked replaces any marker for a row with a DELETION
 // marker inside the caller's transaction. The caller must hold writeMu.
+// cascadedFrom is empty for the key the delete named.
 //
 // It runs in the same transaction as the reap it accompanies, so no reader and
 // no concurrent sync can observe the mirror row gone while the marker that
-// suppresses its re-insertion is not yet written. changes is '[]' because a
-// deletion is not a field change; the deleted flag carries the whole meaning.
-func markPendingDeletionLocked(ctx context.Context, tx *sql.Tx, resourceType, id string) error {
+// suppresses its re-insertion is not yet written. A deletion is not a field
+// change: the deleted flag carries the meaning, and changes is never replayed.
+func markPendingDeletionLocked(ctx context.Context, tx *sql.Tx, resourceType, id, cascadedFrom string) error {
+	changes := []byte("[]")
+	if cascadedFrom != "" {
+		var err error
+		if changes, err = json.Marshal(cascadeMarker{CascadedFrom: cascadedFrom}); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO pending_writes (resource_type, id, changes, written_at, deleted)
-		 VALUES (?, ?, '[]', CURRENT_TIMESTAMP, 1)
-		 ON CONFLICT(resource_type, id) DO UPDATE SET changes = '[]',
+		 VALUES (?, ?, ?, CURRENT_TIMESTAMP, 1)
+		 ON CONFLICT(resource_type, id) DO UPDATE SET changes = excluded.changes,
 		 written_at = CURRENT_TIMESTAMP, deleted = 1`,
-		resourceType, id,
+		resourceType, id, string(changes),
 	); err != nil {
 		return fmt.Errorf("marking %s/%s deleted: %w", resourceType, id, err)
 	}
@@ -3567,16 +3634,20 @@ func (s *Store) ReapMirroredItem(key string) error {
 	defer s.writeMu.Unlock()
 	ctx := context.Background()
 	return s.withDurableTx(ctx, func(tx *sql.Tx) error {
-		descendants, err := mirroredItemDescendantsLocked(ctx, tx, key)
+		descendants, parents, err := mirroredItemDescendantsLocked(ctx, tx, key)
 		if err != nil {
 			return err
 		}
 		for _, id := range append([]string{key}, descendants...) {
+			parent, err := recordedParentLocked(ctx, tx, id, parents[id])
+			if err != nil {
+				return err
+			}
 			for _, resourceType := range []string{"items", "items-trash"} {
 				if err := reapResourceLocked(ctx, tx, resourceType, id); err != nil {
 					return err
 				}
-				if err := markPendingDeletionLocked(ctx, tx, resourceType, id); err != nil {
+				if err := markPendingDeletionLocked(ctx, tx, resourceType, id, parent); err != nil {
 					return err
 				}
 			}
@@ -3605,10 +3676,10 @@ func reapFulltextLocked(ctx context.Context, tx *sql.Tx, id string) error {
 // their children (annotations hang off attachments). The whole subtree is read
 // before the caller deletes anything, so no cursor is open across a write, and
 // a visited set keeps a corrupt parent cycle from looping. The caller must hold
-// writeMu.
-func mirroredItemDescendantsLocked(ctx context.Context, tx *sql.Tx, key string) ([]string, error) {
+// writeMu. parents names, per descendant, the key it was reached through.
+func mirroredItemDescendantsLocked(ctx context.Context, tx *sql.Tx, key string) (descendants []string, parents map[string]string, err error) {
 	seen := map[string]bool{key: true}
-	var descendants []string
+	parents = map[string]string{}
 	frontier := []string{key}
 	for len(frontier) > 0 {
 		var next []string
@@ -3617,30 +3688,116 @@ func mirroredItemDescendantsLocked(ctx context.Context, tx *sql.Tx, key string) 
 				`SELECT DISTINCT id FROM resources
 				 WHERE resource_type IN ('items', 'items-trash') AND parent_key = ?`, parent)
 			if err != nil {
-				return nil, fmt.Errorf("listing children of %s: %w", parent, err)
+				return nil, nil, fmt.Errorf("listing children of %s: %w", parent, err)
 			}
 			for rows.Next() {
 				var id string
 				if err := rows.Scan(&id); err != nil {
 					_ = rows.Close()
-					return nil, err
+					return nil, nil, err
 				}
 				if !seen[id] {
 					seen[id] = true
+					parents[id] = parent
 					next = append(next, id)
 				}
 			}
 			if err := rows.Close(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if err := rows.Err(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		descendants = append(descendants, next...)
 		frontier = next
 	}
-	return descendants, nil
+	return descendants, parents, nil
+}
+
+// ReviveMovedItem retires the cascade deletion markers of an item the plane
+// lists under another parent than the cascade recorded: it had moved before
+// the delete and is alive. Direct deletions are untouched.
+func (s *Store) ReviveMovedItem(ctx context.Context, key string) error {
+	release, err := s.acquireWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := reviveItemTx(ctx, tx, key); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// reviveItemTx retires one item's cascade markers. The reap dropped its full
+// text, which an incremental fulltext pass does not list again, so the
+// fulltext checkpoint goes back to zero; documents still stored are skipped by
+// their resume metadata.
+func reviveItemTx(ctx context.Context, tx *sql.Tx, key string) error {
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM pending_writes WHERE id = ? AND resource_type IN ('items', 'items-trash')
+		 AND deleted = 1 AND changes != '[]'`, key,
+	); err != nil {
+		return fmt.Errorf("retiring deletion markers of moved item %s: %w", key, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE sync_state SET library_version = 0 WHERE resource_type = 'fulltext'`,
+	); err != nil {
+		return fmt.Errorf("resetting the fulltext checkpoint for %s: %w", key, err)
+	}
+	return nil
+}
+
+// CascadedBelowLiveContext lists the keys whose cascade marker names a parent
+// the mirror holds again: that parent turned out to have moved, so what was
+// reaped below it is owed a read.
+func (s *Store) CascadedBelowLiveContext(ctx context.Context) ([]string, error) {
+	return pendingWriteIDsLockedContext(ctx, s.db,
+		`SELECT DISTINCT p.id FROM pending_writes p
+		 WHERE p.resource_type IN ('items', 'items-trash') AND p.deleted = 1
+		 AND json_extract(p.changes, '$.cascadedFrom') IN (
+			SELECT id FROM resources WHERE resource_type IN ('items', 'items-trash'))
+		 ORDER BY p.id`)
+}
+
+// SettleCascadedContext applies a keyed read of CascadedBelowLiveContext keys:
+// present rows are stored and their markers retired in one transaction, and
+// the marker of an absent key becomes a direct deletion, which is not read
+// again.
+func (s *Store) SettleCascadedContext(ctx context.Context, present []MirrorRow, absent []string) error {
+	release, err := s.acquireWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, row := range present {
+		if err := reviveItemTx(ctx, tx, row.ID); err != nil {
+			return err
+		}
+		if err := s.storeItemRowTx(ctx, tx, row); err != nil {
+			return err
+		}
+	}
+	for _, id := range absent {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE pending_writes SET changes = '[]'
+			 WHERE id = ? AND resource_type IN ('items', 'items-trash') AND deleted = 1`, id,
+		); err != nil {
+			return fmt.Errorf("settling deletion marker of %s: %w", id, err)
+		}
+	}
+	return tx.Commit()
 }
 
 // withDurableTx runs fn in a transaction whose commit is synced to disk before
@@ -3919,7 +4076,8 @@ func (s *Store) MirroredDescendantsContext(ctx context.Context, key string) ([]s
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	return mirroredItemDescendantsLocked(ctx, tx, key)
+	descendants, _, err := mirroredItemDescendantsLocked(ctx, tx, key)
+	return descendants, err
 }
 
 // SweepEmptiedTrashContext is SweepMissingContext for the trash, together with

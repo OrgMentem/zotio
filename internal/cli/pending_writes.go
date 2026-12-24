@@ -147,6 +147,14 @@ func reconcilePendingWrites(ctx context.Context, db *store.Store, resource strin
 			continue
 		}
 		if mark.Deleted {
+			if from := store.CascadedFrom(mark.Changes); from != "" && movedFrom(raw, from) {
+				// Only the cascade said this key was gone, through a link
+				// the plane shows it no longer has.
+				if err := db.ReviveMovedItem(ctx, id); err != nil {
+					return nil, 0, fmt.Errorf("reviving moved %s/%s: %w", resource, id, err)
+				}
+				continue
+			}
 			// The object is gone on the write plane and the read plane has not
 			// caught up. Storing this row would resurrect it. nil marks the
 			// slot for compaction below; a decoded JSON array element is never
@@ -188,6 +196,19 @@ func reconcilePendingWrites(ctx context.Context, db *store.Store, resource strin
 		merged = kept
 	}
 	return merged, stillPending, nil
+}
+
+// movedFrom reports whether a plane row places its item somewhere other than
+// under parent, the top level included. A lagging plane still shows the old
+// parent and does not count.
+func movedFrom(raw json.RawMessage, parent string) bool {
+	var item struct {
+		Data map[string]any `json:"data"`
+	}
+	if json.Unmarshal(raw, &item) != nil || item.Data == nil {
+		return false
+	}
+	return stringFromMap(item.Data, "parentItem") != parent
 }
 
 // replayPendingChanges re-applies recorded changes to a row from the read plane.

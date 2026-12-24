@@ -99,6 +99,7 @@ func TestSyncFullKeepsFulltextOfNewlyTrashedAttachment(t *testing.T) {
 func trashedErasedTestMirror(t *testing.T) (*deletedFeedFake, string, string) {
 	t.Helper()
 	syncTestWithHumanFriendly(t, false)
+	fastRetryBackoff(t)
 	fake := newDeletedFeedFake("/users/0")
 	seedDeletedFeedFake(fake)
 	srv := httptest.NewServer(fake)
@@ -185,4 +186,65 @@ func TestSyncIncrementalEmptiedTrashKeepsSurvivingChildren(t *testing.T) {
 	if !erasedTestHas(t, db, "items", created) {
 		t.Errorf("unlisted create was reaped")
 	}
+}
+
+// A permanent delete cascades through the mirror's parent links, which can be
+// stale: a child that had moved must come back with what hangs below it, while
+// a lagging plane and a child deleted by name stay suppressed.
+func TestSyncRestoresChildMovedBeforePermanentDelete(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	fastRetryBackoff(t)
+	const (
+		moved      = "MOVE2345"
+		below      = "ANNO2345"
+		deleted    = "DELE2345"
+		belowExtra = `"itemType":"annotation","parentItem":"` + moved + `"`
+	)
+	parent := deletedFeedItem(deletedFeedItemKey, 5, `"itemType":"book","title":"Old parent"`)
+	other := deletedFeedItem(deletedFeedKeepKey, 5, `"itemType":"book","title":"New parent"`)
+	child := func(key string, version int, under string) deletedFeedObject {
+		return deletedFeedItem(key, version, `"itemType":"attachment","parentItem":"`+under+`"`)
+	}
+	annotation := deletedFeedItem(below, 5, belowExtra)
+	fake := newDeletedFeedFake("/users/0")
+	fake.set("items", parent, other, child(moved, 5, deletedFeedItemKey), child(deleted, 5, deletedFeedItemKey), annotation)
+	fake.set("items/trash")
+	fake.set("collections")
+	fake.set("searches")
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	base := srv.URL + "/users/0"
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	erasedTestSync(t, base, dbPath)
+
+	db := erasedTestOpen(t, dbPath)
+	for _, key := range []string{deletedFeedItemKey, deleted} {
+		if err := db.ReapMirroredItem(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored := func(want bool, label string, keys ...string) {
+		t.Helper()
+		for _, key := range keys {
+			if got := erasedTestHas(t, db, "items", key); got != want {
+				t.Errorf("%s: %s stored = %v, want %v", label, key, got, want)
+			}
+		}
+	}
+
+	// The plane has seen neither the move nor the delete.
+	erasedTestSync(t, base, dbPath, "--full")
+	stored(false, "lagging plane", moved, below, deleted)
+
+	fake.set("items", other, child(moved, 11, deletedFeedKeepKey), child(deleted, 11, deletedFeedKeepKey), annotation)
+	fake.version = 11
+	fake.keyedStatus = 500
+	erasedTestSync(t, base, dbPath)
+	stored(true, "after the move", moved)
+	stored(false, "failed refetch", below, deleted)
+
+	fake.keyedStatus = 0
+	erasedTestSync(t, base, dbPath)
+	stored(true, "retry", moved, below)
+	stored(false, "deleted by name", deletedFeedItemKey, deleted)
 }
