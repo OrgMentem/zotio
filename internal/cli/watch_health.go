@@ -159,7 +159,14 @@ func (m *watchHealthMonitor) run(ctx context.Context, cmd *cobra.Command, cycleA
 	if m == nil || !m.enabled || ctx.Err() != nil {
 		return
 	}
+	if m.preprints != nil {
+		m.preprints.cmd = cmd
+	}
 	report, err := m.report(ctx)
+	// A stopped check is partial: it reports nothing and keeps the baselines.
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		var serr watchHealthScopeError
 		if errors.As(err, &serr) {

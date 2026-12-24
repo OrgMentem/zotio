@@ -144,7 +144,9 @@ preprint-check fix.`,
 					return pathErr
 				}
 			}
-			cycle := func(ctx context.Context) error {
+			// cycle runs under the installation writer lock. It sets synced when
+			// its sync succeeded, which makes the health step due.
+			cycle := func(ctx context.Context, synced *time.Time) error {
 				var pending watchWorkflowOwed
 				if workflowOnChange {
 					// Another watcher can publish or clear this marker while we
@@ -202,7 +204,7 @@ preprint-check fix.`,
 				if err != nil {
 					return err
 				}
-				healthMonitor.run(ctx, cmd, now)
+				*synced = now
 				if workflowPath != "" {
 					if reason := watchWorkflowSkipReason(summary, pending); reason != "" {
 						fmt.Fprintf(cmd.ErrOrStderr(), "[watch] %s workflow skipped: %s\n", now.Format(time.RFC3339), reason)
@@ -242,16 +244,28 @@ preprint-check fix.`,
 						pending = watchWorkflowOwed{}
 					}
 				}
-				fmt.Fprintf(cmd.ErrOrStderr(), "[watch] %s cycle complete\n", now.Format(time.RFC3339))
 				return nil
 			}
 			runCycle := func(ctx context.Context) error {
 				previous := cmd.Context()
 				cmd.SetContext(ctx)
 				defer cmd.SetContext(previous)
+				var synced time.Time
 				err := withInstallationWriterLock(cmd, flags, "watch cycle", func() error {
-					return cycle(cmd.Context())
+					return cycle(cmd.Context(), &synced)
 				})
+				// The health step runs after the lock is released: its provider
+				// lookups can take many minutes, and other writers must not wait
+				// for them. It takes the lock itself to save state.
+				if !synced.IsZero() {
+					healthMonitor.run(ctx, cmd, synced)
+					if err == nil && once && healthMonitor.enabled {
+						err = ctx.Err()
+					}
+					if err == nil {
+						fmt.Fprintf(cmd.ErrOrStderr(), "[watch] %s cycle complete\n", synced.Format(time.RFC3339))
+					}
+				}
 				// A follow watcher told to stop did not fail; a --once run
 				// that was stopped did not do its work.
 				if err != nil && (once || !stoppedByCancel(ctx, err)) {
