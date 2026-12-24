@@ -52,9 +52,12 @@ type rootFlags struct {
 	// profileApplied prevents PersistentPreRun wrappers and the root handler
 	// from loading and overlaying a profile more than once per invocation.
 	profileApplied bool
-	timeout        time.Duration
-	rateLimit      float64
-	dataSource     string
+	// profileValues are the values the profile stores, by flag name, so that
+	// --agent from the same profile does not replace them with its defaults.
+	profileValues map[string]string
+	timeout       time.Duration
+	rateLimit     float64
+	dataSource    string
 	// creation write route; auto uses the desktop connector when local.
 	via             string
 	connectorTarget string
@@ -436,6 +439,7 @@ func applySelectedProfile(cmd *cobra.Command, flags *rootFlags) error {
 		return err
 	}
 	flags.profileApplied = true
+	flags.profileValues = profile.Values
 	return nil
 }
 
@@ -600,17 +604,24 @@ See README.md or the bundled SKILL.md for recipes.`,
 		flags.errorOutput = cmd.ErrOrStderr()
 
 		if flags.agent {
-			if !cmd.Flags().Changed("json") {
+			// --agent only fills in defaults. An explicit flag wins, and so
+			// does a value stored beside "agent" in the same profile; an
+			// explicit --agent wins over the profile.
+			chosen := func(name string) bool {
+				_, stored := flags.profileValues[name]
+				return cmd.Flags().Changed(name) || (stored && !cmd.Flags().Changed("agent"))
+			}
+			if !chosen("json") {
 				flags.asJSON = true
 			}
-			if !cmd.Flags().Changed("compact") {
+			if !chosen("compact") {
 				flags.compact = true
 			}
-			if !cmd.Flags().Changed("no-input") {
+			if !chosen("no-input") {
 				flags.noInput = true
 			}
 			// --agent no longer implies --yes; non-interactive ≠ approval. Mutating commands preview unless --yes is passed explicitly.
-			if !cmd.Flags().Changed("no-color") {
+			if !chosen("no-color") {
 				noColor = true
 			}
 		}
