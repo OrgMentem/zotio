@@ -361,3 +361,66 @@ func TestBuildItemRelatedReportHonorsCancelledContext(t *testing.T) {
 		t.Fatalf("buildItemRelatedReport error = %v, want context.Canceled", err)
 	}
 }
+
+func TestItemsRelatedAndGraphExcludeTrashedItems(t *testing.T) {
+	seedItemsRelatedStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"SRC00001","data":{"key":"SRC00001","itemType":"book","relations":{"dc:relation":"http://zotero.org/users/1/items/GONE0001"}}}`),
+		json.RawMessage(`{"key":"GONE0001","data":{"key":"GONE0001","itemType":"book","title":"Trashed","relations":{"dc:relation":"http://zotero.org/users/1/items/SRC00001"}}}`),
+		json.RawMessage(`{"key":"NOTE0001","data":{"key":"NOTE0001","itemType":"note","parentItem":"SRC00001","deleted":1}}`),
+		json.RawMessage(`{"key":"PDF00001","data":{"key":"PDF00001","itemType":"attachment","parentItem":"SRC00001","deleted":1}}`),
+	})
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if _, _, err := db.UpsertBatch("items-trash", []json.RawMessage{json.RawMessage(`{"key":"GONE0001","data":{"key":"GONE0001","itemType":"book"}}`)}); err != nil {
+		t.Fatalf("seed trash: %v", err)
+	}
+	if _, _, err := db.UpsertBatch("collections", []json.RawMessage{
+		json.RawMessage(`{"key":"COLL1","data":{"key":"COLL1","name":"Root"}}`),
+		json.RawMessage(`{"key":"COLL2","data":{"key":"COLL2","name":"Gone","parentCollection":"COLL1","deleted":true}}`),
+	}); err != nil {
+		t.Fatalf("seed collections: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	report := runItemsRelatedJSON(t, "SRC00001")
+	if len(report.Related) != 1 || report.Related[0].Direction != "outgoing" || report.Related[0].TargetPresent || report.Related[0].Title != "" {
+		t.Fatalf("related = %+v, want one outgoing edge to an absent target", report.Related)
+	}
+	_, _, _, err = itemRelatedReportFromLocalStore(context.Background(), "GONE0001", "")
+	if err == nil || err.Error() != "item is in trash: GONE0001" {
+		t.Fatalf("trashed source error = %v", err)
+	}
+
+	library := mustResolveMCPLibrary(t)
+	ctx := context.Background()
+	for name, read := range map[string]func(context.Context, string) ([]byte, error){
+		"children": library.ItemChildrenJSON, "attachments": library.ItemAttachmentsJSON,
+		"context": library.ItemContextJSON, "tree": library.CollectionTreeJSON,
+	} {
+		key := "SRC00001"
+		if name == "tree" {
+			key = "COLL1"
+		}
+		out, err := read(ctx, key)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var got struct {
+			Children        []any `json:"children"`
+			Attachments     []any `json:"attachments"`
+			Subcollections  []any `json:"subcollections"`
+			ChildCount      int   `json:"child_count"`
+			AttachmentCount int   `json:"attachment_count"`
+		}
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(got.Children)+len(got.Attachments)+len(got.Subcollections)+got.ChildCount+got.AttachmentCount != 0 {
+			t.Errorf("%s still lists trashed rows: %s", name, out)
+		}
+	}
+}
