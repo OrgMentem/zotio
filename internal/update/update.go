@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -169,14 +170,22 @@ func IsNewer(latest, current string) bool {
 	return compareVersion(latest, current) > 0
 }
 
+// sourceBuildVersion matches what `git describe --tags --always --dirty`
+// stamps on a build that is not a release: commits after a tag, a dirty tree,
+// or a bare commit hash. As SemVer the suffix would read as a pre-release, so
+// 0.35.0-31-gd9bde7a would rank below the 0.35.0 it was built after.
+var sourceBuildVersion = regexp.MustCompile(`-\d+-g[0-9a-f]+$|-dirty$|^[0-9a-f]{7,40}$`)
+
 // IsDevelopmentVersion reports whether version is zotio's unstamped build
-// default. It is exported so callers can avoid an unnecessary request entirely.
+// default or a build from source between releases. It is exported so callers can
+// avoid an unnecessary request entirely.
 func IsDevelopmentVersion(version string) bool {
-	switch strings.ToLower(strings.TrimSpace(version)) {
+	version = strings.ToLower(strings.TrimSpace(version))
+	switch version {
 	case "", "dev", "devel", "development":
 		return true
 	default:
-		return false
+		return sourceBuildVersion.MatchString(version)
 	}
 }
 
@@ -261,24 +270,15 @@ func comparePrerelease(left, right string) int {
 	return 0
 }
 
+// isHomebrewExecutable reports whether Homebrew installed the executable. Its
+// bin directory holds links into Cellar or Caskroom; /usr/local/bin is also
+// where people unpack a release by hand, so the prefix alone proves nothing.
 func isHomebrewExecutable(executable string) bool {
-	clean := filepath.Clean(executable)
-	prefixes := []string{
-		"/opt/homebrew",
-		"/usr/local",
-		"/home/linuxbrew/.linuxbrew",
+	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+		executable = resolved
 	}
-	for _, prefix := range prefixes {
-		if isWithin(clean, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-func isWithin(path, prefix string) bool {
-	rel, err := filepath.Rel(prefix, path)
-	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	path := filepath.ToSlash(filepath.Clean(executable))
+	return strings.Contains(path, "/Cellar/") || strings.Contains(path, "/Caskroom/")
 }
 
 func (c *Checker) cachePath() string {
