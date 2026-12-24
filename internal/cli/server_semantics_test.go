@@ -6,6 +6,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"zotio/internal/mutation"
 )
 
 type semanticsWrite struct{ method, path, body string }
@@ -214,5 +217,40 @@ func TestNewTagNamesAreTrimmedAsTheServerDoes(t *testing.T) {
 				t.Fatalf("err = %v, writes = %+v, want tag %q", err, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestItemsDeletePermanentCountsAllDescendants(t *testing.T) {
+	writes := semanticsServer(t, map[string]string{
+		// A regular item: numChildren sees the attachment, not its annotations.
+		"/items/REGLAB23":          `{"key":"REGLAB23","version":7,"data":{"itemType":"book"},"meta":{"numChildren":1}}`,
+		"/items/REGLAB23/children": `[{"key":"PDFFAB23","data":{"itemType":"attachment","contentType":"application/pdf"},"meta":{"numChildren":2}}]`,
+		"/items/PDFFAB23/children": `[{"key":"ANNAAB23","data":{"itemType":"annotation"}},{"key":"ANNBAB23","data":{"itemType":"annotation"}}]`,
+		// The server sends no numChildren for an EPUB.
+		"/items/EPUBAB23":          `{"key":"EPUBAB23","version":7,"data":{"itemType":"attachment","contentType":"application/epub+zip"},"meta":{}}`,
+		"/items/EPUBAB23/children": `[{"key":"ANNCAB23","data":{"itemType":"annotation"}}]`,
+	})
+	flags := &rootFlags{asJSON: true, maxChanges: -1, allowDestructive: true}
+	out, err := runSemanticsCmd(newItemsDeleteCmd(flags), "", "REGLAB23", "EPUBAB23", "--permanent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env mutation.Envelope
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]any{}
+	for _, op := range env.Plan.Operations {
+		for _, change := range op.Changes {
+			if change.Field == "children" {
+				got[op.Key] = change.Remove
+			}
+		}
+	}
+	if got["REGLAB23"] != float64(3) || got["EPUBAB23"] != float64(1) {
+		t.Errorf("children = %v, want REGLAB23:3 EPUBAB23:1", got)
+	}
+	if len(writes()) != 0 {
+		t.Errorf("preview wrote: %+v", writes())
 	}
 }

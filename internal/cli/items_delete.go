@@ -54,6 +54,8 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 			if clientErr != nil {
 				return clientErr
 			}
+			// The destroyed-children count must not come from a cached page.
+			c.NoCache = c.NoCache || permanent
 			var applyErr error
 			links := map[string]itemLink{}
 			plan := func(key string) (mutation.Op, error) {
@@ -149,16 +151,21 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 							Data struct {
 								Title string `json:"title"`
 							} `json:"data"`
-							Meta struct {
-								NumChildren int `json:"numChildren"`
-							} `json:"meta"`
 						}
 						if err := json.Unmarshal(body, &item); err != nil {
 							return op, apiErr(fmt.Errorf("decoding item %s: %w", key, err))
 						}
+						var state undoItemState
+						if err := json.Unmarshal(body, &state); err != nil {
+							return op, apiErr(fmt.Errorf("decoding item %s: %w", key, err))
+						}
+						destroyed, err := countDescendants(c, key, state, map[string]bool{key: true})
+						if err != nil {
+							return op, classifyAPIError(err, flags)
+						}
 						op.Changes = append(op.Changes,
 							mutation.Change{Field: "title", Remove: item.Data.Title},
-							mutation.Change{Field: "children", Remove: item.Meta.NumChildren})
+							mutation.Change{Field: "children", Remove: destroyed})
 					}
 				}
 
@@ -234,6 +241,51 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 	cmd.Flags().StringVar(&keysFrom, "keys-from", "", "Read item keys from a file or '-' for stdin (lines or JSON), instead of positional keys")
 
 	return cmd
+}
+
+// countDescendants counts what a permanent delete of item destroys below it,
+// trashed rows included. meta.numChildren alone cannot say: the server omits it
+// for EPUB and snapshot attachments, and it never counts grandchildren. seen
+// holds the keys already counted.
+func countDescendants(c *client.Client, key string, item undoItemState, seen map[string]bool) (int, error) {
+	itemType := item.Data.ItemType
+	if itemType == "" {
+		itemType = item.ItemType
+	}
+	if itemType == "annotation" || (itemType == "attachment" && !item.annotatable()) || (item.Meta.NumChildren != nil && *item.Meta.NumChildren == 0) {
+		return 0, nil
+	}
+	const pageSize = 100
+	path := replacePathParam("/items/{itemKey}", "itemKey", key) + "/children"
+	count := 0
+	for start := 0; ; start += pageSize {
+		body, err := c.Get(path, map[string]string{"limit": strconv.Itoa(pageSize), "start": strconv.Itoa(start), "includeTrashed": "1"})
+		if err != nil {
+			return 0, fmt.Errorf("counting children of %s: %w", key, err)
+		}
+		page, err := decodeListPage[undoItemState](body, "children of "+key)
+		if err != nil {
+			return 0, apiErr(err)
+		}
+		for _, child := range page {
+			childKey := child.Key
+			if childKey == "" {
+				childKey = child.Data.Key
+			}
+			if childKey == "" || seen[childKey] {
+				continue
+			}
+			seen[childKey] = true
+			below, err := countDescendants(c, childKey, child, seen)
+			if err != nil {
+				return 0, err
+			}
+			count += 1 + below
+		}
+		if len(page) < pageSize {
+			return count, nil
+		}
+	}
 }
 
 // itemLink is what deletion order needs to know about an item.

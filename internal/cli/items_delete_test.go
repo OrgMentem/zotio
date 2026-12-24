@@ -448,7 +448,7 @@ func TestItemsDeleteAlreadyTrashedIsNoOp(t *testing.T) {
 		switch r.Method {
 		case http.MethodGet:
 			w.Header().Set("Last-Modified-Version", "9")
-			_, _ = w.Write([]byte(`{"key":"K","version":9,"data":{"deleted":1}}`))
+			_, _ = w.Write([]byte(`{"key":"K","version":9,"data":{"deleted":1},"meta":{"numChildren":0}}`))
 		case http.MethodPatch:
 			patched = true
 			w.WriteHeader(http.StatusNoContent)
@@ -488,7 +488,7 @@ func TestItemsDeletePermanentStillDestroysAnAlreadyTrashedItem(t *testing.T) {
 		switch r.Method {
 		case http.MethodGet:
 			w.Header().Set("Last-Modified-Version", "9")
-			_, _ = w.Write([]byte(`{"key":"K","version":9,"data":{"deleted":1}}`))
+			_, _ = w.Write([]byte(`{"key":"K","version":9,"data":{"deleted":1},"meta":{"numChildren":0}}`))
 		case http.MethodDelete:
 			deleted = true
 			w.WriteHeader(http.StatusNoContent)

@@ -109,7 +109,7 @@ func TestVersionedMutationsDryRunPlansWithoutVersion(t *testing.T) {
 					return
 				}
 				reads.Add(1)
-				_, _ = io.WriteString(w, `{"data":{"title":"Old","name":"Old"}}`)
+				_, _ = io.WriteString(w, `{"data":{"title":"Old","name":"Old"},"meta":{"numChildren":0}}`)
 			}))
 			t.Cleanup(zotero.Close)
 			setMutationCLIEndpoint(t, zotero.URL+"/users/0")
