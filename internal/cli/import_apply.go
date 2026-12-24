@@ -53,6 +53,9 @@ already exists, or a create that resolves to the Web route) uploads through the
 Zotero Web API, which always lands in Zotero's own cloud storage; that upload is
 refused when the desktop keeps files elsewhere, unless --allow-zotero-cloud.
 
+Without a stored file (--attach-mode none or linked-file, and no --fetch-pdf)
+items are created through the Web API, so --via connector is refused there.
+
 An entry with no DOI or source URL records the file's own file:// URI as the
 attachment's provenance, so the local path becomes item metadata and syncs.
 
@@ -110,6 +113,9 @@ names each create's destination.`,
 			m, err := readImportManifest(args[0], cmd.InOrStdin())
 			if err != nil {
 				return err
+			}
+			if flags.via == "connector" && attachMode != "stored" && !fetchPDF && importApplyWritesThroughWeb(m, attachMode) {
+				return usageErr(fmt.Errorf("--via connector: import apply creates items without a stored file, and attaches linked files, through the Web API only; use --attach-mode stored or --fetch-pdf for the desktop connector, or --via web"))
 			}
 			defaultCollection := strings.TrimSpace(flagCollection)
 			if defaultCollection == "" {

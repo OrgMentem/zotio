@@ -2418,3 +2418,30 @@ func serveConnectorLibraryRootFixture(t *testing.T, w http.ResponseWriter, r *ht
 	}
 	w.WriteHeader(http.StatusOK)
 }
+
+// An explicit --via connector must not turn into Web API writes.
+func TestImportApplyRefusesConnectorForWebOnlyWrites(t *testing.T) {
+	create := importManifestEntry{Action: "create", Status: "resolved", Title: "A", Item: map[string]any{"itemType": "book", "title": "A"}}
+	attach := importManifestEntry{Action: "attach", MatchedKey: "ABCD2345", Path: "/tmp/a.pdf", Status: "resolved"}
+	for _, tc := range []struct {
+		name, mode string
+		entry      importManifestEntry
+		refused    bool
+	}{
+		{"create without a file", "none", create, true},
+		{"create with a linked file", "linked-file", create, true},
+		{"linked attach", "linked-file", attach, true},
+		{"attach that does nothing", "none", attach, false},
+	} {
+		for _, yes := range []bool{false, true} {
+			if yes && !tc.refused {
+				continue
+			}
+			path := writeImportApplyTestManifest(t, importManifest{SchemaVersion: importManifestSchemaVersion, Entries: []importManifestEntry{tc.entry}})
+			_, _, err := runImportApplyTestCmdWithFlags(t, &rootFlags{asJSON: true, via: "connector", yes: yes, maxChanges: -1}, []string{"--attach-mode", tc.mode, path})
+			if refused := err != nil && ExitCode(err) == 2 && strings.Contains(err.Error(), "--via connector"); refused != tc.refused {
+				t.Errorf("%s yes=%v: err = %v, want refused=%v", tc.name, yes, err, tc.refused)
+			}
+		}
+	}
+}
