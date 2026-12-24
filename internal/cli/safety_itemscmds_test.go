@@ -23,8 +23,19 @@ func TestItemsCmdsReplacementAndDeletePreviews(t *testing.T) {
 		if r.Method != http.MethodGet {
 			t.Errorf("unexpected write: %s", r.Method)
 		}
+		switch r.URL.Path {
+		case "/users/0/collections/ABCD2345/collections":
+			_, _ = io.WriteString(w, `[{"key":"CHILDAA2"},{"key":"CHILDAA3"}]`)
+			return
+		case "/users/0/collections/CHILDAA2/collections":
+			_, _ = io.WriteString(w, `[{"key":"GRANDAA2"}]`)
+			return
+		case "/users/0/collections/CHILDAA3/collections", "/users/0/collections/GRANDAA2/collections":
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
 		w.Header().Set("Last-Modified-Version", "7")
-		_, _ = io.WriteString(w, `{"key":"ABCD2345","version":7,"data":{"title":"Target title","name":"Target collection","tags":[{"tag":"old"}],"collections":["EFGH6789"]},"meta":{"numChildren":2,"numItems":4,"numCollections":3}}`)
+		_, _ = io.WriteString(w, `{"key":"ABCD2345","version":7,"data":{"title":"Target title","name":"Target collection","tags":[{"tag":"old"}],"collections":["EFGH6789"]},"meta":{"numChildren":2,"numItems":4,"numCollections":1}}`)
 	}))
 	defer server.Close()
 	t.Setenv("ZOTERO_BASE_URL", server.URL+"/users/0")

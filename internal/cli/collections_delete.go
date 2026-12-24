@@ -88,10 +88,21 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 				if decodeErr := json.Unmarshal(body, &collection); decodeErr != nil {
 					return apiErr(fmt.Errorf("decoding collection: %w", decodeErr))
 				}
+				// The delete destroys the whole subtree, while numCollections
+				// counts direct children only.
+				subcollections := collection.Meta.NumCollections
+				if subcollections > 0 {
+					c.NoCache = true
+					count, countErr := countDescendantCollections(c, args[0])
+					if countErr != nil {
+						return classifyAPIError(countErr, flags)
+					}
+					subcollections = count
+				}
 				op.Changes = append(op.Changes,
 					mutation.Change{Field: "name", Remove: collection.Data.Name},
 					mutation.Change{Field: "items", Remove: collection.Meta.NumItems},
-					mutation.Change{Field: "subcollections", Remove: collection.Meta.NumCollections})
+					mutation.Change{Field: "subcollections", Remove: subcollections})
 			}
 			// A successful preview read need not resolve the write precondition.
 			op.ExpectedVersion = max(version, 0)
@@ -118,4 +129,23 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 	}
 
 	return cmd
+}
+
+// countDescendantCollections counts every collection below key.
+func countDescendantCollections(c collectionItemReader, key string) (int, error) {
+	seen := map[string]bool{key: true}
+	queue := []string{key}
+	for i := 0; i < len(queue); i++ {
+		children, err := fetchSubcollectionKeys(c, queue[i])
+		if err != nil {
+			return 0, err
+		}
+		for _, child := range children {
+			if !seen[child] {
+				seen[child] = true
+				queue = append(queue, child)
+			}
+		}
+	}
+	return len(queue) - 1, nil
 }
