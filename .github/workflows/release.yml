@@ -17,16 +17,21 @@ on:
         required: true
 
 jobs:
-  release:
+  # Tests, generators and the built binaries run here, with a read-only token,
+  # no OIDC identity and no publisher secrets. The release job below compiles,
+  # packs, signs and publishes; the only project code it executes is
+  # scripts/mcpb_pack.py (standard library only), which can read the publisher
+  # tokens, so review changes to that script as release-privileged code.
+  verify:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      id-token: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: '1.27.x'
@@ -44,10 +49,6 @@ jobs:
           go run ./cmd/notices-gen
           git diff --exit-code THIRD_PARTY_LICENSES.txt
           make lockstep
-      - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Install syft
-        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       # Fail the release if the built binaries don't report the tag version —
       # catches a dropped/renamed -X ldflag before artifacts ship. Snapshot
       # single-target build is cheap and runs before the real release build
@@ -55,6 +56,7 @@ jobs:
       - name: Build snapshot for version smoke test
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
+          version: v2.20.7
           args: build --snapshot --clean --single-target
       - name: Smoke-test version stamp
         run: |
@@ -64,9 +66,31 @@ jobs:
           mcp_bin="$(find dist -type f -name zotio-mcp -path '*linux*')"
           "$zotio_bin" version | tee /dev/stderr | grep -F "$tag"
           "$mcp_bin" --version | tee /dev/stderr | grep -F "$tag"
+
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.x'
+          # No cache: another job on main could have written it.
+          cache: false
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Install syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
+          version: v2.20.7
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

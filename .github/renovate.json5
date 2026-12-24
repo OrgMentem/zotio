@@ -5,7 +5,8 @@
   // .forgejo/workflows/renovate.yml), NOT by GitHub Actions — so scans cost no
   // GitHub minutes. Detection-only: one PR per update, each gated by ci.yml.
   // Three dependency surfaces: Go modules, GitHub Actions (SHA-pinned), and the
-  // betterleaks curl pin in ci.yml (the only one a custom manager can track).
+  // tool pins that the custom managers below track: betterleaks (ci.yml) and
+  // GoReleaser (release.yml and dev/releasing.md).
   extends: [
     "config:recommended",
     ":dependencyDashboard",
@@ -20,6 +21,13 @@
       // One PR for all action SHA/digest bumps -> one CI run instead of N.
       matchManagers: ["github-actions"],
       groupName: "github-actions",
+    },
+    {
+      // The custom manager below updates this version together with the
+      // runbook; without this rule the grouped actions PR bumps it alone.
+      matchManagers: ["github-actions"],
+      matchDepNames: ["goreleaser/goreleaser"],
+      enabled: false,
     },
     {
       // Batch Go non-major bumps; majors stay individual for review.
@@ -52,6 +60,18 @@
       depNameTemplate: "betterleaks/betterleaks",
       datasourceTemplate: "github-releases",
       extractVersionTemplate: "^v(?<version>.+)$",
+    },
+    {
+      // The GoReleaser binary that goreleaser-action downloads, and the same
+      // version in the runbook's snapshot command.
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/release\\.yml$/", "/^dev/releasing\\.md$/"],
+      matchStrings: [
+        "goreleaser-action@[^\\n]*\\n\\s+with:\\n\\s+version: (?<currentValue>v\\S+)",
+        "goreleaser/goreleaser/v2@(?<currentValue>v\\S+)",
+      ],
+      depNameTemplate: "goreleaser/goreleaser",
+      datasourceTemplate: "github-releases",
     },
   ],
 }

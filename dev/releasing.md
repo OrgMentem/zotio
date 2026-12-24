@@ -58,8 +58,9 @@ so local uncommitted changes never enter a release.
 
 **Pre-tag**
 
-> **Tag only a commit whose `ci` workflow is already green.** `release` runs
-> plain `go test`, the notices gate and `make lockstep`. It does NOT re-run
+> **Tag only a commit whose `ci` workflow is already green.** The `release`
+> workflow's `verify` job runs plain `go test`, the notices gate and `make lockstep`. It does NOT run a
+> vulnerability scan (check the `vuln` workflow on the commit too) or re-run
 > `tidy`/`docs-drift`/`format`/`lint`, the race and macOS tests, or the
 > cross-build, so a `go mod tidy` drift or lint failure sails straight into a
 > tagged release (this bit us on v0.6.0 — the tag pointed at a commit with an
@@ -116,7 +117,7 @@ so local uncommitted changes never enter a release.
    `Changed — breaking` section if needed, fix the link refs at the bottom.
 3. **Snapshot dry-run** (validates manifests locally, publishes nothing):
    ```
-   go run github.com/goreleaser/goreleaser/v2@latest release --snapshot --clean --skip=sbom,sign
+   go run github.com/goreleaser/goreleaser/v2@v2.20.7 release --snapshot --clean --skip=sbom,sign
    ```
    Then inspect `dist/scoop/bucket/zotio.json`, `dist/winget/manifests/.../*.yaml`,
    `dist/homebrew/Casks/zotio.rb`. (`--skip=sbom,sign` bypasses `syft`/`cosign`,
@@ -128,8 +129,9 @@ so local uncommitted changes never enter a release.
 5. `git tag -a vX.Y.Z -m "..."` && `git push origin main && git push origin vX.Y.Z`.
 
 **Watch**
-6. Watch both jobs. `publish_registry` starts only after the GoReleaser
-   `release` job succeeds. If signing fails with `invalid character 'u' ...
+6. Watch the three jobs: `verify` (tests and gates, read-only token), `release`
+   (GoReleaser), then `publish_registry`; each starts only after the one before it
+   succeeds. If signing fails with `invalid character 'u' ...
    fetching ambient OIDC credentials`, check <https://www.githubstatus.com> for
    an Actions incident *before* touching config — it is almost always a GitHub
    OIDC outage, not us. Wait for recovery, then re-run the failed run.
@@ -140,7 +142,8 @@ so local uncommitted changes never enter a release.
    gh run view <run-id> -R OrgMentem/zotio --log \
      | grep -i "pipe skipped" | grep -v "disabled during snapshot mode"
    ```
-   Expect no output. The `grep -v` is required, not cosmetic: the "Build
+   Expect no output for a stable tag; a `-rc`/`-beta` tag logs one line, for
+   `winget.skip_upload`. The `grep -v` is required, not cosmetic: the "Build
    snapshot for version smoke test" step legitimately logs a skip on every
    release, and a check that fires every time is a check nobody reads — which
    is how the `skip_upload` footgun below survived six releases.
@@ -198,7 +201,7 @@ so local uncommitted changes never enter a release.
 
 ## Footguns
 
-- **A `skip_upload` publisher silently ships nothing, and the job still goes
+- **A `skip_upload: true` publisher silently ships nothing, and the job still goes
   green.** `winget.skip_upload: true` was set during the New-Package wait so
   parallel PRs would not stack on Microsoft's moderators. It then stayed set
   through v0.8.0–v0.13.1: GoReleaser wrote the manifests, logged one line —

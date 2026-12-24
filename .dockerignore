@@ -30,17 +30,24 @@
 *~
 .DS_Store
 
+# Agent and scratch material
+/.agents/
+/.omp/
+/.kata*.toml
+/dev/scratch/
+
 # Local environment and credential material
-.env
-.env.*
-.envrc
-.direnv/
-.netrc
-.npmrc
+**/.env
+**/.env.*
+**/.envrc
+**/.direnv/
+**/.venv/
+**/.netrc
+**/.npmrc
 /config.toml
 /credentials.*
 /secrets.*
-*.pem
-*.key
-*.p12
-*.pfx
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
