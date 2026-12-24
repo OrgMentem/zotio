@@ -311,6 +311,8 @@ func replaceNotesRegion(body, newRegion string) (string, bool) {
 	return body[:after] + "\n" + strings.Trim(newRegion, "\n") + "\n" + body[endAbs:], true
 }
 
+var managedTitle = regexp.MustCompile(`^<h1>Obsidian notes —[^<]*</h1>`)
+
 // htmlNoteToMarkdown converts a managed Zotero note's HTML back to safe
 // Markdown text. It reverses the paragraph-verbatim renderer (block tags ->
 // blank lines, <br> -> newline, other tags stripped to their text) and drops
@@ -324,18 +326,12 @@ func htmlNoteToMarkdown(noteHTML string) string {
 		"</h4>", "\n\n", "</h5>", "\n\n", "</h6>", "\n\n",
 		"</li>", "\n", "</blockquote>", "\n\n", "</div>", "\n\n",
 	)
-	text := escapeMarkdownHTML(html.UnescapeString(stripHTMLTags(r.Replace(noteHTML))))
-
-	blocks := splitParagraphs(text)
-	for len(blocks) > 0 {
-		first := strings.TrimSpace(blocks[0])
-		if strings.HasPrefix(first, "Obsidian notes —") || strings.HasPrefix(first, "Managed from the vault") {
-			blocks = blocks[1:]
-			continue
-		}
-		break
-	}
-	return strings.Join(blocks, "\n\n")
+	// Drop only the header push wrote, matched as HTML: a user's paragraph may
+	// start with the same words.
+	body := managedTitle.ReplaceAllString(strings.TrimSpace(noteHTML), "")
+	body = strings.TrimPrefix(strings.TrimSpace(body), "<p><em>"+vaultNoteOwnerLine+"</em></p>")
+	text := escapeMarkdownHTML(html.UnescapeString(stripHTMLTags(r.Replace(body))))
+	return strings.Join(splitParagraphs(text), "\n\n")
 }
 
 // markdownHTMLStart matches the only text CommonMark can read as HTML: a "<"
