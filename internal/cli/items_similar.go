@@ -105,6 +105,9 @@ func newItemsSimilarCmd(flags *rootFlags) *cobra.Command {
 		Example:     "  zotio items similar ABCD2345\n  zotio items similar ABCD2345 --limit 5 --min-score 0.2 --json",
 		Annotations: map[string]string{"mcp:read-only": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireMirrorOnlySource(flags, cmd.CommandPath()); err != nil {
+				return err
+			}
 			if err := validateLimitFlag("--limit", opts.Limit); err != nil {
 				return err
 			}
