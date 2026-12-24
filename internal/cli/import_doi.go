@@ -302,8 +302,19 @@ func crossRefItemFromWork(work crossRefWork, fallbackDOI string) map[string]any 
 	} else {
 		item["DOI"] = fallbackDOI
 	}
-	if containerTitle := firstCrossRefString(work.ContainerTitle, ""); containerTitle != "" {
-		setCrossRefContainerTitle(item, containerTitle)
+	switch item["itemType"] {
+	case "bookSection", "conferencePaper":
+		volume, series := crossRefVolumeTitle(work.ContainerTitle)
+		if volume != "" {
+			setCrossRefContainerTitle(item, volume)
+		}
+		if series != "" {
+			item["series"] = series
+		}
+	default:
+		if containerTitle := firstCrossRefString(work.ContainerTitle, ""); containerTitle != "" {
+			setCrossRefContainerTitle(item, containerTitle)
+		}
 	}
 	// Include the abstract (CrossRef returns JATS XML).
 	if abstract := stripJATS(work.Abstract); abstract != "" {
@@ -355,6 +366,19 @@ func setCrossRefVolumeIssuePages(item map[string]any, work crossRefWork) {
 	if wantPages && strings.TrimSpace(work.Page) != "" {
 		item["pages"] = strings.TrimSpace(work.Page)
 	}
+}
+
+// crossRefVolumeTitle splits the containers of a chapter or a proceedings paper.
+// A volume in a book series is deposited as series, then volume: "Lecture Notes
+// in Computer Science", "Computer Vision - ECCV 2014".
+func crossRefVolumeTitle(titles []string) (volume, series string) {
+	volume = firstCrossRefString(titles, "")
+	for _, title := range titles {
+		if next := firstCrossRefString([]string{title}, ""); next != "" && next != volume {
+			series, volume = volume, next
+		}
+	}
+	return volume, series
 }
 
 // setCrossRefContainerTitle places CrossRef's container title in the field

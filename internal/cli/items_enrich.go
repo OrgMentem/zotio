@@ -1659,8 +1659,11 @@ func citationEnrichFields(data map[string]any, work crossRefWork) map[string]any
 // nothing and the item is reported as a skip rather than filled with a guess.
 func citationVenueFromCrossRef(field string, work crossRefWork) string {
 	switch field {
-	case "publicationTitle", "proceedingsTitle":
+	case "publicationTitle":
 		return firstCrossRefString(work.ContainerTitle, "")
+	case "bookTitle", "proceedingsTitle":
+		volume, _ := crossRefVolumeTitle(work.ContainerTitle)
+		return volume
 	case "publisher":
 		return strings.TrimSpace(html.UnescapeString(work.Publisher))
 	default:
