@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -195,7 +196,11 @@ func itemsCreateBody(cmd *cobra.Command, bodyItems string, stdinBody bool) ([]ma
 		// cmd.InOrStdin(), not os.Stdin: under a stdio MCP server os.Stdin IS
 		// the JSON-RPC transport, so a model-issued --stdin would consume the
 		// protocol stream and hang the session.
-		source, input = "stdin", cmd.InOrStdin()
+		data, err := readAllContext(commandContext(cmd), cmd.InOrStdin())
+		if err != nil {
+			return nil, false, fmt.Errorf("reading stdin: %w", err)
+		}
+		source, input = "stdin", bytes.NewReader(data)
 	case bodyItems != "":
 		source, input = "--items", strings.NewReader(bodyItems)
 	default:
