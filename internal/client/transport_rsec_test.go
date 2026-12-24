@@ -26,6 +26,7 @@ func (r rsecFailTransport) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 func TestRsecClientTransportErrorRedactsCredentialsAndPreservesChain(t *testing.T) {
+	t.Cleanup(SetRetryBackoffBaseForTest(time.Millisecond))
 	t.Setenv("HOME", t.TempDir())
 	cause := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 	c := New(&config.Config{BaseURL: "http://u:sekret@localhost:12345/api/users/0?token=abc"}, time.Second, 0)

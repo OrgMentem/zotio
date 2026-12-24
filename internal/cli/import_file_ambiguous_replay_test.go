@@ -12,6 +12,7 @@ import (
 // conflict, not a plain failure: the first POST may already have committed
 // every record, and a second identical POST would duplicate them.
 func TestImportFileLostBatchResponseReportsCommittedConflict(t *testing.T) {
+	fastRetryBackoff(t)
 	t.Setenv("HOME", t.TempDir())
 	mutationJournalRecorder = recordMutationJournal
 	t.Cleanup(func() { mutationJournalRecorder = nil })

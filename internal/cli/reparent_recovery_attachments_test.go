@@ -13,6 +13,13 @@ import (
 )
 
 func TestConnectorEmptyParentJournalAndRetryReapAttachments(t *testing.T) {
+	// The stub never lists a child for a failed save, so each failed run waits
+	// out the whole recovery window.
+	oldWindow, oldInterval := connectorCreateRecoveryWindow, connectorCreateRecoveryInterval
+	connectorCreateRecoveryWindow, connectorCreateRecoveryInterval = 50*time.Millisecond, time.Millisecond
+	t.Cleanup(func() {
+		connectorCreateRecoveryWindow, connectorCreateRecoveryInterval = oldWindow, oldInterval
+	})
 	for _, retryFails := range []bool{false, true} {
 		name := "success"
 		if retryFails {

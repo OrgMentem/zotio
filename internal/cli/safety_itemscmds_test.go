@@ -137,6 +137,9 @@ func TestItemsCmdsORCIDCancellationAndFailure(t *testing.T) {
 				return &http.Response{StatusCode: 429, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("rate limited")), Request: r}, nil
 			})
 			defer func() { http.DefaultTransport = old }()
+			oldSleep := providerRetrySleep
+			providerRetrySleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+			defer func() { providerRetrySleep = oldSleep }()
 			occ := &creatorOccurrence{ItemKey: "ABCD2345", DOI: "10.1234/test"}
 			groups := []creatorVariantGroup{{Tier: creatorVariantTierInitials, members: []*creatorNameVariant{{Occurrences: []*creatorOccurrence{occ}}}}}
 			summary, err := captureCreatorAuditORCIDs(ctx, localQueryStore{}, []*creatorOccurrence{occ}, groups, time.Second, false)

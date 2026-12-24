@@ -93,6 +93,7 @@ func TestJournalUndoReservationSurvivesInterruptedRun(t *testing.T) {
 }
 
 func TestGuardedPatchCancellationReconcilesAndJournalsUnknown(t *testing.T) {
+	fastRetryBackoff(t)
 	for _, readable := range []bool{false, true} {
 		t.Run(fmt.Sprintf("readable=%v", readable), func(t *testing.T) {
 			dir := journalRecoverySetup(t)

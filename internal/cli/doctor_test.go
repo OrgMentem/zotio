@@ -52,6 +52,7 @@ func TestIsLocalZoteroAPI(t *testing.T) {
 }
 
 func TestDoctorReportRedactsBaseURL(t *testing.T) {
+	fastRetryBackoff(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ZOTIO_DEMO", "0")
 	t.Setenv("ZOTERO_API_KEY", "")
@@ -150,6 +151,7 @@ func TestDoctorUpdateRows(t *testing.T) {
 // directly, so it fails if the rendering is removed rather than just the
 // data.
 func TestDoctorHumanOutputShowsFileStorageProfileAndHint(t *testing.T) {
+	fastRetryBackoff(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ZOTIO_DEMO", "0")
 	t.Setenv("ZOTERO_API_KEY", "")
@@ -388,6 +390,7 @@ func TestDoctorReportsLibraryRoute404AsError(t *testing.T) {
 // A bot wall answers in place of the API, so neither reachability nor the
 // credentials were checked.
 func TestDoctorFailsOnInterstitial(t *testing.T) {
+	fastRetryBackoff(t)
 	for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(status)
@@ -406,6 +409,7 @@ func TestDoctorFailsOnInterstitial(t *testing.T) {
 
 // Reachability must come from a request, not from the response cache.
 func TestDoctorDoesNotReportReachableFromCache(t *testing.T) {
+	fastRetryBackoff(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		// An empty list is never cached, so answer with a record.
 		_, _ = w.Write([]byte(`[{"key":"ABCD2345"}]`))

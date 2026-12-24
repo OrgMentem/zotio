@@ -21,6 +21,7 @@ import (
 // conflict, not a plain failed create: the first POST may already have
 // committed the item, and a second identical POST would duplicate it.
 func TestImportApplyLostCreateResponseReportsCommittedConflict(t *testing.T) {
+	fastRetryBackoff(t)
 	t.Setenv("HOME", t.TempDir())
 	mutationJournalRecorder = recordMutationJournal
 	t.Cleanup(func() { mutationJournalRecorder = nil })
@@ -265,6 +266,7 @@ func TestImportApplyStoredWebLostParentResponseReplaysSameToken(t *testing.T) {
 // An items create batch lost in transit must report a committed conflict with
 // the deterministic write token attached, not a plain transport failure.
 func TestItemsCreateLostBatchResponseReportsCommittedConflict(t *testing.T) {
+	fastRetryBackoff(t)
 	t.Setenv("HOME", t.TempDir())
 	mutationJournalRecorder = recordMutationJournal
 	t.Cleanup(func() { mutationJournalRecorder = nil })
