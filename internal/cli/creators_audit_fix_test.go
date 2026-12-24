@@ -489,6 +489,7 @@ func TestRewriteCreatorDisplayNameKeepsKnownSplit(t *testing.T) {
 	two := func(first, last string) map[string]any {
 		return map[string]any{"creatorType": "author", "firstName": first, "lastName": last}
 	}
+	single := func(name string) map[string]any { return map[string]any{"creatorType": "author", "name": name} }
 	lastOnly := func(last string) map[string]any {
 		return map[string]any{"creatorType": "author", "lastName": last}
 	}
@@ -502,8 +503,11 @@ func TestRewriteCreatorDisplayNameKeepsKnownSplit(t *testing.T) {
 		{two("Gabriel", "García Márquez"), "Gabriel García Márquez", two("Gabriel", "García Márquez")},
 		{two("Gabriel García", "Márquez"), "García Márquez, Gabriel", two("Gabriel", "García Márquez")},
 		{two("John", "Smith"), "John Smithson", two("John", "Smithson")},
-		{lastOnly("World Health Organization"), "World Health Organisation", lastOnly("World Health Organisation")},
-		{lastOnly("Acme Inc."), "Acme, Inc.", lastOnly("Acme, Inc.")},
+		// Zotero refuses a lastName without a firstName, so one-part names
+		// are written in the single field.
+		{lastOnly("World Health Organization"), "World Health Organisation", single("World Health Organisation")},
+		{lastOnly("Acme Inc."), "Acme, Inc.", single("Acme, Inc.")},
+		{two("John", "Smith"), "Plato", single("Plato")},
 		{lastOnly("John Smith"), "Smith, John", two("John", "Smith")},
 		{lastOnly("Müller"), "Müller, Hans", two("Hans", "Müller")},
 		{two("John", "Smith Jr."), "John Smith, Jr.", two("John", "Smith, Jr.")},
