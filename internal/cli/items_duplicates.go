@@ -536,8 +536,9 @@ func duplicateItemFindings(groups []map[string]any) []Finding {
 		if !ok {
 			continue
 		}
+		matcher := sqlStringValue(group["group"])
 		evidence := map[string]any{
-			"group": sqlStringValue(group["group"]),
+			"group": matcher,
 			"value": sqlStringValue(group["value"]),
 			"count": sqlIntValue(group["count"]),
 			"keys":  keys,
@@ -550,7 +551,7 @@ func duplicateItemFindings(groups []map[string]any) []Finding {
 				Evidence:          evidence,
 				Source:            FindingSource{Kind: "local"},
 				Autofixable:       true,
-				RecommendedAction: &RecommendedAction{Command: "zotio items duplicates resolve"},
+				RecommendedAction: &RecommendedAction{Command: "zotio items duplicates resolve --" + matcher},
 			})
 		}
 	}
