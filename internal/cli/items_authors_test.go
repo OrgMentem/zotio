@@ -4,8 +4,11 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"testing"
+	"zotio/internal/store"
 )
 
 // TestQueryItemAuthorsCountsDistinctFilteredItems pins the observable contract
@@ -295,5 +298,32 @@ func TestQueryItemAuthorsTrimsNonSpaceWhitespace(t *testing.T) {
 		if gotCount, ok := counts[name]; !ok || gotCount != wantCount {
 			t.Fatalf("creator %q count = %d (present=%t), want %d; full result %+v", name, gotCount, ok, wantCount, counts)
 		}
+	}
+}
+
+func TestItemsAuthorsUnknownCollectionIsNotFound(t *testing.T) {
+	seedLocalQueryPlannerDB(t)
+	db, err := store.OpenWithContext(t.Context(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, upsertErr := db.UpsertBatch("collections", []json.RawMessage{json.RawMessage(`{"key":"CBCB2222","data":{"name":"One"}}`)})
+	syncErr := db.SaveSyncState("collections", "", 1)
+	if err := errors.Join(upsertErr, syncErr, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	run := func(key string) error {
+		cmd := newItemsAuthorsCmd(&rootFlags{asJSON: true})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"--collection", key})
+		return cmd.Execute()
+	}
+	if err := run("NAPE2345"); err == nil || ExitCode(err) != 3 {
+		t.Errorf("unknown collection: err = %v, want not found (exit 3)", err)
+	}
+	if err := run("CBCB2222"); err != nil {
+		t.Errorf("known collection: %v", err)
 	}
 }

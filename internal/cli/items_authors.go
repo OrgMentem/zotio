@@ -54,6 +54,11 @@ func newItemsAuthorsCmd(flags *rootFlags) *cobra.Command {
 			}
 			defer rawDB.Close()
 			db := localQueryStore{rawDB}
+			if flagCollection != "" {
+				if err := verifyMirrorCollectionExists(cmd.Context(), rawDB, flagCollection); err != nil {
+					return err
+				}
+			}
 
 			sel, err := resolveScopeSelection(cmd, flags, "items authors", db, scopeExpr)
 			if err != nil {
