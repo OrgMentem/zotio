@@ -930,6 +930,8 @@ func assembleHealthReport(ctx context.Context, db localQueryStore, hc *healthCon
 	report := healthReport{
 		SchemaVersion: 1,
 		Preset:        preset,
+		// A clean report lists [], not null, so consumers can iterate it.
+		Findings: []Finding{},
 		Scope: healthScope{
 			Expr:            scope.Expr,
 			Source:          "local",
