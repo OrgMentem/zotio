@@ -992,7 +992,7 @@ func (f *rootFlags) newWebReadClient(ctx context.Context) (*client.Client, error
 	c := client.New(cfg, f.timeout, f.rateLimit)
 	c.SetContext(ctx)
 	c.DryRun = f.dryRun
-	c.NoCache = f.noCache
+	c.NoCache = f.noCache || f.dataSource == "live"
 	c.Quiet = f.quiet
 	if isLocalZoteroAPI(cfg.BaseURL) {
 		base, err := resolveWebWriteBaseWithoutPersist(ctx, cfg, f.group, f.timeout)
