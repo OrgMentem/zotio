@@ -23,7 +23,7 @@ func TestBuildItemBundle(t *testing.T) {
 	ann := []json.RawMessage{
 		json.RawMessage(`{"key":"A1","data":{"itemType":"annotation","parentItem":"ATT1","annotationType":"highlight","annotationText":"self-attention","annotationComment":"key","annotationPageLabel":"3"}}`),
 	}
-	b := buildItemBundle(raw, ann, "Full body text here.", summarizeOpts{maxChars: 8000, maxAnnotations: 40})
+	b := buildItemBundle(raw, ann, storedFulltext{Content: "Full body text here."}, summarizeOpts{maxChars: 8000, maxAnnotations: 40})
 
 	if b.Key != "K1" {
 		t.Errorf("key = %q", b.Key)
@@ -64,7 +64,7 @@ func TestBuildItemBundleBounding(t *testing.T) {
 		json.RawMessage(`{"data":{"itemType":"annotation","annotationText":"two","annotationPageLabel":"2"}}`),
 		json.RawMessage(`{"data":{"itemType":"annotation","annotationText":"three","annotationPageLabel":"3"}}`),
 	}
-	b := buildItemBundle(raw, ann, strings.Repeat("x", 100), summarizeOpts{maxChars: 10, maxAnnotations: 2})
+	b := buildItemBundle(raw, ann, storedFulltext{Content: strings.Repeat("x", 100)}, summarizeOpts{maxChars: 10, maxAnnotations: 2})
 
 	if !b.Truncated.Annotations || b.Truncated.AnnotationsKept != 2 || b.Truncated.AnnotationsTotal != 3 {
 		t.Errorf("annotation truncation = %+v", b.Truncated)
@@ -82,7 +82,7 @@ func TestBuildItemBundleBounding(t *testing.T) {
 
 func TestBuildItemBundleNoFulltextGap(t *testing.T) {
 	raw := json.RawMessage(`{"key":"K3","data":{"key":"K3","itemType":"journalArticle","title":"T","abstractNote":"a"}}`)
-	b := buildItemBundle(raw, nil, "", summarizeOpts{maxChars: 8000, maxAnnotations: 40, noFulltext: true})
+	b := buildItemBundle(raw, nil, storedFulltext{}, summarizeOpts{maxChars: 8000, maxAnnotations: 40, noFulltext: true})
 	g := strings.Join(b.Gaps, ",")
 	if !strings.Contains(g, "no DOI") {
 		t.Errorf("want 'no DOI' gap for article without DOI, got %v", b.Gaps)
@@ -357,7 +357,7 @@ func TestBuildItemBundleCapsAfterDroppingEmptyAnnotations(t *testing.T) {
 		json.RawMessage(`{"data":{"itemType":"annotation","annotationPageLabel":"2"}}`),
 		json.RawMessage(`{"data":{"itemType":"annotation","annotationText":"kept","annotationPageLabel":"3"}}`),
 	}
-	b := buildItemBundle(raw, ann, "", summarizeOpts{maxAnnotations: 2})
+	b := buildItemBundle(raw, ann, storedFulltext{}, summarizeOpts{maxAnnotations: 2})
 	if len(b.Annotations) != 1 || b.Annotations[0].Text != "kept" || b.Truncated.Annotations {
 		t.Fatalf("annotations = %+v, truncated = %+v; want the one highlight, untruncated", b.Annotations, b.Truncated)
 	}
@@ -406,5 +406,37 @@ func TestSummarizeCohortPicksTheSameFulltextAsSingleItem(t *testing.T) {
 	got := fsDecodeCohortBundle(t, out)
 	if got["PAPER234"].Fulltext != "pdf text" || got["ALONE234"].Fulltext != "standalone text" {
 		t.Fatalf("excerpts = %q, %q; want the PDF text and the standalone text", got["PAPER234"].Fulltext, got["ALONE234"].Fulltext)
+	}
+}
+
+func TestSummarizeMarksPartialIndexTruncated(t *testing.T) {
+	for name, payload := range map[string]string{
+		"pages": `{"content":"x","indexedPages":100,"totalPages":400}`,
+		"chars": `{"content":"x","indexedChars":500000,"totalChars":900000}`,
+		"whole": `{"content":"x","indexedPages":2,"totalPages":2}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			seedSummarizeStore(t, []string{
+				`{"key":"PAPER234","version":1,"data":{"key":"PAPER234","itemType":"journalArticle","title":"Paper","collections":["FC"]}}`,
+				`{"key":"APDF2345","version":1,"data":{"key":"APDF2345","itemType":"attachment","parentItem":"PAPER234","contentType":"application/pdf"}}`,
+			}, map[string]string{"APDF2345": payload})
+			want := name != "whole"
+			out, err := runRootCommandOffline(t, "items", "summarize", "PAPER234")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var one summarizeBundle
+			if err := json.Unmarshal([]byte(out), &one); err != nil {
+				t.Fatal(err)
+			}
+			out, err = runRootCommandOffline(t, "items", "summarize", "--scope", "collection:FC")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cohort := fsDecodeCohortBundle(t, out)["PAPER234"]
+			if one.Truncated.Fulltext != want || cohort.Truncated.Fulltext != want {
+				t.Fatalf("truncated = %v (single), %v (cohort); want %v", one.Truncated.Fulltext, cohort.Truncated.Fulltext, want)
+			}
+		})
 	}
 }
