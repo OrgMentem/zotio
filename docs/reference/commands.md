@@ -2141,6 +2141,9 @@ or annotations. Resolve moves the attachment when it cannot verify both sources.
 Resolve never copies or deletes file bytes.
 
 Resolve fills empty fields and creators only when both items have the same type.
+When both items have a value, the kept item's value stays. The preview names the
+duplicate's differing title, short title, abstract and Extra lines, shortened.
+It does not name other differing fields.
 It does not copy the duplicate's citation key. It adds collections and tags.
 It records the duplicate's URI in dc:replaces and carries over older replacement
 links. It drops related-item links within the merge group.
