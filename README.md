@@ -335,7 +335,7 @@ Join arms with ` AND ` (capital letters, a space on each side) to select only th
 | 4 | Authentication required |
 | 5 | API error (upstream issue), or a metadata provider that `import` cannot reach |
 | 7 | Rate limited (wait and retry) |
-| 9 | Precondition unmet: unsynced store, Zotero or the Web API unreachable when required, a writer lock is held, or the journal could not record a write that landed (the run held back its later writes; the writes it lists as applied landed, so read them before retrying) |
+| 9 | Precondition unmet: unsynced store, a `sync` that would mix two libraries in one mirror, Zotero or the Web API unreachable when required, a writer lock is held, or the journal could not record a write that landed (the run held back its later writes; the writes it lists as applied landed, so read them before retrying) |
 | 10 | Config error |
 | 11 | Quality gate failed (`library health --fail-on`/`--fail-on-new`, `items bibcheck --fail-on`/`--fail-on-unknown`, `doctor --fail-on`, `export snapshot verify --fail-on-drift`, `schema drift --fail-on-drift`), or a manuscript has unresolved citekeys or includes (`items bibliography --manuscript`, `--follow-includes`) |
 | 12 | Stale data (`--require-fresh`, `doctor --fail-on stale`, or a `saved-search:KEY` scope returns items the mirror lacks); run `zotio sync` and retry |

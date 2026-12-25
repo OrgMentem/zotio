@@ -102,3 +102,10 @@ trashed. The query that reads the trash on purpose is unchanged.
   never reads the versions between them. It stores its rows and keeps that
   checkpoint, on a plain pass, a `--full` pass and the commit with the deletion
   feed alike. N at or below the checkpoint advances it as before.
+- **2026-12-25 — sync refuses to mix two libraries.** Before a run changes the
+  mirror, it compares the library the API serves with the one the mirrored rows
+  name, and exits 9 on a difference. It never replaces a library on its own: a
+  short visit to another desktop profile would sweep the first library and its
+  deletion markers (ADR 0007). `sync --full --max-pages 0` replaces it on
+  request. For that, a full pass sweeps collections and saved searches of more
+  than one page from one complete key listing, as it does items.

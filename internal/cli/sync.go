@@ -345,6 +345,12 @@ library. The desktop local API has no deletion feed; there, objects deleted
 elsewhere leave the mirror on the next 'zotio sync --full' (deleted
 collections, trash rows and tags on any sync).
 
+One mirror holds one library. When the API serves another library than the one
+the mirror holds (Zotero desktop open with another account or profile, one --db
+file for two libraries, or a wrong base URL), sync exits 9 and changes nothing.
+Use --db for a second mirror, or 'zotio sync --full --max-pages 0' to replace
+this one.
+
 --since-version needs a completed sync of each selected resource from the same
 API; without one, sync exits 9 before any request and asks for a plain
 'zotio sync' first. A --since-version above the stored version stores the rows
@@ -466,6 +472,17 @@ Exit codes & warnings:
 			}
 			defer db.Close()
 
+			events := cmd.OutOrStdout()
+			if flags.quiet {
+				events = quietSyncEvents{w: cmd.ErrOrStderr()}
+			}
+			// Refused before any checkpoint, marker or row changes.
+			ctx := context.WithValue(cmd.Context(), syncEventWriterContextKey{}, &syncEventWriter{w: events})
+			ctx, err = guardSyncLibrary(ctx, c, db, syncLibraryRun{resources: resources, replace: full && sinceVersion == 0, dbFlag: dbFlag})
+			if err != nil {
+				return err
+			}
+
 			// Resolve dependent schema prerequisites before any resource starts.
 			// A stale item-type snapshot is a setup failure, not a partial sync.
 			dependentPrereqs := make(map[string]dependentSchemaPrerequisite)
@@ -557,12 +574,7 @@ Exit codes & warnings:
 				concurrency = 4
 			}
 
-			ctx := context.WithValue(cmd.Context(), dependentSchemaPrerequisiteContextKey{}, dependentPrereqs)
-			events := cmd.OutOrStdout()
-			if flags.quiet {
-				events = quietSyncEvents{w: cmd.ErrOrStderr()}
-			}
-			ctx = context.WithValue(ctx, syncEventWriterContextKey{}, &syncEventWriter{w: events})
+			ctx = context.WithValue(ctx, dependentSchemaPrerequisiteContextKey{}, dependentPrereqs)
 			if !cmd.Flags().Changed("max-pages") {
 				ctx = context.WithValue(ctx, syncDefaultPageCapContextKey{}, true)
 			}
@@ -700,6 +712,11 @@ Exit codes & warnings:
 			}
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			// The steps below would read the other library's listings as
+			// evidence that this mirror's rows are gone.
+			if err := syncLibraryGuardFrom(ctx).refused(); err != nil {
+				return err
 			}
 
 			// Unlike tags, incremental collections and trash need a separate
@@ -1651,6 +1668,10 @@ func unmirroredRows(ctx context.Context, db *store.Store, resource string, rows 
 // incremental pass commits its checkpoint only with the deletion feed that
 // covers its window, exactly as the command does.
 func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resource string, sinceVersion int, full bool, maxPages int, inlineProgress bool) syncResult {
+	ctx, err := guardSyncLibrary(ctx, c, db, syncLibraryRun{resources: []string{resource}, replace: full && sinceVersion == 0})
+	if err != nil {
+		return syncResult{Resource: resource, Err: err}
+	}
 	if err := prepareSyncItemVersions(ctx, db, c.Plane(), full, resource); err != nil {
 		return syncResult{Resource: resource, Err: err}
 	}
@@ -2440,9 +2461,9 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			(isSchemaSyncResource(resource) || len(seenKeys) == totals.total || (tagListing && pagesObserved == 1))
 		sweepVerified := countsVerified && orderVerified && snapshotVerified
 		var keyListingErr error
-		if full && observedEverything && (itemResource || resource == "searches") && storeResource == resource && !sweepVerified {
-			// Collections stay out: an erased collection is removed only after
-			// its members are repaired (reconcileIncrementalSync).
+		if full && observedEverything && keyParam != "" && storeResource == resource && !sweepVerified {
+			// An erased collection whose members still name it stays until they
+			// are repaired (holdCollectionsWithMembers, below).
 			//
 			// A single key response needs no offset or version proof. Use
 			// its keys instead of the walk's, not their union: a key listed
@@ -2785,6 +2806,9 @@ func pageMaxObjectVersion(data json.RawMessage) int {
 }
 
 func upsertResourceBatch(ctx context.Context, db *store.Store, resource string, items []json.RawMessage) (int, int, error) {
+	if err := syncLibraryGuardFrom(ctx).check(items); err != nil {
+		return 0, 0, err
+	}
 	storeResource := canonicalStoreResource(resource)
 	// Rows pulled from the read plane predate any write the read plane has not
 	// caught up with yet; merge those writes back in before they are stored.
