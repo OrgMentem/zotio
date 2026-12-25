@@ -4,6 +4,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -393,5 +394,22 @@ func TestClearTokensWithReadOnlyConfigTargetAndLinkedCredentials(t *testing.T) {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Fatalf("%s survives the logout: %v", path, err)
 		}
+	}
+
+	// A key that the store does not let go must not read as logged out.
+	if err := os.Chmod(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("api_key = \"INLINE-KEY\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Remove(link), os.Symlink(target, link), os.Chmod(store, 0o500)); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = Load(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ClearTokens(); err == nil || !strings.Contains(err.Error(), "still holds a credential") {
+		t.Fatalf("logout with a key in a read-only linked config = %v, want an error that names it", err)
 	}
 }

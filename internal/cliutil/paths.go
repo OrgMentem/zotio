@@ -240,9 +240,30 @@ func RemoveAtomicTemps(path string) error {
 }
 
 // AtomicWritePrivateFile publishes credentials and config, whose loss forces a
-// re-auth, so it is durable by default.
+// re-auth, so it is durable by default. A file that is a symlink, for example
+// into a dotfiles repository, keeps its link: replacing the link would leave the
+// old file, and a key in it, behind. A link into a store that refuses writes,
+// such as Nix, is replaced, so that a key can still be saved.
 func AtomicWritePrivateFile(path string, data []byte, fileMode, dirMode os.FileMode) error {
+	if target := ResolveFileLink(path); target != path {
+		if err := AtomicWriteDurableFile(target, data, fileMode, dirMode); err == nil {
+			return nil
+		}
+	}
 	return AtomicWriteDurableFile(path, data, fileMode, dirMode)
+}
+
+// ResolveFileLink returns the file that path names when path is a symlink, and
+// path itself when it is not one or the link is dangling.
+func ResolveFileLink(path string) string {
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return path
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return path
+	}
+	return target
 }
 
 func KindDir(kind PathKind) (string, error) {
