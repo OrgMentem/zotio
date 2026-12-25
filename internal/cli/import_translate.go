@@ -623,12 +623,16 @@ func parseCreatorName(name string) map[string]any {
 	}
 	// Zotero has no suffix field, so the suffix stays with the last name.
 	if m := creatorNameSuffixRE.FindStringSubmatch(name); m != nil && strings.ContainsAny(m[1], " ,") {
-		creator := parseCreatorName(m[1])
+		creator := splitCreatorName(m[1])
 		if last, ok := creator["lastName"].(string); ok {
 			creator["lastName"] = last + ", " + m[2]
 			return creator
 		}
 	}
+	return splitCreatorName(name)
+}
+
+func splitCreatorName(name string) map[string]any {
 	if comma := strings.Index(name, ","); comma >= 0 {
 		return importCreator("author", name[comma+1:], name[:comma])
 	}
