@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -830,6 +831,17 @@ entry it lists.`,
 				}
 			}
 
+			if apply && !flags.continueOnError {
+				missing, err := unsyncedCreates(writeClient, inverse, children)
+				if err != nil {
+					return classifyAPIError(err, flags)
+				}
+				if len(missing) > 0 {
+					return fmt.Errorf("nothing was undone: %s: %w; --continue-on-error undoes the run's other items now, after which this run cannot be undone again",
+						strings.Join(missing, ", "), errUndoNotOnWritePlane)
+				}
+			}
+
 			undoRunID := mutation.NewRunID(time.Now())
 			scope := &journalUndoScope{dir: dir}
 			var reservationErr error
@@ -1538,6 +1550,32 @@ func (w *undoBatchWriter) inspect(chunk *undoBatchChunk) {
 type undoBatchRow struct {
 	state   undoItemState
 	version int
+}
+
+// unsyncedCreates lists the items the run created through the desktop connector
+// that the write plane does not have yet. An apply asks before its first write:
+// undoing the others would record the run as undone, and these items could then
+// never be undone.
+func unsyncedCreates(c *client.Client, inverse []mutation.Op, owned *journalChildOwnership) ([]string, error) {
+	var keys []string
+	for _, inv := range inverse {
+		if inv.Kind == "undo.item_create" && owned.unsyncedCreate(inv.Key) {
+			keys = append(keys, inv.Key)
+		}
+	}
+	var missing []string
+	for chunk := range slices.Chunk(keys, zoteroBatchWriteMax) {
+		rows, err := readUndoBatchItems(c, chunk)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range chunk {
+			if _, found := rows[key]; !found {
+				missing = append(missing, key)
+			}
+		}
+	}
+	return missing, nil
 }
 
 // readUndoBatchItems reads up to zoteroBatchWriteMax items from the write
