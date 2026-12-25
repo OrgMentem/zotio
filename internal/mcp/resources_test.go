@@ -239,6 +239,9 @@ func seedStore(t *testing.T) {
 	if err := db.SaveSyncState("items", "", len(items)); err != nil {
 		t.Fatalf("seed items checkpoint: %v", err)
 	}
+	if err := db.SaveSyncState("collections", "", 1); err != nil {
+		t.Fatalf("seed collections checkpoint: %v", err)
+	}
 }
 
 func TestMCPLibraryResourcesFrameLibraryData(t *testing.T) {

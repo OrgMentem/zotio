@@ -74,6 +74,17 @@ func graphUnsyncedJSON() ([]byte, error) {
 	return nil, preconditionErr(errors.New("local store not synced; run 'zotio sync' first"))
 }
 
+// requireGraphItems refuses to answer from an items mirror without a completed
+// sync pass. One cached live read creates the store, and an item in it would
+// then have "no children" and "no relations".
+func requireGraphItems(ctx context.Context, db *store.Store) error {
+	ready, _, err := importItemsMirrorReady(ctx, db)
+	if err != nil || ready {
+		return err
+	}
+	return preconditionErr(errors.New("the items mirror has no completed sync pass; run 'zotio sync' first"))
+}
+
 // graphNotFound is the typed not-found error for graph lookups: exit 3, never
 // an error object printed with exit 0.
 func graphNotFound(key string) error {
@@ -93,6 +104,11 @@ func (l MCPLibrary) CollectionTreeJSON(ctx context.Context, key string) ([]byte,
 		return graphUnsyncedJSON()
 	}
 	defer db.Close()
+	if _, lastSynced, _, err := db.GetSyncStateContext(ctx, "collections"); err != nil {
+		return nil, err
+	} else if lastSynced.IsZero() {
+		return nil, preconditionErr(errors.New("the collections mirror has no completed sync pass; run 'zotio sync' first"))
+	}
 
 	qs := localQueryStore{db}
 	rows, err := qs.QueryRawContext(ctx, `
@@ -193,6 +209,9 @@ func (l MCPLibrary) ItemChildrenJSON(ctx context.Context, key string) ([]byte, e
 		return graphUnsyncedJSON()
 	}
 	defer db.Close()
+	if err := requireGraphItems(ctx, db); err != nil {
+		return nil, err
+	}
 
 	qs := localQueryStore{db}
 	found, err := graphItemExists(ctx, qs, key)
@@ -239,6 +258,9 @@ func (l MCPLibrary) ItemAttachmentsJSON(ctx context.Context, key string) ([]byte
 		return graphUnsyncedJSON()
 	}
 	defer db.Close()
+	if err := requireGraphItems(ctx, db); err != nil {
+		return nil, err
+	}
 
 	qs := localQueryStore{db}
 	found, err := graphItemExists(ctx, qs, key)
@@ -290,6 +312,9 @@ func (l MCPLibrary) ItemContextJSON(ctx context.Context, key string) ([]byte, er
 		return graphUnsyncedJSON()
 	}
 	defer db.Close()
+	if err := requireGraphItems(ctx, db); err != nil {
+		return nil, err
+	}
 
 	qs := localQueryStore{db}
 	if _, err := graphItemExists(ctx, qs, key); err != nil {
@@ -364,6 +389,9 @@ func (l MCPLibrary) ItemRelatedJSON(ctx context.Context, key string) ([]byte, er
 		return graphUnsyncedJSON()
 	}
 	defer db.Close()
+	if err := requireGraphItems(ctx, db); err != nil {
+		return nil, err
+	}
 	report, found, err := buildItemRelatedReport(ctx, localQueryStore{db}, key, l.groupID, graphNodeCap)
 	if err != nil {
 		return nil, err

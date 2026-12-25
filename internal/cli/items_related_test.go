@@ -33,6 +33,11 @@ func seedItemsRelatedStore(t *testing.T, items []json.RawMessage) {
 	if _, _, err := db.UpsertBatch("items", items); err != nil {
 		t.Fatalf("seed items: %v", err)
 	}
+	for _, resource := range []string{"items", "collections"} {
+		if err := db.SaveSyncState(resource, "", 1); err != nil {
+			t.Fatalf("seed %s checkpoint: %v", resource, err)
+		}
+	}
 }
 
 func runItemsRelatedJSON(t *testing.T, key string) itemRelatedReport {
