@@ -73,6 +73,9 @@ func RegisterWorkflowSubmit(s *server.MCPServer, rootFactory func() *cobra.Comma
 func workflowSubmitHandler(rootFactory func() *cobra.Command) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
 		args := req.GetArguments()
+		if err := RefuseUnknownArguments("workflow_submit", args, "yes", "allow-destructive", "continue_on_error", "vars", "steps"); err != nil {
+			return mcplib.NewToolResultError(err.Error()), nil
+		}
 		yes, err := workflowSubmitBool(args, "yes")
 		if err != nil {
 			return mcplib.NewToolResultError(err.Error()), nil
@@ -158,6 +161,9 @@ func workflowSubmitSteps(ctx context.Context, rootFactory func() *cobra.Command,
 		stepArgs, ok := rawStep.(map[string]any)
 		if !ok {
 			return nil, workflowSubmitStepError(index, "must be an object")
+		}
+		if err := RefuseUnknownArguments("a step", stepArgs, "command", "flags", "args", "name", "stdin_from", "stdin_select", "when"); err != nil {
+			return nil, workflowSubmitStepError(index, err.Error())
 		}
 		command, ok := stepArgs["command"].(string)
 		if !ok || command == "" {
@@ -327,6 +333,9 @@ func workflowSubmitWhen(raw any) (*workflowSubmitStepWhen, error) {
 	values, ok := raw.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("when must be an object")
+	}
+	if err := RefuseUnknownArguments("when", values, "step", "is"); err != nil {
+		return nil, err
 	}
 	step, ok := values["step"].(string)
 	if !ok {

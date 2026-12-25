@@ -5,6 +5,9 @@ package cobratree
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -97,12 +100,27 @@ func commandSearchHandler(rootFactory func() *cobra.Command) server.ToolHandlerF
 	}
 }
 
+// RefuseUnknownArguments rejects argument names that a tool does not read.
+// Ignoring one would run something else than asked: a misplaced dry-run applies
+// the change, and a misplaced scope widens it to the library.
+func RefuseUnknownArguments(tool string, args map[string]any, known ...string) error {
+	for _, name := range slices.Sorted(maps.Keys(args)) {
+		if args[name] != nil && !slices.Contains(known, name) {
+			return fmt.Errorf("%s does not take %q; it takes %s", tool, name, strings.Join(known, ", "))
+		}
+	}
+	return nil
+}
+
 func commandRunHandler(rootFactory func() *cobra.Command) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
 		args := req.GetArguments()
 		name, _ := args["name"].(string)
 		if name == "" {
 			return mcplib.NewToolResultError("command_run requires name"), nil
+		}
+		if err := RefuseUnknownArguments("command_run", args, "name", "flags", "args"); err != nil {
+			return mcplib.NewToolResultError(err.Error() + "; command flags go inside flags"), nil
 		}
 		root, err := orchestrationRoot(ctx, rootFactory)
 		if err != nil {

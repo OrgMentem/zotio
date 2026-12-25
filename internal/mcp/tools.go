@@ -86,6 +86,9 @@ func mirrorSurface() bool {
 
 func (l nativeLibrary) handleSearch(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
 	args := req.GetArguments()
+	if err := cobratree.RefuseUnknownArguments("search", args, "query", "limit", "fulltext", "scope"); err != nil {
+		return mcplib.NewToolResultError(err.Error()), nil
+	}
 	query, ok := args["query"].(string)
 	if !ok || strings.TrimSpace(query) == "" {
 		return mcplib.NewToolResultError("query is required"), nil
@@ -158,6 +161,16 @@ func (l nativeLibrary) handleSearch(ctx context.Context, req mcplib.CallToolRequ
 		results, err = db.SearchContext(ctx, query, limit)
 		if err != nil {
 			return mcplib.NewToolResultError(fmt.Sprintf("search failed: %v", err)), nil
+		}
+		if len(results) == 0 {
+			// Zero hits in a mirror without the library say nothing about it.
+			ready, readyErr := cli.ItemsMirrorReady(ctx, db)
+			if readyErr != nil {
+				return mcplib.NewToolResultError(fmt.Sprintf("checking the items mirror: %v", readyErr)), nil
+			}
+			if !ready {
+				return mcplib.NewToolResultError("no match, but the items mirror has no completed sync pass, so this does not show that the library lacks it; run `zotio sync`, then search again"), nil
+			}
 		}
 	}
 
