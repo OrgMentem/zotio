@@ -111,6 +111,23 @@ type routeCreateOptions struct {
 	// target is an already resolved connector save target; when set it replaces
 	// the one derived from --connector-target and the item's collections.
 	target string
+	// connectorOnly keeps the create on the connector route, for a run whose
+	// next step only the connector can do.
+	connectorOnly bool
+}
+
+// routeResolverPDFCreate creates the item of a --fetch-pdf run. Only the
+// desktop resolver attaches the PDF, so any other route is refused before the
+// item exists.
+func routeResolverPDFCreate(ctx context.Context, flags *rootFlags, webClient itemPoster, item map[string]any, collectionRequested bool) (itemCreateResult, error) {
+	via, err := flags.resolveCreateVia(ctx, collectionRequested)
+	if err != nil {
+		return itemCreateResult{}, err
+	}
+	if via != "connector" {
+		return itemCreateResult{}, preconditionErr(fmt.Errorf("--fetch-pdf requires the desktop connector; use --via connector"))
+	}
+	return routeCreateItemViaWithOptions(ctx, flags, via, webClient, item, itemCreateSourceURI(item), collectionRequested, routeCreateOptions{connectorOnly: true})
 }
 
 // routeCreateItem creates one Zotero item via the selected route.
@@ -173,7 +190,11 @@ func runSingleItemCreate(cmd *cobra.Command, flags *rootFlags, spec singleItemCr
 			if err != nil {
 				return "failed", nil, err
 			}
-			res, err = routeCreateItem(cmd.Context(), flags, c, spec.item, itemCreateSourceURI(spec.item), collectionRequested)
+			if spec.fetchPDF {
+				res, err = routeResolverPDFCreate(cmd.Context(), flags, c, spec.item, collectionRequested)
+			} else {
+				res, err = routeCreateItem(cmd.Context(), flags, c, spec.item, itemCreateSourceURI(spec.item), collectionRequested)
+			}
 			return singleItemCreateApplyResult(res, err, spec.key)
 		},
 	}}
@@ -187,9 +208,6 @@ func runSingleItemCreate(cmd *cobra.Command, flags *rootFlags, spec singleItemCr
 				"condition": "when an open-access PDF resolver is available",
 			}}},
 			Apply: func() (string, any, error) {
-				if res.Via != "connector" {
-					return "failed", nil, preconditionErr(fmt.Errorf("--fetch-pdf requires the desktop connector; use --via connector"))
-				}
 				outcome, err := attachResolverPDF(cmd.Context(), flags, &res)
 				return resolverPDFApplyResult(res, outcome, err)
 			},
@@ -365,7 +383,7 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 			if flags.via == "connector" || strings.TrimSpace(flags.connectorTarget) != "" {
 				return itemCreateResult{}, err
 			}
-			if webClient == nil {
+			if webClient == nil || opt.connectorOnly {
 				return itemCreateResult{}, err
 			}
 			return routeCreateItemViaWithOptions(ctx, flags, "web", webClient, item, sourceURI, collectionRequested, opt)
