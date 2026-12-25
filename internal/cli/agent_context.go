@@ -136,7 +136,7 @@ func agentContextExitCodes() []agentContextExitCode {
 		{4, "", "Authentication failed or no Web API key."},
 		{5, "", "Upstream error: the Zotero API or a provider failed."},
 		{7, "", "Rate limited."},
-		{9, "", "Precondition unmet: unsynced store, Zotero unreachable when required, another writer holds the lock, or the journal could not record a write that landed, so the run held back its later writes. Fix the environment and retry; after a journal stop, first read the writes the envelope lists as applied, because they landed."},
+		{9, "", "Precondition unmet: unsynced store, a sync that would mix two libraries in one mirror, Zotero unreachable when required, another writer holds the lock, or the journal could not record a write that landed, so the run held back its later writes. Fix the environment and retry; after a journal stop, first read the writes the envelope lists as applied, because they landed."},
 		{10, "", "Configuration error."},
 		{11, "", "Quality gate tripped (--fail-on, --fail-on-new, --fail-on-unknown, --fail-on-drift), or a manuscript has unresolved citekeys or includes."},
 		{12, "", "Freshness gate tripped (--require-fresh, or doctor --fail-on stale), or a saved search returned items the mirror does not have. Run sync and retry."},

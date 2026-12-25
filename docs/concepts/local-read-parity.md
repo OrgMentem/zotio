@@ -26,6 +26,8 @@ An incremental `sync` against the Web API also reads Zotero's deletion feed. Ite
 
 A live read also caches the rows it returns, but a few cached rows are not a library. Until `sync` has run, local lists of items, children, collections, and tags exit 9 and name the sync command to run. While the first sync is unfinished, they answer with what the mirror holds and print a warning on stderr.
 
+One mirror holds one library. Zotero desktop serves whichever account or profile is open under the same address, so `sync` compares the library the API serves with the one the mirror holds. If they differ, it exits 9 and changes nothing. Open the first account again, keep a second mirror with `zotio sync --db <file>`, or replace the mirror with `zotio sync --full --max-pages 0`.
+
 ## Supported local scopes
 
 The synced mirror supports these resource-specific reads:

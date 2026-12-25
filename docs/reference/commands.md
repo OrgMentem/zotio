@@ -3655,6 +3655,12 @@ library. The desktop local API has no deletion feed; there, objects deleted
 elsewhere leave the mirror on the next 'zotio sync --full' (deleted
 collections, trash rows and tags on any sync).
 
+One mirror holds one library. When the API serves another library than the one
+the mirror holds (Zotero desktop open with another account or profile, one --db
+file for two libraries, or a wrong base URL), sync exits 9 and changes nothing.
+Use --db for a second mirror, or 'zotio sync --full --max-pages 0' to replace
+this one.
+
 --since-version needs a completed sync of each selected resource from the same
 API; without one, sync exits 9 before any request and asks for a plain
 'zotio sync' first. A --since-version above the stored version stores the rows
