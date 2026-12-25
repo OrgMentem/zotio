@@ -4241,7 +4241,8 @@ ${trigger.json:PATH} and "stdin_trigger": "PATH" select from
 Pass --yes once to apply the whole workflow. A step may declare
 --allow-destructive, but apply also requires --allow-destructive on workflow run.
 The preview marks destructive steps and shows their plans.
-Steps inherit --group and --config unless they set their own. --max-changes caps
+Steps inherit --group and --config unless they set their own; a group stored in
+a step's --profile counts as its own. --max-changes caps
 each mutation of every step; a step can only lower it. Resume requires the same
 outer group and config as the original run.
 Each mutation gets its own journal run_id. All mutations share a workflow_run_id
