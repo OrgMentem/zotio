@@ -1607,6 +1607,21 @@ func TestResolveReadLocalSchema(t *testing.T) {
 			}
 		}
 	}
+
+	// Once that resource has synced, a type it lacks does not exist.
+	if db, err = store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveSyncState("schema-item-type-fields", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = resolveRead(context.Background(), nil, flags, "schema", false, "/itemTypeFields", map[string]string{"itemType": "nosuchtype"}, nil)
+	if err == nil || ExitCode(err) != 3 {
+		t.Errorf("unknown item type: %v (exit %d), want exit 3", err, ExitCode(err))
+	}
 }
 
 // A group run reads the group's own mirror, so the advice must sync that one.
