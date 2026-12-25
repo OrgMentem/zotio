@@ -311,10 +311,18 @@ func checkSyncedStorePrecondition(ctx context.Context, _ *rootFlags, cmd *cobra.
 		return false, fmt.Sprintf("local store contents cannot be counted: %v", err), nil
 	}
 	total := 0
-	for _, count := range status {
-		total += count
+	for resource, count := range status {
+		// The schema is the same for every account: a key without access to the
+		// library still mirrors it.
+		if !strings.HasPrefix(resource, "schema") {
+			total += count
+		}
 	}
 	if total == 0 {
+		// An empty library is synced too: its items pass is complete.
+		if ready, _, err := importItemsMirrorReady(ctx, s); err != nil || ready {
+			return ready, "", err
+		}
 		return false, "local store is present but contains no synced resources", nil
 	}
 	return true, "", nil

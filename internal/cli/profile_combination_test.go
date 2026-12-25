@@ -4,6 +4,8 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +16,7 @@ import (
 
 	"zotio/internal/config"
 	"zotio/internal/mutation"
+	"zotio/internal/store"
 
 	"github.com/spf13/cobra"
 )
@@ -296,5 +299,74 @@ func TestUnusableBaseURLIsRefused(t *testing.T) {
 		if ExitCode(err) != 10 || !strings.Contains(err.Error(), "base URL") {
 			t.Errorf("%s = %v, want a configuration error that names the base URL", name, err)
 		}
+	}
+}
+
+// A webhook receiver cannot tell the first page of an export from the export.
+func TestTornExportIsNotPosted(t *testing.T) {
+	spool, err := newDeliverSpool(DeliverSink{Scheme: "webhook"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spool.cleanup()
+	if _, err := spool.Write([]byte("page one\n")); err != nil {
+		t.Fatal(err)
+	}
+	// A delivery attempt fails: the target is a refused address.
+	flags := &rootFlags{deliverSink: DeliverSink{Scheme: "webhook", Target: "http://127.0.0.1:1/hook"}, deliverSpool: spool, deliverExport: true}
+	if err := deliverCapturedOutput(apiErr(errors.New("page two failed")), t.Context(), flags); err != nil {
+		t.Fatalf("torn export was posted: %v", err)
+	}
+	if err := deliverCapturedOutput(emitPreconditionUnmetWithRemediation(io.Discard, &rootFlags{}, "export", preconditionLiveLocalAPI, "Zotero stopped", nil), t.Context(), flags); err != nil {
+		t.Fatalf("export that refused after page one was posted: %v", err)
+	}
+	flags.deliverExport = false
+	if err := deliverCapturedOutput(apiErr(errors.New("failed report")), t.Context(), flags); err == nil {
+		t.Fatal("a failed report was not posted, so this test proves nothing")
+	}
+}
+
+// A key without access to the library still mirrors the schema.
+func TestSchemaRowsAreNoSyncedLibrary(t *testing.T) {
+	isolateAuthHome(t)
+	path, err := defaultDBPath("zotio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenWithContext(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := errors.Join(
+		db.Upsert("schema", "book", json.RawMessage(`{"itemType":"book"}`)),
+		db.SaveSyncState("schema", "", 1),
+	); err != nil {
+		t.Fatal(err)
+	}
+	ok, detail, err := checkSyncedStorePrecondition(t.Context(), &rootFlags{}, nil, capabilityEntry{})
+	if err != nil || ok {
+		t.Fatalf("synced store = %v (%s), %v; want it unmet", ok, detail, err)
+	}
+	// An empty library has a completed items pass and nothing else.
+	if err := db.SaveSyncState("items", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if ok, detail, err := checkSyncedStorePrecondition(t.Context(), &rootFlags{}, nil, capabilityEntry{}); err != nil || !ok {
+		t.Fatalf("empty synced library = %v (%s), %v; want it met", ok, detail, err)
+	}
+}
+
+func TestProfileSaveCreatesTheAmbientProfile(t *testing.T) {
+	isolateAuthHome(t)
+	t.Setenv("ZOTERO_PROFILE", "daily")
+	if _, err := executeRootForTest(t, "version"); err == nil || !strings.Contains(err.Error(), "ZOTERO_PROFILE") {
+		t.Fatalf("version = %v, want an error that names the variable", err)
+	}
+	if out, err := executeRootForTest(t, "profile", "save", "daily", "--agent"); err != nil {
+		t.Fatalf("profile save = %v, %s", err, out)
+	}
+	if _, err := executeRootForTest(t, "version"); err != nil {
+		t.Fatalf("version with the saved profile = %v", err)
 	}
 }
