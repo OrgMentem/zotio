@@ -139,7 +139,7 @@ func TestFetchOutgoingReferenceDOIsFallsBackToSemanticScholarOnCOCIEmptyOrError(
 					t.Errorf("Semantic Scholar path = escaped %q decoded %q err %v", r.URL.EscapedPath(), decoded, err)
 					return
 				}
-				_, _ = w.Write([]byte(`{"data":[{"citedPaper":{"externalIds":{"DOI":"10.2000/ref"},"title":"Fallback Reference"}}]}`))
+				_, _ = w.Write([]byte(`{"data":[{"citedPaper":{"externalIds":{"MAG":"2101","DOI":"10.2000/ref","CorpusId":215416146},"title":"Fallback Reference"}}]}`))
 			}))
 			t.Cleanup(ss.Close)
 			withBase(t, &enrichSemanticScholarBase, ss.URL)
