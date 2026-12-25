@@ -2185,6 +2185,26 @@ func (s *Store) SearchByTypeContext(ctx context.Context, query, resourceType str
 	return results, rows.Err()
 }
 
+// Both aliases are pinned to resource_type 'items'. Ids are unique only
+// WITHIN a resource_type (see the composite primary key), and
+// mirrorTrashedItem deliberately leaves an attachment in both 'items' and
+// 'items-trash' for the whole write-through window, so an unpinned join
+// matches the attachment twice and emits every annotation twice.
+//
+// The unary + and the rowid lookup make SQLite start from the item keys and
+// follow the parent_key index: without statistics it prefers the item_type or
+// resource_type one, which reads the whole library. ?1 is a JSON array of
+// top-level keys.
+var annotationsForItemsSQL = `SELECT COALESCE(NULLIF(att.parent_key, ''), att.id), a.data FROM resources a
+	JOIN resources att ON a.parent_key = att.id AND +att.resource_type = 'items'
+	WHERE +a.resource_type = 'items' AND +a.item_type = 'annotation'
+	AND att.rowid IN (
+		SELECT rowid FROM resources WHERE parent_key IN (SELECT value FROM json_each(?1))
+		UNION ALL
+		SELECT rowid FROM resources
+		WHERE resource_type = 'items' AND id IN (SELECT value FROM json_each(?1)) AND COALESCE(parent_key, '') = '')
+	AND ` + ItemNotTrashedSQL("a") + ` ORDER BY a.rowid`
+
 // AnnotationsForItemContext returns every annotation whose attachment parent's
 // own parent is topItemKey. Zotero nests annotations under attachments under
 // the top-level item, so this joins annotation -> attachment -> top item. A
@@ -2193,95 +2213,40 @@ func (s *Store) SearchByTypeContext(ctx context.Context, query, resourceType str
 // to a request context, so a cancelled item-bundle read stops the annotation
 // join instead of running it to completion.
 func (s *Store) AnnotationsForItemContext(ctx context.Context, topItemKey string) ([]json.RawMessage, error) {
-	// Both aliases are pinned to resource_type 'items'. Ids are unique only
-	// WITHIN a resource_type (see the composite primary key), and
-	// mirrorTrashedItem deliberately leaves an attachment in both 'items' and
-	// 'items-trash' for the whole write-through window, so an unpinned join
-	// matches the attachment twice and emits every annotation twice.
-	rows, err := s.queryWithBusyRetryContext(ctx,
-		`SELECT a.data FROM resources a
-		 JOIN resources att ON a.parent_key = att.id AND att.resource_type = 'items'
-		 WHERE a.resource_type = 'items' AND a.item_type = 'annotation'
-		 AND (att.parent_key = ? OR (att.id = ? AND COALESCE(att.parent_key, '') = ''))
-		 AND `+ItemNotTrashedSQL("a"),
-		topItemKey, topItemKey,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var results []json.RawMessage
-	for rows.Next() {
-		var data string
-		if err := rows.Scan(&data); err != nil {
-			return nil, err
-		}
-		results = append(results, json.RawMessage(data))
-	}
-	return results, rows.Err()
+	byKey, err := s.annotationsForItems(ctx, []string{topItemKey})
+	return byKey[topItemKey], err
 }
 
 // AnnotationsForItems returns annotations grouped by their top-level item key
 // for every key in topItemKeys, trash excluded (ItemNotTrashedSQL). A standalone
-// attachment is its own top-level item. The lookup is batched to stay below
-// SQLite's variable limit while still avoiding a per-item
-// AnnotationsForItemContext query. Keys with no annotations are simply absent
-// from the returned map.
+// attachment is its own top-level item. Keys with no annotations are simply
+// absent from the returned map.
 func (s *Store) AnnotationsForItems(topItemKeys []string) (map[string][]json.RawMessage, error) {
+	return s.annotationsForItems(context.Background(), topItemKeys)
+}
+
+func (s *Store) annotationsForItems(ctx context.Context, topItemKeys []string) (map[string][]json.RawMessage, error) {
 	out := make(map[string][]json.RawMessage, len(topItemKeys))
 	if len(topItemKeys) == 0 {
 		return out, nil
 	}
-	const batchSize = 500
-	for start := 0; start < len(topItemKeys); start += batchSize {
-		end := start + batchSize
-		if end > len(topItemKeys) {
-			end = len(topItemKeys)
-		}
-		batch := topItemKeys[start:end]
-		placeholders := make([]string, len(batch))
-		args := make([]any, len(batch))
-		for i, k := range batch {
-			placeholders[i] = "?"
-			args[i] = k
-		}
-		in := strings.Join(placeholders, ",")
-		args = append(args, args...)
-		// Pinned to resource_type 'items' on both aliases, for the reason given
-		// on AnnotationsForItemContext.
-		//
-		// #nosec G202 -- placeholder count is dynamic but values are safe questions marks
-		rows, err := s.db.Query(
-			`SELECT COALESCE(NULLIF(att.parent_key, ''), att.id), a.data FROM resources a
-			 JOIN resources att ON a.parent_key = att.id AND att.resource_type = 'items'
-			 WHERE a.resource_type = 'items' AND a.item_type = 'annotation'
-			   AND (att.parent_key IN (`+in+`)
-			     OR (att.id IN (`+in+`) AND COALESCE(att.parent_key, '') = ''))
-			   AND `+ItemNotTrashedSQL("a"),
-			args...,
-		)
-		if err != nil {
-			return nil, err
-		}
-
-		for rows.Next() {
-			var top, data string
-			if err := rows.Scan(&top, &data); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
-			out[top] = append(out[top], json.RawMessage(data))
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		if err := rows.Close(); err != nil {
-			return nil, err
-		}
+	keys, err := json.Marshal(topItemKeys)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	rows, err := s.queryWithBusyRetryContext(ctx, annotationsForItemsSQL, string(keys))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var top, data string
+		if err := rows.Scan(&top, &data); err != nil {
+			return nil, err
+		}
+		out[top] = append(out[top], json.RawMessage(data))
+	}
+	return out, rows.Err()
 }
 
 // Fulltext returns the stored full-text payload unless the attachment carries
