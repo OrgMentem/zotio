@@ -11,6 +11,12 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   `items enrich`, `journal undo`). A script that waits and retries on exit 7 must also
   handle 13.
 
+- **`tags rename` reports `tag_not_found`**, not `already_renamed`, when items carry only
+  another spelling of the tag.
+
+- **`items create --via connector` with collections in the input is a usage error**
+  (exit 2, was 1), also in the preview.
+
 - **MCP tools refuse argument names they do not read.** `command_run`,
   `workflow_submit` and `search` ignored them: a misplaced `dry-run` applied the
   workflow, and a misplaced scope widened a command to the library.
@@ -864,6 +870,26 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **An API key that cannot read notes no longer hides them silently.** `tags rename` and
   `tags delete` warn, `journal undo` leaves created items in place, and
   `items trash empty` refuses (exit 9).
+
+- **Nothing is filed into a collection in the trash.** `items move`, `items create` and
+  `items new` refuse it, and `items update` refuses a parent in the trash.
+
+- **`items duplicates resolve` keeps a tag manual** when either copy had it as a manual
+  tag.
+
+- **A write that changed nothing says so.** For one item, `tags rename`,
+  `creators rename` and `tags audit fix` say when nothing was renamed, and `items move`
+  says when the item was not in the `--from` collection. `journal undo` names a field or
+  tag that it left because someone changed it since the run, and says plainly that a
+  merge that stopped part way cannot be undone.
+
+- **`items create` and `items new` warn about tags sent through Zotero desktop**, which
+  stores them as automatic tags or drops them.
+
+- **Smaller fixes.** `tags audit fix` plans with one read of the mirror.
+  `creators rename` and `creators audit fix` accept a scope of more than 32,766 items.
+  The MCP collection manifest shows titles for cases, statutes, emails and notes. A
+  stored-upload refusal no longer suggests a linked file for a group library.
 
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
