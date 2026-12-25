@@ -672,3 +672,11 @@ func TestPubmedItemDecodesEscapedMarkup(t *testing.T) {
 		t.Fatalf("item = %v", item)
 	}
 }
+
+// An id that zotio writes must be one it finds again.
+func TestArxivItemDropsTheSubjectClass(t *testing.T) {
+	item := arxivItemFromEntry(arxivEntry{Title: "T"}, "math.GT/0309136v2")
+	if item["archiveID"] != "arXiv:math/0309136v2" || item["extra"] != "arXiv: math/0309136v2" {
+		t.Fatalf("item = %v, want the id without its subject class", item)
+	}
+}

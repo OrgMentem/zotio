@@ -399,6 +399,11 @@ func arxivItemFromEntry(entry arxivEntry, id string) map[string]any {
 	if date := arxivDate(entry.Published); date != "" {
 		item["date"] = date
 	}
+	if archive, number, ok := strings.Cut(id, "/"); ok {
+		// arXiv ids carry no subject class, and no reader of them allows one.
+		archive, _, _ = strings.Cut(archive, ".")
+		id = archive + "/" + number
+	}
 	if id != "" {
 		item["archiveID"] = "arXiv:" + id
 		item["repository"] = "arXiv"

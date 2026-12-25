@@ -604,3 +604,10 @@ func TestImportDoiLooksUpTheNormalizedDOI(t *testing.T) {
 		}
 	}
 }
+
+func TestCrossRefTitleDropsMarkupZoteroDoesNotShow(t *testing.T) {
+	got := firstCrossRefString([]string{`The <scp>DNA</scp> of <i>E. coli</i> at <mml:math display="inline"><mml:mi>x</mml:mi></mml:math> &lt; 3`}, "")
+	if want := "The DNA of <i>E. coli</i> at x < 3"; got != want {
+		t.Fatalf("title = %q, want %q", got, want)
+	}
+}

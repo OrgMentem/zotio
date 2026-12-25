@@ -612,11 +612,22 @@ func creatorsFromNames(names []string) []map[string]any {
 	return creators
 }
 
+// creatorNameSuffixRE splits a generational suffix from the end of a name.
+var creatorNameSuffixRE = regexp.MustCompile(`^(.*[^\s,])[\s,]+((?:[Jj]r|JR|[Ss]r|SR)\.?|II|III|IV)$`)
+
 // parseCreatorName parses "Last, First" or "First Last" into a Zotero creator.
 func parseCreatorName(name string) map[string]any {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil
+	}
+	// Zotero has no suffix field, so the suffix stays with the last name.
+	if m := creatorNameSuffixRE.FindStringSubmatch(name); m != nil && strings.ContainsAny(m[1], " ,") {
+		creator := parseCreatorName(m[1])
+		if last, ok := creator["lastName"].(string); ok {
+			creator["lastName"] = last + ", " + m[2]
+			return creator
+		}
 	}
 	if comma := strings.Index(name, ","); comma >= 0 {
 		return importCreator("author", name[comma+1:], name[:comma])

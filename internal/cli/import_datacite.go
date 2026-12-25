@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -154,7 +155,7 @@ func dataCiteItemFromAttributes(attrs dataCiteAttributes, requestedDOI string) m
 	if doi != "" {
 		item["DOI"] = doi
 	}
-	if creators := dataCiteCreators(attrs.Creators); len(creators) > 0 {
+	if creators := dataCiteCreators(attrs.Creators, dataCiteItemType(attrs.Types.ResourceTypeGeneral)); len(creators) > 0 {
 		item["creators"] = creators
 	}
 	if date := dataCiteDate(attrs); date != "" {
@@ -239,7 +240,8 @@ func dataCiteItemType(resourceTypeGeneral string) string {
 	}
 }
 
-func dataCiteCreators(creators []dataCiteCreator) []map[string]any {
+func dataCiteCreators(creators []dataCiteCreator, itemType string) []map[string]any {
+	creatorType := importCreatorType(itemType, "author")
 	out := make([]map[string]any, 0, len(creators))
 	for _, c := range creators {
 		given := strings.TrimSpace(c.GivenName)
@@ -249,7 +251,7 @@ func dataCiteCreators(creators []dataCiteCreator) []map[string]any {
 		// An organisation is one indivisible name, not a split personal name.
 		// Zotero models that as a single-field creator.
 		if strings.EqualFold(strings.TrimSpace(c.NameType), "organizational") {
-			if creator := importCreator("author", "", name); creator != nil {
+			if creator := importCreator(creatorType, "", name); creator != nil {
 				out = append(out, creator)
 			}
 			continue
@@ -267,7 +269,7 @@ func dataCiteCreators(creators []dataCiteCreator) []map[string]any {
 				family = name
 			}
 		}
-		if creator := importCreator("author", given, family); creator != nil {
+		if creator := importCreator(creatorType, given, family); creator != nil {
 			out = append(out, creator)
 		}
 	}
@@ -291,7 +293,10 @@ func dataCiteAbstractText(descriptions []dataCiteAbstract) string {
 		if !strings.EqualFold(strings.TrimSpace(d.DescriptionType), "abstract") {
 			continue
 		}
-		if abstract := strings.TrimSpace(d.Description); abstract != "" {
+		// Unlike CrossRef's XML, this text may hold a bare "<" that opens no
+		// tag.
+		text := html.UnescapeString(enrichTitleMarkupRE.ReplaceAllString(d.Description, " "))
+		if abstract := strings.Join(strings.Fields(text), " "); abstract != "" {
 			return abstract
 		}
 	}
