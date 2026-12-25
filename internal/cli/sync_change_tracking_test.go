@@ -163,17 +163,6 @@ func TestTrackSyncRowChanges_CountsOnlyRealChanges(t *testing.T) {
 	step("new keyed row", 1, keyedWrite(`[{"field":"title"}]`))
 	step("identical keyed row", 0, keyedWrite(`[{"field":"title"}]`))
 	step("changed keyed row", 1, keyedWrite(`[{"field":"title"},{"field":"series"}]`))
-
-	// Single-object path (UpsertContext).
-	step("new single object", 1, func() error {
-		return upsertSingleObject(ctx, db, "keys", json.RawMessage(`{"username":"one"}`))
-	})
-	step("identical single object", 0, func() error {
-		return upsertSingleObject(ctx, db, "keys", json.RawMessage(`{"username":"one"}`))
-	})
-	step("changed single object", 1, func() error {
-		return upsertSingleObject(ctx, db, "keys", json.RawMessage(`{"username":"two"}`))
-	})
 }
 
 // TestTrackSyncRowChanges_UntrackedRunDoesNoChangeDetection keeps a plain

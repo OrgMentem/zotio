@@ -26,7 +26,7 @@ func TestRtwTailTagIdentityReachesNDJSONAndTrigger(t *testing.T) {
 					if deleted {
 						_, _ = fmt.Fprint(w, `{"tags":["research"]}`)
 					} else {
-						_, _ = fmt.Fprint(w, `{}`)
+						_, _ = fmt.Fprint(w, `{"tags":[]}`)
 					}
 					return
 				}

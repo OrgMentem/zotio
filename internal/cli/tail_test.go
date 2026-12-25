@@ -764,3 +764,26 @@ func TestTailStartsAgainWhenTheVersionGoesBack(t *testing.T) {
 		t.Errorf("cursor = %d, %v; want 7", cursor, err)
 	}
 }
+
+func TestTailHoldsTheCursorWhenTheDeletionFeedIsNotOne(t *testing.T) {
+	for _, feed := range []string{`{}`, `null`, `{"items":null}`} {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/items", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Last-Modified-Version", "7")
+			_, _ = io.WriteString(w, `[]`)
+		})
+		mux.HandleFunc("/deleted", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, feed) })
+		srv := httptest.NewServer(mux)
+		c := client.New(&config.Config{BaseURL: srv.URL}, 5*time.Second, 0)
+		c.NoCache = true
+		db := tailTestStore(t)
+		if err := db.SaveLibraryVersion("tail:items", srv.URL, 6); err != nil {
+			t.Fatal(err)
+		}
+		_, err := emitChangesWithHook(context.Background(), c, db, "items", "/items", DeliverSink{Scheme: "stdout"}, io.Discard, nil)
+		if cursor, cerr := db.GetLibraryVersion("tail:items", srv.URL); err == nil || cursor != 6 || cerr != nil {
+			t.Errorf("feed %s: err %v, cursor %d (%v); want an error and cursor 6", feed, err, cursor, cerr)
+		}
+		srv.Close()
+	}
+}

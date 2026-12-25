@@ -992,6 +992,14 @@ func syncFulltext(ctx context.Context, c *client.Client, db *store.Store, full b
 					if ferr != nil {
 						return nil, ferr
 					}
+					// A proxy page stored here would stand for the document
+					// until its next version.
+					var doc struct {
+						Content *string `json:"content"`
+					}
+					if err := json.Unmarshal(ft, &doc); err != nil || doc.Content == nil {
+						return nil, errors.New("the response is not a full-text document")
+					}
 					return ft, nil
 				})
 			if len(results) > 0 {
@@ -1831,7 +1839,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 	// into the SweepMissing block below. Both of those only ever see keys a
 	// fetched page contained, and a marker guards precisely the row the read
 	// plane is NOT reporting yet: a sync with nothing changed returns an empty
-	// page, breaks out at the `isPage && len(items) == 0` check below before
+	// page, breaks out at the `len(items) == 0` check below before
 	// upsertResourceBatch, and never reaches the reconciliation at all. That is
 	// the common case on a quiet installation, not an edge, so a marker aged
 	// only against page members never aged at all. Do not tidy this call back
@@ -2005,10 +2013,11 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			listingVersionStable = false
 		}
 
-		// Decode pages before deciding whether a response is a singleton record.
 		items, nextCursor, hasMore, isPage, extractErr := extractPageItemsWithError(data, pageSize.cursorParam)
-		if extractErr == nil && tagListing && !isPage {
-			extractErr = errors.New("expected a tag list")
+		if extractErr == nil && (!isPage || errorObject(data)) {
+			// A proxy can answer an error object with status 200. Every
+			// synced endpoint answers a list.
+			extractErr = errors.New("the response is an object, not a list")
 		}
 		if extractErr != nil {
 			return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("decoding page for %s: %w", resource, extractErr), Duration: time.Since(started)}
@@ -2018,7 +2027,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 		// listing it claims to be: refuse the pass without sweeping or
 		// checkpointing instead of reading a partial array as complete.
 		pageStart, _ := strconv.Atoi(params[pageSize.cursorParam])
-		if tagListing && isPage {
+		if tagListing {
 			if canReadTagHeaders && pagesObserved == 0 && zeroTagTotal(totalHeader) &&
 				(len(items) > 0 || !isLocalZoteroAPI(c.Plane())) {
 				first := tagSyncPage{data, respVersion, totalHeader}
@@ -2040,21 +2049,19 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 				clearVersions = false
 			}
 		}
-		if isPage {
-			pagesObserved++
-			if terr := totals.observe(totalHeader, pageStart, len(items)); terr != nil {
-				return failPass(fmt.Errorf("fetching %s: %w", resource, terr))
-			}
+		pagesObserved++
+		if terr := totals.observe(totalHeader, pageStart, len(items)); terr != nil {
+			return failPass(fmt.Errorf("fetching %s: %w", resource, terr))
 		}
 		checkRegression := !full && sinceVersion == 0 && effectiveSince > 0 && pagesFetched == 0
 		pageVersion := respVersion
-		if isPage && pageVersion == 0 && ((!versionFixed && libraryVersion == 0) || checkRegression) {
+		if pageVersion == 0 && ((!versionFixed && libraryVersion == 0) || checkRegression) {
 			// The desktop reports no usable version for a library that never synced.
 			pageVersion = pageMaxObjectVersion(data)
 		}
 		comparisonVersion := pageVersion
 		versionKnown := pageVersion > 0
-		if checkRegression && !versionKnown && isPage && len(items) == 0 && totals.verified() && totals.total == 0 {
+		if checkRegression && !versionKnown && len(items) == 0 && totals.verified() && totals.total == 0 {
 			// An empty desktop response has no version to compare with since.
 			// Its unfiltered versions snapshot distinguishes a quiet library
 			// from a restored library whose changes all fall below our cursor.
@@ -2099,7 +2106,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			hasMore = true
 		}
 
-		if isPage && len(items) == 0 {
+		if len(items) == 0 {
 			if !hasMore || nextCursor == "" {
 				if terr := totals.finish(pageStart + len(items)); terr != nil {
 					return failPass(fmt.Errorf("fetching %s: %w", resource, terr))
@@ -2119,15 +2126,6 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			lastNextCursor = nextCursor
 			cursor = nextCursor
 			continue
-		}
-
-		if len(items) == 0 {
-			// A validated object response is a singleton resource record.
-			if err := upsertSingleObject(ctx, db, resource, data); err != nil {
-				return syncResult{Resource: resource, Err: err, Duration: time.Since(started)}
-			}
-			totalCount++
-			break
 		}
 
 		// Batch upsert all items from this page. UpsertBatch returns
@@ -3200,43 +3198,17 @@ func canonicalStoreResource(resource string) string {
 	}
 }
 
-// upsertSingleObject stores a non-array API response as a single record.
-func upsertSingleObject(ctx context.Context, db *store.Store, resource string, data json.RawMessage) error {
-	// An empty or array payload is a list response with nothing in it, not a
-	// singleton record. Storing it produced rows keyed by the resource name
-	// itself — (items-trash, "[]") — which surfaced in local reads as an entry
-	// with no `data` object and broke `jq '.results[].data'`.
-	if trimmed := bytes.TrimSpace(data); len(trimmed) == 0 || trimmed[0] == '[' {
-		return nil
+// errorObject reports whether a body is a JSON object that names an error, which
+// may itself hold a list of errors.
+func errorObject(data json.RawMessage) bool {
+	if trimmed := bytes.TrimSpace(data); len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
 	}
-	// Decode with UseNumber so large integer IDs (e.g. 55043301) keep their
-	// literal form instead of being coerced to float64 ("5.5043301e+07").
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var obj map[string]any
-	if err := dec.Decode(&obj); err != nil {
-		return fmt.Errorf("decoding single response for %s: %w", resource, err)
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(data, &obj) != nil {
+		return false
 	}
-	if obj == nil {
-		return fmt.Errorf("decoding single response for %s: expected JSON object", resource)
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("decoding single response for %s: expected a single JSON object", resource)
-		}
-		return fmt.Errorf("decoding single response for %s: %w", resource, err)
-	}
-
-	id := extractID(resource, obj)
-	if id == "" {
-		id = resource
-	}
-
-	ref := syncRowRef{resource: canonicalStoreResource(resource), id: id}
-	return trackSyncRowChanges(ctx, db, func() []syncRowRef { return []syncRowRef{ref} }, func(ctx context.Context) error {
-		return db.UpsertContext(ctx, ref.resource, ref.id, data)
-	})
+	return obj["error"] != nil || obj["errors"] != nil || obj["message"] != nil
 }
 
 // isCriticalSyncResource reports whether a sync resource failure must fail the

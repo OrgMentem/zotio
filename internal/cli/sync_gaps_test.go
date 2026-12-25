@@ -1245,24 +1245,30 @@ func TestSyncResourceStopsAtMaxPages(t *testing.T) {
 	syncTestAssertStoreCount(t, db, "items", 100)
 }
 
-func TestSyncResourceStoresSingleObject(t *testing.T) {
+// A proxy can answer a listing with an error object and status 200. It is no
+// item, and the pass did not read the listing.
+func TestSyncResourceRefusesAnObjectForAListing(t *testing.T) {
 	syncTestWithHumanFriendly(t, false)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"id":"single","title":"One object"}`)
-	}))
-	defer server.Close()
-
-	db := syncTestOpenStore(t)
-	defer db.Close()
-	result := syncResource(context.Background(), syncTestClient(server.URL), db, "items", 0, false, 0, false)
-	if result.Err != nil || result.Warn != nil {
-		t.Fatalf("syncResource result Err = %v Warn = %v", result.Err, result.Warn)
+	for _, body := range []string{
+		`{"message":"Bad gateway"}`,
+		`{"errors":[{"code":502,"message":"Bad gateway"}]}`,
+		`{"error":"unavailable","items":[]}`,
+		`{}`,
+	} {
+		for _, resource := range []string{"items", "schema-item-fields"} {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, body)
+			}))
+			db := syncTestOpenStore(t)
+			if result := syncResource(context.Background(), syncTestClient(server.URL), db, resource, 0, false, 0, false); result.Err == nil {
+				t.Errorf("%s answered %s: result = %+v, want an error", resource, body, result)
+			}
+			syncTestAssertStoreCount(t, db, resource, 0)
+			db.Close()
+			server.Close()
+		}
 	}
-	if result.Count != 1 {
-		t.Fatalf("single-object count = %d, want 1", result.Count)
-	}
-	syncTestAssertStoreCount(t, db, "items", 1)
 }
 
 func TestSyncResourceAccessDeniedReturnsWarning(t *testing.T) {
