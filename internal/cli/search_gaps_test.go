@@ -533,7 +533,7 @@ func TestSearchLimitZeroReturnsEveryLocalMatch(t *testing.T) {
 func TestSearchJSONHonoursSelect(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	trashParityMirror(t, map[string][]json.RawMessage{"items": {
-		json.RawMessage(`{"key":"ZEBR2345","version":1,"data":{"key":"ZEBR2345","itemType":"book","title":"zebra"}}`),
+		json.RawMessage(`{"key":"ZEBR2345","version":1,"links":{},"data":{"key":"ZEBR2345","itemType":"book","title":"zebra"}}`),
 	}}, nil)
 	run := func(field string) (string, error) {
 		cmd := RootCmd()
@@ -550,6 +550,9 @@ func TestSearchJSONHonoursSelect(t *testing.T) {
 	}
 	if !strings.Contains(out, "ZEBR2345") || strings.Contains(out, "itemType") {
 		t.Errorf("--select key printed %s", out)
+	}
+	if out, err := runWebTagCLI(t, "search", "zebra", "--data-source", "local", "--compact"); err != nil || strings.Contains(out, "links") || !strings.Contains(out, "ZEBR2345") {
+		t.Errorf("--compact printed %s, %v", out, err)
 	}
 	if _, err := run("nosuchfield"); err == nil || ExitCode(err) != 2 {
 		t.Errorf("--select nosuchfield: err = %v, want exit 2", err)
