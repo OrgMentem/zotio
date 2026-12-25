@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -384,5 +385,22 @@ func TestLibraryWrappedPDFCoverageCountsBackfilledRows(t *testing.T) {
 	}
 	if coverage.WithAttachment != 2 || coverage.Total != 8 {
 		t.Fatalf("coverage = %+v, want 2 of 8", coverage)
+	}
+}
+
+// The footer shares its row with the PDF coverage meter at x=560.
+func TestLibraryWrappedCardCutsLongFooterNames(t *testing.T) {
+	long := strings.Repeat("Journal of Personality ", 4)
+	card := renderLibraryWrappedSVG(libraryWrappedReport{
+		Year:       2026,
+		TopVenues:  []libraryWrappedRankedCount{{Name: long, Count: 5}},
+		TopAuthors: []libraryWrappedRankedCount{{Name: long, Count: 3}},
+	}, "overview")
+	for label, limit := range map[string]int{"Top venue: ": 44, "Top author: ": 30} {
+		_, rest, found := strings.Cut(card, ">"+label)
+		text, _, _ := strings.Cut(rest, " (")
+		if !found || utf8.RuneCountInString(text) > limit {
+			t.Errorf("%s%q, want at most %d characters on a line of its own", label, text, limit)
+		}
 	}
 }
