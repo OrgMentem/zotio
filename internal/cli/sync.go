@@ -204,11 +204,11 @@ type syncChangeSummary struct {
 type syncChangeTrackerContextKey struct{}
 
 // syncChangeTracker accumulates one run's change counts across the
-// concurrent sync workers. Only a run that asked for a summary installs one,
-// so a plain sync does no change detection at all.
+// concurrent sync workers. trackSyncRun installs one for every sync run.
 type syncChangeTracker struct {
-	upserted atomic.Int64
-	deleted  atomic.Int64
+	upserted  atomic.Int64
+	deleted   atomic.Int64
+	resources sync.Map // store resource types with a changed or reaped row
 }
 
 func syncChangeTrackerFrom(ctx context.Context) *syncChangeTracker {
@@ -216,10 +216,20 @@ func syncChangeTrackerFrom(ctx context.Context) *syncChangeTracker {
 	return tracker
 }
 
-func (t *syncChangeTracker) addDeleted(n int) {
+func (t *syncChangeTracker) addDeleted(resource string, n int) {
 	if t != nil && n > 0 {
 		t.deleted.Add(int64(n))
+		t.resources.Store(resource, true)
 	}
+}
+
+func (t *syncChangeTracker) changedResources() []string {
+	var changed []string
+	t.resources.Range(func(resource, _ any) bool {
+		changed = append(changed, resource.(string))
+		return true
+	})
+	return changed
 }
 
 // syncRowRef names one mirror row by its store resource type and id.
@@ -276,8 +286,9 @@ func trackSyncRowChanges(ctx context.Context, db *store.Store, rowRefs func() []
 		after := readSyncRowImages(ctx, db, refs)
 		var changed int64
 		for i := range refs {
-			if !before[i].known || !after[i].known || before[i] != after[i] {
+			if syncRowChanged(before[i], after[i]) {
 				changed++
+				tracker.resources.Store(refs[i].resource, true)
 			}
 		}
 		tracker.upserted.Add(changed)
@@ -561,10 +572,12 @@ Exit codes & warnings:
 			if full {
 				ctx = context.WithValue(ctx, syncFullObservationContextKey{}, fullObservation)
 			}
-			var tracker *syncChangeTracker
+			ctx, tracker, finishTracking, err := trackSyncRun(ctx, db, resources)
+			if err != nil {
+				return err
+			}
+			defer finishTracking()
 			if summary != nil {
-				tracker = &syncChangeTracker{}
-				ctx = context.WithValue(ctx, syncChangeTrackerContextKey{}, tracker)
 				// Counts are reported whatever the outcome; Complete is set
 				// only on the success path below.
 				defer func() {
@@ -690,7 +703,9 @@ Exit codes & warnings:
 			if !full {
 				reaped := reconcileIncrementalSync(ctx, c, db, resources, cleanSync, trashListed)
 				purgedWrites = reaped.deletedUpstream
-				tracker.addDeleted(reaped.collectionsReaped + reaped.trashReaped + reaped.itemsReaped)
+				tracker.addDeleted("items", reaped.itemsReaped)
+				tracker.addDeleted("collections", reaped.collectionsReaped)
+				tracker.addDeleted("items-trash", reaped.trashReaped)
 				recordSyncReaped(ctx, "items", "key_listing", reaped.itemsReaped)
 				recordSyncReaped(ctx, "collections", "key_listing", reaped.collectionsReaped)
 				recordSyncReaped(ctx, "items-trash", "key_listing", reaped.trashReaped)
@@ -736,7 +751,7 @@ Exit codes & warnings:
 						reconciliationIncomplete = true
 						fmt.Fprintf(os.Stderr, "warning: could not remove the full text of erased attachments: %s\n", sanitizeErrorForTerminal(textErr.Error()))
 					}
-					tracker.addDeleted(erased)
+					tracker.addDeleted("fulltext", erased)
 				}
 			}
 			if deletedUpstream == nil {
@@ -1478,7 +1493,7 @@ func syncDependentSchemaResource(ctx context.Context, c syncHTTPClient, db *stor
 	if err != nil {
 		return fail(fmt.Errorf("reaping stale %s rows: %w", resource, err), totalFetched)
 	}
-	syncChangeTrackerFrom(ctx).addDeleted(reaped)
+	syncChangeTrackerFrom(ctx).addDeleted(resource, reaped)
 	if prereq.schemaVersion != "" {
 		if err := db.SaveZoteroSchemaVersionContext(ctx, resource, prereq.schemaVersion); err != nil {
 			return fail(fmt.Errorf("persisting %s schema checkpoint: %w", resource, err), totalFetched)
@@ -1632,6 +1647,11 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 	if err := prepareSyncItemVersions(ctx, db, c.Plane(), full, resource); err != nil {
 		return syncResult{Resource: resource, Err: err}
 	}
+	ctx, _, finishTracking, err := trackSyncRun(ctx, db, []string{resource})
+	if err != nil {
+		return syncResult{Resource: resource, Err: err}
+	}
+	defer finishTracking()
 	if !full && !isLocalZoteroAPI(c.Plane()) {
 		ctx = context.WithValue(ctx, syncDeletionDeferralContextKey{}, true)
 	}
@@ -2439,7 +2459,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			if rerr != nil {
 				return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("reaping deleted %s rows: %w", storeResource, rerr), Duration: time.Since(started)}
 			}
-			syncChangeTrackerFrom(ctx).addDeleted(reaped)
+			syncChangeTrackerFrom(ctx).addDeleted(storeResource, reaped)
 			recordSyncReaped(ctx, storeResource, "full_pass", reaped)
 			if storeResource == "items" || storeResource == "items-trash" {
 				recordSyncFullObservation(ctx, storeResource, seenKeys)

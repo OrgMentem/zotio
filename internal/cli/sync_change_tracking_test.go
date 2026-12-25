@@ -165,9 +165,9 @@ func TestTrackSyncRowChanges_CountsOnlyRealChanges(t *testing.T) {
 	step("changed keyed row", 1, keyedWrite(`[{"field":"title"},{"field":"series"}]`))
 }
 
-// TestTrackSyncRowChanges_UntrackedRunDoesNoChangeDetection keeps a plain
-// `zotio sync` (no summary, so no tracker) on the unchanged path: the write
-// runs directly, and the row refs are never decoded.
+// TestTrackSyncRowChanges_UntrackedRunDoesNoChangeDetection keeps a write
+// outside a sync run (no tracker) on the direct path: the row refs are never
+// decoded.
 func TestTrackSyncRowChanges_UntrackedRunDoesNoChangeDetection(t *testing.T) {
 	db := newSyncTrackingStore(t, "sync_change_untracked.db")
 	refsCalls := 0

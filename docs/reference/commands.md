@@ -4196,8 +4196,10 @@ steps, and --data-source with --health-scope.
 
 Add --workflow-on-change to run the workflow only after a cycle that changed
 the mirror: a row stored, rewritten with different content, or reaped because
-its object no longer exists upstream. An unchanged cycle logs that it skipped
-the workflow. A cycle whose sync failed, or in which any resource failed, never
+its object no longer exists upstream. Changes to the watched resources that
+another zotio process synced since the last cycle count too. The first cycle of
+a workflow has no earlier cycle to compare with, so it counts only its own
+changes. An unchanged cycle logs that it skipped the workflow. A cycle whose sync failed, or in which any resource failed, never
 runs it; its changes wait for the next complete cycle, even when that cycle
 is a later watch process or --once run: the wait is recorded beside the local
 mirror and cleared only when the workflow runs.
@@ -4228,7 +4230,7 @@ zotio watch [resource...] [flags]
 | `--interval` | `duration` | `5m0s` | Sync interval |
 | `--once` | `bool` | `false` | Run one sync cycle and exit |
 | `--workflow` | `string` |  | Run this workflow after every successful sync; previews unless --yes, and failed applied runs require zotio workflow run &lt;spec&gt; --yes --resume |
-| `--workflow-on-change` | `bool` | `false` | With --workflow: run it only after a complete sync cycle that stored, rewrote, or reaped mirror rows; unchanged cycles log a skip |
+| `--workflow-on-change` | `bool` | `false` | With --workflow: run it only after a complete sync cycle that stored, rewrote, or reaped mirror rows, or that follows such a sync by another zotio process; unchanged cycles log a skip |
 
 ## `zotio which`
 

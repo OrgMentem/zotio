@@ -203,7 +203,7 @@ func reapHeldCollections(ctx context.Context, db *store.Store, held []string, it
 		}
 		reaped++
 	}
-	syncChangeTrackerFrom(ctx).addDeleted(reaped)
+	syncChangeTrackerFrom(ctx).addDeleted("collections", reaped)
 	recordSyncReaped(ctx, "collections", "full_pass", reaped)
 	return err != nil, err
 }
@@ -666,16 +666,14 @@ func applyUpstreamDeletions(ctx context.Context, c syncHTTPClient, db *store.Sto
 		reapedResources = append(reapedResources, resource)
 	}
 	sort.Strings(reapedResources)
-	total := 0
 	for _, resource := range reapedResources {
 		n := result.Reaped[resource]
-		total += n
+		syncChangeTrackerFrom(ctx).addDeleted(resource, n)
 		recordSyncReaped(ctx, resource, "deleted_feed", n)
 		if n > 0 && humanFriendly {
 			fmt.Fprintf(os.Stderr, "  reaped %d %s row(s) for objects deleted upstream\n", n, resource)
 		}
 	}
-	syncChangeTrackerFrom(ctx).addDeleted(total)
 	if result.Foreign > 0 {
 		message := fmt.Sprintf("this mirror holds rows of two libraries: kept %d row(s) of another library that the deletion feed of %s names; give each library its own --db", result.Foreign, c.Plane())
 		if humanFriendly {

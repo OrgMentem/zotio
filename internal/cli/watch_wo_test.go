@@ -353,8 +353,8 @@ func TestWatchWorkflowOnChangeRunsForACycleKilledMidway(t *testing.T) {
 	if !strings.Contains(stderr, "workflow preview") {
 		t.Fatalf("the workflow owed by a killed cycle did not run; stderr=%s", stderr)
 	}
-	if _, statErr := os.Stat(owedPath); !os.IsNotExist(statErr) {
-		t.Fatalf("marker still present after the workflow ran: %v", statErr)
+	if owed, err := loadWatchWorkflowOwed(owedPath); err != nil || owed.changed() || owed.RunID != "" {
+		t.Fatalf("marker still owes a run after the workflow ran: %+v, %v", owed, err)
 	}
 }
 
@@ -398,8 +398,8 @@ func TestWatchWorkflowOnChangeDoesNotReplayACompletedRun(t *testing.T) {
 	if !strings.Contains(stderr, "had already completed") {
 		t.Fatalf("stderr = %q, want the completed run reported", stderr)
 	}
-	if _, statErr := os.Stat(owedPath); !os.IsNotExist(statErr) {
-		t.Fatalf("marker still present: %v", statErr)
+	if owed, err := loadWatchWorkflowOwed(owedPath); err != nil || owed.changed() || owed.RunID != "" {
+		t.Fatalf("marker still owes a run: %+v, %v", owed, err)
 	}
 	if _, statErr := os.Stat(checkpointPath); !os.IsNotExist(statErr) {
 		t.Fatalf("completion record still present: %v", statErr)
