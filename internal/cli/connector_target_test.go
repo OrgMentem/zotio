@@ -366,13 +366,14 @@ func TestResolveConnectorTargetRouting(t *testing.T) {
 		wantConnectorReqs  int64
 	}{
 		{
-			name:                "explicit --connector-target wins and queries nothing",
+			name:                "explicit --connector-target wins over the item's collection",
 			viaItem:             true,
 			item:                map[string]any{"collections": []any{"CHILDKEY"}},
 			collectionRequested: true,
-			override:            "C78",
+			override:            "C3",
 			targets:             nestedTree,
-			wantTarget:          "C78",
+			wantTarget:          "C3",
+			wantConnectorReqs:   1, // desktop must list it
 		},
 		{
 			name:       "no collection requested resolves no target",
@@ -885,5 +886,17 @@ func TestImportApplyConnectorRefusesItemListingSeveralCollections(t *testing.T) 
 				t.Fatalf("saveItems=%d webCreates=%d, want no write", fake.saveItems, len(fake.webCreates))
 			}
 		})
+	}
+}
+
+func TestRefuseUnlistedConnectorTarget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { servePersonalSelection(w) }))
+	t.Cleanup(srv.Close)
+	conn := connector.New(srv.URL+"/connector", time.Second)
+	for target, listed := range map[string]bool{"C1": true, "L1": true, "C999": false} {
+		got, err := resolveConnectorTargetForItem(context.Background(), &rootFlags{connectorTarget: target}, conn, nil, false)
+		if listed && (err != nil || got != target) || !listed && ExitCode(err) != 2 {
+			t.Errorf("%s = %q, %v; want listed=%v", target, got, err, listed)
+		}
 	}
 }
