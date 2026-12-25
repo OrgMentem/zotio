@@ -21,7 +21,6 @@ type readingListTransition struct {
 	kind      string
 	remove    []string
 	add       []string
-	addOnly   bool
 }
 
 func newReadingListAddCmd(flags *rootFlags) *cobra.Command {
@@ -37,7 +36,6 @@ func newReadingListAddCmd(flags *rootFlags) *cobra.Command {
 				operation: "reading-list.add",
 				kind:      "reading.enqueue",
 				add:       []string{queueTag},
-				addOnly:   true,
 			})
 		},
 	}

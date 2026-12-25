@@ -91,14 +91,6 @@ func exportCheckpointScope(source exportCheckpointSource, path string, params ma
 	return fmt.Sprintf("%x", sum)
 }
 
-func readExportCheckpoint(file string) (exportCheckpoint, bool) {
-	cp, exists, err := readExportCheckpointStatus(file)
-	if err != nil || !exists {
-		return exportCheckpoint{}, false
-	}
-	return cp, true
-}
-
 // readExportCheckpointStatus distinguishes an absent checkpoint (fresh start)
 // from a present-but-unreadable one (interrupted checkpoint write). Callers
 // resuming an export must refuse the latter without touching the data file:
@@ -158,27 +150,15 @@ func writeExportCheckpoint(file string, cp exportCheckpoint) error {
 	return nil
 }
 
-func resumablePaginatedFetch(ctx context.Context, c *client.Client, path string, params map[string]string, pageSize, limit int, checkpointFile, profile string, onPage func(page []json.RawMessage) error, format string, committedBytes func() (int64, error)) (fetched int, err error) {
-	pageSize = normalizedExportPageSize(pageSize)
-	source := exportReadSource(c, profile)
-	scope := exportCheckpointScope(source, path, params, pageSize, limit)
-	cp := exportCheckpoint{Path: path, Scope: scope, Source: source, Format: format}
-	if checkpointFile != "" {
-		if saved, ok := readExportCheckpoint(checkpointFile); ok && !saved.Done {
-			if saved.Path != path || saved.Source != source || saved.Scope != scope || checkpointFormat(saved) != format {
-				return 0, fmt.Errorf("checkpoint scope does not match this export; remove the checkpoint or rerun without --resume")
-			}
-			cp = saved
-			cp.Format = format
+// fetchExportPages walks a listing for a plain export, up to limit records (0
+// for all), and returns how many it read.
+func fetchExportPages(ctx context.Context, c *client.Client, path string, limit int, onPage func(page []json.RawMessage) error) (int, error) {
+	cp := exportCheckpoint{Path: path}
+	err := walkExportPages(ctx, c, &rootFlags{}, path, nil, 100, limit, &cp, nil, func(page []json.RawMessage, _ *exportCheckpoint) error {
+		if len(page) == 0 {
+			return nil
 		}
-	}
-	err = walkExportPages(ctx, c, &rootFlags{}, path, params, pageSize, limit, &cp, nil, func(page []json.RawMessage, cursor *exportCheckpoint) error {
-		if len(page) > 0 {
-			if err := onPage(page); err != nil {
-				return err
-			}
-		}
-		return persistExportCursor(checkpointFile, cursor, committedBytes)
+		return onPage(page)
 	})
 	return cp.Fetched, err
 }
