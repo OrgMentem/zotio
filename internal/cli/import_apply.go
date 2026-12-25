@@ -1220,10 +1220,14 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 					if err != nil {
 						return "failed", nil, err
 					}
+					req.ExistingParent = true
 					return applyStoredUpload(cmd.Context(), storedClient, req, flags)
 				}
 				if writeClient == nil {
 					return "failed", nil, fmt.Errorf("missing write client")
+				}
+				if err := refuseTrashedParent(writeClient, matchedKey, flags); err != nil {
+					return "failed", nil, err
 				}
 				attachmentKey, created, err := attachImportLinkedFile(writeClient, matchedKey, entryPath, flags)
 				var conflict *storedConflictError

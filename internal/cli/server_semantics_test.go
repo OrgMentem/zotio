@@ -359,3 +359,38 @@ func TestItemsCreateKeepsChildItemsOffTheConnector(t *testing.T) {
 		t.Errorf("standalone note = %v, %v; want the connector route", got, err)
 	}
 }
+
+// A scan matches an item long before the manifest is applied, so the item can
+// be in the trash by then.
+func TestImportAttachRefusesATrashedMatch(t *testing.T) {
+	stubZoteroFileStorage(t, "", true)
+	writes := semanticsServer(t, map[string]string{
+		"/items/TRSHAB23":          `{"key":"TRSHAB23","version":7,"data":{"itemType":"book","deleted":1}}`,
+		"/items/TRSHAB23/children": `[]`,
+	})
+	pdf := writeUploadFixture(t, "match.pdf", []byte(uploadFixturePDF))
+	flags := semanticsFlags()
+	c, err := flags.newWriteClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := newImportApplyCmd(flags)
+	cmd.SetContext(t.Context())
+	manifest := importManifest{SchemaVersion: 1, Entries: []importManifestEntry{{Action: "attach", MatchedKey: "TRSHAB23", Path: pdf}}}
+	attach := map[string]func() (string, any, error){
+		"import pdf": func() (string, any, error) {
+			return applyImportPDFAttach(t.Context(), flags, pdf, scanResult{ItemKey: "TRSHAB23"})
+		},
+	}
+	for _, mode := range []string{"stored", "linked-file"} {
+		attach["import apply "+mode] = importApplyOps(cmd, flags, c, c, manifest, mode, false, "")[0].Apply
+	}
+	for name, apply := range attach {
+		if status, _, err := apply(); status != "failed" || err == nil || !strings.Contains(err.Error(), "in the trash") {
+			t.Errorf("%s = %s, %v; want a refusal of the trashed item", name, status, err)
+		}
+	}
+	if got := writes(); len(got) != 0 {
+		t.Errorf("writes = %+v, want none", got)
+	}
+}
