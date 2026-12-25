@@ -19,7 +19,9 @@ Editing writes route to the Zotero Web API and need a key:
 - `items update` / `delete` / `move`, `items enrich`, `attachments strip-write-markers`
 - `tags` mutations, `collections` create/update/move/delete
 - `vault push` / `pull` / `resolve`, most of `import apply`, `import snapshot`
-- `items duplicates resolve`, whose key must also be able to read the library's notes
+- `items duplicates resolve` and `items delete --permanent`, whose key must also be able to read the library's notes (exit 9 otherwise)
+
+Zotero hides notes from a key without notes access, so such a key would destroy them unseen. `items trash empty` does not check this: give the key notes access before you empty the trash.
 
 Configure it once:
 
