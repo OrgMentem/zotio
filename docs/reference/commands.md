@@ -4320,6 +4320,9 @@ applied. The run stops at the first failed step unless the spec sets
 "continue_on_error". A failed or interrupted applied run keeps its checkpoint
 sidecar; continue it with --yes --resume, which skips the completed steps.
 
+A key the runner does not know is refused with exit 2 before any step runs.
+"description", "$comment", and "$schema" are accepted anywhere and ignored.
+
 ```
 zotio workflow run <file.json> [flags]
 ```

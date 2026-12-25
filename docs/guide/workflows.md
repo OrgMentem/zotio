@@ -123,6 +123,8 @@ Each journal entry records the numeric Zotero library its writes went to. `journ
 
 A workflow is a JSON file: an optional `vars` map, an optional `continue_on_error`, and an ordered list of `steps`. Each step is a named `zotio` argument vector, optionally with `stdin_from` (plus `stdin_select`), `stdin_trigger`, and `when`.
 
+A key the runner does not know, such as `if` instead of `when`, is refused with exit code 2 before any step runs; the message names the step and the accepted keys. `watch --workflow` and `tail --workflow` refuse the file at start. To annotate a workflow, use `description`, `$comment`, or `$schema`: they are accepted at the top level, in a step, and in `when`, and the runner ignores them.
+
 ### Variables
 
 Declare `vars` and reference them as `${vars.NAME}` in any step argument; override per run with repeatable `--var`:
@@ -194,7 +196,7 @@ An applied run records a checkpoint sidecar (`<spec>.checkpoint.json`, or `<spec
 zotio workflow run workflow.json --yes --resume
 ```
 
-Resume is spec-hash- and variable-verified: it refuses if the spec or the resolved `--var` set changed since the checkpoint (exit 1), if `--config` differs (exit 9), or if a step's `--profile` now selects another group (exit 2). A step whose completion is uncertain is **not** silently replayed: a failed step that created objects, or may have, blocks the resume. A `when` skip is decided again if the step it names runs again. A run started by a trigger also keeps its change batch in the checkpoint, and resume uses that batch. Re-running `--yes` while a checkpoint exists is refused — resume it, or delete the sidecar to start over. A successful run removes the sidecar.
+Resume is spec-hash- and variable-verified: it refuses if the spec or the resolved `--var` set changed since the checkpoint (exit 1), if `--config` differs (exit 9), or if a step's `--profile` now selects another group (exit 2). A step whose completion is uncertain is **not** silently replayed: a failed step that created objects, or may have, blocks the resume. A `when` skip is decided again if the step it names runs again. A run started by a trigger also keeps its change batch in the checkpoint, and resume uses that batch. Re-running `--yes` while a checkpoint exists is refused — resume it, or delete the sidecar to start over. A successful run removes the sidecar. A run that an older version approved with an unknown key in its file still resumes, with a warning; resume it before you correct the file, because an edited file no longer matches the checkpoint.
 
 ## Triggers
 
