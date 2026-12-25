@@ -313,3 +313,19 @@ func TestRepairPDFFindingsKeepsOnlyRepairs(t *testing.T) {
 		}
 	}
 }
+
+// --batch implies --continue-on-error also when no write could be batched.
+func TestItemsEnrichBatchContinuesWithoutABatchedWrite(t *testing.T) {
+	plane, keys := newEnrichBatchFixture(t, 2)
+	for _, key := range keys {
+		delete(plane.items, key)
+	}
+	out, err := runEnrichBatchCLI(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--batch")
+	if err == nil {
+		t.Fatal("missing items must not read as success")
+	}
+	var env mutation.Envelope
+	if jsonErr := json.Unmarshal(out, &env); jsonErr != nil || env.Result == nil || env.Result.Summary.Failed != 2 {
+		t.Fatalf("envelope = %s (decode %v), want both items reported as failed", out, jsonErr)
+	}
+}

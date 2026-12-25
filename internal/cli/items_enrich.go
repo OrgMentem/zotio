@@ -639,9 +639,7 @@ Providers, partial results and the lookup cache:
 				if err != nil {
 					return err
 				}
-				if updater != nil {
-					runOptions = append(runOptions, func(o *mutation.Options) { o.ContinueOnError = true })
-				}
+				runOptions = append(runOptions, func(o *mutation.Options) { o.ContinueOnError = true })
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "items.enrich", ops, runOptions...)
 			runErr = enrichBatchRunErr(updater, runErr, flags)
