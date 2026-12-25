@@ -204,7 +204,7 @@ zotio watch --workflow workflow.json --workflow-on-change   # only after a cycle
 zotio tail items --workflow workflow.json     # once after a poll cycle that emitted change events
 ```
 
-`tail` follows `collections`, `items`, `searches`, or `tags`; any other name exits 2. It needs the Web API: set `ZOTERO_BASE_URL=https://api.zotero.org/users/<id>` and an API key. Older Zotero desktop versions send no version for item lists, so `tail items` refuses them, and no desktop version reports deletions.
+`tail` follows `collections`, `items`, `searches`, or `tags`; any other name exits 2. Use the Web API for a complete feed: set `ZOTERO_BASE_URL=https://api.zotero.org/users/<id>` and an API key. Zotero desktop reports no deletions, and `tail tags` refuses it (exit 9). On Zotero 7 and 9, a local change appears only after Zotero has synced it. `tail` rejects `--dry-run`, because each poll delivers its events and moves the cursor.
 
 `watch --workflow` fires after each successful sync; `tail --workflow` fires only on cycles that saw events, or that still owe a failed run (quiet otherwise). Triggered runs follow the same contract: they **preview unless the `watch`/`tail` invocation itself carries `--yes`**. With `watch`, a trigger failure is logged and the loop continues. With `tail`, the events are delivered and the cursor advances before the workflow runs, and the events the workflow has not run for are recorded next to the local database. A failed trigger is retried on the next poll, alone and together with any newer events, without delivering the earlier events again; without `--follow`, `tail` exits with an error and the next run retries it. Workflows must be idempotent: a crash after a successful run can repeat it. A failed *applied* trigger leaves its checkpoint (in either command) — later applied triggers refuse until you resume or delete it (`zotio workflow run workflow.json --yes --resume`).
 
@@ -240,7 +240,7 @@ zotio tail items --workflow tag-new.json --yes    # apply each change batch
 - A batch without upserts skips the `upsert_keys` step (reason `stdin_trigger selected no values`). The step never runs with an empty key list, so it cannot select the whole library.
 - The batch is data. It never approves a write: the run previews unless `tail` itself has `--yes`.
 - A successful preview uses up its batch. A later `tail … --yes` does not apply the changes that an earlier preview showed; it applies only the changes that arrive after it. To write the previewed keys, run the command directly on them.
-- The first poll (no stored cursor) lists the current records, not changes. `tail` skips a workflow that reads trigger values on that poll and logs `workflow skipped`.
+- The first poll (no stored cursor) lists the current records, not changes. So does a poll that finds a library version lower than the cursor, for example after an upgrade to Zotero 10. `tail` skips a workflow that reads trigger values on such a poll and logs `workflow skipped`.
 - A cycle with more than 500 events also skips that workflow and logs the count. A partial key list would leave changed records out, so the runner does not cut the batch. The cursor still advances; run the workflow over an explicit scope to cover those records.
 - `stdin_trigger` cannot be combined with `stdin_from`.
 - A workflow that reads no trigger values runs exactly as before, on every cycle with events.
