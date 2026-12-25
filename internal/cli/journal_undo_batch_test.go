@@ -465,3 +465,36 @@ func TestJournalUndoTellsUnsyncedCreateFromGone(t *testing.T) {
 		})
 	}
 }
+
+// An item erased since the run has nothing to undo. Reporting it as a failure
+// stopped the undo after its first write, which closed the run to a later one.
+func TestJournalUndoOfTagsPassesAnErasedItem(t *testing.T) {
+	setMutationCLIEndpoint(t, "")
+	installJournalIdentityRecorders(t)
+	var patched []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.URL.Path, undoBatchPrefix+"/")
+		switch {
+		case key == "GONE2345":
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPatch:
+			patched = append(patched, key)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			_, _ = w.Write([]byte(`{"key":"` + key + `","version":5,"data":{"key":"` + key + `","version":5,"itemType":"book","tags":[{"tag":"x"}],"collections":[]}}`))
+		}
+	}))
+	defer server.Close()
+	entry := mutation.JournalEntry{RunID: "tagged1", Library: "user", Timestamp: time.Now()}
+	for _, key := range []string{"AAAA2345", "GONE2345", "CCCC2345"} {
+		entry.Ops = append(entry.Ops, mutation.JournalOp{ID: key, Key: key, Kind: "tag_add", Status: "applied", Changes: []mutation.Change{{Field: "tags", Add: "x"}}})
+	}
+	writeUndoBatchEntry(t, entry)
+	out, _, err := runJournalIdentityCommand(t, "--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", "tagged1", "--yes", "--json")
+	if err != nil || !strings.Contains(out, "item_gone") {
+		t.Fatalf("undo = %v, want item_gone for the erased item; out=%s", err, out)
+	}
+	if len(patched) != 2 {
+		t.Fatalf("patched %v, want both remaining items", patched)
+	}
+}

@@ -1717,6 +1717,15 @@ func deletedFlagTruthy(v any) bool {
 func applyUndoMembership(c *client.Client, path string, changes []mutation.Change, reserve func() error) (string, any, []mutation.Change, error) {
 	data, version, err := c.GetFromWriteBaseWithVersion(path, nil)
 	if err != nil {
+		var apiErr *client.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			// Failing here would stop the undo after its first write, and the
+			// run's remaining items could then never be undone.
+			return "no_op", map[string]any{
+				"code":    "item_gone",
+				"message": "item no longer exists on the write plane; nothing to undo",
+			}, nil, nil
+		}
 		return "failed", err.Error(), nil, err
 	}
 	tags, err := itemDataTags(data)
