@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -493,8 +494,6 @@ func TestSearchLocalUnsyncedMirrorEmptyAnswerIsAPrecondition(t *testing.T) {
 	}
 }
 
-// trashParityPlane is a live item plane that lists only items outside the
-// trash, as /items does, with the Web API headers.
 func TestSearchLimitZeroReturnsEveryLocalMatch(t *testing.T) {
 	const matches = 60
 	items := make([]json.RawMessage, 0, 2*matches)
@@ -529,6 +528,35 @@ func TestSearchLimitZeroReturnsEveryLocalMatch(t *testing.T) {
 	}
 }
 
+// --select names the fields a caller wants of each match, and a field no match
+// has is a usage error, as on every other list.
+func TestSearchJSONHonoursSelect(t *testing.T) {
+	trashParityMirror(t, map[string][]json.RawMessage{"items": {
+		json.RawMessage(`{"key":"ZEBR2345","version":1,"data":{"key":"ZEBR2345","itemType":"book","title":"zebra"}}`),
+	}}, nil)
+	run := func(field string) (string, error) {
+		cmd := RootCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"search", "zebra", "--data-source", "local", "--json", "--select", field})
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	out, err := run("key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "ZEBR2345") || strings.Contains(out, "itemType") {
+		t.Errorf("--select key printed %s", out)
+	}
+	if _, err := run("nosuchfield"); err == nil || ExitCode(err) != 2 {
+		t.Errorf("--select nosuchfield: err = %v, want exit 2", err)
+	}
+}
+
+// trashParityPlane is a live item plane that lists only items outside the
+// trash, as /items does, with the Web API headers.
 func trashParityPlane(t *testing.T, live ...string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
