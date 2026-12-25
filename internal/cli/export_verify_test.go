@@ -15,6 +15,20 @@ import (
 	"testing"
 )
 
+func TestRenderExportVerifyHumanSanitizesTitles(t *testing.T) {
+	var out bytes.Buffer
+	err := renderExportVerifyHuman(&out, exportVerifyReport{
+		Summary: exportVerifySummary{Changed: 1},
+		Items:   []exportVerifyItem{{Class: "changed", Key: "K1", Title: "a\x1b]0;x\x07\nRemoved (9)"}},
+	})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if got := out.String(); strings.ContainsAny(got, "\x1b\x07") || strings.Contains(got, "\nRemoved (9)") {
+		t.Fatalf("title reached the terminal unsanitized: %q", got)
+	}
+}
+
 func TestExportSnapshotVerifyIdenticalLibraryIsUnchanged(t *testing.T) {
 	items := []json.RawMessage{
 		exportVerifyTestItem("UNCHANGED1", 1, "First"),

@@ -7,11 +7,15 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 
 	"zotio/internal/store"
 )
@@ -121,6 +125,42 @@ func TestLibraryWrappedZeroItemYearPrintsMessage(t *testing.T) {
 	}
 	if rep.Year != 2024 || rep.Items.Total != 0 {
 		t.Fatalf("zero-item report = %+v, want year 2024 with no items", rep)
+	}
+}
+
+func TestLibraryWrappedSanitizesLibraryText(t *testing.T) {
+	name := func(s string) []libraryWrappedRankedCount {
+		return []libraryWrappedRankedCount{{Name: s + "\x1b]0;x\x07\x0c", Count: 2}}
+	}
+	report := libraryWrappedReport{
+		Year:       2024,
+		Items:      libraryWrappedItemSummary{Total: 2},
+		TopVenues:  name("venue"),
+		TopAuthors: name("author"),
+		Highlights: libraryWrappedHighlights{TopTag: &name("tag")[0]},
+	}
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	if err := printLibraryWrapped(cmd, report); err != nil {
+		t.Fatalf("print: %v", err)
+	}
+	if got := out.String(); strings.Contains(got, "\x1b]0") || strings.ContainsAny(got, "\x07\x0c") {
+		t.Fatalf("library text reached the terminal unsanitized: %q", got)
+	}
+
+	for _, style := range []string{"overview", "picks"} {
+		dec := xml.NewDecoder(strings.NewReader(renderLibraryWrappedSVG(report, style)))
+		for {
+			_, err := dec.Token()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("%s card is not well-formed XML: %v", style, err)
+			}
+		}
 	}
 }
 
