@@ -170,6 +170,9 @@ type Client struct {
 	// whole-file saves (see ADR-0005 and resolveWebWriteBaseWithoutPersist).
 	WriteBaseURL     string
 	ResolveWriteBase func(context.Context) (string, error)
+	// LocalWrite, when set, sends writes to the local API at BaseURL. It
+	// excludes WriteBaseURL and ResolveWriteBase. Set it before use.
+	LocalWrite *LocalWrite
 	// protect lazy hybrid write-route resolution.
 	writeRouteMu       sync.RWMutex
 	writeRouteErr      error
@@ -423,6 +426,7 @@ func (c *Client) CloneForRead(baseURL string) *Client {
 		limiter:    c.limiter,
 		backoff:    c.backoff,
 		inflight:   c.inflight,
+		LocalWrite: c.LocalWrite,
 	}
 	clone.SetContext(c.Context())
 	return clone
@@ -1354,6 +1358,13 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 	// a fabricated response being indistinguishable from a real one through
 	// those callers is closed by construction, not by a status-code
 	// convention those callers would have to opt into.
+	if c.LocalWrite != nil {
+		// The cloud key never goes to the desktop, not even in a preview.
+		authHeader = c.LocalWrite.Key
+	}
+	if err := c.LocalWrite.refuse(method, c.DryRun); err != nil {
+		return nil, 0, nil, err
+	}
 	if c.DryRun && isMutatingMethod(method) {
 		respBody, status, derr := c.dryRun(method, targetURL, path, params, bodyBytes, headerOverrides, authHeader)
 		return respBody, status, nil, derr
@@ -1480,6 +1491,7 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 			req.Header.Del("Zotero-API-Key")
 			req.Header.Del("Authorization")
 		}
+		c.LocalWrite.setHeaders(req)
 		if req.Header.Get("User-Agent") == "" {
 			req.Header.Set("User-Agent", "zotio/0.1.0")
 		}
@@ -1649,7 +1661,11 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 					c.warnCacheInvalidation(method, path, ierr)
 				}
 			}
-			return json.RawMessage(respBody), resp.StatusCode, resp.Header, nil
+			respBody, header, err := c.completeKeyedItems(ctx, base, method, path, params, respBody, resp.Header)
+			if err != nil {
+				return nil, 0, nil, err
+			}
+			return json.RawMessage(respBody), resp.StatusCode, header, nil
 		}
 
 		apiErr := &APIError{
@@ -1657,6 +1673,9 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 			Path:       path,
 			StatusCode: resp.StatusCode,
 			Body:       truncateBody(respBody),
+		}
+		if err := c.LocalWrite.translate(apiErr); err != nil {
+			return nil, resp.StatusCode, resp.Header, wrapAmbiguous(attempt+1, err)
 		}
 
 		// Zotero answers an unknown tag name and a nonexistent collection's

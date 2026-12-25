@@ -304,8 +304,12 @@ func TestConnectorBackedCreateCommandsCarryBothRoutes(t *testing.T) {
 		if entry.WriteTarget != "web_api" {
 			t.Errorf("%s write_target = %q, want the compatible default web_api", entry.Path, entry.WriteTarget)
 		}
-		if len(entry.Routes) != 2 {
-			t.Errorf("%s routes = %+v, want default and connector", entry.Path, entry.Routes)
+		wantRoutes := 2
+		if supportsLocalWrite(entry.Path) {
+			wantRoutes = 3
+		}
+		if len(entry.Routes) != wantRoutes {
+			t.Errorf("%s routes = %+v, want default and connector, then local where supported", entry.Path, entry.Routes)
 			continue
 		}
 		if entry.Routes[0].Via != "default" || !stringSliceContains(entry.Routes[0].Requires, preconditionWebAPIKey) {
@@ -382,8 +386,12 @@ func TestRoutedCapabilitiesAnnotateMCPRouteSelectors(t *testing.T) {
 			}
 			continue
 		}
-		if got != "via,connector-target" {
-			t.Errorf("%s MCP inherited flags = %q, want via,connector-target", path, got)
+		want := "via"
+		if slices.ContainsFunc(entry.Routes, func(r capabilityRoute) bool { return r.Via == "connector" }) {
+			want = "via,connector-target"
+		}
+		if got != want {
+			t.Errorf("%s MCP inherited flags = %q, want %s", path, got, want)
 		}
 	}
 }
@@ -531,6 +539,7 @@ var capabilityOfflineExempt = map[string]string{
 	"annotations timeline":            exemptLibraryRead,
 	"attachments add":                 exemptWrite,
 	"attachments strip-write-markers": exemptWrite,
+	"auth local":                      exemptLocalState,
 	"auth logout":                     exemptLocalState,
 	"auth set-token":                  exemptLocalState,
 	"auth status":                     exemptLocalState,

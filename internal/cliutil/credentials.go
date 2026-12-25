@@ -124,6 +124,10 @@ func RemoveCredentials() error {
 	if err != nil {
 		return err
 	}
+	return removeSecretFile(path)
+}
+
+func removeSecretFile(path string) error {
 	// Removing only a symlink would leave the key in the file it names. That file
 	// goes first, so that a failure keeps the link for a retry.
 	files := []string{path}

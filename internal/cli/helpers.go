@@ -360,6 +360,9 @@ func classifyAPIError(err error, flags *rootFlags) error {
 	if errors.As(err, &typed) {
 		return err
 	}
+	if classified, ok := localWriteFailure(err, flags); ok {
+		return classified
+	}
 	msg := err.Error()
 	secrets := liveSecrets(flags)
 	// A request that got no HTTP response at all (dial refused or unreachable,

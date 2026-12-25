@@ -276,6 +276,7 @@ const (
 // narrow so normal readers stay free.
 var explicitInstallationWriterCommands = map[string]writerLockMode{
 	"auth set-token":   writerLockOnNotDryRun,
+	"auth local":       writerLockOnNotDryRun,
 	"auth logout":      writerLockOnApply,
 	"profile save":     writerLockOnNotDryRun,
 	"profile delete":   writerLockOnApply,

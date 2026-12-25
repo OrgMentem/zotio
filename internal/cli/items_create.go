@@ -432,6 +432,10 @@ func (b *itemsCreateBatch) attachWebChunk(flags *rootFlags, c itemsCreateWebPost
 		unchanged  map[string]json.RawMessage
 		keys       map[string]string
 	)
+	via := "web"
+	if flags.localWrites {
+		via = localWriteVia
+	}
 	chunkLocation := func() string {
 		return fmt.Sprintf("input indexes %d-%d (zero-based)", start, start+len(body)-1)
 	}
@@ -533,24 +537,24 @@ func (b *itemsCreateBatch) attachWebChunk(flags *rootFlags, c itemsCreateWebPost
 				if b.unknownErr == nil {
 					b.unknownErr = err
 				}
-				return "conflict", itemsCreateUnknownReason(location+": "+err.Error(), clientKey), err
+				return "conflict", itemsCreateUnknownReason(via, location+": "+err.Error(), clientKey), err
 			}
 			if transport != nil {
-				return "failed", itemsCreateFailureReason(location+": "+transport.Error(), clientKey), transport
+				return "failed", itemsCreateFailureReason(via, location+": "+transport.Error(), clientKey), transport
 			}
 			if unknown != nil {
 				return reportUnknown(unknown)
 			}
 			index := strconv.Itoa(i)
 			if existingKeyConflict(index, clientKey) {
-				return "conflict", map[string]any{"via": "web", "key": clientKey, "message": conflictMessage(i, clientKey)}, nil
+				return "conflict", map[string]any{"via": via, "key": clientKey, "message": conflictMessage(i, clientKey)}, nil
 			}
 			if failure, ok := failed[index]; ok {
 				detail := failure.detail(itemsCreateIndex(start+i, clientKey))
 				if failure.Malformed {
 					return reportUnknown(unknownRefusal("item at "+location, fmt.Errorf("batch response carried a malformed failure entry, so its outcome is unknown")))
 				}
-				return "failed", itemsCreateFailureReason(detail, clientKey), batchRefusal("items create: batch write failed: "+detail, failure.Code)
+				return "failed", itemsCreateFailureReason(via, detail, clientKey), batchRefusal("items create: batch write failed: "+detail, failure.Code)
 			}
 			key := keys[index]
 			if key == "" {
@@ -559,21 +563,21 @@ func (b *itemsCreateBatch) attachWebChunk(flags *rootFlags, c itemsCreateWebPost
 			if clientKey != "" && key != clientKey {
 				return reportUnknown(unknownRefusal(location, fmt.Errorf("the API reported a different key %q", key)))
 			}
-			reason := map[string]any{"via": "web", "key": key, "message": location + ": created via web"}
+			reason := map[string]any{"via": via, "key": key, "message": location + ": created via " + via}
 			return "applied", reason, nil
 		}
 	}
 }
 
-func itemsCreateFailureReason(message, key string) any {
+func itemsCreateFailureReason(via, message, key string) any {
 	if key == "" {
 		return message
 	}
-	return map[string]any{"via": "web", "key": key, "message": message}
+	return map[string]any{"via": via, "key": key, "message": message}
 }
 
-func itemsCreateUnknownReason(message, key string) map[string]any {
-	return map[string]any{"via": "web", "key": key, "committed": true, "outcome": "unknown", "message": message}
+func itemsCreateUnknownReason(via, message, key string) map[string]any {
+	return map[string]any{"via": via, "key": key, "committed": true, "outcome": "unknown", "message": message}
 }
 
 // itemsCreateIndex supplies the position text for batchWriteFailure.detail.

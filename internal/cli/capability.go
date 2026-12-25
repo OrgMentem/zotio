@@ -26,6 +26,7 @@ const (
 	preconditionSyncedStore      = "synced_store"
 	preconditionBetterBibTeX     = "better_bibtex"
 	preconditionDesktopConnector = "desktop_connector"
+	preconditionLocalWriteKey    = "local_write_key"
 	// preconditionZoteroFileStorage guards commands that upload attachment
 	// bytes through the Zotero Web API file-upload protocol, which always
 	// writes into Zotero's own cloud storage. It is unmet when Zotero desktop
@@ -355,6 +356,7 @@ var capabilityOverrides = map[string]capabilityEntry{
 	// that needs one (an API key, an existing store) is conditional or
 	// best-effort, and the command itself reports what it skipped.
 	"auth set-token": {Operation: "write", WriteTarget: localStateWriteTarget},
+	"auth local":     {Operation: "write", WriteTarget: localStateWriteTarget},
 	"auth logout":    {Operation: "write", WriteTarget: localStateWriteTarget},
 	"profile save":   {Operation: "write", WriteTarget: localStateWriteTarget},
 	"profile delete": {Operation: "write", WriteTarget: localStateWriteTarget},
@@ -652,7 +654,12 @@ func annotateCapabilityRouteFlags(rootCmd *cobra.Command) {
 				if cmd.Annotations == nil {
 					cmd.Annotations = make(map[string]string)
 				}
-				cmd.Annotations["mcp:inherited-flags"] = "via,connector-target"
+				cmd.Annotations["mcp:inherited-flags"] = "via"
+				for _, route := range entry.Routes {
+					if route.Via == "connector" {
+						cmd.Annotations["mcp:inherited-flags"] = "via,connector-target"
+					}
+				}
 			}
 			walk(cmd)
 		}
@@ -675,7 +682,7 @@ func newCapabilitiesCmd(rootCmd *cobra.Command, flags ...*rootFlags) *cobra.Comm
 		Long: `Outputs a typed registry describing each command's operation kind
 (read/write/destructive), write target, supported data sources, and
 preconditions (live_local_api, web_api_key, synced_store, better_bibtex,
-desktop_connector, zotero_file_storage) so agents can select safe commands
+desktop_connector, zotero_file_storage, local_write_key) so agents can select safe commands
 and pre-flight requirements without parsing --help or guessing from names.
 Commands with more than one write route carry a routes list where each route
 names its own preconditions; the top-level requires and write_target describe

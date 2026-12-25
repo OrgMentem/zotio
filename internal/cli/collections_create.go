@@ -36,6 +36,10 @@ func newCollectionsCreateCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			path := "/collections"
+			via := "web"
+			if flags.localWrites {
+				via = localWriteVia
+			}
 			ops := collectionCreateOps(body)
 			// Preview and apply run the same reads: every named parent collection
 			// must exist on the write plane (404 is exit 3). A create without a
@@ -104,15 +108,15 @@ func newCollectionsCreateCmd(flags *rootFlags) *cobra.Command {
 					return "failed", nil, batchTransport
 				}
 				if batchAmbiguous != nil {
-					return "conflict", map[string]any{"via": "web", "committed": true, "outcome": "unknown", "message": batchAmbiguous.Error()}, batchAmbiguous
+					return "conflict", map[string]any{"via": via, "committed": true, "outcome": "unknown", "message": batchAmbiguous.Error()}, batchAmbiguous
 				}
 				if batchEnvelope != nil {
-					return "conflict", map[string]any{"via": "web", "committed": true, "outcome": "unknown", "message": batchEnvelope.Error()}, batchEnvelope
+					return "conflict", map[string]any{"via": via, "committed": true, "outcome": "unknown", "message": batchEnvelope.Error()}, batchEnvelope
 				}
 				if failure, ok := batchFailed[strconv.Itoa(index)]; ok {
 					if failure.Malformed {
 						err := ambiguousCreateRefusal("collections create", "collection", fmt.Errorf("%s", failure.detail(strconv.Itoa(index))))
-						return "conflict", map[string]any{"via": "web", "committed": true, "outcome": "unknown", "message": err.Error()}, err
+						return "conflict", map[string]any{"via": via, "committed": true, "outcome": "unknown", "message": err.Error()}, err
 					}
 					return "failed", failure.detail(strconv.Itoa(index)), batchWriteFailuresError("collections create", map[string]batchWriteFailure{strconv.Itoa(index): failure})
 				}
@@ -120,7 +124,7 @@ func newCollectionsCreateCmd(flags *rootFlags) *cobra.Command {
 					return "applied", map[string]any{"key": key}, nil
 				}
 				err := ambiguousCreateRefusal("collections create", "collection", fmt.Errorf("could not read created collection key from /collections response"))
-				return "conflict", map[string]any{"via": "web", "committed": true, "outcome": "unknown", "message": err.Error()}, err
+				return "conflict", map[string]any{"via": via, "committed": true, "outcome": "unknown", "message": err.Error()}, err
 			}
 			for i := range ops {
 				index := i

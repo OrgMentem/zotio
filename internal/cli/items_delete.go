@@ -132,6 +132,10 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 						// evidence has to stay inside that budget so classifyAPIError
 						// still reads the status and keeps this in the not-found
 						// exit family.
+						if flags.localWrites {
+							fmt.Fprintf(cmd.ErrOrStderr(), "notice: %s is in the local mirror but not in Zotero desktop; `zotio sync --full` drops a stale row.\n", key)
+							return op, classifyAPIError(fmt.Errorf("%s is mirrored on this machine but absent from Zotero desktop, so nothing was deleted: %w", key, verErr), flags)
+						}
 						fmt.Fprintf(cmd.ErrOrStderr(),
 							"notice: %s is in this machine's local mirror, so it exists on the read plane while the write plane does not have it. An item created through the desktop connector reaches api.zotero.org only once Zotero syncs (~15-20s observed); retry after that. If Zotero has already synced, the mirror row is stale and `zotio sync --full` drops it.\n",
 							key)

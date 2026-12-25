@@ -166,7 +166,7 @@ releases feed at most once a day.`,
 			case localAPI && authConfigured:
 				report["writes"] = "available (auto-routed to Web API; reads stay local; the key itself is not checked here)"
 			case localAPI:
-				report["writes"] = "unavailable (zotio writes through the Web API, not the local API; set ZOTERO_API_KEY)"
+				report["writes"] = "unavailable (set ZOTERO_API_KEY to write through the Web API, or run zotio auth local to write through Zotero 10 with --via local)"
 			case authConfigured:
 				report["writes"] = "available (Web API)"
 			default:
@@ -174,6 +174,7 @@ releases feed at most once a day.`,
 			}
 			// surface desktop connector reachability separately from Web API writes.
 			if localAPI {
+				addDoctorLocalWritesReport(cmd.Context(), report, flags, cfg.BaseURL)
 				conn, err := flags.newConnector()
 				if err == nil && connectorPing(cmd.Context(), conn) == nil {
 					report["desktop_connector"] = "reachable (local-first create; stored attachments only for items created in the same connector session)"
@@ -358,7 +359,7 @@ releases feed at most once a day.`,
 				fmt.Fprintf(w, "  %s %s: %s\n", indicator, ck.label, s)
 			}
 			// Print info keys without status indicator
-			for _, key := range []string{"config_path", "base_url", "writes", "file_storage", "library", "auth_source", "version"} {
+			for _, key := range []string{"config_path", "base_url", "writes", "local_writes", "file_storage", "library", "auth_source", "version"} {
 				if v, ok := report[key]; ok {
 					fmt.Fprintf(w, "  %s: %v\n", key, v)
 				}

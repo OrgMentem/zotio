@@ -66,7 +66,7 @@ These flags are available on every command.
 | `--rate-limit` | `float64` | `0` | Max requests per second (0 to disable) |
 | `--select` | `string` |  | Comma-separated fields to include in output (e.g. --select id,name,status) |
 | `--timeout` | `duration` | `30s` | Request timeout |
-| `--via` | `string` | `auto` | Item-creation route: auto (connector when local+reachable), connector (desktop), or web (api.zotero.org) |
+| `--via` | `string` | `auto` | Write route: auto (creates use the connector when local+reachable, edits use the Web API), connector (creates through the desktop), web (api.zotero.org), or local (edits and items create through the Zotero 10 local API; run 'zotio auth local' once) |
 | `--yes` | `bool` | `false` | Apply writes instead of previewing them (no prompt exists; mutating commands preview by default) |
 
 ## Configuration
@@ -352,11 +352,35 @@ Manage authentication for Zotero
 zotio auth
 ```
 
+### `zotio auth local`
+
+Ask Zotero desktop for permission to edit the library with --via local
+
+Asks the running Zotero desktop (version 10 or later) to let zotio edit the
+library on this machine. Zotero shows a dialog: choose "Always Allow". zotio
+then stores the local key in a private file beside the credentials file, and
+write commands accept --via local. No zotero.org key is needed.
+
+"Allow" grants one write only, so zotio does not store that answer.
+"auth logout --yes" removes the stored key. To revoke the permission itself,
+remove zotio in Zotero's settings.
+
+```
+zotio auth local
+```
+
+Examples:
+
+```bash
+zotio auth local
+  zotio items tags add ABCD2345 --tag read --via local --yes
+```
+
 ### `zotio auth logout`
 
 Clear stored credentials
 
-Previews by default: shows what would be cleared and changes nothing. Pass --yes to clear the stored API key from the config file and remove the credentials file.
+Previews by default: shows what would be cleared and changes nothing. Pass --yes to clear the stored API key from the config file and remove the credentials file and the keys that auth local stored.
 
 ```
 zotio auth logout
@@ -410,7 +434,7 @@ Emit the machine-readable capability + preconditions registry
 Outputs a typed registry describing each command's operation kind
 (read/write/destructive), write target, supported data sources, and
 preconditions (live_local_api, web_api_key, synced_store, better_bibtex,
-desktop_connector, zotero_file_storage) so agents can select safe commands
+desktop_connector, zotero_file_storage, local_write_key) so agents can select safe commands
 and pre-flight requirements without parsing --help or guessing from names.
 Commands with more than one write route carry a routes list where each route
 names its own preconditions; the top-level requires and write_target describe

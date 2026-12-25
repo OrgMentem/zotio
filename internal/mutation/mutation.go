@@ -151,6 +151,9 @@ type Envelope struct {
 	// RunID is the journal run id of an apply (Options.RunID); never rendered.
 	RunID  string `json:"-"`
 	Undoes string `json:"-"`
+	// LocalPlane reports that the writes went to the plane the mirror is read
+	// from (--via local), so no read-plane lag has to be bridged.
+	LocalPlane bool `json:"-"`
 }
 
 // Options carries the resolved write-safety knobs, decoupled from any flag type.

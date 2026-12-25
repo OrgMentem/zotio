@@ -160,7 +160,7 @@ func (f *rootFlags) noteJournalWrite(identity string, connector bool) {
 func (f *rootFlags) observeJournalWebWrites(c *client.Client) {
 	if f.zoteroApply() && (mutationJournalRecorder != nil || mutationOutcomeRecorder != nil) {
 		c.OnWriteRequest = func(req *http.Request) {
-			f.noteJournalWrite(client.LibraryIdentity(req.URL), false)
+			f.noteJournalWrite(writeIdentity(c, req.URL), false)
 		}
 	}
 }
@@ -390,10 +390,17 @@ func journalWriteClientIdentity(c *client.Client) string {
 	if c.ResolveWriteBase != nil {
 		return ""
 	}
-	return journalLibraryFromBase(c.BaseURL)
+	base, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return ""
+	}
+	return writeIdentity(c, base)
 }
 
 func journalUndoWriteClient(flags *rootFlags, entry mutation.JournalEntry) (*client.Client, error) {
+	if err := checkUndoRoute(flags, entry.RunID, entry.LibraryIdentity); err != nil {
+		return nil, err
+	}
 	c, err := flags.newWriteClient()
 	if err != nil {
 		return nil, preconditionErr(fmt.Errorf("cannot resolve the current write target for run %s (%s): %w", entry.RunID, entry.LibraryIdentity, err))
