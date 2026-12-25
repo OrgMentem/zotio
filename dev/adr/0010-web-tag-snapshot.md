@@ -18,7 +18,8 @@ api.zotero.org. Measured on a library with 794 tag rows:
   nothing, with exit 0, for a collection with 217 tags.
   `/collections/<key>/items/tags` returns them.
 
-The desktop local API has none of these defects.
+The desktop local API has none of these defects, but its tags carry no version,
+so a `since` filter never returns one.
 
 ## Decision
 
@@ -39,7 +40,10 @@ On the Web plane the tag mirror is a **snapshot**, not an incremental feed.
   listing does not fit one page.
 - `collections tags` uses the items-tags route on the Web plane.
 - The plane is decided by the existing `isLocalZoteroAPI` predicate. The
-  desktop plane keeps its routes and its incremental behaviour.
+  desktop plane keeps its routes. Its tag mirror is a snapshot too: each pass
+  reads the whole listing in one response and writes only the rows that changed.
+- The default `--max-pages` does not apply to tags, because a snapshot is
+  stored whole or not at all.
 
 ## Consequences
 

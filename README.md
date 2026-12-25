@@ -195,7 +195,7 @@ Mutation-envelope writes — `items enrich`, `tags audit fix`, `items duplicates
 
 - **Preview is the default.** You get a plan/result envelope with zero changes. `--yes` applies; `--dry-run` always wins.
 - **A preview predicts the apply.** It runs the same reads and evaluates the same gates (`--max-changes`, `--allow-destructive`, local input checks) as `--yes`. A preview that apply would refuse prints `ok:false` with `error:{code,message}` and exits with the code apply would use. A destructive preview shows `ok:true` only with `--allow-destructive`; a conflict exits `1` in preview and apply alike.
-- **`--dry-run` suppresses command writes.** No Zotero write, command output file or its `.lock` sibling, config save, or mirror write-through. Reads still run. Delivery is separate: `--deliver file:<path>` still locks and writes its target, and webhook delivery still sends the output. `sync`, `workflow archive`, `watch`, and `init` cannot preview and reject `--dry-run` with exit 2.
+- **`--dry-run` suppresses command writes.** No Zotero write, command output file or its `.lock` sibling, config save, or mirror write-through. Reads still run. Delivery is separate: `--deliver file:<path>` still locks and writes its target, and webhook delivery still sends the output. `sync`, `workflow archive`, `watch`, `tail`, and `init` cannot preview and reject `--dry-run` with exit 2.
 - **`--agent` does *not* auto-apply.** Agent mode sets JSON + non-interactive defaults, but a write still needs an explicit `--yes`.
 - **Gates cap the blast radius.** `--max-changes` defaults to 500 (50 under `--agent`); irreversible ops (merge, permanent delete, collection delete, `import snapshot` updates, `creators rename`, `creators audit fix`, `vault resolve --keep-vault|--keep-remote`) refuse to run without `--allow-destructive`.
 - **Read-your-writes.** Supported mutation-envelope writes update an existing local mirror when they apply; a follow-up mirror read can see the change without another `sync`.
@@ -330,7 +330,7 @@ Join arms with ` AND ` (capital letters, a space on each side) to select only th
 |------|---------|
 | 0 | Success |
 | 1 | General error (anything without a typed code, or a write where nothing applied) |
-| 2 | Usage error: bad flag value, wrong argument count, invalid key, invalid enum or limit, mutually exclusive flags; also a `which` miss and `--dry-run` on `sync`/`watch`/`init`/`workflow archive` |
+| 2 | Usage error: bad flag value, wrong argument count, invalid key, invalid enum or limit, mutually exclusive flags; also a `which` miss and `--dry-run` on `sync`/`watch`/`tail`/`init`/`workflow archive` |
 | 3 | Resource not found: the key or name does not exist |
 | 4 | Authentication required |
 | 5 | API error (upstream issue) |
@@ -526,7 +526,7 @@ An explicit `--config` path must exist, or the command exits 10. Exceptions are 
 |---|---|---|
 | `ZOTERO_API_KEY` | unset | Required for writes that go to the Zotero Web API and for Web API reads (see `ZOTERO_BASE_URL`). Local desktop reads need no key. Configure once by piping the token into `zotio auth set-token --stdin`. |
 | `ZOTERO_USER_ID` | from config | Overrides the Web API user ID, so writes route without a `keys/current` lookup. |
-| `ZOTERO_BASE_URL` | config value | Overrides the API base URL. Set `https://api.zotero.org/users/<id>` to read from the Web API while the desktop app is closed. |
+| `ZOTERO_BASE_URL` | config value | Overrides the API base URL. Set `https://api.zotero.org/users/<id>` to read from the Web API while the desktop app is closed. An address that is neither `https://api.zotero.org/users/<id>` or `/groups/<id>` nor an `http://` address of this machine exits 10. |
 | `ZOTERO_CONFIG` | `config.toml` in the config directory | Path of the config file to load. |
 | `ZOTERO_PROFILE` | unset | Profile name; the `--profile` flag takes precedence. `zotio-mcp` also reports it at startup. |
 | `ZOTERO_PROFILE_DIR` | auto-discovered | Pins the Zotero desktop profile directory instead of discovering it. |
