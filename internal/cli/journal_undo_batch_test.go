@@ -415,28 +415,37 @@ func TestJournalUndoLeavesAlreadyTrashedItemAlone(t *testing.T) {
 
 // A connector create reaches the Web API only after Zotero syncs. Until then
 // the write plane answers 404 for an item that is live on this machine, and
-// undo must not report it as gone.
-func TestJournalUndoKeepsCreateTheWebAPIDoesNotHaveYet(t *testing.T) {
+// undo must not report it as gone. A Web create that is absent there is gone,
+// whatever a stale mirror row says.
+func TestJournalUndoTellsUnsyncedCreateFromGone(t *testing.T) {
 	const key = "PRNT2345"
-	for _, extra := range [][]string{nil, {"--yes"}, {"--yes", "--batch"}} {
-		t.Run(strings.Join(append([]string{"undo"}, extra...), " "), func(t *testing.T) {
-			setMutationCLIEndpoint(t, "")
-			installJournalIdentityRecorders(t)
-			mirrorWriteThrough = applyMirrorWriteThrough
-			t.Cleanup(func() { mirrorWriteThrough = nil })
-			plane := &undoBatchPlane{t: t, items: map[string]map[string]any{}, children: map[string][]map[string]any{}}
-			server := httptest.NewServer(http.HandlerFunc(plane.serve))
-			defer server.Close()
-			itemsUpdateSeedMirrorRow(t, helpersTestDefaultDBPath(t, "zotio"), `{"key":"`+key+`","version":1,"data":{"key":"`+key+`","itemType":"book"}}`)
-			writeUndoBatchEntry(t, mutation.JournalEntry{
-				RunID: "create1", Library: "user", Timestamp: time.Now(),
-				Ops: []mutation.JournalOp{{ID: "c", Key: key, Kind: "item_create", Status: "applied", Changes: []mutation.Change{{Field: "item", Add: "created"}}}},
+	for _, via := range []string{"connector", "web"} {
+		for _, extra := range [][]string{nil, {"--yes"}, {"--yes", "--batch"}} {
+			t.Run(strings.Join(append([]string{via}, extra...), " "), func(t *testing.T) {
+				setMutationCLIEndpoint(t, "")
+				installJournalIdentityRecorders(t)
+				mirrorWriteThrough = applyMirrorWriteThrough
+				t.Cleanup(func() { mirrorWriteThrough = nil })
+				plane := &undoBatchPlane{t: t, items: map[string]map[string]any{}, children: map[string][]map[string]any{}}
+				server := httptest.NewServer(http.HandlerFunc(plane.serve))
+				defer server.Close()
+				itemsUpdateSeedMirrorRow(t, helpersTestDefaultDBPath(t, "zotio"), `{"key":"`+key+`","version":1,"data":{"key":"`+key+`","itemType":"book"}}`)
+				writeUndoBatchEntry(t, mutation.JournalEntry{
+					RunID: "create1", Library: "user", Timestamp: time.Now(),
+					Ops: []mutation.JournalOp{{ID: "c", Key: key, Kind: "item_create", Status: "applied", Reason: map[string]any{"via": via, "key": key}, Changes: []mutation.Change{{Field: "item", Add: "created"}}}},
+				})
+				args := append([]string{"--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", "create1", "--json"}, extra...)
+				out, _, err := runJournalIdentityCommand(t, args...)
+				if via == "web" {
+					if err != nil || strings.Contains(out, "not_on_write_plane") {
+						t.Fatalf("undo = %v, want a clean no-op; out=%s", err, out)
+					}
+					return
+				}
+				if ExitCode(err) != 1 || !strings.Contains(out, `"not_on_write_plane"`) || strings.Contains(out, "already_trashed") {
+					t.Fatalf("undo = exit %d (%v), want a not_on_write_plane conflict; out=%s", ExitCode(err), err, out)
+				}
 			})
-			args := append([]string{"--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", "create1", "--json"}, extra...)
-			out, _, err := runJournalIdentityCommand(t, args...)
-			if ExitCode(err) != 1 || !strings.Contains(out, `"not_on_write_plane"`) || strings.Contains(out, "already_trashed") {
-				t.Fatalf("undo = exit %d (%v), want a not_on_write_plane conflict; out=%s", ExitCode(err), err, out)
-			}
-		})
+		}
 	}
 }

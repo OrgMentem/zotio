@@ -1083,6 +1083,14 @@ func newJournalChildOwnership(entry mutation.JournalEntry, c *client.Client) *jo
 	return owned
 }
 
+// unsyncedCreate reports whether key, absent from the write plane, may still be
+// a live item: the run created it through the desktop connector, and this
+// machine mirrors it. A Web create was on the write plane, so its absence there
+// means it is gone.
+func (owned *journalChildOwnership) unsyncedCreate(key string) bool {
+	return owned != nil && owned.connector[key] && classifyWritePlaneAbsence(key) == absenceMirroredOnly
+}
+
 type undoChildData struct {
 	Key         string `json:"key"`
 	ItemType    string `json:"itemType"`
@@ -1148,10 +1156,11 @@ func (owned *journalChildOwnership) contains(parent, key string, child undoItemS
 var errUndoChildCoverage = errors.New("incomplete children scan")
 var errUndoChildUnavailable = errors.New("children read failed")
 
-// errUndoNotOnWritePlane marks a created item that this machine still mirrors
-// while the write plane does not have it: a connector create Zotero has not
-// synced yet. Undo must not call that item gone.
-var errUndoNotOnWritePlane = errors.New("the item is on this machine but not on the Zotero Web API yet; let Zotero sync, then undo the run again")
+// errUndoNotOnWritePlane marks an item the run created through the desktop
+// connector that this machine still mirrors while the write plane does not have
+// it. Zotero may not have synced it yet, or the mirror row is stale; undo must
+// not call the item gone.
+var errUndoNotOnWritePlane = errors.New("created through Zotero desktop and not on the Zotero Web API: either Zotero has not synced it yet, or it was deleted since; trash it after the next Zotero sync with 'zotio items delete <key>', and if it is already gone, 'zotio sync --full' drops the stale local row")
 
 // Inspect the parent and each child page on the plane that would receive the
 // inverse. A nil ownership check is only used when reversing an item restore.
@@ -1162,7 +1171,7 @@ func inspectUndoTrash(c *client.Client, path, key string, owned *journalChildOwn
 	if err != nil {
 		var apiErr *client.APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-			if classifyWritePlaneAbsence(key) == absenceMirroredOnly {
+			if owned.unsyncedCreate(key) {
 				return 0, nil, fmt.Errorf("%s: %w", key, errUndoNotOnWritePlane)
 			}
 			return 0, nil, nil
@@ -1482,7 +1491,7 @@ func (w *undoBatchWriter) inspect(chunk *undoBatchChunk) {
 		result := undoBatchResult{slot: -1}
 		row, found := rows[op.key]
 		switch {
-		case op.trash && !found && classifyWritePlaneAbsence(op.key) == absenceMirroredOnly:
+		case op.trash && !found && op.owned.unsyncedCreate(op.key):
 			result.status, result.detail = "conflict", undoNotSyncedConflict(op.key)
 		case op.trash && (!found || row.state.trashed()):
 			result.status, result.detail = "no_op", undoAlreadyTrashed()
