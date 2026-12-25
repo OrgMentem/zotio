@@ -115,6 +115,12 @@ func TestBuildImportItemFromURL_EmptyCrossRefFallsBack(t *testing.T) {
 	}))
 	defer crsrv.Close()
 	withBase(t, &enrichCrossRefBase, crsrv.URL)
+	// A DataCite record without a title is no usable record either.
+	dcsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"attributes":{"doi":"10.1234/abc"}}}`))
+	}))
+	defer dcsrv.Close()
+	withBase(t, &enrichDataCiteBase, dcsrv.URL)
 
 	pagesrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -383,6 +389,7 @@ func TestBuildImportItemFromURL_LookupFailureIsNotAbsence(t *testing.T) {
 			}))
 			defer crsrv.Close()
 			withBase(t, &enrichCrossRefBase, crsrv.URL)
+			withBase(t, &enrichDataCiteBase, crsrv.URL)
 			pagesrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(tc.pageCode)

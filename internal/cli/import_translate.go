@@ -83,11 +83,11 @@ func buildImportItemFromURL(ctx context.Context, httpClient *http.Client, rawURL
 	var failures []string
 
 	if doi := extractDOIFromURL(rawURL); doi != "" {
-		item, err := crossRefItemFromDOI(ctx, httpClient, doi)
+		item, registry, err := registryItemFromDOI(ctx, httpClient, doi)
 		if err == nil {
 			item["url"] = rawURL
 			item["accessDate"] = accessDate
-			return item, "CrossRef (DOI " + doi + ")", nil
+			return item, registry + " (DOI " + doi + ")", nil
 		}
 		if !crossRefLookupAbsent(err) {
 			failures = append(failures, err.Error())
@@ -109,7 +109,7 @@ func buildImportItemFromURL(ctx context.Context, httpClient *http.Client, rawURL
 	primary := selectPrimaryJSONLD(ldDocs, page.metas, rawURL)
 	embedded := itemFromEmbeddedMeta(page, primary, rawURL, accessDate)
 	if doi := extractDOIFromPageMeta(page.metas, primary); doi != "" {
-		item, err := crossRefItemFromDOI(ctx, httpClient, doi)
+		item, registry, err := registryItemFromDOI(ctx, httpClient, doi)
 		if err != nil && !crossRefLookupAbsent(err) {
 			failures = append(failures, err.Error())
 		}
@@ -121,7 +121,7 @@ func buildImportItemFromURL(ctx context.Context, httpClient *http.Client, rawURL
 			// empty fields, only from sources tied to this same work, and
 			// only onto fields the record's item type defines.
 			backfillFromPage(item, page.metas, primary, doi)
-			return item, "CrossRef (page DOI " + doi + ")", nil
+			return item, registry + " (page DOI " + doi + ")", nil
 		}
 	}
 
@@ -156,7 +156,7 @@ func (e *crossRefNoTitleError) Error() string {
 // the DOI (404/410 or an empty message) rather than a failed lookup.
 func crossRefLookupAbsent(err error) bool {
 	var noTitle *crossRefNoTitleError
-	if errors.As(err, &noTitle) {
+	if errors.As(err, &noTitle) || errors.Is(err, errDataCiteNoTitle) {
 		return true
 	}
 	var status *httpStatusError
@@ -186,6 +186,22 @@ func extractDOIFromURL(rawURL string) string {
 	m = strings.TrimSuffix(m, ".full")
 	m = bioRxivVersionRE.ReplaceAllString(m, "$1")
 	return normalizeDOI(trimUnbalancedClosers(strings.TrimRight(m, ".,;]")))
+}
+
+// registryItemFromDOI asks CrossRef and, for a DOI it does not hold, DataCite,
+// which registers datasets, software and preprints: their landing pages look
+// like articles. An error for which crossRefLookupAbsent holds means that
+// neither has a usable record.
+func registryItemFromDOI(ctx context.Context, httpClient *http.Client, doi string) (item map[string]any, registry string, err error) {
+	item, err = crossRefItemFromDOI(ctx, httpClient, doi)
+	if err == nil || !crossRefLookupAbsent(err) {
+		return item, "CrossRef", err
+	}
+	attrs, err := fetchDataCiteAttributes(ctx, httpClient, doi, nil)
+	if err != nil {
+		return nil, "DataCite", err
+	}
+	return dataCiteItemFromAttributes(attrs, doi), "DataCite", nil
 }
 
 // crossRefItemFromDOI fetches a work by DOI and maps it to a Zotero item,

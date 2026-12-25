@@ -146,6 +146,12 @@ func stubCrossRef(t *testing.T, hits *int, body string, status int) {
 	}))
 	t.Cleanup(srv.Close)
 	withBase(t, &enrichCrossRefBase, srv.URL)
+	if status != 0 {
+		// DataCite is asked next and answers the same.
+		dataCite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		t.Cleanup(dataCite.Close)
+		withBase(t, &enrichDataCiteBase, dataCite.URL)
+	}
 }
 
 func TestBuildImportItemFromURL_PageDOIGetsCrossRef(t *testing.T) {
