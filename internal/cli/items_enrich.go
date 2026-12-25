@@ -378,6 +378,9 @@ Providers, partial results and the lookup cache:
 			default:
 				return usageErr(fmt.Errorf("--provenance must be one of %s, %s", enrichProvenanceModeNone, enrichProvenanceModeExtra))
 			}
+			if err := refuseEmptySelectors(cmd, "keys", "keys-from", "scope", "collection"); err != nil {
+				return err
+			}
 			if err := validateLimitFlag("--limit", flagLimit); err != nil {
 				return err
 			}
@@ -479,10 +482,6 @@ Providers, partial results and the lookup cache:
 			sel, err := resolveScopeSelection(cmd, flags, "items enrich", db, effectiveScope)
 			if err != nil {
 				return err
-			}
-			// An empty variable must not widen the run to the whole library.
-			if cmd.Flags().Changed("keys") && strings.TrimSpace(keys) == "" {
-				return usageErr(fmt.Errorf("--keys is empty; pass item keys, or leave the flag out to work on every item"))
 			}
 			keyFilter, err := enrichKeyFilter(keys, keysFrom, cmd.InOrStdin())
 			if err != nil {

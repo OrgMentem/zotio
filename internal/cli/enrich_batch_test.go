@@ -280,9 +280,11 @@ func TestItemsEnrichBatchMissingItemFailsAlone(t *testing.T) {
 	}
 }
 
-func TestItemsEnrichRefusesEmptyKeys(t *testing.T) {
+func TestItemsEnrichRefusesEmptySelectors(t *testing.T) {
 	plane, _ := newEnrichBatchFixture(t, 1)
-	if _, err := runEnrichBatchCLI(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--keys", " "); ExitCode(err) != 2 || plane.patches+plane.posts != 0 {
-		t.Fatalf("err = %v, want a usage error and no write", err)
+	for _, flag := range []string{"--keys", "--keys-from", "--scope", "--collection"} {
+		if _, err := runEnrichBatchCLI(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, flag, " "); ExitCode(err) != 2 || !strings.Contains(err.Error(), "is empty") || plane.patches+plane.posts != 0 {
+			t.Errorf("%s: err = %v, want a usage error and no write", flag, err)
+		}
 	}
 }
