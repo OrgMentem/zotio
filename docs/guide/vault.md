@@ -69,7 +69,7 @@ zotio vault audit
 zotio vault audit --vault /path/to/vault/Zotero
 ```
 
-The audit reports six issue codes in `counts` and `findings[].evidence.issue`.
+The audit reports seven issue codes in `counts` and `findings[].evidence.issue`.
 Each issue has a corresponding finding kind:
 
 | Issue code | Finding kind | Meaning |
@@ -77,6 +77,7 @@ Each issue has a corresponding finding kind:
 | `orphaned` | `vault_orphan` | The note's Zotero item no longer exists in the local store. |
 | `stale` | `vault_stale` | The bound Zotero child note has a newer version in the local store than the vault note last recorded. Run `vault pull`; `vault sync` does not clear it. Title, metadata, and annotation changes are not compared. |
 | `needs_notes_boundary` | `vault_needs_notes_boundary` | The managed notes markers are absent or invalid. |
+| `damaged_annotations` | `vault_damaged_annotations` | The annotation markers are not one begin line followed by one end line, or they enclose a notes marker. `vault sync` skips the note. Restore the pair, or delete every annotation marker and the generated annotations so that the next sync writes a new block. |
 | `upgradeable` | `vault_upgradeable` | The note has a recognized Zotero selection link but no `zotero_key` frontmatter. |
 | `unscoped_library` | `vault_unscoped_library` | The note names no library, and the vault also holds another library's notes. Add `zotero_library` to bind it. |
 | `unparseable_state` | `vault_issue` | The audit cannot parse the saved state comment. |

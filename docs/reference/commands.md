@@ -3948,8 +3948,9 @@ zotio vault
 Audit managed vault notes without writing
 
 Audit managed vault notes without writing: notes whose Zotero item is gone, notes
-whose Zotero child note changed (stale), notes missing a '## Notes' boundary, and
-notes on the old zotero-select link shape.
+whose Zotero child note changed (stale), notes missing a '## Notes' boundary, notes
+with damaged annotation markers (which 'vault sync' skips), and notes on the old
+zotero-select link shape.
 
 stale compares one thing: the version of the bound child note in the synced store
 with the version the vault note last recorded. It does not compare item titles,

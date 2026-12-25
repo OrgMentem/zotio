@@ -17,6 +17,7 @@ const (
 	vaultAuditIssueUpgradeable        = "upgradeable"
 	vaultAuditIssueNeedsNotesBoundary = "needs_notes_boundary"
 	vaultAuditIssueUnscoped           = "unscoped_library"
+	vaultAuditIssueDamagedAnnotations = "damaged_annotations"
 )
 
 type vaultAuditReport struct {
@@ -42,8 +43,9 @@ func newVaultAuditCmd(flags *rootFlags) *cobra.Command {
 		Use:   "audit [--vault <dir>]",
 		Short: "Audit managed vault notes without writing",
 		Long: `Audit managed vault notes without writing: notes whose Zotero item is gone, notes
-whose Zotero child note changed (stale), notes missing a '## Notes' boundary, and
-notes on the old zotero-select link shape.
+whose Zotero child note changed (stale), notes missing a '## Notes' boundary, notes
+with damaged annotation markers (which 'vault sync' skips), and notes on the old
+zotero-select link shape.
 
 stale compares one thing: the version of the bound child note in the synced store
 with the version the vault note last recorded. It does not compare item titles,
@@ -87,6 +89,7 @@ type vaultAuditNote struct {
 	rel       string
 	id        vaultNoteIdentity
 	hasRegion bool
+	annOK     bool
 	state     pushState
 	stateErr  error
 }
@@ -141,8 +144,9 @@ func auditVaultNotes(cmd *cobra.Command, flags *rootFlags, outDir string) (vault
 		report.Managed++
 		body := string(f.data)
 		_, hasRegion := extractNotesRegion(body)
+		_, _, _, annOK := annotationBlockSpan(body)
 		st, perr := parseStateComment(body)
-		notes = append(notes, vaultAuditNote{rel: vaultAuditRelPath(outDir, f.path), id: f.id, hasRegion: hasRegion, state: st, stateErr: perr})
+		notes = append(notes, vaultAuditNote{rel: vaultAuditRelPath(outDir, f.path), id: f.id, hasRegion: hasRegion, annOK: annOK, state: st, stateErr: perr})
 		return nil
 	})
 	if err != nil {
@@ -169,6 +173,9 @@ func auditVaultNotes(cmd *cobra.Command, flags *rootFlags, outDir string) (vault
 		}
 		if !n.hasRegion {
 			addVaultAuditIssue(&report, n.rel, key, vaultAuditIssueNeedsNotesBoundary)
+		}
+		if !n.annOK {
+			addVaultAuditIssue(&report, n.rel, key, vaultAuditIssueDamagedAnnotations)
 		}
 		if db == nil {
 			continue
@@ -214,6 +221,7 @@ func newVaultAuditCounts() map[string]int {
 		vaultAuditIssueUpgradeable:        0,
 		vaultAuditIssueNeedsNotesBoundary: 0,
 		vaultAuditIssueUnscoped:           0,
+		vaultAuditIssueDamagedAnnotations: 0,
 		"unparseable_state":               0,
 	}
 }
@@ -251,6 +259,8 @@ func vaultAuditFindingKind(issue string) string {
 		return "vault_needs_notes_boundary"
 	case vaultAuditIssueUnscoped:
 		return "vault_unscoped_library"
+	case vaultAuditIssueDamagedAnnotations:
+		return "vault_damaged_annotations"
 	default:
 		return "vault_issue"
 	}
@@ -258,7 +268,7 @@ func vaultAuditFindingKind(issue string) string {
 
 func vaultAuditFindingSeverity(issue string) string {
 	switch issue {
-	case vaultAuditIssueOrphaned, vaultAuditIssueStale, vaultAuditIssueUnscoped:
+	case vaultAuditIssueOrphaned, vaultAuditIssueStale, vaultAuditIssueUnscoped, vaultAuditIssueDamagedAnnotations:
 		return sevHigh
 	default:
 		return sevInfo
@@ -271,6 +281,8 @@ func vaultAuditRecommendedAction(issue string) *RecommendedAction {
 		return &RecommendedAction{Text: "Confirm whether the Zotero item was deleted or re-sync the vault note from a live item"}
 	case vaultAuditIssueUnscoped:
 		return &RecommendedAction{Text: "Add zotero_library (users/<id> or groups/<id>) to the note's frontmatter to bind it to its library"}
+	case vaultAuditIssueDamagedAnnotations:
+		return &RecommendedAction{Text: "Restore one pair of annotation marker lines (begin, then end) outside the notes markers, or delete every annotation marker and the generated annotations so that the next 'zotio vault sync' writes a new block"}
 	case vaultAuditIssueStale:
 		// Only the child note moved; vault sync never touches the Notes region.
 		return &RecommendedAction{Command: "zotio vault pull"}
