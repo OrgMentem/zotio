@@ -273,3 +273,11 @@ func TestSetTokenDropsAByteOrderMark(t *testing.T) {
 		t.Fatalf("stored key = %q, %v; want test-token", cfg.ZoteroApiKey, err)
 	}
 }
+
+func TestDoctorRefusesAGateThatEnsureLiveWouldSkip(t *testing.T) {
+	isolateAuthHome(t)
+	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1/api/users/0")
+	if _, err := executeRootForTest(t, "doctor", "--ensure-live", "--fail-on", "stale"); ExitCode(err) != 2 {
+		t.Fatalf("doctor = %v, want a usage error", err)
+	}
+}
