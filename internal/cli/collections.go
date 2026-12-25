@@ -157,6 +157,9 @@ func collectionWriteLine(wouldVerb, doneVerb string) func(mutation.Envelope) str
 			}
 			return fmt.Sprintf("%s collection %s", doneVerb, key)
 		}
+		if len(env.Plan.Operations) == 1 && env.Plan.Operations[0].NoOpReason != nil {
+			return "no_op collection " + key
+		}
 		return fmt.Sprintf("would %s collection %s", wouldVerb, key)
 	}
 }
@@ -180,6 +183,38 @@ func readCollection(c *client.Client, flags *rootFlags, key string) (json.RawMes
 		return nil, 0, apiErr(fmt.Errorf("reading collection version for %s: response did not include a version", key))
 	}
 	return data, version, nil
+}
+
+// refuseTrashedTargets refuses to file items into a collection in the trash,
+// where nobody would see them. missingOK leaves a collection the write plane
+// does not have to the write itself. It reads the plane the write lands on, so
+// it needs no running desktop and sees what the write would.
+func refuseTrashedTargets(flags *rootFlags, missingOK bool, keys ...string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	c, err := flags.newSelectionClient()
+	if err != nil {
+		return err
+	}
+	if missingOK && c.ResolveWriteBase != nil {
+		return nil // no key: the create names what is missing
+	}
+	c.NoCache = true
+	c.DryRun = false
+	for _, key := range keys {
+		data, _, err := c.GetWithVersion(replacePathParam("/collections/{collectionKey}", "collectionKey", key), nil)
+		if missingOK && isNotFoundOrLag(err) {
+			continue
+		}
+		if err != nil {
+			return classifyAPIError(err, flags)
+		}
+		if itemAlreadyTrashed(data) {
+			return usageErr(fmt.Errorf("collection %s is in the trash, so items filed there would be out of sight; restore it in Zotero first or name another collection", key))
+		}
+	}
+	return nil
 }
 
 // checkCollectionParent reads parent and its ancestors on the write plane and

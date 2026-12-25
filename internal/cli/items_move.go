@@ -5,6 +5,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"zotio/internal/client"
 	"zotio/internal/mutation"
@@ -118,6 +119,14 @@ func runItemsMoveMutation(cmd *cobra.Command, flags *rootFlags, fromCol, toCol, 
 			},
 		}
 		ops = append(ops, op)
+	}
+
+	if slices.ContainsFunc(ops, func(op mutation.Op) bool {
+		return slices.ContainsFunc(op.Changes, func(ch mutation.Change) bool { return ch.Add != nil })
+	}) {
+		if err := refuseTrashedTargets(flags, false, toCol); err != nil {
+			return err
+		}
 	}
 
 	env, runErr := runMutation(cmd.Context(), flags, "items.move", ops)
@@ -298,13 +307,21 @@ func itemMoveSingleLine(fromCol, toCol string) func(mutation.Envelope) string {
 			key = env.Plan.Operations[0].Key
 		}
 		if fromCol != "" && toCol != "" {
-			return fmt.Sprintf("%s %s: %s → %s", status, key, fromCol, toCol)
+			line := fmt.Sprintf("%s %s: %s → %s", status, key, fromCol, toCol)
+			if len(env.Plan.Operations) == 1 && !movesOutOf(env.Plan.Operations[0].Changes) {
+				line += fmt.Sprintf(" (it was not in %s)", fromCol)
+			}
+			return line
 		}
 		if fromCol != "" {
 			return fmt.Sprintf("%s %s from %s", status, key, fromCol)
 		}
 		return fmt.Sprintf("%s %s → %s", status, key, toCol)
 	}
+}
+
+func movesOutOf(changes []mutation.Change) bool {
+	return slices.ContainsFunc(changes, func(ch mutation.Change) bool { return ch.Remove != nil })
 }
 
 func itemMoveNoOpLine(env mutation.Envelope, fromCol, toCol string) string {

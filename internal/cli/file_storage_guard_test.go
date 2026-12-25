@@ -1577,6 +1577,16 @@ user_pref("extensions.zotero.sync.storage.enabled", "garbage");
 	}
 }
 
+// Zotero allows no linked files in a group library.
+func TestStoredUploadRefusalOffersAGroupNoLinkedFile(t *testing.T) {
+	for _, group := range []bool{false, true} {
+		steps := strings.Join(storedUploadRefusalSteps(storedUploadVerdict{reason: storedUploadReasonUnreadable, group: group}), " ")
+		if got := strings.Contains(steps, "linked-file"); got == group {
+			t.Errorf("group=%v: linked-file offered = %v; %s", group, got, steps)
+		}
+	}
+}
+
 // import pdf has no --attach-mode flag and never uses the connector to attach,
 // so every refusal it prints must name commands that work.
 func TestImportPDFAttachRefusalNamesCommandsThatWork(t *testing.T) {

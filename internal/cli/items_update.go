@@ -125,6 +125,11 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 					return err
 				}
 			}
+			if parent, _ := body["parentItem"].(string); parent != "" {
+				if err := refuseTrashedParent(writeClient, parent, flags); err != nil {
+					return err
+				}
+			}
 			changes := itemsUpdateChanges(body)
 			for i := range changes {
 				switch changes[i].Field {
