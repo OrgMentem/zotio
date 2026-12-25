@@ -264,19 +264,29 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 	return cmd
 }
 
-// requireNoteAccess refuses a permanent delete under a key that cannot read
-// notes: the Web API leaves them out of the children it lists, so the plan would
-// not mention notes that the delete destroys.
-func requireNoteAccess(ctx context.Context, c *client.Client, flags *rootFlags) error {
+var errNotesHidden = errors.New("the Zotero API key cannot read notes; allow notes access for the key")
+
+// checkNoteAccess reports why notes may be missing from what c reads. The Web
+// API leaves them out for a key without notes access; Zotero desktop does not.
+func checkNoteAccess(ctx context.Context, c *client.Client, flags *rootFlags) error {
 	if !strings.HasPrefix(c.BaseURL, zoteroWebAPIBase+"/") {
 		return nil
 	}
 	canReadNotes, err := keyReadsNotes(ctx, c.Config, flags.timeout, duplicateResolveScopeFromBase(c.BaseURL))
 	if err != nil {
-		return preconditionErr(fmt.Errorf("cannot verify that the API key can read the notes this delete would destroy: %w", err))
+		return fmt.Errorf("cannot verify that the API key can read notes: %w", err)
 	}
 	if !canReadNotes {
-		return preconditionErr(errors.New("the Zotero API key cannot read notes, so notes under these items would be destroyed unseen; allow notes access for the key, or trash the items without --permanent"))
+		return errNotesHidden
+	}
+	return nil
+}
+
+// requireNoteAccess refuses a permanent delete that could destroy notes which
+// the plan cannot mention.
+func requireNoteAccess(ctx context.Context, c *client.Client, flags *rootFlags) error {
+	if err := checkNoteAccess(ctx, c, flags); err != nil {
+		return preconditionErr(fmt.Errorf("notes under these items would be destroyed unseen: %w", err))
 	}
 	return nil
 }

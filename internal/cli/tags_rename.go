@@ -160,6 +160,7 @@ func newTagsRenameCmd(flags *rootFlags) *cobra.Command {
 
 			var updates []tagRenameUpdate
 			matched := 0
+			var warnings []string
 			if !selfRename {
 				// Selection decides what gets written, so it must see the plane the
 				// write lands on, uncached.
@@ -189,6 +190,7 @@ func newTagsRenameCmd(flags *rootFlags) *cobra.Command {
 				if selectErr != nil {
 					return classifyAPIError(selectErr, flags)
 				}
+				warnings = taggedNotesWarning(cmd.Context(), selectClient, flags)
 			}
 
 			var renameApply func(tagRenameUpdate) (string, any, error)
@@ -221,6 +223,7 @@ func newTagsRenameCmd(flags *rootFlags) *cobra.Command {
 			}
 
 			env, runErr := runMutation(cmd.Context(), flags, "tags.rename", ops)
+			env.Warnings = append(env.Warnings, warnings...)
 			return renderMutationResult(cmd, flags, env, runErr, tagRenameSingleLine(flagFrom, flagTo))
 		},
 	}
