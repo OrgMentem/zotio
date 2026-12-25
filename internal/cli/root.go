@@ -585,14 +585,18 @@ See README.md or the bundled SKILL.md for recipes.`,
 		case path == "help", path == "version", path == "completion",
 			strings.HasPrefix(path, "completion "), path == "__complete", path == "__completeNoDesc":
 			// Help, version and shell completion do not need configuration.
-		case path == "init", path == "auth set-token", path == "auth logout":
+		case path == "auth logout":
+			// Logout can create the explicitly named file, and removes every key.
+		case path == "init", path == "auth set-token":
 			// Configuration writers can create the explicitly named file.
+			warnIgnoredConfigKey(cmd, flags)
 		default:
 			if cmd.Flags().Changed("config") && strings.TrimSpace(flags.configPath) != "" {
 				if _, err := os.Stat(filepath.Clean(flags.configPath)); os.IsNotExist(err) { //nolint:gosec // G703: --config is the operator's own path
 					return configErr(fmt.Errorf("config file %s does not exist", flags.configPath))
 				}
 			}
+			warnIgnoredConfigKey(cmd, flags)
 		}
 		if flags.maxChanges < -1 {
 			return usageErr(fmt.Errorf("invalid --max-changes value %d: must be -1 (default), 0 (refuse all writes), or greater", flags.maxChanges))

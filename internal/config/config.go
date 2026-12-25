@@ -41,6 +41,9 @@ type Config struct {
 	// was killed before the legacy scrub can be retried. Unexported: never
 	// persisted.
 	legacyConfigPath string
+	// inlineKeyIgnored records that the config file held a key the credentials
+	// file overrode. Unexported: never persisted.
+	inlineKeyIgnored bool
 	// legacySourcePath records the legacy config path when Load fell
 	// back to it. Used by save() to scrub credential fields from the
 	// old location after relocation. Unexported: never persisted.
@@ -198,6 +201,7 @@ func Load(configPath string) (*Config, error) {
 			return nil, err
 		}
 		if ok && creds.HasValues() {
+			cfg.inlineKeyIgnored = cfg.ZoteroApiKey != "" && cfg.ZoteroApiKey != creds.ZoteroApiKey
 			cfg.clearCredentialFields()
 			cfg.applyCredentials(creds)
 			if cfg.hasCredentialFields() {

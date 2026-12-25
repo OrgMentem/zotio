@@ -123,6 +123,7 @@ func writeConfigurationReference(b *bytes.Buffer) {
 	b.WriteString("## Configuration\n\n")
 	b.WriteString("zotio loads its configuration from the platform configuration directory, or from the path supplied with `--config`. `zotio doctor` reports the active path.\n\n")
 	b.WriteString("An explicit `--config` path that does not exist fails with exit 10. `init`, `auth set-token`, and `auth logout` may create that file. Help, version, and shell completion do not require it.\n\n")
+	b.WriteString("An `api_key` in a `--config` file is ignored while `credentials.toml` holds different credentials. zotio warns about it on stderr, and the next config save removes the key from that file. Set `ZOTERO_API_KEY` to use another key for one run.\n\n")
 	b.WriteString("### Update checks\n\n")
 	b.WriteString("Release discovery is off by default. To opt in to one anonymous GitHub releases request per day, add:\n\n")
 	b.WriteString("```toml\n[updates]\ncheck = true\n```\n\n")
