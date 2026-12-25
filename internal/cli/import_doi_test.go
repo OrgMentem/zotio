@@ -611,3 +611,14 @@ func TestCrossRefTitleDropsMarkupZoteroDoesNotShow(t *testing.T) {
 		t.Fatalf("title = %q, want %q", got, want)
 	}
 }
+
+func TestCrossRefBookKeepsPublisherAndISBN(t *testing.T) {
+	book := crossRefItemFromWork(crossRefWork{Title: []string{"B"}, Type: "monograph", Publisher: "Taylor &amp; Francis", ISBN: []string{"9783319245744", "9783319245751"}}, "10.1/b")
+	if book["publisher"] != "Taylor & Francis" || book["ISBN"] != "9783319245744 9783319245751" {
+		t.Errorf("book = %v, want its publisher and both ISBNs", book)
+	}
+	article := crossRefItemFromWork(crossRefWork{Title: []string{"A"}, Type: "journal-article", Publisher: "Springer"}, "10.1/a")
+	if _, ok := article["publisher"]; ok {
+		t.Errorf("article = %v, want no publisher", article)
+	}
+}

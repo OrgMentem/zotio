@@ -793,3 +793,43 @@ func TestParseCreatorNameReadsALongNameOnce(t *testing.T) {
 		t.Errorf("took %v", took)
 	}
 }
+
+func TestPageMetadataNamesTheWorkAndItsAuthors(t *testing.T) {
+	wikipedia := pageContent{title: "Albert Einstein - Wikipedia", metas: map[string][]string{"og:title": {"Albert Einstein - Wikipedia"}}}
+	item := itemFromEmbeddedMeta(wikipedia, map[string]any{"@type": "Article", "name": "Albert Einstein", "headline": "German-born theoretical physicist"}, "https://en.wikipedia.org/wiki/Albert_Einstein", "")
+	if item["title"] != "Albert Einstein" {
+		t.Errorf("title = %v, want the article's name", item["title"])
+	}
+	news := pageContent{title: "Big news today | The Paper", metas: map[string][]string{"og:title": {"Big news today"}}}
+	item = itemFromEmbeddedMeta(news, map[string]any{"@type": "Article", "name": "The Paper", "headline": "Big news today"}, "https://paper.example/1", "")
+	if item["title"] != "Big news today" {
+		t.Errorf("title = %v, want the headline", item["title"])
+	}
+
+	for _, tc := range []struct{ authors, pmid, last, first string }{
+		{"Watson JD;Crick FH;", "13054692", "Watson", "JD"},
+		{"Smith JA Jr;Doe J", "1", "Smith, Jr.", "JA"},
+		{"Wei Li;Jun Wu", "1", "Li", "Wei"},
+		{"Wei LI;Jun WU", "", "LI", "Wei"},
+		{"Li, Wei; Wu, Jun", "1", "Li", "Wei"},
+	} {
+		metas := map[string][]string{"citation_authors": {tc.authors}}
+		if tc.pmid != "" {
+			metas["citation_pmid"] = []string{tc.pmid}
+		}
+		if creators := creatorsFromMeta(metas, nil); len(creators) != 2 || creators[0]["lastName"] != tc.last || creators[0]["firstName"] != tc.first {
+			t.Errorf("%q = %v, want %s, %s first", tc.authors, creators, tc.last, tc.first)
+		}
+	}
+	for name, want := range map[string]map[string]any{
+		"山田 太郎":                     {"creatorType": "author", "firstName": "太郎", "lastName": "山田"},
+		"유발 하라리":                    {"creatorType": "author", "firstName": "유발", "lastName": "하라리"},
+		"ATLAS Collaboration":       {"creatorType": "author", "name": "ATLAS Collaboration"},
+		"World Health Organization": {"creatorType": "author", "name": "World Health Organization"},
+		"Ann Societe":               {"creatorType": "author", "firstName": "Ann", "lastName": "Societe"},
+	} {
+		if got := parseCreatorName(name); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+}
