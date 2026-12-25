@@ -805,9 +805,10 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   error. `items create` refuses an object without `itemType`, which became an empty web
   page.
 
-- **Nothing is filed under a parent in the trash.** `items create`, `attachments add`
-  and `collections create`, `move` and `update` refuse it, because the new object would
-  go with the parent when the trash is emptied.
+- **Nothing is filed under a parent in the trash.** `items create`, `attachments add`,
+  `import apply`, `import pdf`, `vault push` and `collections create`, `move` and
+  `update` refuse it, because the new object would go with the parent when the trash is
+  emptied.
 
 - **An empty selector does not change what a write means** (exit 2): `--to` or `--from`
   of `items move`, `--to` of `items new`, `--parent-collection` of `collections create`.
@@ -819,6 +820,9 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 - **`tags delete` and `tags rename` refuse a name that contains ` || `**, which Zotero's
   search reads as OR.
+
+- **`tags audit` suggests no rename that always fails** for a name with ` || `; it names
+  `tags audit fix` for it.
 
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
