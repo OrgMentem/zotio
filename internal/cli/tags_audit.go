@@ -638,6 +638,17 @@ func quoteTagAuditCommandArg(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
+// copyableCommand returns command as a line to copy, or a comment when a name in
+// it holds control characters: they can drive the terminal, and a cleaned
+// command would name something else.
+func copyableCommand(command, fixer string) string {
+	clean := sanitizeForTerminal(command)
+	if clean == command {
+		return command
+	}
+	return "# a name holds control characters, so there is no command to copy (use " + fixer + "): " + clean
+}
+
 func printTagAuditReport(cmd *cobra.Command, flags *rootFlags, totalTags int, plans []tagAuditPlan, prefer tagAuditPrefer) error {
 	fmt.Fprintln(cmd.OutOrStdout(), bold("Summary"))
 	fmt.Fprintf(cmd.OutOrStdout(), "%s  %d\n", dim("total tags:"), totalTags)
@@ -662,7 +673,7 @@ func printTagAuditReport(cmd *cobra.Command, flags *rootFlags, totalTags int, pl
 				sanitizeForTerminal(plan.Canonical), prefer)))
 		}
 		for _, command := range plan.RenameCommands {
-			fmt.Fprintln(cmd.OutOrStdout(), sanitizeForTerminal(command))
+			fmt.Fprintln(cmd.OutOrStdout(), copyableCommand(command, "zotio tags audit fix"))
 		}
 	}
 	return nil

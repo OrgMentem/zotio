@@ -1029,7 +1029,7 @@ func runVerifyAttachmentFilesWithClient(cmd *cobra.Command, db localQueryStore, 
 	}
 	fmt.Fprintf(out, "Checked %d PDF attachment(s); %d missing on disk.\n", len(attachments), len(broken))
 	for _, b := range broken {
-		fmt.Fprintf(out, "  [%s] %s — %s (%s)\n", sqlStringValue(b["reason"]), sqlStringValue(b["key"]), sqlStringValue(b["name"]), sqlStringValue(b["path"]))
+		fmt.Fprintf(out, "  [%s] %s — %s (%s)\n", sqlStringValue(b["reason"]), sqlStringValue(b["key"]), sanitizeForTerminal(sqlStringValue(b["name"])), sanitizeForTerminal(sqlStringValue(b["path"])))
 	}
 	return nil
 }

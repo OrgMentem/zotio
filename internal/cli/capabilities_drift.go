@@ -133,7 +133,7 @@ and network failures.`,
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "%d endpoints checked, %d ok, %d drifted\n", report.Checked, report.OK, len(report.Findings))
 			for _, finding := range report.Findings {
-				fmt.Fprintf(w, "%s: %s\n", sqlStringValue(finding.Evidence["value"]), sqlStringValue(finding.Evidence["error"]))
+				fmt.Fprintf(w, "%s: %s\n", sqlStringValue(finding.Evidence["value"]), sanitizeForTerminal(sqlStringValue(finding.Evidence["error"])))
 			}
 			return nil
 		},
