@@ -18,6 +18,19 @@ const missingPDFItemTypesSQL = `
 		'report', 'thesis', 'preprint', 'manuscript', 'document'
 `
 
+// noLivePDFChildSQL holds for an item i without a PDF outside the trash. The
+// mirror has no statistics, so SQLite would look the children up by item type
+// and read every attachment for every item; the unary plus leaves it the
+// parent_key index.
+var noLivePDFChildSQL = `NOT EXISTS (
+		SELECT 1 FROM resources a
+		WHERE +a.resource_type = 'items'
+			AND +a.item_type = 'attachment'
+			AND json_extract(a.data, '$.data.contentType') = 'application/pdf'
+			AND a.parent_key = i.id
+			AND ` + store.ItemNotTrashedSQL("a") + `
+	)`
+
 func newItemsMissingPdfCmd(flags *rootFlags) *cobra.Command {
 	var flagItemType, flagCollection, flagKeys, flagScope string
 	var flagLimit int
@@ -89,8 +102,7 @@ func queryMissingPDFItems(ctx context.Context, db localQueryStore, itemType stri
 }
 
 func queryMissingPDFItemsForKeys(ctx context.Context, db localQueryStore, itemType string, limit int, collection string, keys []string) ([]map[string]any, error) {
-	// Filter on the indexed item_type/parent_key columns instead of json_extract so
-	// SQLite uses idx_resources_item_type / idx_resources_parent_key rather than
+	// Filter on the indexed item_type column instead of json_extract, not by
 	// scanning and JSON-parsing every row. Accept an optional collection filter for
 	// items enrich.
 	query := `
@@ -104,14 +116,7 @@ FROM resources i
 WHERE i.resource_type = 'items'
 	AND ` + store.ItemNotTrashedSQL("i") + `
 	AND i.item_type IN (` + missingPDFItemTypesSQL + `)
-	AND NOT EXISTS (
-		SELECT 1 FROM resources a
-		WHERE a.resource_type = 'items'
-			AND a.item_type = 'attachment'
-			AND json_extract(a.data, '$.data.contentType') = 'application/pdf'
-			AND a.parent_key = i.id
-			AND ` + store.ItemNotTrashedSQL("a") + `
-	)`
+	AND ` + noLivePDFChildSQL
 	args := make([]any, 0, 3)
 	if itemType != "" {
 		query += `
@@ -197,14 +202,7 @@ FROM resources i
 WHERE i.resource_type = 'items'
 	AND `+store.ItemNotTrashedSQL("i")+`
 	AND i.item_type IN (`+missingPDFItemTypesSQL+`)
-	AND NOT EXISTS (
-		SELECT 1 FROM resources a
-		WHERE a.resource_type = 'items'
-			AND a.item_type = 'attachment'
-			AND json_extract(a.data, '$.data.contentType') = 'application/pdf'
-			AND a.parent_key = i.id
-			AND `+store.ItemNotTrashedSQL("a")+`
-	)`)
+	AND `+noLivePDFChildSQL)
 	if err != nil {
 		return 0, err
 	}
