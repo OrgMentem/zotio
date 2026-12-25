@@ -50,9 +50,9 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 				if len(ignored) > 0 {
 					return usageErr(fmt.Errorf("--stdin supplies the whole request body; remove %s", strings.Join(ignored, ", ")))
 				}
-				stdinData, err := readAllContext(commandContext(cmd), cmd.InOrStdin())
+				stdinData, err := readStdinUTF8(cmd)
 				if err != nil {
-					return fmt.Errorf("reading stdin: %w", err)
+					return err
 				}
 				var jsonBody map[string]any
 				if err := json.Unmarshal(stdinData, &jsonBody); err != nil {

@@ -203,7 +203,7 @@ func (f *reparentFake) server(t *testing.T) *httptest.Server {
 	})
 	mux.HandleFunc("/connector/saveItems", func(w http.ResponseWriter, r *http.Request) {
 		f.record("connector.saveItems")
-		// Capture the title the route generated. confirmConnectorCreate matches
+		// Capture the title the route generated. connectorSaveMark.confirm matches
 		// the recovery lookup on it, so the fake must echo back the real one
 		var payload struct {
 			SessionID string `json:"sessionID"`
@@ -869,7 +869,7 @@ func TestConnectorReparentWaitsForWritePlaneVisibility(t *testing.T) {
 
 // TestConnectorReparentRefusesAmbiguousAttachment pins the refusal to guess.
 // Picking one of several candidates could attach a file to the wrong paper,
-// which is exactly the failure confirmConnectorCreate also refuses to risk.
+// which is exactly the failure connectorSaveMark.confirm also refuses to risk.
 func TestConnectorReparentRefusesAmbiguousAttachment(t *testing.T) {
 	fake := &reparentFake{tempParentKey: "TEMP0001", attachChildren: []string{"ATTACH01", "ATTACH02"}}
 	srv := fake.server(t)
@@ -1961,9 +1961,9 @@ func TestConfirmConnectorCreatePollsForItsKey(t *testing.T) {
 	flags := &rootFlags{configPath: testConfigFile(t, srv.URL+"/users/0"), timeout: 5 * time.Second}
 	item := map[string]any{"title": "Delayed Item", "itemType": "document"}
 
-	key, matched, err := confirmConnectorCreate(t.Context(), flags, item, time.Now().Add(-time.Minute))
+	key, matched, err := connectorSaveMark{after: time.Now().Add(-time.Minute)}.confirm(t.Context(), flags, item)
 	if err != nil {
-		t.Fatalf("confirmConnectorCreate: %v", err)
+		t.Fatalf("confirm: %v", err)
 	}
 	if key != "LATEKEY1" || matched != 1 {
 		t.Fatalf("key=%q matched=%d, want LATEKEY1/1 after the item surfaced", key, matched)
@@ -2002,9 +2002,9 @@ func TestConfirmConnectorCreateDoesNotRetryAmbiguity(t *testing.T) {
 
 	flags := &rootFlags{configPath: testConfigFile(t, srv.URL+"/users/0"), timeout: 5 * time.Second}
 	start := time.Now()
-	key, matched, err := confirmConnectorCreate(t.Context(), flags, map[string]any{"title": "Twin", "itemType": "document"}, time.Now().Add(-time.Minute))
+	key, matched, err := connectorSaveMark{after: time.Now().Add(-time.Minute)}.confirm(t.Context(), flags, map[string]any{"title": "Twin", "itemType": "document"})
 	if err != nil {
-		t.Fatalf("confirmConnectorCreate: %v", err)
+		t.Fatalf("confirm: %v", err)
 	}
 	if key != "" || matched != 2 {
 		t.Fatalf("key=%q matched=%d, want no key and 2 matches", key, matched)
@@ -2053,9 +2053,9 @@ func TestConfirmConnectorCreateHonorsCancellationDuringSleep(t *testing.T) {
 	go func() {
 		flags := &rootFlags{configPath: testConfigFile(t, srv.URL+"/users/0"), timeout: 5 * time.Second}
 		start := time.Now()
-		_, _, err := confirmConnectorCreate(ctx, flags, map[string]any{"title": "Never", "itemType": "document"}, time.Now().Add(-time.Minute))
+		_, _, err := connectorSaveMark{after: time.Now().Add(-time.Minute)}.confirm(ctx, flags, map[string]any{"title": "Never", "itemType": "document"})
 		if err == nil {
-			t.Error("confirmConnectorCreate returned nil error after cancellation")
+			t.Error("confirm returned nil error after cancellation")
 		}
 		done <- time.Since(start)
 	}()
@@ -2074,7 +2074,7 @@ func TestConfirmConnectorCreateHonorsCancellationDuringSleep(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
-		t.Fatal("confirmConnectorCreate did not return; the sleep ignored the cancelled context")
+		t.Fatal("confirm did not return; the sleep ignored the cancelled context")
 	}
 	// A cancellation-aware sleep wakes immediately. A context.Background() sleep
 	// would run out the remainder of the 10s interval. Half an interval is a

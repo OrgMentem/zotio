@@ -947,7 +947,7 @@ func saveConnectorAttachment(ctx context.Context, flags *rootFlags, res itemCrea
 //
 // It refuses when the count is not exactly one. More than one means something
 // else wrote into this item, and picking a candidate could attach the wrong file
-// to the operator's paper — the same reason confirmConnectorCreate refuses to
+// to the operator's paper — the same reason connectorSaveMark.confirm refuses to
 // guess between multiple matches.
 func soleAttachmentChild(ctx context.Context, flags *rootFlags, tempParentKey, tempTitle string) (string, error) {
 	if strings.TrimSpace(tempParentKey) == "" {

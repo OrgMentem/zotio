@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -186,6 +186,20 @@ governs only Web API requests and does not pace connector calls.`,
 	return cmd
 }
 
+// readStdinUTF8 reads a JSON request body from the command's input. The JSON
+// decoder turns bytes in another encoding into replacement characters, which
+// would then be stored in the library.
+func readStdinUTF8(cmd *cobra.Command) ([]byte, error) {
+	data, err := readAllContext(commandContext(cmd), cmd.InOrStdin())
+	if err != nil {
+		return nil, fmt.Errorf("reading stdin: %w", err)
+	}
+	if !utf8.Valid(data) {
+		return nil, usageErr(fmt.Errorf("stdin is not valid UTF-8; convert it to UTF-8 and try again"))
+	}
+	return data, nil
+}
+
 // itemsCreateBody reads and validates the input before routing or planning.
 // Zotero's POST /items requires an array, even for a single item.
 func itemsCreateBody(cmd *cobra.Command, bodyItems string, stdinBody bool) ([]map[string]any, bool, error) {
@@ -196,12 +210,15 @@ func itemsCreateBody(cmd *cobra.Command, bodyItems string, stdinBody bool) ([]ma
 		// cmd.InOrStdin(), not os.Stdin: under a stdio MCP server os.Stdin IS
 		// the JSON-RPC transport, so a model-issued --stdin would consume the
 		// protocol stream and hang the session.
-		data, err := readAllContext(commandContext(cmd), cmd.InOrStdin())
+		data, err := readStdinUTF8(cmd)
 		if err != nil {
-			return nil, false, fmt.Errorf("reading stdin: %w", err)
+			return nil, false, err
 		}
 		source, input = "stdin", bytes.NewReader(data)
 	case bodyItems != "":
+		if !utf8.ValidString(bodyItems) {
+			return nil, false, usageErr(fmt.Errorf("--items is not valid UTF-8"))
+		}
 		source, input = "--items", strings.NewReader(bodyItems)
 	default:
 		return nil, false, usageErr(fmt.Errorf("items create requires --items or --stdin"))
@@ -485,8 +502,8 @@ func itemsCreatePosition(index int, key string) string {
 // has already committed, which would lose the envelope and the journal entry
 // for a write that landed.
 func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags, ops []mutation.Op, items []map[string]any) {
-	target := strings.TrimSpace(flags.connectorTarget)
 	var (
+		target    string
 		executed  bool
 		sent      bool // SaveItems was called: from here the items may exist whatever it answers
 		saveErr   error
@@ -506,6 +523,12 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 		}
 		conn, err := flags.newConnector()
 		if err != nil {
+			fail(err)
+			return
+		}
+		// Zotero reports an unknown target only after it has created the items,
+		// and a session without one files into whatever library is selected.
+		if target, err = resolveConnectorTargetForItem(ctx, flags, conn, nil, false); err != nil {
 			fail(err)
 			return
 		}
@@ -531,7 +554,7 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 			copied["id"] = connectorKey
 			payload[i] = copied
 		}
-		createdAfter := time.Now().UTC().Add(-recentItemClockSkew)
+		mark := markConnectorSave(ctx, flags)
 		sent = true
 		defer invalidateAfterConnectorWrite(flags)
 		if err := conn.SaveItems(ctx, sessionID, "", payload); err != nil {
@@ -550,7 +573,7 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 			// an unknown outcome the operator must inspect before retrying.
 			keys = make([]string, len(items))
 			for i, item := range items {
-				keys[i], _, _ = confirmConnectorCreate(ctx, flags, item, createdAfter)
+				keys[i], _, _ = mark.confirm(ctx, flags, item)
 			}
 			saveCause = err
 			if !itemsCreateAllRecovered(keys) {
@@ -578,7 +601,7 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 		// no key to mirror the row under.
 		keys = make([]string, len(items))
 		for i, item := range items {
-			keys[i], _, _ = confirmConnectorCreate(ctx, flags, item, createdAfter)
+			keys[i], _, _ = mark.confirm(ctx, flags, item)
 		}
 		if filingErr != nil {
 			b.err = connectorFilingError(len(items), sessionID, target, keys, filingErr)
