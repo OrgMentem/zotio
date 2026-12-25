@@ -240,9 +240,9 @@ func TestItemsSummarizeEmptyStoreProbeAllowsEmptyCohort(t *testing.T) {
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--collection", "EMPTY001", "--no-fulltext"})
+	cmd.SetArgs([]string{"--scope", "tag:unused", "--no-fulltext"})
 	if err := cmd.Execute(); err != nil {
-		t.Fatalf("summarize an empty collection against an empty store: %v (stdout=%q)", err, out.String())
+		t.Fatalf("summarize an empty cohort against an empty store: %v (stdout=%q)", err, out.String())
 	}
 }
 
@@ -516,5 +516,14 @@ func TestItemsSummarizeRefusesKeyWithCohort(t *testing.T) {
 		if err == nil || ExitCode(err) != 2 {
 			t.Errorf("key with %v: error = %v, want a usage error", cohort, err)
 		}
+	}
+}
+
+func TestItemsSummarizeUnknownCollectionMatchesScope(t *testing.T) {
+	seedSummarizeScopeStore(t)
+	_, scopeErr := runSummarize(t, &rootFlags{asJSON: true}, "--scope", "collection:ZZZZ2345", "--no-fulltext")
+	out, err := runSummarize(t, &rootFlags{asJSON: true}, "--collection", "ZZZZ2345", "--no-fulltext")
+	if scopeErr == nil || err == nil || ExitCode(err) != ExitCode(scopeErr) {
+		t.Fatalf("--collection: error = %v, output %s; --scope: error = %v; want the same refusal", err, out, scopeErr)
 	}
 }
