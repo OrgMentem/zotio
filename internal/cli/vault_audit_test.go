@@ -160,8 +160,15 @@ func TestVaultAuditStaleComparesChildNoteVersion(t *testing.T) {
 		t.Fatalf("stale count = %d, want 1 (only the note whose child advanced): %+v", report.Counts[vaultAuditIssueStale], report.Findings)
 	}
 	for _, f := range report.Findings {
-		if f.Evidence["issue"] == vaultAuditIssueStale && f.Title != "advanced.md" {
+		if f.Evidence["issue"] != vaultAuditIssueStale {
+			continue
+		}
+		if f.Title != "advanced.md" {
 			t.Fatalf("stale finding on %q, want advanced.md", f.Title)
+		}
+		// vault sync never reads the child note back, so only pull clears this.
+		if f.RecommendedAction == nil || f.RecommendedAction.Command != "zotio vault pull" {
+			t.Fatalf("stale action = %+v, want zotio vault pull", f.RecommendedAction)
 		}
 	}
 }
