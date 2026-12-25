@@ -174,8 +174,8 @@ step outputs are preview outputs.
 A run started by tail --workflow can read its change batch: the selector
 ${trigger.json:PATH} and "stdin_trigger": "PATH" select from
 {"source", "resource", "events": [{"event", "resource", "key"}],
-"upsert_keys", "delete_keys"}. "stdin_trigger": "upsert_keys" feeds
---keys-from -. The batch is data; it never approves a write.
+"upsert_keys", "trash_keys", "delete_keys"}. "stdin_trigger": "upsert_keys"
+feeds --keys-from -. The batch is data; it never approves a write.
 
 Pass --yes once to apply the whole workflow. A step may declare
 --allow-destructive, but apply also requires --allow-destructive on workflow run.
@@ -2191,8 +2191,8 @@ func workflowRunStepStdin(step workflowRunStepSpec, results map[string]workflowR
 	return &lines, "", nil
 }
 
-// workflowRunTriggerEvent is one change event: the type ("upsert" or
-// "delete"), the resource, and the key that tail emitted for it.
+// workflowRunTriggerEvent is one change event: the type ("upsert",
+// "trash" or "delete"), the resource, and the key that tail emitted for it.
 type workflowRunTriggerEvent struct {
 	Event    string `json:"event"`
 	Resource string `json:"resource"`
@@ -2207,8 +2207,10 @@ type workflowRunTrigger struct {
 	Resource string                    `json:"resource"`
 	Events   []workflowRunTriggerEvent `json:"events"`
 	// UpsertKeys lists each upserted key once, in event order. A key that is
-	// also deleted in the batch is only in DeleteKeys.
+	// also deleted in the batch is only in DeleteKeys. TrashKeys does the same
+	// for items in the trash.
 	UpsertKeys []string `json:"upsert_keys"`
+	TrashKeys  []string `json:"trash_keys"`
 	DeleteKeys []string `json:"delete_keys"`
 }
 
@@ -2224,6 +2226,7 @@ func newWorkflowRunTrigger(source, resource string, events []workflowRunTriggerE
 		Resource:   resource,
 		Events:     append(make([]workflowRunTriggerEvent, 0, len(events)), events...),
 		UpsertKeys: []string{},
+		TrashKeys:  []string{},
 		DeleteKeys: []string{},
 	}
 	deleted := make(map[string]struct{})
@@ -2236,16 +2239,23 @@ func newWorkflowRunTrigger(source, resource string, events []workflowRunTriggerE
 			trigger.DeleteKeys = append(trigger.DeleteKeys, event.Key)
 		}
 	}
-	upserted := make(map[string]struct{})
+	listed := make(map[string]struct{})
 	for _, event := range events {
-		if event.Event != "upsert" {
+		if event.Event != "upsert" && event.Event != "trash" {
 			continue
 		}
 		if _, gone := deleted[event.Key]; gone {
 			continue
 		}
-		if _, seen := upserted[event.Key]; !seen {
-			upserted[event.Key] = struct{}{}
+		// One window holds an object once, and tailChangeBatch.merge keeps the
+		// latest event per key, so no key is both upserted and trashed.
+		if _, seen := listed[event.Key]; seen {
+			continue
+		}
+		listed[event.Key] = struct{}{}
+		if event.Event == "trash" {
+			trigger.TrashKeys = append(trigger.TrashKeys, event.Key)
+		} else {
 			trigger.UpsertKeys = append(trigger.UpsertKeys, event.Key)
 		}
 	}

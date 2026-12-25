@@ -222,8 +222,10 @@ A workflow that `tail` starts can read the change batch of that poll cycle. The 
 ```json
 { "source": "tail", "resource": "items",
   "events": [ { "event": "upsert", "resource": "items", "key": "AAAA1111" },
+              { "event": "trash", "resource": "items", "key": "TTTT2222" },
               { "event": "delete", "resource": "items", "key": "DDDD4444" } ],
   "upsert_keys": ["AAAA1111"],
+  "trash_keys": ["TTTT2222"],
   "delete_keys": ["DDDD4444"] }
 ```
 
@@ -242,6 +244,7 @@ zotio tail items --workflow tag-new.json --yes    # apply each change batch
 ```
 
 - `upsert_keys` lists each upserted key once. Deleted keys are only in `delete_keys`, also when the same key was upserted earlier in the batch.
+- `trash_keys` lists items that changed and are in the trash. They are not in `upsert_keys`. A restored item is an upsert, and a permanently deleted item is in `delete_keys`. Trashing a parent item reports the parent only, not its children. The Zotero desktop can leave trashed items out of its answer; use the Web API to get them.
 - A batch without upserts skips the `upsert_keys` step (reason `stdin_trigger selected no values`). The step never runs with an empty key list, so it cannot select the whole library.
 - The batch is data. It never approves a write: the run previews unless `tail` itself has `--yes`.
 - A successful preview uses up its batch. A later `tail … --yes` does not apply the changes that an earlier preview showed; it applies only the changes that arrive after it. To write the previewed keys, run the command directly on them.

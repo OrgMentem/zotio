@@ -74,7 +74,8 @@ events again. A completed run is recorded before its pending record clears, so
 a crash in between settles the record without running the workflow again.
 
 A workflow that reads trigger values (${trigger.json:PATH} or "stdin_trigger")
-receives the cycle's events, with upserted and deleted keys in separate lists.
+receives the cycle's events, with upserted, trashed and deleted keys in separate
+lists.
 It is skipped, with a notice, on the first poll (no stored cursor) and when the
 library version went back, which both list
 the current records rather than changes, and on a cycle with more than 500
@@ -88,7 +89,14 @@ Zotero 7 and 9 it covers a local change only after Zotero has synced it.
 
 Tail reports deletions only if the configured API serves /deleted. If the API
 serves /deleted but the poll cannot read it, tail holds the cursor and retries
-that window on the next poll. Upserts can repeat.
+that window on the next poll. Upsert and trash events can repeat.
+
+An item that changed and is in the trash is reported as a "trash" event with the
+same fields as an upsert. A restore is an upsert, and permanent deletion is a
+delete. Each event describes one item: trashing a parent sends no events for its
+children. The first poll leaves out items that are already in the trash.
+The Zotero desktop can leave trashed items out of its answer; use the Web API to
+get trash events.
 
 Note: For APIs with WebSocket or SSE support, a future version will use
 native streaming instead of polling.`,
@@ -647,6 +655,11 @@ func fetchTailWindowOnce(ctx context.Context, c *client.Client, resource, path s
 		}
 		if since > 0 {
 			params["since"] = strconv.Itoa(since)
+			// /items leaves trashed items out, so a move to the trash would
+			// pass the cursor unseen. The baseline lists live items only.
+			if resource == "items" {
+				params["includeTrashed"] = "1"
+			}
 		}
 		body, version, totalHeader, err := c.GetWithVersionAndHeaderContext(ctx, path, params, "Total-Results")
 		if err != nil {
@@ -718,7 +731,7 @@ func fetchTailWindowOnce(ctx context.Context, c *client.Client, resource, path s
 }
 
 // emitChangesWithHook polls one resource for changes since the stored tail
-// cursor, emits upsert/delete NDJSON events for the cycle, routes them to the
+// cursor, emits upsert/trash/delete NDJSON events for the cycle, routes them to the
 // deliver sink, and advances the cursor. It returns the number of emitted
 // events. Tail is a deduplicated version-cursor change feed rather than a
 // full re-fetch each poll. The cursor is namespaced "tail:<resource>" in
@@ -816,8 +829,12 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 			// /deleted identifies tags by name, not the mirror's name/type ID.
 			key = fmt.Sprintf("%v", store.LookupFieldValue(obj, "tag"))
 		}
+		eventType := "upsert"
+		if resource == "items" && cursor > 0 && planeItemTrashed(item) {
+			eventType = "trash"
+		}
 		event := map[string]any{
-			"event":     "upsert",
+			"event":     eventType,
 			"resource":  resource,
 			"key":       key,
 			"version":   store.LookupFieldValue(obj, "version"),
@@ -828,7 +845,7 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 			return emitted, err
 		}
 		emitted++
-		recordEvent("upsert", key)
+		recordEvent(eventType, key)
 	}
 
 	// Deletions only make sense once a baseline cursor exists: the first

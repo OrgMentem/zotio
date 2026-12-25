@@ -3905,7 +3905,8 @@ events again. A completed run is recorded before its pending record clears, so
 a crash in between settles the record without running the workflow again.
 
 A workflow that reads trigger values (${trigger.json:PATH} or "stdin_trigger")
-receives the cycle's events, with upserted and deleted keys in separate lists.
+receives the cycle's events, with upserted, trashed and deleted keys in separate
+lists.
 It is skipped, with a notice, on the first poll (no stored cursor) and when the
 library version went back, which both list
 the current records rather than changes, and on a cycle with more than 500
@@ -3919,7 +3920,14 @@ Set base_url or ZOTERO_BASE_URL to your Web API library URL, for example https:/
 
 Tail reports deletions only if the configured API serves /deleted. If the API
 serves /deleted but the poll cannot read it, tail holds the cursor and retries
-that window on the next poll. Upserts can repeat.
+that window on the next poll. Upsert and trash events can repeat.
+
+An item that changed and is in the trash is reported as a "trash" event with the
+same fields as an upsert. A restore is an upsert, and permanent deletion is a
+delete. Each event describes one item: trashing a parent sends no events for its
+children. The first poll leaves out items that are already in the trash.
+The Zotero desktop can leave trashed items out of its answer; use the Web API to
+get trash events.
 
 Note: For APIs with WebSocket or SSE support, a future version will use
 native streaming instead of polling.
@@ -4309,8 +4317,8 @@ step outputs are preview outputs.
 A run started by tail --workflow can read its change batch: the selector
 ${trigger.json:PATH} and "stdin_trigger": "PATH" select from
 {"source", "resource", "events": [{"event", "resource", "key"}],
-"upsert_keys", "delete_keys"}. "stdin_trigger": "upsert_keys" feeds
---keys-from -. The batch is data; it never approves a write.
+"upsert_keys", "trash_keys", "delete_keys"}. "stdin_trigger": "upsert_keys"
+feeds --keys-from -. The batch is data; it never approves a write.
 
 Pass --yes once to apply the whole workflow. A step may declare
 --allow-destructive, but apply also requires --allow-destructive on workflow run.
