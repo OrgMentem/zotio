@@ -103,7 +103,7 @@ func noCarriersRun(cmd *cobra.Command, flags *rootFlags, operation string, tagNa
 	}}
 	env, runErr := runMutation(cmd.Context(), flags, operation, ops)
 	env.Warnings = append(env.Warnings, warnings...)
-	return renderMutationResult(cmd, flags, env, runErr, itemTagsSingleLine(false, tagNames))
+	return renderMutationResult(cmd, flags, env, runErr, itemTagsSingleLine(false, false, tagNames))
 }
 
 // taggedNotesWarning says when a selection by tag may lack notes.

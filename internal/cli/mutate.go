@@ -248,6 +248,33 @@ func classifyMutationErr(env mutation.Envelope, err error) error {
 	return err
 }
 
+// oneOpOutcome words the single operation of a run that did not apply, or
+// planned nothing: what the caller's "renamed …" sentence would hide.
+func oneOpOutcome(env mutation.Envelope) (string, bool) {
+	if len(env.Plan.Operations) != 1 {
+		return "", false
+	}
+	op := env.Plan.Operations[0]
+	status, reason := "no_op", op.NoOpReason
+	if env.Mode == "apply" && env.Result != nil && len(env.Result.Items) == 1 {
+		status, reason = env.Result.Items[0].Status, env.Result.Items[0].Reason
+		if status == "applied" {
+			return "", false
+		}
+	} else if len(op.Changes) > 0 {
+		return "", false
+	}
+	text, _ := reason.(string)
+	if detail, ok := reason.(map[string]any); ok {
+		text, _ = detail["message"].(string)
+	}
+	line := fmt.Sprintf("%s: %s", status, op.Key)
+	if text != "" {
+		line += ": " + text
+	}
+	return line, true
+}
+
 // renderMutationResult renders the envelope and returns runErr marked as
 // rendered, so the central JSON error printer does not print a second object.
 // Callers that return runErr without rendering must not use markRendered.

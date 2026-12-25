@@ -1813,6 +1813,7 @@ func applyUndoMembership(c *client.Client, path string, changes []mutation.Chang
 	tagsChanged, collsChanged, extraChanged := false, false, false
 	restoredFields := map[string]any{}
 	effective := make([]mutation.Change, 0, len(changes))
+	var kept []string // what someone changed since the run
 	for _, ch := range changes {
 		switch ch.Field {
 		case "tags":
@@ -1830,6 +1831,8 @@ func applyUndoMembership(c *client.Client, path string, changes []mutation.Chang
 				if filtered, removed := undoDropTag(nextTags, name, ch.TagType); removed {
 					nextTags, tagsChanged = filtered, true
 					took.Remove = name
+				} else if itemHasTag(nextTags, name) {
+					kept = append(kept, fmt.Sprintf("tag %q", name))
 				}
 			}
 			if took.Add != nil || took.Remove != nil {
@@ -1879,10 +1882,19 @@ func applyUndoMembership(c *client.Client, path string, changes []mutation.Chang
 			if stringFromMap(live, ch.Field) == written && written != prior {
 				restoredFields[ch.Field] = prior
 				effective = append(effective, ch)
+			} else if now := stringFromMap(live, ch.Field); now != written && now != prior {
+				kept = append(kept, ch.Field)
 			}
 		}
 	}
 	if !tagsChanged && !collsChanged && !extraChanged && len(restoredFields) == 0 {
+		if len(kept) > 0 {
+			return "no_op", map[string]any{
+				"code":    "changed_since",
+				"message": "changed since the run and left as it is: " + strings.Join(kept, ", "),
+				"kept":    kept,
+			}, nil, nil
+		}
 		return "no_op", "already in reversed state", nil, nil
 	}
 

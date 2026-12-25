@@ -153,6 +153,9 @@ func creatorRenameSingleLine(oldName, newName string) func(mutation.Envelope) st
 		if len(env.Plan.Operations) == 1 && env.Plan.Operations[0].NoOpReason != nil {
 			return fmt.Sprintf("creator_not_found: no item has a creator displayed as %q; creators audit prints the exact display names", oldName)
 		}
+		if line, ok := oneOpOutcome(env); ok {
+			return line
+		}
 		action := "would rename"
 		if env.Mode == "apply" {
 			action = "renamed"

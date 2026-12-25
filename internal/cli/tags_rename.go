@@ -209,7 +209,7 @@ func newTagsRenameCmd(flags *rootFlags) *cobra.Command {
 					ID:         "tags.rename:" + flagFrom,
 					Key:        flagFrom,
 					Kind:       "tag_rename",
-					NoOpReason: emptyTagRenameReason(selfRename, flagFrom, flagTo, matched),
+					NoOpReason: emptyTagRenameReason(selfRename, flagFrom, matched),
 				}}
 			}
 			if resolveMutationMode(flags).Apply && len(ops) > 0 {
@@ -236,10 +236,10 @@ func newTagsRenameCmd(flags *rootFlags) *cobra.Command {
 
 // emptyTagRenameReason explains a rename that planned nothing. Three very
 // different situations previously produced the identical `selected: 0, ok: true,
-// exit 0`: renaming a tag to itself, a tag no item carries, and a tag whose
-// carriers all already hold the target name. A caller cannot act on any of them
-// without a code.
-func emptyTagRenameReason(selfRename bool, from, to string, matched int) map[string]any {
+// exit 0`: renaming a tag to itself, a tag no item carries, and a tag that items
+// carry in another spelling only. A caller cannot act on any of them without a
+// code.
+func emptyTagRenameReason(selfRename bool, from string, matched int) map[string]any {
 	switch {
 	case selfRename:
 		return map[string]any{
@@ -254,11 +254,11 @@ func emptyTagRenameReason(selfRename bool, from, to string, matched int) map[str
 			"from":    from,
 		}
 	default:
+		// Zotero's tag search ignores case and accents; a rename does not.
 		return map[string]any{
-			"code":    "already_renamed",
-			"message": fmt.Sprintf("%d item(s) carry %q, but none as a tag distinct from %q", matched, from, to),
+			"code":    "tag_not_found",
+			"message": fmt.Sprintf("no item carries a tag spelled exactly %q; %d item(s) carry another spelling of it, which 'zotio tags list' shows", from, matched),
 			"from":    from,
-			"to":      to,
 			"matched": matched,
 		}
 	}
@@ -331,6 +331,9 @@ func applyTagRenameUpdate(c *client.Client, update tagRenameUpdate) (string, any
 
 func tagRenameSingleLine(oldName, newName string) func(mutation.Envelope) string {
 	return func(env mutation.Envelope) string {
+		if line, ok := oneOpOutcome(env); ok {
+			return line
+		}
 		action := "would rename"
 		if env.Mode == "apply" {
 			action = "renamed"
