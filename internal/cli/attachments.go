@@ -617,7 +617,10 @@ func storedAttachmentContentType(filename string, probe []byte) string {
 	if strings.EqualFold(filepath.Ext(filename), ".epub") && bytes.HasPrefix(probe, []byte("PK\x03\x04")) {
 		return "application/epub+zip"
 	}
-	return http.DetectContentType(probe)
+	// Zotero compares the bare type, so a charset parameter would keep a web
+	// page out of its reader.
+	contentType, _, _ := strings.Cut(http.DetectContentType(probe), ";")
+	return contentType
 }
 
 // uploadStoredAttachment runs the full reconcile-create-authorize-upload-register
