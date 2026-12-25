@@ -32,12 +32,14 @@ const (
 
 	wordprocessingMLNS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 	odfTextNS          = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+	odfOfficeNS        = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
 	odfMetaNS          = "urn:oasis:names:tc:opendocument:xmlns:meta:1.0"
 
 	docxCustomPropsNS = "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"
 
 	// "Strict Open XML Document" saves use the ISO namespaces instead.
 	wordprocessingMLStrictNS = "http://purl.oclc.org/ooxml/wordprocessingml/main"
+	markupCompatibilityNS    = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 	docxCustomPropsStrictNS  = "http://purl.oclc.org/ooxml/officeDocument/customProperties"
 
 	zoteroUnreadableKey = zoteroFieldKeyPrefix + "unreadable-field"
@@ -233,6 +235,14 @@ func scanDocxPart(data []byte, notes bool, props map[string]string) ([]zoteroPar
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if t.Name.Space == markupCompatibilityNS && t.Name.Local == "Fallback" {
+				// Word stores a text box twice: in mc:Choice, and here for
+				// readers that do not know the newer form.
+				if err := dec.Skip(); err != nil {
+					return nil, nil, err
+				}
+				continue
+			}
 			if t.Name.Space != wordprocessingMLNS && t.Name.Space != wordprocessingMLStrictNS {
 				continue
 			}
@@ -391,6 +401,13 @@ func zoteroOdtFields(zr *zip.Reader) ([]zoteroRawField, error) {
 			return nil, fmt.Errorf("parsing content.xml: %w", err)
 		}
 		t, ok := tok.(xml.StartElement)
+		if ok && t.Name.Space == odfOfficeNS && t.Name.Local == "annotation" {
+			// A comment's paragraphs are not paragraphs of the text.
+			if err := dec.Skip(); err != nil {
+				return nil, fmt.Errorf("parsing content.xml: %w", err)
+			}
+			continue
+		}
 		if !ok || t.Name.Space != odfTextNS {
 			continue
 		}
