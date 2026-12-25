@@ -339,3 +339,15 @@ func TestTagsAuditFixMissingStoreIsPreconditionError(t *testing.T) {
 	_, out, err := runTagsAuditFixCmd(t, &rootFlags{}, "http://127.0.0.1:1")
 	assertMissingStoreIsPrecondition(t, err, out)
 }
+
+// --keys-from "$UNSET" must not rename on every item of the library.
+func TestTagsAuditFixRefusesEmptyKeysFrom(t *testing.T) {
+	for _, value := range []string{"", "  "} {
+		cmd := newTagsAuditFixCmd(&rootFlags{yes: true, maxChanges: -1})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs([]string{"--keys-from", value})
+		if err := cmd.Execute(); ExitCode(err) != 2 || !strings.Contains(err.Error(), "--keys-from") {
+			t.Errorf("--keys-from %q: err = %v, want usage exit 2", value, err)
+		}
+	}
+}
