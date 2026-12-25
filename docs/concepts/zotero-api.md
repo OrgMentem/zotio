@@ -18,9 +18,9 @@ flowchart LR
 - **New items** (with attachments/PDFs) prefer the keyless local desktop connector. `items new` always needs a Web API key, including on the connector route, because it fetches its template from the Web-only `/items/new` endpoint. `import apply` creates items through the Web API and needs a key, except for `recognize` entries, `--fetch-pdf` and `--attach-mode stored`, which can use the connector.
 - **Other writes** — field edits, deletes, enrichment, tag ops, collection changes, note write-back — use the Zotero **Web API** and need a key. `attachments add --via connector` saves bytes through the desktop, then uses the Web API to move the attachment to an existing item. See [Authentication](../guide/authentication.md).
 
-## zotio only reads through the local API
+## By default zotio only reads through the local API
 
-Zotero 10 and later also accept writes on the local API, after you allow them in Zotero. zotio does not use that: it sends edits to the Web API.
+Zotero 10 and later also accept writes on the local API, after you allow them in Zotero. zotio uses that only with `--via local`; otherwise it sends edits to the Web API. See [Authentication](../guide/authentication.md#editing-without-a-key-zotero-10).
 
 - With a Web API key configured, mutating commands **auto-route** their writes to `api.zotero.org` (ordinary library reads stay local; `vault push` reads its managed note from the Web write target). A one-time notice on stderr names the target. Web API writes sync back down to your desktop.
 - With **no** key, a Web API apply that needs to write fails with an exit-9 precondition naming `ZOTERO_API_KEY` and `zotio auth set-token --stdin`. Keyless previews still read the local plane, and no-op applies can succeed. A new-item create that qualifies for the keyless desktop connector route above still applies locally.

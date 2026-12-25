@@ -450,6 +450,8 @@ The `ZOTERO_API_KEY` is optional for reads and new items through the desktop app
 printf %s "$ZOTERO_API_KEY" | zotio auth set-token --stdin     # or export ZOTERO_API_KEY=<key>
 ```
 
+With Zotero 10 or later you can edit without a zotero.org key, also offline: run `zotio auth local` once, choose "Always Allow" in Zotero, and add `--via local` to the write command. See [Authentication](docs/guide/authentication.md) for the commands that support it.
+
 Generate a key at <https://www.zotero.org/settings/keys>. The first Web API write prints a one-time stderr notice naming the target. To read while the desktop app is closed, set a key and `ZOTERO_BASE_URL=https://api.zotero.org/users/<id>`. Supported `--data-source local` reads use a synced mirror without the desktop app or a key. Run `zotio doctor` to see a `writes:` line reporting whether write-back is available.
 
 ---
