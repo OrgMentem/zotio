@@ -4561,7 +4561,7 @@
           "type": "boolean"
         },
         "db": {
-          "description": "Database path (default: ~/.local/share/zotio/data.db)",
+          "description": "Path of zotio's own mirror, not of Zotero's database (default: ~/.local/share/zotio/data.db)",
           "type": "string"
         },
         "dry-run": {
@@ -5256,7 +5256,7 @@
           "type": "boolean"
         },
         "db": {
-          "description": "Database path (default: ~/.local/share/zotio/data.db)",
+          "description": "Path of zotio's own mirror, not of Zotero's database (default: ~/.local/share/zotio/data.db)",
           "type": "string"
         },
         "dry-run": {
