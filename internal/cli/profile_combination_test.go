@@ -281,3 +281,20 @@ func TestDoctorRefusesAGateThatEnsureLiveWouldSkip(t *testing.T) {
 		t.Fatalf("doctor = %v, want a usage error", err)
 	}
 }
+
+// Falling back to the desktop would file the personal library under group 55.
+// The test stops at the client: a command that got past it would contact a
+// Zotero that runs on this machine.
+func TestUnusableBaseURLIsRefused(t *testing.T) {
+	isolateAuthHome(t)
+	t.Setenv("ZOTERO_API_KEY", "test-key")
+	t.Setenv("ZOTERO_BASE_URL", "http://api.zotero.org/users/123")
+	flags := &rootFlags{group: "55"}
+	_, readErr := flags.newClient()
+	_, webErr := flags.newWebReadClient(t.Context())
+	for name, err := range map[string]error{"newClient": readErr, "newWebReadClient": webErr} {
+		if ExitCode(err) != 10 || !strings.Contains(err.Error(), "base URL") {
+			t.Errorf("%s = %v, want a configuration error that names the base URL", name, err)
+		}
+	}
+}

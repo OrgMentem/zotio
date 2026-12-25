@@ -911,6 +911,9 @@ func (f *rootFlags) newClient() (*client.Client, error) {
 	if f.group != "" {
 		cfg.BaseURL = rewriteLibraryPrefix(cfg.BaseURL, f.group)
 	}
+	if err := client.CheckBaseURL(cfg.BaseURL); err != nil {
+		return nil, configErr(err)
+	}
 	c := client.New(cfg, f.timeout, f.rateLimit)
 	// seed the base context from the command context (nil-safe: falls back to the
 	// interrupt context) so cancellation reaches the signature-stable wrappers.
@@ -1032,6 +1035,9 @@ func (f *rootFlags) newWebReadClient(ctx context.Context) (*client.Client, error
 	}
 	if f.group != "" {
 		cfg.BaseURL = rewriteLibraryPrefix(cfg.BaseURL, f.group)
+	}
+	if err := client.CheckBaseURL(cfg.BaseURL); err != nil {
+		return nil, configErr(err)
 	}
 	c := client.New(cfg, f.timeout, f.rateLimit)
 	c.SetContext(ctx)

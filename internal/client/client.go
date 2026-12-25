@@ -1856,6 +1856,20 @@ func shouldSendZoteroAuth(u *url.URL) bool {
 	return u.Scheme == "https" && canonicalZoteroHostname(u.Hostname()) == "api.zotero.org"
 }
 
+// CheckBaseURL reports a base URL that New does not use. New falls back to the
+// desktop's personal library to protect the API key; a command must refuse
+// instead, or the rows of that library land in the mirror of the selected one.
+// An empty base URL selects the default.
+func CheckBaseURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if u, err := url.Parse(strings.TrimRight(raw, "/")); err == nil && trustedZoteroBaseURL(u) {
+		return nil
+	}
+	return fmt.Errorf("the Zotero base URL %q is not usable: it must be https://api.zotero.org/users/<id> or /groups/<id>, or an http:// address of this machine; correct base_url or ZOTERO_BASE_URL", cliutil.RedactURL(raw))
+}
+
 func sanitizeClientBaseURL(raw string) string {
 	base := strings.TrimRight(raw, "/")
 	u, err := url.Parse(base)
