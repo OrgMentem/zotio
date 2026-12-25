@@ -297,6 +297,29 @@ func TestTagsAuditFixNoAliasesIsEmptyPlan(t *testing.T) {
 	}
 }
 
+// One read serves every alias; the ops keep the order of the plans.
+func TestBuildTagAuditFixOpsCoversEveryAlias(t *testing.T) {
+	db := seedStoreWithItems(t, []json.RawMessage{
+		json.RawMessage(`{"key":"K1","version":1,"data":{"key":"K1","tags":[{"tag":"ml"},{"tag":"ai"},{"tag":"ML"}]}}`),
+		json.RawMessage(`{"key":"K2","version":1,"data":{"key":"K2","tags":[{"tag":"ml"}]}}`),
+		json.RawMessage(`{"key":"K3","version":1,"data":{"key":"K3","deleted":1,"tags":[{"tag":"ml"}]}}`),
+		json.RawMessage(`{"key":"K4","version":1,"data":{"key":"K4","tags":[]}}`),
+	})
+	plans := []tagAuditPlan{{Canonical: "Machine Learning", Aliases: []string{"ml", "ML"}}, {Canonical: "AI", Aliases: []string{"ai", "Ai"}}}
+	ops, err := buildTagAuditFixOps(db, plans, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, op := range ops {
+		got = append(got, op.ID)
+	}
+	want := []string{"tags.audit.fix:ml:K1", "tags.audit.fix:ml:K2", "tags.audit.fix:ML:K1", "tags.audit.fix:ai:K1"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("ops = %v, want %v", got, want)
+	}
+}
+
 // TestBuildTagAuditFixOpsEmitsTagsChange guards the same mirror-corruption
 // regression as the `tags rename` producer: buildTagAuditFixOps used to emit
 // the singular field name "tag", which bypassed applyChangeToItemData's
