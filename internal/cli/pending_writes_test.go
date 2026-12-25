@@ -6,6 +6,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -550,5 +551,81 @@ func TestReconcilePendingWritesDoesNotReplayAListTheReadPlaneMovedOn(t *testing.
 				t.Errorf("tags = %v, pending %d; want %s, %d", got, pending, tc.want, tc.pending)
 			}
 		})
+	}
+}
+
+// A journal undo replaces the marker and with it the earlier states of a list.
+// The read plane can still show one of them after the next replacement.
+func TestReconcilePendingWritesReplaysAListSetAfterAnUndo(t *testing.T) {
+	const key = "UNDO2345"
+	row := func(tag string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"key":%q,"data":{"key":%q,"itemType":"book","title":"T","tags":[{"tag":%q}]}}`, key, key, tag))
+	}
+	set := func(tag string) mutation.Change {
+		return mutation.Change{Field: "tags_set", Add: []any{map[string]any{"tag": tag}}}
+	}
+	db := syncTestOpenStore(t)
+	defer db.Close()
+	if _, err := db.UpsertKeyed("items", []string{key}, []json.RawMessage{row("old")}); err != nil {
+		t.Fatal(err)
+	}
+	title := mutation.Change{Field: "title", Add: "T"}
+	for _, write := range []struct {
+		tag    string
+		change mutation.Change
+		undo   bool
+	}{
+		{"x", set("x"), false},
+		{"x", title, true},
+		{"x", title, false}, // overrules the undo's own entry
+		{"q", set("q"), false},
+		{"r", set("r"), false},
+	} {
+		if err := recordMirroredWrite(db, key, row(write.tag), []mutation.Change{write.change}, write.undo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	merged, pending, err := reconcilePendingWrites(t.Context(), db, "items", []json.RawMessage{row("old")})
+	if err != nil || len(merged) != 1 {
+		t.Fatalf("rows = %d, %v", len(merged), err)
+	}
+	if got := string(merged[0]); pending != 1 || !strings.Contains(got, `"tag":"r"`) || strings.Contains(got, `"tag":"old"`) {
+		t.Errorf("item = %s, pending %d; want tag r and the marker kept", got, pending)
+	}
+}
+
+// An undo suspends the check only for the fields whose entries it dropped, and
+// a dropped scalar has the same gap as a dropped list.
+func TestReconcilePendingWritesAfterAnUndoChecksTheOtherFields(t *testing.T) {
+	const key = "UNDO3456"
+	row := func(title, tag string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"key":%q,"data":{"key":%q,"itemType":"book","title":%q,"tags":[{"tag":%q}]}}`, key, key, title, tag))
+	}
+	title := func(v string) mutation.Change { return mutation.Change{Field: "title", Add: v} }
+	db := syncTestOpenStore(t)
+	defer db.Close()
+	if _, err := db.UpsertKeyed("items", []string{key}, []json.RawMessage{row("Orig", "old")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, write := range []struct {
+		row    json.RawMessage
+		change mutation.Change
+		undo   bool
+	}{
+		{row("A1", "old"), title("A1"), false},
+		{row("A1", "old"), mutation.Change{Field: "DOI", Add: "10.1/x"}, true},
+		{row("A2", "old"), title("A2"), false},
+		{row("A2", "q"), mutation.Change{Field: "tags_set", Add: []any{map[string]any{"tag": "q"}}}, false},
+	} {
+		if err := recordMirroredWrite(db, key, write.row, []mutation.Change{write.change}, write.undo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	merged, _, err := reconcilePendingWrites(t.Context(), db, "items", []json.RawMessage{row("Orig", "edited")})
+	if err != nil || len(merged) != 1 {
+		t.Fatalf("rows = %d, %v", len(merged), err)
+	}
+	if got := string(merged[0]); !strings.Contains(got, `"title":"A2"`) || !strings.Contains(got, `"tag":"edited"`) {
+		t.Errorf("item = %s; want the title replayed and the later tag edit accepted", got)
 	}
 }
