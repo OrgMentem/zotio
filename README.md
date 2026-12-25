@@ -329,7 +329,7 @@ Join arms with ` AND ` (capital letters, a space on each side) to select only th
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| 1 | General error (anything without a typed code, or a write where nothing applied) |
+| 1 | General error: anything without a typed code, a write conflict, or a write where nothing applied for different reasons |
 | 2 | Usage error: bad flag value, wrong argument count, invalid key, invalid enum or limit, mutually exclusive flags; also a `which` miss and `--dry-run` on `sync`/`watch`/`tail`/`init`/`workflow archive` |
 | 3 | Resource not found: the key or name does not exist |
 | 4 | Authentication required |

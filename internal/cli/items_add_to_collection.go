@@ -80,9 +80,9 @@ collection create plus an item membership change -- because two writes happen.`,
 				return classifyAPIError(err, flags)
 			}
 
-			ops, applyErr := addToCollectionOps(c, flags, itemPath, args[0], name, existingKey, current)
+			ops := addToCollectionOps(c, itemPath, args[0], name, existingKey, current)
 			env, runErr := runMutation(cmd.Context(), flags, "items.add-to-collection", ops)
-			return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, *applyErr), addToCollectionLine(name))
+			return renderMutationResult(cmd, flags, env, runErr, addToCollectionLine(name))
 		},
 	}
 	cmd.Flags().StringVar(&collectionName, "collection-name", "", "Exact collection name; create it when absent")
@@ -91,13 +91,9 @@ collection create plus an item membership change -- because two writes happen.`,
 
 // addToCollectionOps plans the writes: a collection create when no collection
 // of that name exists (existingKey is empty), then the item's membership
-// change. The returned error pointer receives the classified error of the write
-// that failed.
-func addToCollectionOps(c *client.Client, flags *rootFlags, itemPath, itemKey, name, existingKey string, current []string) ([]mutation.Op, *error) {
-	var (
-		createdKey string
-		applyErr   error
-	)
+// change.
+func addToCollectionOps(c *client.Client, itemPath, itemKey, name, existingKey string, current []string) []mutation.Op {
+	var createdKey string
 	ops := make([]mutation.Op, 0, 2)
 	if existingKey == "" {
 		// Kind and Changes follow the same "collection_create" / non-string Add
@@ -112,12 +108,11 @@ func addToCollectionOps(c *client.Client, flags *rootFlags, itemPath, itemKey, n
 			Apply: func() (string, any, error) {
 				key, err := createCollectionByName(c, name)
 				if err != nil {
-					applyErr = classifyAPIError(err, flags)
 					var unconfirmed *unconfirmedCreateError
 					if errors.As(err, &unconfirmed) {
-						return "failed", unknownWriteOutcome(err.Error(), map[string]any{"name": name}), applyErr
+						return "failed", unknownWriteOutcome(err.Error(), map[string]any{"name": name}), err
 					}
-					return "failed", nil, applyErr
+					return "failed", nil, err
 				}
 				createdKey = key
 				return "applied", map[string]any{"key": key}, nil
@@ -136,14 +131,9 @@ func addToCollectionOps(c *client.Client, flags *rootFlags, itemPath, itemKey, n
 			}
 			if target == "" {
 				err := fmt.Errorf("collection %q has no key to add the item to", name)
-				applyErr = err
 				return "failed", err.Error(), err
 			}
-			status, reason, err := applyItemCollectionMove(c, itemPath, "", target)
-			if err != nil {
-				applyErr = classifyAPIError(err, flags)
-			}
-			return status, reason, err
+			return applyItemCollectionMove(c, itemPath, "", target)
 		},
 	}
 	if existingKey != "" {
@@ -167,7 +157,7 @@ func addToCollectionOps(c *client.Client, flags *rootFlags, itemPath, itemKey, n
 		}
 	}
 	ops = append(ops, member)
-	return ops, &applyErr
+	return ops
 }
 
 // addToCollectionLine words the one-operation case (an existing collection)
@@ -244,8 +234,8 @@ func createCollectionByName(c *client.Client, name string) (string, error) {
 		return key, nil
 	}
 
-	if reason := importRejection(created); reason != "" && checkBatchEnvelope(created, 1) == nil {
-		return "", fmt.Errorf("creating collection %q: %s", name, reason)
+	if refused := importRejection(created); refused != nil && checkBatchEnvelope(created, 1) == nil {
+		return "", fmt.Errorf("creating collection %q: %w", name, refused)
 	}
 
 	// Zotero's Web API normally returns successful[index] -> collection key.

@@ -13,7 +13,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"zotio/internal/client"
-	"zotio/internal/cliutil"
 	"zotio/internal/mutation"
 )
 
@@ -120,22 +119,4 @@ func enrichBatchOps(c *client.Client, proposals []enrichProposal, ops []mutation
 		ops[i].Dispatched = func() bool { return updater.dispatched(slot) }
 	}
 	return updater, nil
-}
-
-// enrichBatchRunErr lets a request-level batch failure win over the engine's
-// generic error, exactly as `items tags add --batch` does. Per-object
-// rejections never reach updater.Err(), so a 412 stays that item's conflict, and
-// a partly applied run keeps exit 13.
-func enrichBatchRunErr(updater *batchItemUpdater, runErr error, flags *rootFlags) error {
-	if updater == nil || isJournalBarrier(runErr) {
-		return runErr
-	}
-	batchErr := updater.Err()
-	if batchErr == nil {
-		return runErr
-	}
-	if cliutil.ClassifyHTTPError(batchErr.Error()) == cliutil.HTTPErrConflict {
-		return preferApplyErr(runErr, apiErr(redactedAPIError(batchErr, batchErr.Error(), liveSecrets(flags), "")))
-	}
-	return preferApplyErr(runErr, classifyAPIError(batchErr, flags))
 }

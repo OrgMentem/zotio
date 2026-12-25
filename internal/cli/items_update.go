@@ -155,7 +155,6 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 				expectedVersion = mutationExpectedVersion(v)
 			}
 
-			var applyErr error
 			// version is the write precondition, not a field to write.
 			delete(body, "version")
 			ops := []mutation.Op{{
@@ -164,21 +163,11 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 				Kind:            "item_update",
 				ExpectedVersion: expectedVersion,
 				Changes:         changes,
-				Apply: func() (status string, reason any, err error) {
-					status, reason, err = patchWithVersionGuard(writeClient, path, body, expectedVersion)
-					applyErr = err
-					return status, reason, err
+				Apply: func() (string, any, error) {
+					return patchWithVersionGuard(writeClient, path, body, expectedVersion)
 				},
 			}}
 			env, runErr := runMutation(cmd.Context(), flags, "items.update", ops)
-			// A conflict keeps exit 1; any other failed write exits with its
-			// HTTP class, redacted and with its hint.
-			if applyErr != nil {
-				if env.Result == nil || env.Result.Summary.Conflicts == 0 {
-					applyErr = classifyAPIError(applyErr, flags)
-				}
-				runErr = preferApplyErr(runErr, applyErr)
-			}
 			if env.Mode == "preview" && !flags.quiet && wantsHumanTable(cmd.OutOrStdout(), flags) {
 				for _, change := range changes {
 					if change.Field == "tags_set" || change.Field == "collections_set" {

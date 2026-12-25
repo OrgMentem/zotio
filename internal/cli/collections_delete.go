@@ -106,7 +106,6 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 			}
 			// A successful preview read need not resolve the write precondition.
 			op.ExpectedVersion = max(version, 0)
-			var applyErr error
 			op.Apply = func() (string, any, error) {
 				// Zotero requires If-Unmodified-Since-Version on DELETE (HTTP 428
 				// without it).
@@ -118,13 +117,12 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 							"message": "collection was removed between the version read and the write; --ignore-missing treats this as already done",
 						}, nil
 					}
-					applyErr = classifyAPIError(delErr, flags)
 					return status, detail, delErr
 				}
 				return status, detail, nil
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "collections.delete", []mutation.Op{op})
-			return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, applyErr), collectionWriteLine("delete", "deleted"))
+			return renderMutationResult(cmd, flags, env, runErr, collectionWriteLine("delete", "deleted"))
 		},
 	}
 

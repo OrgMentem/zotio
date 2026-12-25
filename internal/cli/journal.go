@@ -21,7 +21,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"zotio/internal/client"
-	"zotio/internal/cliutil"
 	"zotio/internal/connector"
 	"zotio/internal/mutation"
 )
@@ -968,15 +967,8 @@ entry it lists.`,
 			if redirectErr != nil && errors.Is(runErr, mutation.ErrIncomplete) && env.Result.Summary.Applied == 0 {
 				runErr = apiErr(redirectErr)
 			}
-			// A request-level batch failure says more than the engine's
-			// generic incomplete error. Per-object rejections never reach it,
-			// so a 412 keeps the conflict exit.
-			if batchWriter != nil && batchWriter.err != nil && redirectErr == nil && !isJournalBarrier(runErr) {
-				if cliutil.ClassifyHTTPError(batchWriter.err.Error()) == cliutil.HTTPErrConflict {
-					runErr = preferApplyErr(runErr, apiErr(redactedAPIError(batchWriter.err, batchWriter.err.Error(), liveSecrets(flags), "")))
-				} else {
-					runErr = preferApplyErr(runErr, classifyAPIError(batchWriter.err, flags))
-				}
+			if batchWriter != nil && redirectErr == nil {
+				runErr = batchRunErr(runErr, batchWriter.err, flags)
 			}
 			if len(childrenNotChecked) > 0 && runErr == nil {
 				journal, _ := env.Journal.(map[string]any)

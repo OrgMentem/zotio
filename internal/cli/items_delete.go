@@ -58,7 +58,6 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 			}
 			// The destroyed-children count must not come from a cached page.
 			c.NoCache = c.NoCache || permanent
-			var applyErr error
 			// Set when a permanent delete covers an attachment.
 			attachments := false
 			// Set when a permanent delete covers an item that can hold notes.
@@ -208,7 +207,6 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 								"message": "item was removed between the version read and the write; --ignore-missing treats this as already done",
 							}, nil
 						}
-						applyErr = classifyAPIError(writeErr, flags)
 						return status, detail, writeErr
 					}
 					return status, detail, nil
@@ -253,7 +251,7 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 					}
 				}
 			}
-			return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, applyErr), nil)
+			return renderMutationResult(cmd, flags, env, runErr, nil)
 		},
 	}
 

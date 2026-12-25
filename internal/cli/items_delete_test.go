@@ -188,8 +188,8 @@ func TestItemMutationsRenderEnvelopeOnFailedWrite(t *testing.T) {
 			if err == nil {
 				t.Fatalf("%s with 412 = nil error, want failure", tt.name)
 			}
-			if ExitCode(err) != 5 {
-				t.Fatalf("ExitCode(%s error) = %d, want 5; err = %v", tt.name, ExitCode(err), err)
+			if ExitCode(err) != 1 {
+				t.Fatalf("ExitCode(%s error) = %d, want 1 for a conflict; err = %v", tt.name, ExitCode(err), err)
 			}
 			if env.Result == nil || len(env.Result.Items) != 1 {
 				t.Fatalf("result = %+v, want one item", env.Result)

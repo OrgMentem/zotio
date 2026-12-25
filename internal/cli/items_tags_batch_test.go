@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"zotio/internal/client"
 	"zotio/internal/mutation"
 )
 
@@ -458,9 +457,8 @@ func TestItemsTagsBatchPartlyAppliedExits13(t *testing.T) {
 		t.Fatalf("result = %+v, want %d applied and 1 failed", env.Result, zoteroBatchWriteMax)
 	}
 	partial := degradedErr(errors.New("mutation incomplete"))
-	updater := &batchItemUpdater{err: &client.APIError{StatusCode: http.StatusForbidden}}
-	if got := enrichBatchRunErr(updater, partial, &rootFlags{}); ExitCode(got) != 13 {
-		t.Errorf("enrich --batch = exit %d (%v), want 13", ExitCode(got), got)
+	if got := batchRunErr(partial, errors.New("no item's outcome is known"), &rootFlags{}); ExitCode(got) != 13 {
+		t.Errorf("unattributable response = exit %d (%v), want 13", ExitCode(got), got)
 	}
 }
 
