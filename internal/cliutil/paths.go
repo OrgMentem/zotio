@@ -390,9 +390,9 @@ func ExpandTilde(path string) string {
 		}
 		return path
 	}
-	if strings.HasPrefix(path, "~/") {
+	if len(path) > 1 && path[0] == '~' && os.IsPathSeparator(path[1]) {
 		if home, err := HomeDir(); err == nil {
-			return filepath.Join(home, strings.TrimPrefix(path, "~/"))
+			return filepath.Join(home, path[2:])
 		}
 	}
 	return path
