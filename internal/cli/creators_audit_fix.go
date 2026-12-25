@@ -83,7 +83,7 @@ supported.`,
 				return fmt.Errorf("opening local database: %w", err)
 			}
 			if rawDB == nil {
-				return preconditionErr(errors.New("no local data. Run 'zotio sync' first"))
+				return preconditionErr(fmt.Errorf("no local data. Run '%s' first", libraryScopedCommand(flags, "zotio sync")))
 			}
 			defer rawDB.Close()
 			db := localQueryStore{rawDB}

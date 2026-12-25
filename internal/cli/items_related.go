@@ -73,7 +73,7 @@ never matched to an item with the same key in this library.`,
 				return err
 			}
 			if !synced {
-				return preconditionErr(errors.New("local store not synced; run 'zotio sync' first"))
+				return preconditionErr(fmt.Errorf("local store not synced; run '%s' first", libraryScopedCommand(flags, "zotio sync")))
 			}
 			if !found {
 				return graphNotFound(args[0])

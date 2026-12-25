@@ -722,7 +722,7 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 					return scopePreconditionErr(cmd.Context(), out, flags, commandRegistryPath(cmd), scope)
 				}
 			}
-			if err := validateHealthItemScope(cmd.Context(), db, scope); err != nil {
+			if err := validateHealthItemScope(cmd.Context(), flags, db, scope); err != nil {
 				return refuse(err)
 			}
 			if !scope.All {
@@ -928,14 +928,14 @@ is reported as not applicable and does not block --fail-on or --fail-on-new.`,
 	return cmd
 }
 
-func validateHealthItemScope(ctx context.Context, db localQueryStore, scope scopeResult) error {
+func validateHealthItemScope(ctx context.Context, flags *rootFlags, db localQueryStore, scope scopeResult) error {
 	if scope.Type != "item" {
 		return nil
 	}
 	key := scope.Keys[0]
 	if _, err := db.GetContext(ctx, "items", key); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return notFoundErr(fmt.Errorf("library health: item %s is not in the local mirror; check the key or run 'zotio sync'", key))
+			return notFoundErr(fmt.Errorf("library health: item %s is not in the local mirror; check the key or run '%s'", key, libraryScopedCommand(flags, "zotio sync")))
 		}
 		return err
 	}

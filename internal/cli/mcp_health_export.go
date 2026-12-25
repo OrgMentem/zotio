@@ -57,7 +57,7 @@ func (l MCPLibrary) HealthJSON(ctx context.Context, scopeExpr string) ([]byte, e
 			}, "", "  ")
 		}
 	}
-	if err := validateHealthItemScope(ctx, qs, scope); err != nil {
+	if err := validateHealthItemScope(ctx, flags, qs, scope); err != nil {
 		return nil, err
 	}
 
