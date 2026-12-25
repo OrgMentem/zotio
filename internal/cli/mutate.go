@@ -81,7 +81,7 @@ func runMutationWithWriteThrough(ctx context.Context, flags *rootFlags, operatio
 			// inside the Web-API-write / local-read lag window re-inserts the
 			// item (ADR-0007).
 			if writeThrough && mirrorPermanentDelete != nil && op.Kind == "item_delete" && item.Status == "applied" && item.Key != "" {
-				mirrorPermanentDelete(item.Key)
+				mirrorPermanentDelete(item.Key, flags.localWrites)
 			}
 			if mutationOutcomeRecorder == nil {
 				return nil

@@ -23,10 +23,11 @@ zotio items tags add ABCD2345 --tag read --via local --yes
 
 The edit goes to the desktop app, works offline, and is visible to the next read. Zotero sends it to zotero.org when it syncs.
 
-- `--via local` works with `items create`, `update`, `move`, `add-to-collection`, `delete`, `restore` and `trash empty`, `items tags add` and `remove`, `collections` create, update, move and delete, `tags rename`, `delete`, `prune` and `audit fix`, `creators rename` and `audit fix`, `reading-list`, and `journal undo`. Every other write refuses it with exit 2, and nothing is sent to zotero.org instead.
+- `--via local` works with `items create`, `update`, `move`, `add-to-collection`, `delete`, `restore` and `trash empty`, `items tags add` and `remove`, `collections` create, update, move and delete, `tags rename`, `delete`, `prune` and `audit fix`, `creators rename` and `audit fix`, `reading-list`, and `journal undo`. Every other library write refuses it with exit 2, and nothing is sent to zotero.org instead.
 - "Allow" grants a single write, so zotio does not keep that answer.
 - The local key is stored in `local-write-keys.toml` in the data directory, one per Zotero database. Revoke it in Zotero with **Settings → Advanced → "Clear Write Authorizations"**.
 - Undo a run on the route it used: `zotio journal undo <run-id> --via local`.
+- A profile can store `via=local`. Workflow steps do not receive `--profile`, so `workflow run`, `watch --workflow` and `tail --workflow` refuse such a `--profile` with exit 2. Set `ZOTERO_PROFILE` instead, or drop `--profile` and put `--via local` in the steps.
 
 ## Editing writes — key required
 
@@ -78,7 +79,7 @@ Use Zotero's key settings to revoke a key.
 The `doctor` report uses these `writes:` values:
 
 - `available (auto-routed to Web API; reads stay local; the key itself is not checked here)`
-- `unavailable (zotio writes through the Web API, not the local API; set ZOTERO_API_KEY)`
+- `unavailable without --via local (see local_writes); other writes go through the Web API: set ZOTERO_API_KEY`
 - `available (Web API)`
 - `needs ZOTERO_API_KEY (Web API)`
 

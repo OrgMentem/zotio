@@ -166,7 +166,7 @@ releases feed at most once a day.`,
 			case localAPI && authConfigured:
 				report["writes"] = "available (auto-routed to Web API; reads stay local; the key itself is not checked here)"
 			case localAPI:
-				report["writes"] = "unavailable (zotio writes through the Web API, not the local API; set ZOTERO_API_KEY)"
+				report["writes"] = "unavailable without --via local (see local_writes); other writes go through the Web API: set ZOTERO_API_KEY"
 			case authConfigured:
 				report["writes"] = "available (Web API)"
 			default:

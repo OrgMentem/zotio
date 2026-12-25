@@ -238,10 +238,8 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 				}
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "items.delete", ops)
-			// The desktop API reports no children for an attachment and lists no
-			// annotations, so a count read there leaves them out.
 			if attachments && isLocalZoteroAPI(c.BaseURL) {
-				env.Warnings = append(env.Warnings, "the count of destroyed child items does not include annotations; counting them needs a Zotero Web API key")
+				env.Warnings = append(env.Warnings, uncountedAnnotationsWarning)
 			}
 			if permanent && env.Mode == "preview" && !flags.quiet && wantsHumanTable(cmd.OutOrStdout(), flags) {
 				for _, op := range ops {
@@ -293,11 +291,16 @@ func requireNoteAccess(ctx context.Context, c *client.Client, flags *rootFlags) 
 	return nil
 }
 
+// The desktop API reports no children for an attachment and its /children route
+// lists no annotations, so a count read there leaves them out.
+const uncountedAnnotationsWarning = "the count of destroyed child items does not include annotations; counting them needs a Zotero Web API key"
+
 // countDescendants counts what a permanent delete of item destroys below it,
 // trashed rows included. meta.numChildren alone cannot say: the server omits it
-// for EPUB and snapshot attachments, and it never counts grandchildren. seen
-// holds the keys already counted; attachment is set when one of the items read
-// is an attachment.
+// for EPUB and snapshot attachments, and it never counts grandchildren. The
+// desktop also leaves trashed children out of it, so there a zero count proves
+// nothing. seen holds the keys already counted; attachment is set when one of
+// the items read is an attachment.
 func countDescendants(c *client.Client, key string, item undoItemState, seen map[string]bool, attachment *bool) (int, error) {
 	itemType := item.Data.ItemType
 	if itemType == "" {
@@ -306,7 +309,7 @@ func countDescendants(c *client.Client, key string, item undoItemState, seen map
 	if itemType == "attachment" {
 		*attachment = true
 	}
-	if itemType == "annotation" || (itemType == "attachment" && !item.annotatable()) || item.childless() {
+	if itemType == "annotation" || (itemType == "attachment" && !item.annotatable()) || item.childless() && !isLocalZoteroAPI(c.BaseURL) {
 		return 0, nil
 	}
 	const pageSize = 100
