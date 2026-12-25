@@ -50,6 +50,11 @@ The command pages the whole live trash and plans one permanent delete per item.
 is not in the trash is a usage error. Without a filter the whole trash is
 selected, so read the count in the preview first.
 
+The plan shows each item's title, type, dateModified and number of child items.
+Deleting an item also destroys its child notes, attachments and annotations,
+even those that are not in the trash. --max-changes counts only the selected
+items, not these children.
+
 The notes under a trashed item go with it. A Zotero API key without notes access
 cannot see them, so the command refuses such a key (exit 9).
 
@@ -158,7 +163,6 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 			if orderErr != nil {
 				return classifyAPIError(orderErr, flags)
 			}
-
 			for _, op := range ops {
 				switch links[op.Key].itemType {
 				case "note", "annotation", "attachment":
@@ -168,6 +172,10 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 					return err
 				}
 				break
+			}
+			unlisted, describeErr := describeTrashDeletes(c, ops, entries)
+			if describeErr != nil {
+				return classifyAPIError(describeErr, flags)
 			}
 
 			if len(ops) == 0 {
@@ -182,8 +190,14 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 				}}
 			} else if !flags.quiet {
 				fmt.Fprintf(cmd.ErrOrStderr(), "%d trashed item(s) selected for permanent deletion\n", len(ops))
+				if unlisted > 0 {
+					fmt.Fprintf(cmd.ErrOrStderr(), "%d child item(s) outside this selection will be destroyed with them\n", unlisted)
+				}
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "items.trash.empty", ops)
+			if env.Mode == "preview" && wantsHumanTable(cmd.OutOrStdout(), flags) {
+				printTrashDeletePreview(cmd.OutOrStdout(), ops)
+			}
 			return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, applyErr), nil)
 		},
 	}

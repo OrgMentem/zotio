@@ -61,7 +61,7 @@ func (p *multiPlane) serve(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("start") == "0" {
 			for key, it := range p.items {
 				if it.deleted {
-					rows = append(rows, map[string]any{"key": key, "version": it.version,
+					rows = append(rows, map[string]any{"key": key, "version": it.version, "meta": map[string]any{"numChildren": 0},
 						"data": map[string]any{"key": key, "version": it.version, "deleted": 1, "dateModified": it.dateModified}})
 				}
 			}

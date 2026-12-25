@@ -24,7 +24,7 @@ func TestItemsTrashEmptyJournalsUnresolvedDelete(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/users/0/items/trash":
-			_, _ = w.Write([]byte(`[{"key":"TRASH001","version":7}]`))
+			_, _ = w.Write([]byte(`[{"key":"TRASH001","version":7,"meta":{"numChildren":0}}]`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/users/0/items/"+key:
 			deletes.Add(1)
 			if version := r.Header.Get("If-Unmodified-Since-Version"); version != "7" {
