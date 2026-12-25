@@ -25,6 +25,10 @@ import (
 // desktopSinceFixedMajor is the first Zotero whose `since` sees local changes.
 const desktopSinceFixedMajor = 10
 
+// syncDefaultPageCapContextKey marks a sync whose --max-pages is the default
+// rather than the caller's choice.
+type syncDefaultPageCapContextKey struct{}
+
 // desktopSinceMissesLocalChanges reports whether a `since` listing of resource
 // on this plane can omit local changes. Zotero names its version on every
 // response; a version that cannot be read counts as old, because reading

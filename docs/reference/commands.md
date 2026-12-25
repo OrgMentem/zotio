@@ -3734,7 +3734,7 @@ Examples:
 | `--full` | `bool` | `false` | Full resync (ignore previous checkpoint) |
 | `--fulltext` | `bool` | `false` | Also sync PDF full-text content (slower; one request per attachment) |
 | `--latest-only` | `bool` | `false` | Refresh the head only; reset the resume offset and cap data pages at 1. Keep the previous tag snapshot if the new one does not fit. --since-version takes precedence. |
-| `--max-pages` | `int` | `100` | Maximum data pages per resource (0 = unlimited). The default does not apply to tags. Tag snapshots can use an extra request to confirm the end. An incomplete tag snapshot restarts from the first page. |
+| `--max-pages` | `int` | `100` | Maximum data pages per resource (0 = unlimited). The default does not apply to tags, or to the whole listings an incremental sync reads from Zotero 7 to 9. Tag snapshots can use an extra request to confirm the end. An incomplete tag snapshot restarts from the first page. |
 | `--resources` | `stringSlice` | `[]` | Comma-separated resource types to sync (items also syncs items-trash; per-item-type schema resources are explicit and cost one request per item type) |
 | `--since-version` | `int` | `0` | Only sync objects modified since this Zotero library version (0 = use stored checkpoint). Needs a completed sync of each selected resource first (exit 9 otherwise). Get versions from a prior sync or 'items list --since-version'. Tags are always read whole. |
 | `--strict` | `bool` | `false` | Exit non-zero on any per-resource failure (partial per-item-type schema fan-out always exits 13). |
