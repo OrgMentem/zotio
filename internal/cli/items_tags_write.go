@@ -430,6 +430,21 @@ type itemSnapshot struct {
 // it, so both cost ceil(N/50) requests. A key the library does not return is
 // absent from the answer; it fails exactly like a single-item 404 (exit 3).
 func fetchItemSnapshots(c *client.Client, keys []string, flags *rootFlags) (map[string]itemSnapshot, error) {
+	snapshots, err := fetchFoundItemSnapshots(c, keys, flags)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range keys {
+		if _, ok := snapshots[key]; !ok {
+			return nil, classifyAPIError(fmt.Errorf("GET /items/%s returned HTTP 404: Not found", key), flags)
+		}
+	}
+	return snapshots, nil
+}
+
+// fetchFoundItemSnapshots is fetchItemSnapshots for callers that report a
+// missing key per item.
+func fetchFoundItemSnapshots(c *client.Client, keys []string, flags *rootFlags) (map[string]itemSnapshot, error) {
 	snapshots := make(map[string]itemSnapshot, len(keys))
 	for start := 0; start < len(keys); start += zoteroBatchWriteMax {
 		end := min(start+zoteroBatchWriteMax, len(keys))
@@ -462,11 +477,6 @@ func fetchItemSnapshots(c *client.Client, keys []string, flags *rootFlags) (map[
 				version = snapshotVersion(head.Data.Version)
 			}
 			snapshots[head.Key] = itemSnapshot{data: row, version: version}
-		}
-		for _, key := range chunk {
-			if _, ok := snapshots[key]; !ok {
-				return nil, classifyAPIError(fmt.Errorf("GET /items/%s returned HTTP 404: Not found", key), flags)
-			}
 		}
 	}
 	return snapshots, nil
