@@ -799,6 +799,27 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 - **The preview line of `watch` and `tail` lists only items that would change.**
 
+- **`items create` and `items new` keep child items under their parent.** Zotero's
+  connector drops the parent, attachments, annotations and relations, so these now go
+  through the Web API; with `--via connector` or `--connector-target` they are a usage
+  error. `items create` refuses an object without `itemType`, which became an empty web
+  page.
+
+- **Nothing is filed under a parent in the trash.** `items create`, `attachments add`
+  and `collections create`, `move` and `update` refuse it, because the new object would
+  go with the parent when the trash is emptied.
+
+- **An empty selector does not change what a write means** (exit 2): `--to` or `--from`
+  of `items move`, `--to` of `items new`, `--parent-collection` of `collections create`.
+
+- **`attachments add` stores an EPUB as an EPUB**, shows Zotero's reason for a rejected
+  linked file, and refuses a linked file in a group library before the preview.
+
+- **`items file` finds the PDF of a regular item again.**
+
+- **`tags delete` and `tags rename` refuse a name that contains ` || `**, which Zotero's
+  search reads as OR.
+
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
   "database is locked". It now waits for the other writer.
