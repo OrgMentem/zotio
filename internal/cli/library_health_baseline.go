@@ -27,6 +27,10 @@ type healthBaselineFile struct {
 	// observed in. Files written before it existed have none.
 	Library    string   `json:"library,omitempty"`
 	Identities []string `json:"identities"`
+	// GroupMembers holds the members of each duplicate and tag-drift group by
+	// identity, so a group that gains one is new. A group without an entry,
+	// as in files written before it existed, is matched by identity alone.
+	GroupMembers map[string][]string `json:"group_members,omitempty"`
 }
 
 // otherScope reports a file whose identities were observed in a cohort other
@@ -120,7 +124,7 @@ func applyHealthBaseline(report *healthReport, path, library string) error {
 				known = true
 			}
 		}
-		if known {
+		if known && !healthGroupGained(finding, baseline.GroupMembers[identity]) {
 			continue
 		}
 		if _, alreadyNew := out.NewIDs[identity]; alreadyNew {
@@ -255,6 +259,7 @@ func healthObservedKinds(report healthReport) map[string]bool {
 // carried over as a same-library rewrite would carry it.
 func writeHealthBaseline(path, preset, scope, library string, findings []Finding, observed map[string]bool) error {
 	identities := FindingIdentities(findings)
+	members := healthGroupMembersByIdentity(findings)
 	if prior, ok, err := readHealthBaseline(path); err == nil && ok && (prior.Library == "" || library == "" || prior.Library == library) && !prior.otherScope(scope) {
 		set := make(map[string]struct{}, len(identities))
 		for _, id := range identities {
@@ -270,6 +275,9 @@ func writeHealthBaseline(path, preset, scope, library string, findings []Finding
 			id = canonicalHealthIdentity(id)
 			if id != "" && !observed[healthIdentityKind(id)] && !superseded[id] {
 				set[id] = struct{}{}
+				if known := prior.GroupMembers[id]; len(known) > 0 {
+					members[id] = known
+				}
 			}
 		}
 		identities = identities[:0]
@@ -285,6 +293,7 @@ func writeHealthBaseline(path, preset, scope, library string, findings []Finding
 		Scope:         scope,
 		Library:       library,
 		Identities:    identities,
+		GroupMembers:  members,
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
