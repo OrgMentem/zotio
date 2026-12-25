@@ -80,6 +80,12 @@ func vltServeAt(t *testing.T, z *vltZotero, base, userID string) {
 				"library": z.library,
 				"data":    map[string]string{"itemType": "note", "parentItem": z.parent, "note": z.html},
 			})
+		case r.Method == http.MethodGet && r.URL.Path == base+"/items/"+vltItemKey:
+			// The live parent, which push reads before it plans a new note.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"key":  vltItemKey,
+				"data": map[string]string{"key": vltItemKey, "itemType": "book"},
+			})
 		case r.Method == http.MethodPatch && r.URL.Path == notePath:
 			z.writes++
 			pre := r.Header.Get("If-Unmodified-Since-Version")
