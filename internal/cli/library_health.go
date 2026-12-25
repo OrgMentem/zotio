@@ -1068,16 +1068,23 @@ func scopeItemStats(ctx context.Context, db localQueryStore, scope scopeResult) 
 }
 
 // filterFindingsByScope keeps only findings that reference an item in scope.
-// Per-item findings match on item_key; grouped findings (e.g. duplicate
-// candidates) match if any member key is in scope. Findings with no item keys
-// (e.g. library-wide tag drift) are dropped from a scoped run. A nil set means
-// "whole library" and returns the findings unchanged.
+// Per-item findings match on item_key, broken files also on the attachment;
+// grouped findings (e.g. duplicate candidates) match if any member key is in scope.
+// Findings with no item keys (e.g. library-wide tag drift) are dropped from a
+// scoped run. A nil set means "whole library" and returns the findings unchanged.
 func filterFindingsByScope(findings []Finding, scopeSet map[string]bool) []Finding {
 	if scopeSet == nil {
 		return findings
 	}
 	out := make([]Finding, 0, len(findings))
 	for _, f := range findings {
+		// The missing file of an attachment that the scope selects must not pass
+		// the gate. Its finding has no item_key when the attachment stands alone,
+		// and otherwise names a parent, for the repair, that may be out of scope.
+		if f.Kind == "broken_attachment_file" && scopeSet[sqlStringValue(f.Evidence["attachment"])] {
+			out = append(out, f)
+			continue
+		}
 		if f.ItemKey != "" {
 			if scopeSet[f.ItemKey] {
 				out = append(out, f)
@@ -1523,7 +1530,7 @@ func runBrokenAttachmentFileWithClient(ctx context.Context, db localQueryStore, 
 	if err != nil {
 		return nil, nil, fmt.Errorf("querying PDF attachments: %w", err)
 	}
-	attachments = filterAuditRowsByParent(attachments, scopeSelection{Keys: hc.scopeKeys})
+	attachments = filterAttachmentRowsByScope(attachments, scopeSelection{Keys: hc.scopeKeys})
 	findings := make([]Finding, 0)
 	for _, a := range attachments {
 		key := sqlStringValue(a["key"])
