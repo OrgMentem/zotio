@@ -780,3 +780,16 @@ func TestParseCreatorNameKeepsTheSuffixWithTheLastName(t *testing.T) {
 		}
 	}
 }
+
+// A page chooses the length of its author names, so a name must be read once,
+// not once per suffix.
+func TestParseCreatorNameReadsALongNameOnce(t *testing.T) {
+	start := time.Now()
+	got := parseCreatorName("A B" + strings.Repeat(" Jr", 300_000))
+	if last, _ := got["lastName"].(string); last != "Jr, Jr" {
+		t.Errorf("last name has %d bytes, want one suffix taken off", len(last))
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %v", took)
+	}
+}
