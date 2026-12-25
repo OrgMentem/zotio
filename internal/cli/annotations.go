@@ -94,9 +94,8 @@ type annotationCohortItem struct {
 
 // annotationReader reads annotations through the same source rule as every
 // read command: --data-source auto tries the live API first and serves the
-// local mirror when Zotero is unreachable. After the first read falls back to
-// the mirror, the remaining reads go straight to it, so one run prints one
-// fallback note.
+// local mirror when Zotero is unreachable. The first read picks the source for
+// the whole run (pinDataSource).
 type annotationReader struct {
 	cmd   *cobra.Command
 	flags *rootFlags
@@ -117,20 +116,30 @@ func (r *annotationReader) current() *rootFlags {
 	return r.read
 }
 
-func (r *annotationReader) observe(prov DataProvenance) {
-	if prov.Source == "" {
-		return
-	}
+func (r *annotationReader) observe(prov DataProvenance) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.prov.Source == "" {
 		r.prov = prov
+		r.read = pinDataSource(r.read, prov.Source)
 	}
-	if prov.Source == "local" && r.read.dataSource == "auto" {
-		override := *r.read
-		override.dataSource = "local"
-		r.read = &override
+	// Reads that started before the pin can still disagree.
+	if prov.Source != r.prov.Source {
+		return preconditionErr(errors.New("Zotero's API became unreachable during the read, and the mirror does not continue it; rerun, or use --data-source local"))
 	}
+	return nil
+}
+
+// pinDataSource holds the later reads of one answer to the source that served
+// the first. Mirror rows and offsets do not continue live ones, so under
+// --data-source auto a later read must fail rather than fall back.
+func pinDataSource(flags *rootFlags, source string) *rootFlags {
+	if flags.dataSource != "auto" {
+		return flags
+	}
+	pinned := *flags
+	pinned.dataSource = source
+	return &pinned
 }
 
 // provenance reports where the answer came from. A run that read nothing
@@ -151,8 +160,7 @@ func (r *annotationReader) get(ctx context.Context, resourceType, path string, p
 	if err != nil {
 		return nil, err
 	}
-	r.observe(prov)
-	return data, nil
+	return data, r.observe(prov)
 }
 
 func (r *annotationReader) fetchAll(ctx context.Context, path string, params map[string]string, maxItems int) ([]map[string]any, error) {
@@ -160,8 +168,7 @@ func (r *annotationReader) fetchAll(ctx context.Context, path string, params map
 	if err != nil {
 		return nil, err
 	}
-	r.observe(prov)
-	return items, nil
+	return items, r.observe(prov)
 }
 
 func decodeZoteroItem(data json.RawMessage) (map[string]any, error) {

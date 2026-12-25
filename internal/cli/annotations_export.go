@@ -324,6 +324,7 @@ func fetchResolvedZoteroItems(ctx context.Context, c *client.Client, flags *root
 		}
 		if start == 0 {
 			provenance = prov
+			flags = pinDataSource(flags, prov.Source)
 		}
 		items, err := decodeZoteroItems(data)
 		if err != nil {
