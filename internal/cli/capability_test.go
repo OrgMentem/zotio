@@ -9,6 +9,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -388,8 +389,8 @@ func TestRoutedCapabilitiesAnnotateMCPRouteSelectors(t *testing.T) {
 }
 
 // capabilityOfflineProbe declares how to exercise one DECLARED capability with
-// Zotero closed. Every registry entry that claims a precondition needs one, so
-// a new claim cannot be added without stating how it is verified.
+// Zotero closed. Every runnable command needs one or an entry in
+// capabilityOfflineExempt, so no command and no claim goes unexamined.
 //
 // routes carries the extra argv for each non-default route, so a route that
 // declares the live plane is checked against the invocation that actually
@@ -401,7 +402,10 @@ type capabilityOfflineProbe struct {
 	// plane for commands that refuse in their own words instead of through the
 	// shared precondition_unmet envelope.
 	planeErr map[string]string
-	skip     string
+	// contentErr pins the refusal of a mirror-served run that the seeded
+	// library cannot satisfy. Without it such a run must succeed, so a probe
+	// cannot pass by failing before it reaches the mirror.
+	contentErr string
 }
 
 // Placeholders resolved from the seeded mirror, so probes reference rows that
@@ -410,10 +414,13 @@ const (
 	probeItemKey       = "{item}"
 	probeCollectionKey = "{collection}"
 	probeTempFile      = "{tmpfile}"
+	probeOutputDir     = "{outdir}"
 )
 
 var capabilityOfflineProbes = map[string]capabilityOfflineProbe{
 	// Live-plane reads.
+	"groups list":    {routes: map[string][]string{"live": {"groups", "list", "--data-source", "live"}}},
+	"groups inspect": {routes: map[string][]string{"live": {"groups", "inspect", "12345", "--data-source", "live"}}},
 	// searches run evaluates a saved search live; its local route evaluates
 	// the seeded (supported) PRBESK22 definition against the mirror.
 	"searches run": {
@@ -437,6 +444,7 @@ var capabilityOfflineProbes = map[string]capabilityOfflineProbe{
 	// items fulltext is local-first with a live --refresh escape, so neither
 	// plane is required on its own and only the named routes carry claims.
 	"items fulltext": {
+		contentErr: "no local full text for item", // the demo library has no PDF text
 		routes: map[string][]string{
 			"local":   {"items", "fulltext", probeItemKey, "--data-source", "local"},
 			"refresh": {"items", "fulltext", probeItemKey, "--refresh"},
@@ -454,6 +462,7 @@ var capabilityOfflineProbes = map[string]capabilityOfflineProbe{
 		},
 	},
 	// Store-backed reads.
+	"export snapshot":   {routes: map[string][]string{"local": {"export", "snapshot", "--data-source", "local", "--output", probeOutputDir}}},
 	"library health":    {args: []string{"library", "health"}},
 	"library stats":     {args: []string{"library", "stats"}},
 	"library prisma":    {args: []string{"library", "prisma"}},
@@ -482,9 +491,6 @@ var capabilityOfflineProbes = map[string]capabilityOfflineProbe{
 	},
 	// Mirror readers that refuse an unsynced library through the shared
 	// precondition_unmet envelope. Each reads only the synced store.
-	"items retract-check": {
-		skip: "checks every DOI against Crossref's Retraction Watch data, a plane no precondition in this vocabulary describes",
-	},
 	"items stale":        {args: []string{"items", "stale"}},
 	"items venues":       {args: []string{"items", "venues"}},
 	"items authors":      {args: []string{"items", "authors"}},
@@ -492,16 +498,14 @@ var capabilityOfflineProbes = map[string]capabilityOfflineProbe{
 	"library wrapped":    {args: []string{"library", "wrapped"}},
 	"items find":         {args: []string{"items", "find", "--doi", "10.1/x"}},
 	"collections stats":  {args: []string{"collections", "stats", probeCollectionKey}},
-	"collections bundle": {args: []string{"collections", "bundle", probeCollectionKey, "--output-dir", probeTempFile}},
-	"export snapshot verify": {
-		skip: "verifies a lockfile artifact produced by a prior export run; its own tests cover the offline read",
-	},
-	"import discover": {
-		skip: "chases citations through external metadata providers, a plane no precondition in this vocabulary describes",
-	},
+	"collections bundle": {args: []string{"collections", "bundle", probeCollectionKey, "--output-dir", probeOutputDir}},
 	// Refuses on the missing mirror before any provider request or output write.
 	// {tmpfile} already exists, so --overwrite gets past the manifest guard.
-	"import monitor": {args: []string{"import", "monitor", "--author", "0000-0002-1825-0097", "--since", "2026-01-01", "--output", probeTempFile, "--overwrite"}},
+	"import monitor": {
+		args: []string{"import", "monitor", "--author", "0000-0002-1825-0097", "--since", "2026-01-01", "--output", probeTempFile, "--overwrite"},
+		// Past the mirror gate the run asks OpenAlex, which the test refuses.
+		contentErr: "fetching OpenAlex works",
+	},
 	// Classify the package directory, which holds no PDFs, against the mirror.
 	"import scan":    {args: []string{"import", "scan", "."}},
 	"import resolve": {args: []string{"import", "resolve", "."}},
@@ -510,18 +514,126 @@ var capabilityOfflineProbes = map[string]capabilityOfflineProbe{
 	"searches materialize": {args: []string{"searches", "materialize", "PRBESK22", "--to", probeCollectionKey, "--dry-run"}},
 }
 
-func init() {
-	for path, entry := range capabilityOverrides {
-		if entry.WriteTarget == "" && entry.Operation != "write" {
-			continue
-		}
-		if _, ok := capabilityOfflineProbes[path]; ok {
-			continue
-		}
-		capabilityOfflineProbes[path] = capabilityOfflineProbe{
-			skip: "write route; a missing key is enforced by the apply-time write guard, not by offline behaviour",
-		}
-	}
+const (
+	exemptWrite       = "write: a missing setup is refused by the apply-time write guard, which is not an offline read claim"
+	exemptLibraryRead = "library read with no precondition: either plane can serve it, so there is no claim to verify"
+	exemptLocalState  = "reads or writes only this installation (credentials, profiles, journal, feedback, setup); no Zotero plane to claim"
+	exemptProbe       = "reports on the setup itself, so an unreachable Zotero is a result rather than an unmet precondition"
+	exemptNoClaim     = "declares no precondition; its planes depend on arguments, a spec or a vault"
+)
+
+// capabilityOfflineExempt names every runnable command the offline test does
+// not run, and why.
+var capabilityOfflineExempt = map[string]string{
+	"analytics":                       exemptLibraryRead,
+	"annotations export":              exemptLibraryRead,
+	"annotations search":              exemptLibraryRead,
+	"annotations timeline":            exemptLibraryRead,
+	"attachments add":                 exemptWrite,
+	"attachments strip-write-markers": exemptWrite,
+	"auth logout":                     exemptLocalState,
+	"auth set-token":                  exemptLocalState,
+	"auth status":                     exemptLocalState,
+	"collections create":              exemptWrite,
+	"collections delete":              exemptWrite,
+	"collections gaps":                exemptLibraryRead,
+	"collections get":                 exemptLibraryRead,
+	"collections items":               exemptLibraryRead,
+	"collections list":                exemptLibraryRead,
+	"collections move":                exemptWrite,
+	"collections subcollections":      exemptLibraryRead,
+	"collections tags":                exemptLibraryRead,
+	"collections top":                 exemptLibraryRead,
+	"collections update":              exemptWrite,
+	"creators audit fix":              exemptWrite,
+	"creators rename":                 exemptWrite,
+	"demo":                            exemptLocalState,
+	"desktop status":                  exemptProbe,
+	"desktop wait":                    exemptProbe,
+	"doctor":                          exemptProbe,
+	"export":                          exemptLibraryRead,
+	"export snapshot verify":          "verifies a lockfile artifact produced by a prior export run; its own tests cover the offline read",
+	"feedback":                        exemptLocalState,
+	"feedback list":                   exemptLocalState,
+	"import":                          exemptWrite,
+	"import apply":                    exemptWrite,
+	"import arxiv":                    exemptWrite,
+	"import discover":                 "chases citations through external metadata providers, a plane no precondition in this vocabulary describes",
+	"import doi":                      exemptWrite,
+	"import file":                     exemptWrite,
+	"import isbn":                     exemptWrite,
+	"import pdf":                      exemptWrite,
+	"import pmid":                     exemptWrite,
+	"import snapshot":                 exemptWrite,
+	"import url":                      exemptWrite,
+	"init":                            exemptLocalState,
+	"items add-to-collection":         exemptWrite,
+	"items annotations":               exemptLibraryRead,
+	"items children":                  exemptLibraryRead,
+	"items collections-of":            exemptLibraryRead,
+	"items create":                    exemptWrite,
+	"items delete":                    exemptWrite,
+	"items duplicates resolve":        exemptWrite,
+	"items enrich":                    exemptWrite,
+	"items get":                       exemptLibraryRead,
+	"items list":                      exemptLibraryRead,
+	"items move":                      exemptWrite,
+	"items new":                       exemptWrite,
+	"items open":                      exemptNoClaim,
+	"items preprint-check":            exemptLibraryRead,
+	"items preprint-check fix":        exemptWrite,
+	"items recent":                    exemptLibraryRead,
+	"items restore":                   exemptWrite,
+	"items retract-check":             "checks every DOI against Crossref's Retraction Watch data, a plane no precondition in this vocabulary describes",
+	"items tags":                      exemptLibraryRead,
+	"items tags add":                  exemptWrite,
+	"items tags list":                 exemptLibraryRead,
+	"items tags remove":               exemptWrite,
+	"items top":                       exemptLibraryRead,
+	"items trash":                     exemptLibraryRead,
+	"items trash empty":               exemptWrite,
+	"items update":                    exemptWrite,
+	"journal list":                    exemptLocalState,
+	"journal show":                    exemptLocalState,
+	"journal undo":                    exemptWrite,
+	"profile delete":                  exemptLocalState,
+	"profile list":                    exemptLocalState,
+	"profile save":                    exemptLocalState,
+	"profile show":                    exemptLocalState,
+	"profile use":                     exemptLocalState,
+	"reading-list":                    exemptLibraryRead,
+	"reading-list add":                exemptWrite,
+	"reading-list done":               exemptWrite,
+	"reading-list start":              exemptWrite,
+	"schema creator-fields":           exemptNoClaim,
+	"schema drift":                    exemptNoClaim,
+	"schema item-fields":              exemptNoClaim,
+	"schema item-type-creator-types":  exemptNoClaim,
+	"schema item-type-fields":         exemptNoClaim,
+	"schema item-types":               exemptNoClaim,
+	"search":                          exemptLibraryRead,
+	"searches get":                    exemptLibraryRead,
+	"searches list":                   exemptLibraryRead,
+	"sync":                            exemptNoClaim,
+	"tags audit fix":                  exemptWrite,
+	"tags delete":                     exemptWrite,
+	"tags get":                        exemptLibraryRead,
+	"tags list":                       exemptLibraryRead,
+	"tags prune":                      exemptWrite,
+	"tags rename":                     exemptWrite,
+	"tail":                            exemptNoClaim,
+	"vault audit":                     exemptNoClaim,
+	"vault conflicts":                 exemptNoClaim,
+	"vault pull":                      exemptWrite,
+	"vault push":                      exemptWrite,
+	"vault resolve":                   exemptWrite,
+	"vault sync":                      exemptWrite,
+	"version":                         exemptLocalState,
+	"watch":                           exemptNoClaim,
+	"which":                           exemptLocalState,
+	"workflow archive":                exemptNoClaim,
+	"workflow run":                    exemptNoClaim,
+	"workflow status":                 exemptLocalState,
 }
 
 func TestNoteTemplateCapabilityDeclaresConditionalDataSources(t *testing.T) {
@@ -583,21 +695,23 @@ func TestBibcheckCapabilityScopesBetterBibTeXToCitekeyRoute(t *testing.T) {
 //     degradation; failing for another reason means the mirror could have
 //     served it and the entry over-claims.
 func TestCapabilityRequiresMatchesOfflineBehaviour(t *testing.T) {
+	registered := map[string]bool{}
 	for _, entry := range buildCapabilityRegistry(RootCmd()) {
-		if len(entry.Requires) == 0 && len(entry.Routes) == 0 {
-			// Declares nothing, so there is no claim to verify.
+		registered[entry.Path] = true
+		probe, probed := capabilityOfflineProbes[entry.Path]
+		reason, exempt := capabilityOfflineExempt[entry.Path]
+		if probed == exempt {
+			t.Errorf("capability %q (requires %v) needs exactly one of capabilityOfflineProbes or capabilityOfflineExempt", entry.Path, entry.Requires)
+			continue
+		}
+		if exempt {
+			if reason == "" {
+				t.Errorf("capabilityOfflineExempt[%q] gives no reason", entry.Path)
+			}
 			continue
 		}
 		if len(entry.Requires) == 0 && !anyRouteDeclares(entry.Routes) {
 			t.Errorf("capability %q declares neither top-level preconditions nor any route precondition; the entry claims nothing", entry.Path)
-			continue
-		}
-		probe, ok := capabilityOfflineProbes[entry.Path]
-		if !ok {
-			t.Errorf("capability %q declares %v but has no offline probe; add one to capabilityOfflineProbes so the claim stays verified", entry.Path, entry.Requires)
-			continue
-		}
-		if probe.skip != "" {
 			continue
 		}
 		for _, route := range entry.Routes {
@@ -630,6 +744,11 @@ func TestCapabilityRequiresMatchesOfflineBehaviour(t *testing.T) {
 			})
 		}
 	}
+	for _, path := range slices.Concat(slices.Collect(maps.Keys(capabilityOfflineProbes)), slices.Collect(maps.Keys(capabilityOfflineExempt))) {
+		if !registered[path] {
+			t.Errorf("offline probe or exemption %q does not name a runnable command", path)
+		}
+	}
 }
 
 func anyRouteDeclares(routes []capabilityRoute) bool {
@@ -658,6 +777,13 @@ func assertCapabilityOfflineClaim(t *testing.T, path, via string, requires []str
 		if planeFailure {
 			t.Fatalf("%s (route %q) declares %v, which includes a mirror-served plane, but it failed offline on the plane: %s\noutput: %s",
 				path, via, requires, detail, out)
+		}
+		switch {
+		case probe.contentErr == "" && err != nil:
+			t.Fatalf("%s (route %q) declares %v but the probe failed before showing the mirror serves it: %v\noutput: %s",
+				path, via, requires, err, out)
+		case probe.contentErr != "" && (err == nil || !strings.Contains(err.Error(), probe.contentErr)):
+			t.Fatalf("%s (route %q): want the content refusal %q, got %v\noutput: %s", path, via, probe.contentErr, err, out)
 		}
 		return
 	}
@@ -797,6 +923,8 @@ func resolveProbeArgs(t *testing.T, args []string, fixture capabilityProbeFixtur
 			out = append(out, fixture.itemKey)
 		case probeCollectionKey:
 			out = append(out, fixture.collectionKey)
+		case probeOutputDir:
+			out = append(out, filepath.Join(t.TempDir(), "bundle"))
 		case probeTempFile:
 			path := filepath.Join(t.TempDir(), "manuscript.tex")
 			if err := os.WriteFile(path, []byte(`\cite{probeKey}`), 0o600); err != nil {
@@ -857,8 +985,10 @@ func TestFileWritersReportLocalFileWriteTarget(t *testing.T) {
 	}
 }
 
-// Destructive has one definition: the change cannot be undone by `journal undo`.
-func TestCapabilityDestructiveSetIsTheUndoBoundary(t *testing.T) {
+// Destructive is the --allow-destructive consent boundary: the command removes
+// or overwrites data that zotio cannot restore. It is not the set of changes
+// `journal undo` refuses, which also holds edits such as `items update`.
+func TestCapabilityDestructiveSetIsTheConsentBoundary(t *testing.T) {
 	want := []string{
 		"collections delete",
 		"creators audit fix",

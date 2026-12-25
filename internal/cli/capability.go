@@ -92,6 +92,15 @@ var connectorTemplateCreateCapability = capabilityEntry{
 	},
 }
 
+// liveOnlySourceCapability describes reads that accept --data-source auto or
+// live and never the mirror.
+var liveOnlySourceCapability = capabilityEntry{
+	Routes: []capabilityRoute{
+		{Via: "default"},
+		{Via: "live", Requires: []string{preconditionLiveLocalAPI}},
+	},
+}
+
 // capabilityOverrides carries the safety-critical metadata that cannot be
 // derived from Cobra annotations: preconditions, write targets, and
 // destructiveness. Keys are full command paths (root name stripped). The
@@ -113,6 +122,12 @@ var capabilityOverrides = map[string]capabilityEntry{
 			{Via: "live", Requires: []string{preconditionLiveLocalAPI}},
 		},
 	},
+	// Group discovery has no mirror: both commands refuse --data-source local.
+	// The default reads whichever API the base URL names (desktop or Web), so
+	// neither precondition holds unconditionally; the live route records that
+	// the mirror cannot serve them.
+	"groups list":    liveOnlySourceCapability,
+	"groups inspect": liveOnlySourceCapability,
 	// Reads that need the live Zotero desktop / local API.
 	// `items file` resolves /items/{key}/file/view/url, a local-API-only
 	// endpoint the Web API does not serve.
@@ -444,6 +459,8 @@ func dataSourcesForRequires(requires []string) []string {
 // registrySkip lists helper commands excluded from the registry: shell
 // completion, the help topic, and the two introspection emitters (which
 // would otherwise describe themselves).
+// Keys are full command paths, so a command that only shares a leaf name
+// (`items capabilities`) is still classified.
 var registrySkip = map[string]bool{"help": true, "completion": true, "capabilities": true, "agent-context": true}
 
 // baseCapabilityOperation derives the default operation from the
@@ -471,11 +488,12 @@ func walkRunnableCommands(rootCmd *cobra.Command, visit func(path string, cmd *c
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
 		for _, sub := range c.Commands() {
-			if sub.Hidden || registrySkip[sub.Name()] {
+			path := strings.TrimPrefix(sub.CommandPath(), rootCmd.Name()+" ")
+			if sub.Hidden || registrySkip[path] {
 				continue
 			}
 			if sub.Runnable() {
-				visit(strings.TrimPrefix(sub.CommandPath(), rootCmd.Name()+" "), sub)
+				visit(path, sub)
 			}
 			walk(sub)
 		}
@@ -583,9 +601,12 @@ func CommandLocalOnly(path string) bool {
 //
 //   - supports-dry-run: true for every operation write and every command that
 //     writes local files; false for the commands that reject --dry-run.
-//   - destructive / requires-allow-destructive: the registry's single
-//     definition, a change `journal undo` cannot reverse. The claim must match
-//     the gate that runs. `creators rename`, `creators audit fix` and
+//   - destructive / requires-allow-destructive: the command needs
+//     --allow-destructive because it removes or overwrites data that zotio
+//     cannot restore. This is a consent boundary, not the undo boundary: some
+//     non-destructive edits (`items update`, `collections update`,
+//     `collections move`) cannot be undone by `journal undo` either. The claim
+//     must match the gate that runs. `creators rename`, `creators audit fix` and
 //     `vault resolve` are pending --allow-destructive enforcement in this
 //     branch (Phase 2); the claim stays and the enforcement follows.
 //   - default-max-changes / default-max-changes-agent: the --max-changes cap
@@ -660,7 +681,9 @@ Commands with more than one write route carry a routes list where each route
 names its own preconditions; the top-level requires and write_target describe
 the default route (the first entry in routes).
 
-A destructive command makes a change "journal undo" cannot reverse. A command
+A destructive command removes or overwrites data that zotio cannot restore, so
+it needs --allow-destructive. Not destructive does not mean undoable: "journal
+undo" also refuses some other edits, such as field overwrites. A command
 that writes local files you name (an export, a report, a baseline) keeps
 operation read and reports write_target local_file.`,
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -23,6 +23,12 @@
         "name"
       ],
       "type": "object"
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false
     }
   },
   {
@@ -41,6 +47,12 @@
       },
       "required": [],
       "type": "object"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": true
     }
   },
   {
@@ -50,6 +62,12 @@
       "properties": {},
       "required": [],
       "type": "object"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": true
     }
   },
   {
@@ -80,6 +98,12 @@
         "query"
       ],
       "type": "object"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": true
     }
   },
   {
@@ -96,6 +120,12 @@
         "query"
       ],
       "type": "object"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": true
     }
   },
   {
@@ -182,6 +212,12 @@
         "steps"
       ],
       "type": "object"
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false
     }
   }
 ]

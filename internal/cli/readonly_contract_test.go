@@ -26,17 +26,26 @@
 // surfaces read to advertise readOnlyHint=false and destructiveHint=true. The
 // test requires the annotation and the allowlist to name the same commands.
 //
+// The walk follows every reference to a package function or concrete method,
+// called or taken as a value, so it needs type information: the package is
+// type-checked with empty stand-ins for its imports, which resolves everything
+// declared here. A RunE it cannot resolve to a body fails the test.
+//
 // Limits worth knowing: reachability through interface methods and function
-// values is not resolved, so a pass is strong evidence rather than proof.
+// variables is not resolved, so a pass is strong evidence rather than proof.
 
 package cli
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -111,14 +120,30 @@ type cliPackage struct {
 	fset  *token.FileSet
 	files map[string]*ast.File
 	funcs map[string]*ast.FuncDecl
-	owner map[string]string
+	info  *types.Info
+	// decls holds every function and method body, keyed by its object.
+	decls map[types.Object]*ast.FuncDecl
+}
+
+// emptyImporter stands in for every import: only the package's own functions
+// and methods are walked.
+type emptyImporter map[string]*types.Package
+
+func (m emptyImporter) Import(path string) (*types.Package, error) {
+	if pkg := m[path]; pkg != nil {
+		return pkg, nil
+	}
+	pkg := types.NewPackage(path, path[strings.LastIndex(path, "/")+1:])
+	pkg.MarkComplete()
+	m[path] = pkg
+	return pkg, nil
 }
 
 type readOnlyCmd struct {
 	ctor        string
 	use         string
 	file        string
-	run         *ast.FuncLit
+	runs        []ast.Expr // every RunE/Run value the constructor sets
 	writesFiles bool
 }
 
@@ -136,7 +161,8 @@ func loadCLIPackage(t *testing.T) *cliPackage {
 		fset:  token.NewFileSet(),
 		files: map[string]*ast.File{},
 		funcs: map[string]*ast.FuncDecl{},
-		owner: map[string]string{},
+		info:  &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}},
+		decls: map[types.Object]*ast.FuncDecl{},
 	}
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -158,7 +184,20 @@ func loadCLIPackage(t *testing.T) *cliPackage {
 				continue
 			}
 			p.funcs[fn.Name.Name] = fn
-			p.owner[fn.Name.Name] = name
+		}
+	}
+	files := make([]*ast.File, 0, len(p.files))
+	for _, name := range slices.Sorted(maps.Keys(p.files)) {
+		files = append(files, p.files[name])
+	}
+	// The stand-in imports make external references errors; they are expected.
+	conf := types.Config{Importer: emptyImporter{}, Error: func(error) {}}
+	_, _ = conf.Check("zotio/internal/cli", p.fset, files, p.info)
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
+				p.decls[p.info.Defs[fn.Name]] = fn
+			}
 		}
 	}
 	if len(p.funcs) < 500 {
@@ -191,7 +230,7 @@ func (p *cliPackage) readOnlyCommands() []readOnlyCmd {
 					ctor:        fn.Name.Name,
 					use:         use,
 					file:        file,
-					run:         runEBody(lit),
+					runs:        runEValues(fn, lit),
 					writesFiles: annos["mcp:writes-files"] == "true",
 				})
 				return true
@@ -283,56 +322,93 @@ func basicString(e ast.Expr) string {
 	return strings.Trim(lit.Value, "`\"")
 }
 
-// runEBody is the right entry point for reachability. A parent group's
+// runEValues is the right entry point for reachability. A parent group's
 // constructor calls its children's constructors, so entering at the constructor
 // makes `journal` look like it reaches `journal undo`'s writes.
-func runEBody(lit *ast.CompositeLit) *ast.FuncLit {
+func runEValues(ctor *ast.FuncDecl, lit *ast.CompositeLit) []ast.Expr {
+	isRun := func(name string) bool { return name == "RunE" || name == "Run" }
+	var out []ast.Expr
 	for _, el := range lit.Elts {
 		kv, ok := el.(*ast.KeyValueExpr)
 		if !ok {
 			continue
 		}
-		key, ok := kv.Key.(*ast.Ident)
-		if !ok || (key.Name != "RunE" && key.Name != "Run") {
-			continue
+		if key, ok := kv.Key.(*ast.Ident); ok && isRun(key.Name) {
+			out = append(out, kv.Value)
 		}
-		if fl, ok := kv.Value.(*ast.FuncLit); ok {
-			return fl
+	}
+	ast.Inspect(ctor.Body, func(n ast.Node) bool {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != len(assign.Rhs) {
+			return true
 		}
+		for i, lhs := range assign.Lhs {
+			if sel, ok := lhs.(*ast.SelectorExpr); ok && isRun(sel.Sel.Name) {
+				out = append(out, assign.Rhs[i])
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// declOf resolves a reference to a function or concrete method of this package.
+func (p *cliPackage) declOf(e ast.Expr) *ast.FuncDecl {
+	switch v := e.(type) {
+	case *ast.Ident:
+		if fn, ok := p.info.Uses[v].(*types.Func); ok {
+			return p.decls[fn.Origin()]
+		}
+	case *ast.SelectorExpr:
+		return p.declOf(v.Sel)
 	}
 	return nil
 }
 
-func (p *cliPackage) sinksFrom(c readOnlyCmd) []writeSink {
-	if c.run == nil {
-		return nil
+// runBody resolves one RunE value: a literal, a named function or method, or a
+// call to a factory, whose whole body is then walked. nil means unresolved.
+func (p *cliPackage) runBody(e ast.Expr) *ast.BlockStmt {
+	if lit, ok := e.(*ast.FuncLit); ok {
+		return lit.Body
 	}
-	var out []writeSink
-	out = append(out, p.markers(c.run.Body, c.ctor+" (inline RunE)", c.file)...)
+	if call, ok := e.(*ast.CallExpr); ok {
+		e = call.Fun
+	}
+	if fn := p.declOf(e); fn != nil {
+		return fn.Body
+	}
+	return nil
+}
 
-	seen := map[string]bool{}
+// sinksFrom walks c's RunE values; unresolved holds the ones it cannot follow.
+func (p *cliPackage) sinksFrom(c readOnlyCmd) (out []writeSink, unresolved []string) {
+	seen := map[*ast.FuncDecl]bool{}
 	var walk func(ast.Node)
 	walk = func(n ast.Node) {
 		ast.Inspect(n, func(x ast.Node) bool {
-			call, ok := x.(*ast.CallExpr)
+			id, ok := x.(*ast.Ident)
 			if !ok {
 				return true
 			}
-			id, ok := call.Fun.(*ast.Ident)
-			if !ok || seen[id.Name] {
+			fn := p.declOf(id)
+			if fn == nil || seen[fn] {
 				return true
 			}
-			fn := p.funcs[id.Name]
-			if fn == nil || fn.Body == nil {
-				return true
-			}
-			seen[id.Name] = true
-			out = append(out, p.markers(fn.Body, id.Name, p.owner[id.Name])...)
+			seen[fn] = true
+			out = append(out, p.markers(fn.Body, fn.Name.Name, p.fset.Position(fn.Pos()).Filename)...)
 			walk(fn.Body)
 			return true
 		})
 	}
-	walk(c.run.Body)
+	for _, run := range c.runs {
+		body := p.runBody(run)
+		if body == nil {
+			unresolved = append(unresolved, fmt.Sprintf("%s:%d %s", c.file, p.fset.Position(run.Pos()).Line, types.ExprString(run)))
+			continue
+		}
+		out = append(out, p.markers(body, c.ctor+" (RunE)", c.file)...)
+		walk(body)
+	}
 
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].file != out[j].file {
@@ -340,7 +416,7 @@ func (p *cliPackage) sinksFrom(c readOnlyCmd) []writeSink {
 		}
 		return out[i].line < out[j].line
 	})
-	return out
+	return out, unresolved
 }
 
 func (p *cliPackage) markers(body ast.Node, fnName, file string) []writeSink {
@@ -392,7 +468,10 @@ func TestReadOnlyCommandsReachNoWriteSink(t *testing.T) {
 
 	claimed := map[string]bool{}
 	for _, c := range cmds {
-		sinks := p.sinksFrom(c)
+		sinks, unresolved := p.sinksFrom(c)
+		for _, u := range unresolved {
+			t.Errorf("%s (%q) sets a RunE this walk cannot resolve, so its writes are unchecked: %s", c.ctor, c.use, u)
+		}
 		reason, writer := readOnlyWriters[c.ctor]
 		dispatchReason, dispatcher := readOnlyDispatchers[c.ctor]
 		if writer || dispatcher {

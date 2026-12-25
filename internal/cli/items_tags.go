@@ -16,15 +16,12 @@ func newItemsTagsCmd(flags *rootFlags) *cobra.Command {
 		Short: "Get or manage tags for a specific item",
 		// Keep the legacy bare read as a deprecated alias while exposing read/write subcommands.
 		Example: "  zotio items tags list ABCD2345",
-		// ArbitraryArgs lets the bare-read alias accept an itemKey even when the group is run without its parent (subcommands still match first).
-		Args:        cobra.ArbitraryArgs,
+		// An explicit validator lets the bare-read alias accept an itemKey even when the group is run without its parent (subcommands still match first).
+		Args:        cobra.MaximumNArgs(1),
 		Annotations: map[string]string{"zotio:endpoint": "items.tags", "zotio:method": "GET", "zotio:path": "/items/{itemKey}/tags", "mcp:read-only": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return cmd.Help()
-			}
-			if len(args) > 1 {
-				return usageErr(fmt.Errorf("expected at most one item key"))
 			}
 			fmt.Fprintln(cmd.ErrOrStderr(), `note: "items tags <key>" is deprecated; use "items tags list <key>"`)
 			return runItemTagsRead(cmd, flags, args[0])
