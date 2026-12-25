@@ -320,6 +320,9 @@ func TestAnalyticsGainsResultsWrapper(t *testing.T) {
 			t.Fatalf("seed %s: %v", key, err)
 		}
 	}
+	if err := db.SaveSyncState("items", "", 1); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}

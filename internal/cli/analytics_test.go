@@ -306,6 +306,9 @@ func TestAnalyticsCommandReportsFilteredItemTypeCount(t *testing.T) {
 			t.Fatalf("seed %s: %v", key, err)
 		}
 	}
+	if err := db.SaveSyncState("items", "", 1); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
@@ -524,6 +527,9 @@ func TestAnalyticsCommandGroupByPlainReturnsTabSeparated(t *testing.T) {
 			t.Fatalf("seed %s: %v", key, err)
 		}
 	}
+	if err := db.SaveSyncState("items", "", 1); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
@@ -572,6 +578,9 @@ func TestAnalyticsCommandGroupByCSVReturnsCommaSeparated(t *testing.T) {
 			t.Fatalf("seed %s: %v", key, err)
 		}
 	}
+	if err := db.SaveSyncState("items", "", 1); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
@@ -616,6 +625,9 @@ func TestAnalyticsCommandGroupBySelectNarrowsFields(t *testing.T) {
 			db.Close()
 			t.Fatalf("seed %s: %v", key, err)
 		}
+	}
+	if err := db.SaveSyncState("items", "", 1); err != nil {
+		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
@@ -663,6 +675,9 @@ func TestAnalyticsCommandCompactKeepsRowKeyFields(t *testing.T) {
 			db.Close()
 			t.Fatalf("seed %s: %v", key, err)
 		}
+	}
+	if err := db.SaveSyncState("items", "", 1); err != nil {
+		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
@@ -720,6 +735,9 @@ func TestAnalyticsCommandMetaGroupByPresentAndAbsent(t *testing.T) {
 	if err := db.Upsert("collections", "COL1", json.RawMessage(`{"key":"COL1"}`)); err != nil {
 		db.Close()
 		t.Fatalf("seed collections: %v", err)
+	}
+	if err := db.SaveSyncState("items", "", 1); err != nil {
+		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
@@ -825,6 +843,30 @@ func TestAnalyticsLeavesOutAnItemJustTrashed(t *testing.T) {
 		got, err := analyticsScopeForType(db, scope[0], scope[1])
 		if err != nil || len(got.rows) != 1 {
 			t.Errorf("scope %v = %d rows, %v; want the one item that is not trashed", scope, len(got.rows), err)
+		}
+	}
+}
+
+// A cached live read creates the mirror with a few rows and no sync state.
+func TestAnalyticsRefusesAMirrorWithoutAnItemsSync(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	db, err := store.OpenWithContext(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Upsert("items", "ABCD2345", json.RawMessage(`{"key":"ABCD2345","data":{"itemType":"book"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--type", "items"}, {"--item-type", "book"}, {"--type", "items", "--group-by", "year"}} {
+		cmd := newAnalyticsCmd(&rootFlags{asJSON: true})
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs(append(args, "--db", path))
+		if err := cmd.Execute(); ExitCode(err) != 9 {
+			t.Errorf("analytics %v = %v (exit %d), want 9", args, err, ExitCode(err))
 		}
 	}
 }
