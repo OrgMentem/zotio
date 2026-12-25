@@ -4,15 +4,12 @@ package cli
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
-
-	"zotio/internal/client"
 )
 
 type annotationExportItem struct {
@@ -296,53 +293,6 @@ func fetchZoteroItems(c zoteroGetter, path string, params map[string]string, max
 		all = all[:maxItems]
 	}
 	return all, nil
-}
-
-func fetchResolvedZoteroItems(ctx context.Context, c *client.Client, flags *rootFlags, path string, params map[string]string, maxItems int) ([]map[string]any, DataProvenance, error) {
-	all := make([]map[string]any, 0)
-	start := 0
-	pageSize := 100
-	var provenance DataProvenance
-	for {
-		if maxItems > 0 {
-			remaining := maxItems - len(all)
-			if remaining <= 0 {
-				break
-			}
-			if remaining < pageSize {
-				pageSize = remaining
-			} else {
-				pageSize = 100
-			}
-		}
-		pageParams := cloneStringMap(params)
-		pageParams["limit"] = fmt.Sprintf("%d", pageSize)
-		pageParams["start"] = fmt.Sprintf("%d", start)
-		data, prov, err := resolveRead(ctx, c, flags, "items", false, path, pageParams, nil)
-		if err != nil {
-			return nil, DataProvenance{}, err
-		}
-		if start == 0 {
-			provenance = prov
-			flags = pinDataSource(flags, prov.Source)
-		}
-		items, err := decodeZoteroItems(data)
-		if err != nil {
-			return nil, DataProvenance{}, err
-		}
-		if len(items) == 0 {
-			break
-		}
-		all = append(all, items...)
-		if len(items) < pageSize {
-			break
-		}
-		start += len(items)
-	}
-	if maxItems > 0 && len(all) > maxItems {
-		all = all[:maxItems]
-	}
-	return all, provenance, nil
 }
 
 // annotationEnvelopeJSON renders v in the {meta, results} read envelope as
