@@ -788,6 +788,17 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **A later edit of a tag or collection list is not hidden in the mirror.** After
   `items update --tags` or `--collections`, it could stay hidden for up to 7 days.
 
+- **`sync` works in every time zone.** Where the zone has no name of its own, for example
+  in Nepal, Iran, Afghanistan and Myanmar, every sync after the first one failed,
+  because the stored sync time could not be read back. Existing mirrors work again.
+
+- **An answer that is not what was asked for is refused**, also with status 200.
+  `sync --fulltext` stored a proxy page as the text of a PDF, `sync` could store an error
+  object as an item, and `tail` took one for "no deletions". If a PDF text is wrong from
+  before, run `zotio sync --full --fulltext` once.
+
+- **The preview line of `watch` and `tail` lists only items that would change.**
+
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
   "database is locked". It now waits for the other writer.
