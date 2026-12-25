@@ -940,3 +940,33 @@ func TestImportDuplicateChecksNeedAnItemsPass(t *testing.T) {
 		}
 	}
 }
+
+// Two files of one paper in one run make one item.
+func TestImportPDFSkipsASecondFileOfTheSameDOI(t *testing.T) {
+	const doi = "10.1037/0021-9010.87.4.611"
+	seedImportPDFDuplicateStore(t, "10.1000/other", "PHMIJWH3")
+	t.Setenv("ZOTERO_BASE_URL", "")
+	oldPing := connectorPing
+	t.Cleanup(func() { connectorPing = oldPing })
+	connectorPing = func(context.Context, *connector.Client) error { return nil }
+	first := writeImportPDFFixture(t, t.TempDir(), doiFilename(doi))
+	second := writeImportPDFFixture(t, t.TempDir(), doiFilename(doi))
+	for mode, want := range map[string]string{"skip": "import_pdf_duplicate_skip", "create": importPDFCreateKind} {
+		cmd := newImportPDFCmd(&rootFlags{asJSON: true, maxChanges: -1, configPath: testConfigFile(t, "http://localhost:23119/api/users/0")})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"--on-duplicate", mode, first, second})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("%s: %v; out=%s", mode, err, out.String())
+		}
+		var env mutation.Envelope
+		if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		if ops := env.Plan.Operations; len(ops) != 2 || ops[0].Kind != importPDFCreateKind || ops[1].Kind != want {
+			t.Errorf("--on-duplicate %s: operations = %+v, want the second file as %s", mode, ops, want)
+		}
+	}
+}

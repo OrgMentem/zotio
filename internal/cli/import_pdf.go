@@ -132,16 +132,26 @@ does not pace connector calls.`,
 			}
 			idx, dupWarning := loadImportPDFDuplicateIndex(cmd.Context())
 			type pdfInput struct {
-				path string
-				scan scanResult
+				path      string
+				scan      scanResult
+				sameDOIAs string
 			}
+			newDOIs := map[string]string{} // DOI -> the input that creates its item
 			inputs := make([]pdfInput, 0, len(args))
 			for _, arg := range args {
 				path, err := filepath.Abs(arg)
 				if err != nil {
 					return usageErr(fmt.Errorf("resolving PDF path %q: %w", arg, err))
 				}
-				inputs = append(inputs, pdfInput{path: path, scan: classifyPDF(cmd.Context(), path, idx, nil)})
+				in := pdfInput{path: path, scan: classifyPDF(cmd.Context(), path, idx, nil)}
+				if doi := strings.ToLower(normalizeDOI(in.scan.DOI)); doi != "" && !isImportPDFDuplicate(in.scan) && dupMode != "create" {
+					if first, seen := newDOIs[doi]; seen {
+						in.sameDOIAs = first
+					} else {
+						newDOIs[doi] = path
+					}
+				}
+				inputs = append(inputs, in)
 			}
 			// A key, or a name that exists, is filed by the connector session
 			// itself; only a name to create needs the Web API afterwards.
@@ -159,6 +169,7 @@ does not pace connector calls.`,
 						LagSpent:          &lagSpent,
 						OnDuplicate:       dupMode,
 						Duplicate:         in.scan,
+						SameDOIAs:         in.sameDOIAs,
 					}))
 				}
 				return ops
@@ -264,6 +275,9 @@ type importPDFOptions struct {
 	// Duplicate is import scan's classification of this file against the
 	// synced library, computed once per file before any connector call.
 	Duplicate scanResult
+	// SameDOIAs is the earlier file of this run that creates the item of the
+	// same DOI; this file is then skipped.
+	SameDOIAs string
 }
 
 // importPDFOp builds a recognition op with none of the standalone command's
@@ -287,6 +301,17 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 			kind = "import_pdf_duplicate_skip"
 		case "attach":
 			kind = "import_pdf_duplicate_attach"
+		}
+	}
+	if opts.SameDOIAs != "" {
+		return mutation.Op{
+			ID: fmt.Sprintf("import.pdf.%03d", index), Key: path, Kind: "import_pdf_duplicate_skip", Changes: changes,
+			Apply: func() (string, any, error) {
+				return "skipped", importPDFResult{
+					File: path, Status: "skipped_duplicate", DOI: opts.Duplicate.DOI,
+					DuplicateNote: fmt.Sprintf("DOI %s is also the DOI of %s, which creates the item in this run; attach this file to that item, or use --on-duplicate create", opts.Duplicate.DOI, filepath.Base(opts.SameDOIAs)),
+				}, nil
+			},
 		}
 	}
 	if opts.Collection != "" {
