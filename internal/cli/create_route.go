@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -63,6 +64,16 @@ func createBatchWriteToken(operation, batchPosition string, payload any) string 
 		raw = []byte(fmt.Sprintf("%v", payload))
 	}
 	return writeToken(operation, batchPosition, string(raw))
+}
+
+// createItemWriteToken leaves out accessDate, the day of the run: a rerun after
+// midnight is still the same request.
+func createItemWriteToken(item map[string]any) string {
+	if _, ok := item["accessDate"]; ok {
+		item = maps.Clone(item)
+		delete(item, "accessDate")
+	}
+	return createBatchWriteToken("item.create", "", item)
 }
 
 // connectorForCreate is the connector factory for the single-item route.
@@ -322,7 +333,7 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 			return itemCreateResult{}, fmt.Errorf("missing Web API write client")
 		}
 		data, _, err := webClient.PostWithHeaders("/items", []map[string]any{item}, map[string]string{
-			"Zotero-Write-Token": createBatchWriteToken("item.create", "", item),
+			"Zotero-Write-Token": createItemWriteToken(item),
 		})
 		if err != nil {
 			return itemCreateResult{Via: "web"}, classifyAPIError(err, flags)
