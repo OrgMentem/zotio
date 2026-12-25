@@ -144,7 +144,12 @@ func newTagsAuditFixCmd(flags *rootFlags) *cobra.Command {
 			// Resolve the key filter before opening the store so a malformed
 			// pipe fails before any read work.
 			var keyFilter map[string]bool
-			if strings.TrimSpace(keysFrom) != "" {
+			if cmd.Flags().Changed("keys-from") {
+				if strings.TrimSpace(keysFrom) == "" {
+					// An unset shell variable must not widen the fix to the
+					// whole library.
+					return usageErr(fmt.Errorf("--keys-from needs a file or '-' for stdin; got an empty value"))
+				}
 				keys, err := resolveKeys(nil, keysFrom, cmd.InOrStdin())
 				if err != nil {
 					return err
