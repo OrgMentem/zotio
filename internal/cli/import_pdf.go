@@ -149,12 +149,14 @@ does not pace connector calls.`,
 			if !collectionIsName {
 				collection, sessionCollection = "", collection
 			}
+			lagSpent := false
 			buildOps := func(conn *connector.Client) []mutation.Op {
 				ops := make([]mutation.Op, 0, len(inputs))
 				for i, in := range inputs {
 					ops = append(ops, importPDFOpWithOptions(cmd, flags, conn, in.path, filepath.Base(in.path), i+1, importPDFOptions{
 						Collection:        collection,
 						SessionCollection: sessionCollection,
+						LagSpent:          &lagSpent,
 						OnDuplicate:       dupMode,
 						Duplicate:         in.scan,
 					}))
@@ -245,6 +247,9 @@ type importPDFOptions struct {
 	// Collection is the name of a collection to create and file the new item
 	// into through the Web API (--collection-name). Empty disables that step.
 	Collection string
+	// LagSpent is shared by a run's PDFs: once one item has not reached the
+	// Web API in time, the others are not waited for.
+	LagSpent *bool
 	// SessionCollection is a verified collection key that the recognition's
 	// own connector save session files the new item into (updateSession),
 	// the way a stored create's session is filed. It is mapped to a desktop
@@ -450,7 +455,7 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 				result.CollectionNote = "not filed: item key could not be resolved (see keys_note)"
 				return "applied", result, nil
 			}
-			collectionKey, status, note := fileImportPDFIntoCollection(flags, result.ItemKey, opts.Collection)
+			collectionKey, status, note := fileImportPDFIntoCollection(cmd.Context(), flags, result.ItemKey, opts)
 			result.CollectionKey = collectionKey
 			result.CollectionNote = note
 			if status != "applied" && status != "no_op" {
@@ -625,21 +630,35 @@ func importPDFNamedCollection(flags *rootFlags, name string) (string, error) {
 // collection when it is absent, like 'items add-to-collection')
 // and adds itemKey to it, reusing the same membership writer as 'items move'
 // (applyItemCollectionMove) instead of a second PATCH path.
-func fileImportPDFIntoCollection(flags *rootFlags, itemKey, name string) (collectionKey, status, note string) {
+func fileImportPDFIntoCollection(ctx context.Context, flags *rootFlags, itemKey string, opts importPDFOptions) (collectionKey, status, note string) {
 	c, err := flags.newWriteClient()
 	if err != nil {
 		return "", "failed", err.Error()
 	}
 	// Looked up again: an earlier PDF of this run may have created it.
-	collectionKey, err = topLevelCollectionKey(c, name)
+	collectionKey, err = topLevelCollectionKey(c, opts.Collection)
 	if err == nil && collectionKey == "" {
-		collectionKey, err = createCollectionByName(c, name)
+		collectionKey, err = createCollectionByName(c, opts.Collection)
 	}
 	if err != nil {
 		return "", "failed", err.Error()
 	}
 	itemPath := replacePathParam("/items/{itemKey}", "itemKey", itemKey)
 	status, reason, err := applyItemCollectionMove(c, itemPath, "", collectionKey)
+	// Zotero has just made the item on this machine; the Web API knows it only
+	// after the next sync, some seconds later.
+	for deadline := pollDeadline(ctx); err != nil && isNotFoundOrLag(err) && (opts.LagSpent == nil || !*opts.LagSpent); {
+		if time.Now().After(deadline) {
+			if opts.LagSpent != nil {
+				*opts.LagSpent = true
+			}
+			break
+		}
+		if sleepErr := sleepWithContext(ctx, connectorReparentPollInterval); sleepErr != nil {
+			break
+		}
+		status, reason, err = applyItemCollectionMove(c, itemPath, "", collectionKey)
+	}
 	switch {
 	case err != nil:
 		note = err.Error()

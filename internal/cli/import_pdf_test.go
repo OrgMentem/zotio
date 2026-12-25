@@ -44,6 +44,7 @@ type fakeImportPDFAPI struct {
 	recognizedTitle string
 	recognizedType  string
 	topItems        []map[string]any
+	lagReads        int              // item reads answered 404 before the item has synced
 	priorItems      []map[string]any // what /items/top lists before the save
 	selection       string           // getSelectedCollection's answer; "" selects My Library
 	children        map[string][]map[string]any
@@ -128,6 +129,11 @@ func (f *fakeImportPDFAPI) handle(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"success":{"0":%q}}`, key)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/users/0/items/"):
 		key := strings.TrimPrefix(r.URL.Path, "/api/users/0/items/")
+		if f.lagReads > 0 {
+			f.lagReads--
+			http.Error(w, "Not found", http.StatusNotFound)
+			return
+		}
 		version := f.itemVersion[key]
 		w.Header().Set("Last-Modified-Version", strconv.Itoa(version))
 		body, _ := json.Marshal(map[string]any{"key": key, "version": version, "data": map[string]any{"key": key, "collections": f.itemCollections[key]}})
@@ -457,6 +463,10 @@ func TestImportPDFCollectionFilesIntoResolvedKey(t *testing.T) {
 	}}
 	f.itemVersion["ITEM001"] = 4
 	f.collections["Existing"] = "COLKEY01"
+	f.lagReads = 2
+	oldInterval := connectorReparentPollInterval
+	connectorReparentPollInterval = time.Millisecond
+	t.Cleanup(func() { connectorReparentPollInterval = oldInterval })
 
 	dir := t.TempDir()
 	path := writeImportPDFFixture(t, dir, "filed.pdf")
