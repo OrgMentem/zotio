@@ -94,6 +94,11 @@ func printMirrorRows(cmd *cobra.Command, flags *rootFlags, data json.RawMessage,
 }
 
 func queryStaleItems(db localQueryStore, days int, noPDF, noAnnotations bool, limit int) ([]map[string]any, error) {
+	query, args := staleItemsQuery(days, noPDF, noAnnotations, limit)
+	return db.QueryRaw(query, args...)
+}
+
+func staleItemsQuery(days int, noPDF, noAnnotations bool, limit int) (string, []any) {
 	conditions := []string{
 		"i.resource_type='items'",
 		store.ItemNotTrashedSQL("i"),
@@ -107,11 +112,13 @@ func queryStaleItems(db localQueryStore, days int, noPDF, noAnnotations bool, li
 	// Children are joined on the indexed parent_key column, which the store
 	// fills from parentItem for both nested and flat payloads. Annotations hang
 	// off attachments, not the top-level item, so they need the attachment hop.
+	// Unary plus keeps the planner on that index: the mirror has no statistics,
+	// and idx_resources_item_type would scan every attachment per item.
 	if applyNoPDF {
 		conditions = append(conditions, `NOT EXISTS (
-	SELECT 1 FROM resources a WHERE a.resource_type='items'
+	SELECT 1 FROM resources a WHERE +a.resource_type='items'
 		AND a.parent_key=i.id
-		AND a.item_type='attachment'
+		AND +a.item_type='attachment'
 		AND json_extract(a.data,'$.data.contentType')='application/pdf'
 		AND `+store.ItemNotTrashedSQL("a")+`
 )`)
@@ -119,8 +126,8 @@ func queryStaleItems(db localQueryStore, days int, noPDF, noAnnotations bool, li
 	if applyNoAnnotations {
 		conditions = append(conditions, `NOT EXISTS (
 	SELECT 1 FROM resources att
-	JOIN resources a ON a.resource_type='items' AND a.parent_key=att.id AND a.item_type='annotation'
-	WHERE att.resource_type='items' AND att.parent_key=i.id
+	JOIN resources a ON +a.resource_type='items' AND a.parent_key=att.id AND +a.item_type='annotation'
+	WHERE +att.resource_type='items' AND att.parent_key=i.id
 		AND `+store.ItemNotTrashedSQL("a")+`
 )`)
 	}
@@ -139,5 +146,5 @@ ORDER BY date_added ASC`, strings.Join(conditions, "\n\tAND "))
 LIMIT ?`
 		args = append(args, limit)
 	}
-	return db.QueryRaw(query, args...)
+	return query, args
 }
