@@ -1042,8 +1042,8 @@ func TestScopeAdoptersRefuseSavedSearchWithoutLiveAPI(t *testing.T) {
 	}
 }
 
-// A cohort names items, not attachments, so --scope narrows --verify-files to
-// the PDF children of the cohort's items. Ignoring the cohort would stat every
+// --scope narrows --verify-files to the PDF children of the cohort's items and to
+// the PDFs it selects themselves. Ignoring the cohort would stat every
 // attachment in the library through the live client after the operator asked
 // for one collection.
 func TestItemsAuditVerifyFilesRespectsScope(t *testing.T) {
@@ -1102,6 +1102,84 @@ func TestItemsAuditVerifyFilesRespectsScope(t *testing.T) {
 	}
 	if len(got.Broken) != 1 || fmt.Sprint(got.Broken[0]["key"]) != "ATIN" {
 		t.Fatalf("scoped broken = %v, want ATIN only", got.Broken)
+	}
+}
+
+// A scope can select a PDF itself. One without a parent used to drop out of every
+// scoped run, so the gate passed over its missing file.
+func TestScopedVerifyFilesChecksTheAttachmentsItSelects(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "gone.pdf")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/items") {
+			fmt.Fprint(w, `[]`)
+			return
+		}
+		fmt.Fprint(w, "file://"+missing)
+	}))
+	t.Cleanup(srv.Close)
+	auditIsolateEnv(t, "http://localhost:23119/api/users/0")
+	pdf := func(key, more string) json.RawMessage {
+		return json.RawMessage(`{"key":"` + key + `","version":1,"data":{"key":"` + key + `","itemType":"attachment","contentType":"application/pdf","linkMode":"imported_file","filename":"a.pdf"` + more + `}}`)
+	}
+	auditSeedDB(t, []json.RawMessage{
+		pdf("ALONEIN2", `,"collections":["CLSCPE22"]`),
+		pdf("ALONEEX2", ``),
+		json.RawMessage(`{"key":"PARENT22","version":1,"data":{"key":"PARENT22","itemType":"book","title":"B"}}`),
+		pdf("CHILDPD2", `,"parentItem":"PARENT22"`),
+	})
+	flags := &rootFlags{asJSON: true, timeout: 2 * time.Second}
+	c, err := flags.newClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirectAuditLocalAPI(t, srv, c)
+	db := auditOpenDB(t)
+
+	for expr, want := range map[string]string{
+		"collection:CLSCPE22": "ALONEIN2",
+		"item:ALONEIN2":       "ALONEIN2",
+		"item:CHILDPD2":       "CHILDPD2",
+		"item:PARENT22":       "CHILDPD2",
+	} {
+		t.Run(expr, func(t *testing.T) {
+			spec, err := parseScopeSpec(expr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope, err := resolveScope(db, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys := map[string]bool{}
+			for _, key := range scope.Keys {
+				keys[key] = true
+			}
+
+			out, err := runItemsAuditVerifyFiles(t, flags, c, 0, scopeSelection{Keys: keys})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var audit struct {
+				Checked int              `json:"checked"`
+				Broken  []map[string]any `json:"broken"`
+			}
+			if err := json.Unmarshal([]byte(out), &audit); err != nil {
+				t.Fatalf("decode %q: %v", out, err)
+			}
+			if audit.Checked != 1 || len(audit.Broken) != 1 || audit.Broken[0]["key"] != want {
+				t.Errorf("items audit = %+v, want only %s checked and broken", audit, want)
+			}
+
+			hc := &healthContext{src: FindingSource{Kind: "local"}, preset: "quick", verifyFiles: true, flags: flags, scopeKeys: keys}
+			findings, skip, err := runBrokenAttachmentFileWithClient(t.Context(), db, hc, c)
+			if err != nil || skip != nil {
+				t.Fatalf("health check: skip %+v, err %v", skip, err)
+			}
+			findings = filterFindingsByScope(findings, keys)
+			if len(findings) != 1 || findings[0].Evidence["attachment"] != want {
+				t.Errorf("library health = %+v, want only %s", findings, want)
+			}
+		})
 	}
 }
 

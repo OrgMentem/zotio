@@ -962,8 +962,8 @@ func citationMissingFields(r map[string]any) []string {
 // runVerifyAttachmentFiles checks that every PDF attachment's file is present on
 // disk, resolving each path via the local API and stat-ing it.
 //
-// A cohort names items, never attachments, so --scope narrows this to the PDF
-// children of the cohort's items. Ignoring the cohort here would silently stat
+// --scope narrows this to the PDF children of the cohort's items and to the PDFs
+// the cohort holds themselves. Ignoring the cohort here would silently stat
 // the whole library after the operator asked for one collection.
 func runVerifyAttachmentFiles(cmd *cobra.Command, db localQueryStore, flags *rootFlags, limit int, sel scopeSelection) error {
 	c, err := flags.newClient()
@@ -988,7 +988,7 @@ func runVerifyAttachmentFilesWithClient(cmd *cobra.Command, db localQueryStore, 
 		return fmt.Errorf("querying PDF attachments: %w", err)
 	}
 	if sel.restricted() {
-		attachments = applyEnrichQueueLimit(filterAuditRowsByParent(attachments, sel), limit)
+		attachments = applyEnrichQueueLimit(filterAttachmentRowsByScope(attachments, sel), limit)
 	}
 	broken := make([]map[string]any, 0)
 	for _, a := range attachments {
@@ -1133,13 +1133,13 @@ ORDER BY date_added DESC`
 	return queryItemsAuditRows(ctx, db, query, limit)
 }
 
-// filterAuditRowsByParent narrows attachment rows to the cohort that owns them.
-// filterEnrichRowsByKeys cannot serve here: it matches the row's own key, and an
-// attachment's key is never a member of an item cohort.
-func filterAuditRowsByParent(rows []map[string]any, sel scopeSelection) []map[string]any {
+// filterAttachmentRowsByScope narrows attachment rows to the cohort: those whose
+// parent is in it, and those it names themselves. A collection, tag or item
+// scope can select an attachment directly, above all one without a parent.
+func filterAttachmentRowsByScope(rows []map[string]any, sel scopeSelection) []map[string]any {
 	filtered := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		if sel.allows(sqlStringValue(row["parent"])) {
+		if sel.allows(sqlStringValue(row["parent"])) || sel.allows(sqlStringValue(row["key"])) {
 			filtered = append(filtered, row)
 		}
 	}
