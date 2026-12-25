@@ -877,6 +877,10 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 			if err := json.Unmarshal(delBody, &buckets); err != nil {
 				return 0, fmt.Errorf("tail %s: decoding deletions: %w", resource, err)
 			}
+			if buckets[resource] == nil {
+				// Reading it as empty would lose the deletions of this window.
+				return 0, fmt.Errorf("tail %s: the deletion feed has no list of %s", resource, resource)
+			}
 			for _, k := range buckets[resource] {
 				event := map[string]any{
 					"event":     "delete",

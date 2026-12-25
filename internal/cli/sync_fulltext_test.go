@@ -378,3 +378,28 @@ func TestSyncFulltextKeepsCopyOfMissingUnsyncedDocument(t *testing.T) {
 		t.Fatal("pass over forbidden text succeeded")
 	}
 }
+
+// A 200 that is not a full-text document must not be stored as the text, nor
+// move the checkpoint past the document.
+func TestSyncFulltextRefusesABodyThatIsNotADocument(t *testing.T) {
+	for _, body := range []string{"<html>Sign in</html>", "", `{"message":"Bad gateway"}`} {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/fulltext", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Last-Modified-Version", "3")
+			_, _ = io.WriteString(w, `{"ATT1":3}`)
+		})
+		mux.HandleFunc("/items/ATT1/fulltext", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) })
+		srv := httptest.NewServer(mux)
+		c := client.New(&config.Config{BaseURL: srv.URL}, 5*time.Second, 0)
+		c.NoCache = true
+		db := syncTestOpenStore(t)
+		err := syncFulltext(context.Background(), c, db, false)
+		_, stored, ferr := db.Fulltext("ATT1")
+		version, _, verr := db.StoredLibraryVersionContext(context.Background(), "fulltext")
+		if err == nil || stored || version != 0 || ferr != nil || verr != nil {
+			t.Errorf("body %q: err %v, stored %v, checkpoint %d (%v, %v); want an error and nothing stored", body, err, stored, version, ferr, verr)
+		}
+		db.Close()
+		srv.Close()
+	}
+}
