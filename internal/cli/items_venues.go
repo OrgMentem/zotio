@@ -75,12 +75,7 @@ func queryItemVenues(db localQueryStore, itemType string, top int) ([]map[string
 	// used at that venue.
 	query := `
 SELECT
-	COALESCE(
-		NULLIF(TRIM(json_extract(data,'$.data.publicationTitle')),''),
-		NULLIF(TRIM(json_extract(data,'$.data.bookTitle')),''),
-		NULLIF(TRIM(json_extract(data,'$.data.conferenceName')),''),
-		NULLIF(TRIM(json_extract(data,'$.data.publisher')),'')
-	) AS venue,
+	` + itemVenueSQL + ` AS venue,
 	COALESCE(NULLIF(json_extract(data,'$.meta.parsedDate'),''), json_extract(data,'$.data.date'),'') AS raw_date,
 	json_extract(data,'$.data.itemType') AS item_type
 FROM resources r
