@@ -839,7 +839,7 @@ func vaultLibraryIDFor(gid string, flags *rootFlags) string {
 // --- managed/user content blocks ---
 
 func managedTitleBlock(meta vaultMeta) string {
-	title := sanitizeManagedFenceMarkers(meta.Title)
+	title := sanitizeManagedFenceMarkers(singleLine(meta.Title))
 	if title == "" {
 		title = sanitizeManagedFenceMarkers(meta.CiteKey)
 	}
