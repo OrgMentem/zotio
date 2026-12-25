@@ -190,14 +190,6 @@ func (f *rootFlags) observeJournalConnectorWrites(c *connector.Client) {
 	}
 }
 
-func journalLibraryFromBase(base string) string {
-	parsed, err := url.Parse(base)
-	if err != nil {
-		return ""
-	}
-	return client.LibraryIdentity(parsed)
-}
-
 func (t *journalWriteTarget) stamp(entry *mutation.JournalEntry) {
 	if t == nil {
 		return

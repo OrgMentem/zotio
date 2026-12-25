@@ -12,9 +12,25 @@ Local reads go to your Zotero desktop app at `localhost:23119`. No API key is re
 
 Creating new items in a personal library can run without a key through the local desktop connector (the channel the browser "Save to Zotero" button uses). With your personal library selected in Zotero, the commands whose connector route needs only a running Zotero desktop are `items create`, the `import` commands (`import doi`, `import url`, `import file`, `import pmid`, `import arxiv`, `import isbn`), `import pdf` (without `--to`, `--collection-name` or `--on-duplicate attach`), and, within `import apply`, `recognize` entries, `--fetch-pdf` and `--attach-mode stored`. Other `import apply` creates go to the Web API. An `items create` object that carries its own `key` goes to the Web API, because the connector cannot keep a caller's key. `items create` and `items new` also send child items, attachments, annotations, and items with relations to the Web API, and refuse them with `--via connector` or `--connector-target`. Zotero desktop stores the tags of a connector create as automatic tags, or drops them if it is set not to tag items automatically; use `--via web` to keep manual tags. `items new` always needs a Web API key, because it fetches the `/items/new` template from the Web API, which the local API does not serve. `attachments add` needs a key on every route, including `--via connector`, because the route finishes with a Web API write that moves the attachment to its parent.
 
+## Editing without a key — Zotero 10
+
+Zotero 10 and later can take edits directly. Allow it once, with Zotero open:
+
+```bash
+zotio auth local       # Zotero shows a dialog: choose "Always Allow"
+zotio items tags add ABCD2345 --tag read --via local --yes
+```
+
+The edit goes to the desktop app, works offline, and is visible to the next read. Zotero sends it to zotero.org when it syncs.
+
+- `--via local` works with `items create`, `update`, `move`, `add-to-collection`, `delete`, `restore` and `trash empty`, `items tags add` and `remove`, `collections` create, update, move and delete, `tags rename`, `delete`, `prune` and `audit fix`, `creators rename` and `audit fix`, `reading-list`, and `journal undo`. Every other write refuses it with exit 2, and nothing is sent to zotero.org instead.
+- "Allow" grants a single write, so zotio does not keep that answer.
+- The local key is stored in `local-write-keys.toml` in the data directory, one per Zotero database. Revoke it in Zotero with **Settings → Advanced → "Clear Write Authorizations"**.
+- Undo a run on the route it used: `zotio journal undo <run-id> --via local`.
+
 ## Editing writes — key required
 
-Editing writes route to the Zotero Web API and need a key:
+Without `--via local`, editing writes route to the Zotero Web API and need a key:
 
 - `items update` / `delete` / `move`, `items enrich`, `attachments strip-write-markers`
 - `tags` mutations, `collections` create/update/move/delete
@@ -45,7 +61,7 @@ Commands that need Web API reads, including `vault push`, still require a key fo
 Generate a key at <https://www.zotero.org/settings/keys>. The first Web API write prints a one-time stderr notice naming the target. To read live while the desktop app is **closed**, set a key and `ZOTERO_BASE_URL=https://api.zotero.org/users/<id>`; a key alone keeps reads on `localhost:23119`. Group libraries that the desktop app holds need no key to read; reads from an already synced local mirror (`--data-source local`) need no key.
 
 !!! info "Why writes route to the cloud"
-    zotio uses Zotero's local API for reads only, so mutations are auto-routed to the Web API (which syncs back down to your desktop). The [capabilities reference](../reference/capabilities.md) lists the write target and requirement for every command, and [Safe-by-default writes](../concepts/write-safety.md) covers the mutation engine.
+    Unless you pass `--via local`, zotio uses Zotero's local API for reads only, so mutations are auto-routed to the Web API (which syncs back down to your desktop). The [capabilities reference](../reference/capabilities.md) lists the write target and requirement for every command, and [Safe-by-default writes](../concepts/write-safety.md) covers the mutation engine.
 
 ## Check writability
 
@@ -66,4 +82,4 @@ The `doctor` report uses these `writes:` values:
 - `available (Web API)`
 - `needs ZOTERO_API_KEY (Web API)`
 
-These values describe Web API writes. The separate connector check describes desktop connector availability.
+These values describe Web API writes. `local_writes:` tells whether `--via local` is set up. The separate connector check describes desktop connector availability.

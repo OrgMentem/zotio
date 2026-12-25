@@ -40,17 +40,18 @@ of coverage now.
 
 ## Invariants & constraints (the gotchas)
 
-- **zotio uses the local API for reads only.** Up to Zotero 9 the local API
+- **zotio uses the local API for reads only, except with `--via local`.** Up to Zotero 9 the local API
   rejects writes: `POST /items` → `400` "Endpoint does not support method",
   `PUT /items/<key>` → `501` "Method not implemented" (verified 2026-06-17 against a
-  10.0 beta). The released Zotero 10.0 accepts them (read 2026-12-25 in
-  `server_localAPI.js` at tag `10.0`, not exercised): a write needs a local key from
+  10.0 beta). The released Zotero 10.0 accepts them (exercised
+  2026-12-25 against 10.0.10): a write needs a local key from
   `POST /api/local/authorize`, which asks the user in Zotero and is unrelated to a
   zotero.org key, and a `Zotero-Server-ID` header (`428` without it). Object versions
   on the local API are local to that Zotero instance and unrelated to Web API
-  versions, so never use one as a precondition for a Web API write. zotio does not
-  implement this route; its writes go to the Web API (`api.zotero.org` + API key) or
-  the connector. The CLI detects the old rejection
+  versions, so never use one as a precondition for a Web API write. `--via local`
+  uses this route (ADR 0015); all other writes go to the Web API (`api.zotero.org` +
+  API key) or the connector. The desktop's `/items?itemKey=…&includeTrashed=1` leaves
+  out trashed items and adds the children of the named items. The CLI detects the old rejection
   (`classifyAPIError`/`isLocalWriteRejection` in `helpers.go`) and prints read-only
   guidance instead of a misleading auth hint; `doctor` reports it under `writes:`.
   `501` is excluded from the HTTP retry loop so the rejection returns immediately.
@@ -206,9 +207,9 @@ Run this when a new Zotero version ships, or periodically:
 
 ## Last reviewed
 
-- **2026-12-25** — read `server_localAPI.js` at tag `10.0`, not exercised. The
-  local API accepts writes with a local key and a `Zotero-Server-ID` header.
-  zotio does not use them.
+- **2026-12-25** — ran every `--via local` command against Zotero 10.0.10 with a
+  throwaway profile and no network. File uploads, group libraries and versions
+  after a sync were only read in the source.
 - **2026-09-24** — against the running Zotero 7 desktop on macOS. Confirmed
   that a read-only descriptor's F_GETLK on `.parentlock` reports the Zotero PID
   while it runs, recorded the lock/WAL/connector start order under Invariants,

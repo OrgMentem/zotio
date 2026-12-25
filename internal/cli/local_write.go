@@ -229,8 +229,8 @@ then stores the local key in a private file beside the credentials file, and
 write commands accept --via local. No zotero.org key is needed.
 
 "Allow" grants one write only, so zotio does not store that answer.
-"auth logout --yes" removes the stored key. To revoke the permission itself,
-remove zotio in Zotero's settings.`,
+"auth logout --yes" removes the stored key. To revoke the permission itself, use
+Settings > Advanced > "Clear Write Authorizations" in Zotero.`,
 		Example: "  zotio auth local\n  zotio items tags add ABCD2345 --tag read --via local --yes",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -342,7 +342,11 @@ func localWriteKeysStored() bool {
 // addDoctorLocalWritesReport says whether --via local can work with the Zotero
 // that is running. It asks Zotero only when a key is stored.
 func addDoctorLocalWritesReport(ctx context.Context, report map[string]any, flags *rootFlags, baseURL string) {
-	if demoActive() || !localWriteKeysStored() {
+	if demoActive() {
+		return
+	}
+	if !localWriteKeysStored() {
+		report["local_writes"] = "not set up (with Zotero 10 or later, zotio auth local enables --via local, which needs no Web API key)"
 		return
 	}
 	keys, err := cliutil.LoadLocalWriteKeys()

@@ -362,8 +362,8 @@ then stores the local key in a private file beside the credentials file, and
 write commands accept --via local. No zotero.org key is needed.
 
 "Allow" grants one write only, so zotio does not store that answer.
-"auth logout --yes" removes the stored key. To revoke the permission itself,
-remove zotio in Zotero's settings.
+"auth logout --yes" removes the stored key. To revoke the permission itself, use
+Settings &gt; Advanced &gt; "Clear Write Authorizations" in Zotero.
 
 ```
 zotio auth local
