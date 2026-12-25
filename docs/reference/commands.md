@@ -221,7 +221,7 @@ zotio annotations search "working memory"
 
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--color` | `string` |  | Filter by annotation color (yellow, red, green, blue, purple, orange) |
+| `--color` | `string` |  | Filter by annotation color (yellow, red, green, blue, purple, magenta, orange, gray) |
 | `--limit` | `int` | `50` | Maximum number of annotations to return (0 = no limit) |
 | `--refresh` | `bool` | `false` | Search live only, skipping the local index (same as --data-source live) |
 | `--scope` | `string` | `library` | Item cohort: library \| collection:KEY \| tag:NAME \| item:KEY \| query:TEXT \| saved-search:KEY; combine arms with AND to intersect, e.g. collection:KEY AND tag:NAME (default: the whole library) |
@@ -1625,7 +1625,8 @@ Scan a directory of PDFs and classify each against your synced library WITHOUT
 importing anything. For each PDF it extracts a DOI (from the filename, then the
 file's embedded metadata) and reports:
 
-  duplicate         the DOI already belongs to an item in your library
+  duplicate         the DOI already belongs to an item in your library, or
+                    the library stores this same file
   attach_candidate  matches an item you have that is missing its PDF
   new               not in your library (use 'import doi &lt;DOI&gt;' to add it)
   unidentified      no DOI found (rename the file with its DOI, or add it in Zotero)
@@ -1821,7 +1822,7 @@ zotio items annotations <itemKey> [flags]
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--annotation-type` | `string` |  | Filter by annotation type (highlight, note, image) |
-| `--color` | `string` |  | Filter by annotation color (yellow, red, green, blue, purple, orange) |
+| `--color` | `string` |  | Filter by annotation color (yellow, red, green, blue, purple, magenta, orange, gray) |
 
 ### `zotio items audit`
 
@@ -2322,7 +2323,7 @@ zotio items enrich [flags]
 | `--email` | `string` |  | Contact email for Unpaywall (required for --missing-pdf), the CrossRef and OpenAlex polite pools and NCBI PubMed for --missing-mesh (optional for those); or set UNPAYWALL_EMAIL |
 | `--keys` | `string` |  | Comma-separated exact item keys to enrich |
 | `--keys-from` | `string` |  | Read exact item keys from a file or '-' for stdin, then enrich only matching queued items |
-| `--limit` | `int` | `25` | Maximum items to process per category (0 = no limit) |
+| `--limit` | `int` | `25` | Maximum items to process per category (0 = no limit); the default applies only to the whole library, not to a cohort from --scope, --collection, --keys or --keys-from |
 | `--match` | `string` | `guarded` | DOI match rule for --missing-doi: guarded (exact title plus first-creator, year and work-type checks) or title (exact title only, the older rule) |
 | `--missing-abstract` | `bool` | `false` | Fill the abstract from CrossRef, OpenAlex, or Semantic Scholar (uses the item's DOI) |
 | `--missing-citation` | `bool` | `false` | Fill the core citation fields from CrossRef: creators, title, date, venue, plus volume/issue/pages when the provider has them and the item does not (uses the item's DOI) |
@@ -3589,7 +3590,9 @@ direction only: it pulls into the mirror and never writes to Zotero.
 
 The read API is normally the Zotero desktop local API (http://localhost:23119),
 NOT api.zotero.org — so this mirrors what the desktop app currently holds, which
-lags your cloud library until Zotero itself syncs. 'zotio doctor' names the plane
+lags your cloud library until Zotero itself syncs. With Zotero 7 and 9, an
+incremental sync sees local changes only after Zotero has synced them; 'zotio
+sync --full' reads them earlier. 'zotio doctor' names the plane
 each cursor came from under cache.resources[].cursor_source. Version numbers are
 per-plane, so changing the configured base URL discards the cursor and resyncs.
 
@@ -3630,6 +3633,10 @@ Exit codes & warnings:
   run. In --json mode each is emitted as a {"event":"sync_warning",...}
   line carrying status, reason, and message fields, and a final
   {"event":"sync_summary",...} aggregates the run.
+
+  An unknown or blank name in --resources exits 2 before any request. In JSON
+  output each failed resource has one {"event":"sync_error",...} line. --quiet
+  prints no events on success; errors and warnings go to stderr.
 
   A dependent per-item-type schema resource exits 13 when any fan-out request
   fails after another request succeeds. An incremental sync whose deletion feed
@@ -3906,8 +3913,12 @@ zotio vault
 Audit managed vault notes without writing
 
 Audit managed vault notes without writing: notes whose Zotero item is gone, notes
-that drifted behind the store, notes missing a '## Notes' boundary, and notes on the
-old zotero-select link shape.
+whose Zotero child note changed (stale), notes missing a '## Notes' boundary, and
+notes on the old zotero-select link shape.
+
+stale compares one thing: the version of the bound child note in the synced store
+with the version the vault note last recorded. It does not compare item titles,
+metadata or annotations. Run 'zotio vault pull' for a stale note.
 
 Only notes of the active library (--group, else the personal library) are audited.
 A note names its library in zotero_library or in its zotero://select link; notes of
