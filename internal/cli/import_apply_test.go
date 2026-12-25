@@ -2513,3 +2513,26 @@ func TestImportApplyUnresolvedWarningKeepsTheGroup(t *testing.T) {
 		t.Fatalf("warning = %q, want the group selector", warning)
 	}
 }
+
+// A missing file is found before the item is created without it.
+func TestImportApplyLinkedFileNeedsTheFile(t *testing.T) {
+	fake := newFakeZoteroUpload(t, "")
+	manifest := importManifest{SchemaVersion: importManifestSchemaVersion, Entries: []importManifestEntry{{
+		Path: filepath.Join(t.TempDir(), "moved.pdf"), Action: "create", Status: "resolved", Title: "Moved",
+		Item: map[string]any{"itemType": "journalArticle", "title": "Moved"},
+	}}}
+	flags := &rootFlags{asJSON: true, yes: true, via: "web", maxChanges: -1, configPath: testConfigFile(t, fake.srv.URL+"/users/0")}
+	env, _, err := runImportApplyTestCmdWithFlags(t, flags, []string{"--attach-mode", "linked-file", writeImportApplyTestManifest(t, manifest)})
+	if err == nil || fake.parentSnapshot() != 0 {
+		t.Fatalf("err = %v, env = %+v, parents = %d; want a failure and no item", err, env, fake.parentSnapshot())
+	}
+}
+
+func TestImportApplyRefusesLinkedFilesInAGroup(t *testing.T) {
+	manifest := importManifest{SchemaVersion: importManifestSchemaVersion, Entries: []importManifestEntry{{Action: "attach", MatchedKey: "ABCD2345", Path: "/tmp/a.pdf", Status: "resolved"}}}
+	path := writeImportApplyTestManifest(t, manifest)
+	flags := &rootFlags{asJSON: true, group: "5", maxChanges: -1}
+	if _, _, err := runImportApplyTestCmdWithFlags(t, flags, []string{"--attach-mode", "linked-file", path}); err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "group library") {
+		t.Fatalf("err = %v, want a usage error about group libraries", err)
+	}
+}

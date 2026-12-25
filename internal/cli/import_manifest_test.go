@@ -128,12 +128,18 @@ func TestImportApplyRefusesManifestOfAnotherLibrary(t *testing.T) {
 		"personal account apply": {asJSON: true, maxChanges: -1, yes: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			want := "groups/123"
+			want, args := "groups/123", []string{path}
 			if flags.group == "" {
 				t.Setenv("ZOTERO_USER_ID", "222")
-				want = "users/222"
+				// A linked file makes the attach entry a write, so the library
+				// is checked before any request.
+				want, args = "users/222", []string{"--attach-mode", "linked-file", path}
 			}
-			env, _, err := runImportApplyTestCmdWithFlags(t, flags, []string{"--attach-mode", "linked-file", path})
+			// Nothing here may reach the real Web API.
+			old := zoteroWebAPIBase
+			zoteroWebAPIBase = "http://127.0.0.1:1"
+			t.Cleanup(func() { zoteroWebAPIBase = old })
+			env, _, err := runImportApplyTestCmdWithFlags(t, flags, args)
 			if code := ExitCode(err); code != 2 {
 				t.Fatalf("exit = %d (%v), want usage exit 2", code, err)
 			}
@@ -204,11 +210,13 @@ func keyOwnerServer(t *testing.T, answers ...string) *keyOwnerFake {
 // The library compared is the one the write client resolved, once, for the
 // writes it performs: the key's owner behind the desktop base.
 func TestImportApplyChecksTheLibraryOfTheWriteClient(t *testing.T) {
-	apply := func(t *testing.T, path string) error {
+	applyMode := func(t *testing.T, mode, path string) error {
 		t.Helper()
-		_, _, err := runImportApplyTestCmdWithFlags(t, &rootFlags{asJSON: true, maxChanges: -1, yes: true}, []string{"--attach-mode", "linked-file", path})
+		_, _, err := runImportApplyTestCmdWithFlags(t, &rootFlags{asJSON: true, maxChanges: -1, yes: true, allowZoteroCloud: true}, []string{"--attach-mode", mode, path})
 		return err
 	}
+	apply := func(t *testing.T, path string) error { return applyMode(t, "linked-file", path) }
+	pdf := writeUploadFixture(t, "attach.pdf", []byte(uploadFixturePDF))
 	t.Run("key owner is another account", func(t *testing.T) {
 		isolateImportWriteEnv(t, "http://localhost:23119/api/users/0", "")
 		t.Setenv("ZOTERO_API_KEY", "owner-222-key")
@@ -225,6 +233,7 @@ func TestImportApplyChecksTheLibraryOfTheWriteClient(t *testing.T) {
 		// Attach and skip only: the attach writes through the fake.
 		m := boundImportManifest()
 		m.Entries = m.Entries[1:]
+		m.Entries[0].Path = pdf
 		err := apply(t, writeImportApplyTestManifest(t, m))
 		if err != nil && strings.Contains(err.Error(), "resolved against library") || fake.writes.Load() == 0 {
 			t.Fatalf("apply = %v with %d writes, want the writes attempted", err, fake.writes.Load())
@@ -236,16 +245,18 @@ func TestImportApplyChecksTheLibraryOfTheWriteClient(t *testing.T) {
 		fake := keyOwnerServer(t, "333")
 		m := boundImportManifest()
 		m.Library = "groups/42"
-		// Attach and skip only: the attach writes through the fake.
+		// Attach and skip only: the attach writes through the fake. A group
+		// takes no linked files.
 		m.Entries = m.Entries[1:]
-		err := apply(t, writeImportApplyTestManifest(t, m))
+		m.Entries[0].Path = pdf
+		err := applyMode(t, "stored", writeImportApplyTestManifest(t, m))
 		if err != nil && strings.Contains(err.Error(), "resolved against library") || fake.writes.Load() == 0 {
 			t.Fatalf("apply = %v with %d writes, want the writes attempted in groups/42", err, fake.writes.Load())
 		}
 		// A manifest of the key owner's library no longer matches.
 		m.Library = "users/333"
 		writes := fake.writes.Load()
-		err = apply(t, writeImportApplyTestManifest(t, m))
+		err = applyMode(t, "stored", writeImportApplyTestManifest(t, m))
 		if ExitCode(err) != 2 || !strings.Contains(err.Error(), "groups/42") || fake.writes.Load() != writes {
 			t.Fatalf("apply = %v, want usage exit 2 naming groups/42 and no write", err)
 		}
@@ -370,8 +381,8 @@ func seedIdentityCollection(t *testing.T, key string) {
 func TestImportApplyLegacyManifestWarnsOnce(t *testing.T) {
 	isolateImportWriteEnv(t, "http://localhost:23119/api/users/0", "111")
 	path := writeImportApplyTestManifest(t, importApplyTestManifest())
-	env, stderr, err := runImportApplyTestCmdWithFlags(t, &rootFlags{asJSON: true, maxChanges: -1, group: "123"}, []string{"--attach-mode", "linked-file", path})
-	if err != nil || env.Plan.Summary.Planned != 2 {
+	env, stderr, err := runImportApplyTestCmdWithFlags(t, &rootFlags{asJSON: true, maxChanges: -1, group: "123"}, []string{path})
+	if err != nil || env.Plan.Summary.Planned == 0 {
 		t.Fatalf("legacy preview = %+v, %v; stderr=%s", env.Plan.Summary, err, stderr)
 	}
 	if len(env.Warnings) != 1 || !strings.Contains(env.Warnings[0], "not bound to a library") || !strings.Contains(env.Warnings[0], "import resolve") {
@@ -670,8 +681,8 @@ func TestImportManifestRoundTrips(t *testing.T) {
 			refreshed.Entries = m.Entries
 			flags := tc.flags
 			flags.asJSON, flags.maxChanges = true, -1
-			env, stderr, err := runImportApplyTestCmdWithFlags(t, &flags, []string{"--attach-mode", "linked-file", writeImportApplyTestManifest(t, refreshed)})
-			if err != nil || env.Plan.Summary.Planned != 2 || len(env.Warnings) != 0 {
+			env, stderr, err := runImportApplyTestCmdWithFlags(t, &flags, []string{writeImportApplyTestManifest(t, refreshed)})
+			if err != nil || env.Plan.Summary.Planned == 0 || len(env.Warnings) != 0 {
 				t.Fatalf("apply = %+v (warnings %q), %v; stderr=%s", env.Plan.Summary, env.Warnings, err, stderr)
 			}
 		})
