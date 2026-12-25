@@ -67,8 +67,7 @@ type requestPlan func() (params map[string]string, ok bool)
 // read-ahead responses are discarded, and the walk sends that request and
 // every later one itself, exactly as it did before readahead existed.
 //
-// The desktop local API reports no library version, so its walks stay
-// sequential. Tag listings keep the ADR 0010 snapshot walk unchanged.
+// A plane that reports no library version keeps its walks sequential. Tag listings keep the ADR 0010 snapshot walk unchanged.
 //
 // A pageReadahead belongs to one goroutine. close must run when the walk
 // ends; it returns only after every read-ahead request has returned.
