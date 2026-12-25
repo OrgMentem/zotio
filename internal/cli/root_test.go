@@ -625,3 +625,83 @@ func TestPreconditionRefusalKeepsThePreviousDeliveredFile(t *testing.T) {
 		t.Fatalf("delivered file = %q, %v; want the previous content", got, err)
 	}
 }
+
+// An export delivered to a file publishes like --output: a run that stopped
+// halfway keeps the previous file, and an empty result replaces it. Any other
+// command delivers its report, also a failed one.
+func TestDeliveredFileFollowsTheResultOfAnExport(t *testing.T) {
+	for name, tc := range map[string]struct {
+		use, output string
+		err         error
+		args        []string
+		want        string
+	}{
+		"export failed halfway":  {use: "export", output: "page one", err: apiErr(errors.New("page two failed")), want: "PREVIOUS"},
+		"export empty":           {use: "export", want: ""},
+		"export quiet and empty": {use: "export", args: []string{"--quiet"}, want: "PREVIOUS"},
+		"export to --output":     {use: "export", args: []string{"--output", "elsewhere"}, want: "PREVIOUS"},
+		"report of a failed run": {use: "probe", output: "report", err: errors.New("one entry failed"), want: "report"},
+		"report on stderr only":  {use: "probe", want: "PREVIOUS"},
+		"indeterminate gate, 9":  {use: "probe", output: "report", err: preconditionErr(errors.New("gate")), want: "report"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			target := filepath.Join(t.TempDir(), "refs.bib")
+			if err := os.WriteFile(target, []byte("PREVIOUS"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			root := RootCmd()
+			root.SilenceErrors, root.SilenceUsage = true, true
+			root.SetOut(io.Discard)
+			for _, cmd := range root.Commands() {
+				if cmd.Name() == tc.use {
+					root.RemoveCommand(cmd)
+				}
+			}
+			probe := &cobra.Command{Use: tc.use, RunE: func(cmd *cobra.Command, _ []string) error {
+				if tc.output != "" {
+					fmt.Fprint(cmd.OutOrStdout(), tc.output)
+				}
+				return tc.err
+			}}
+			probe.Flags().String("output", "", "")
+			root.AddCommand(probe)
+			root.SetArgs(append([]string{tc.use, "--deliver", "file:" + target}, tc.args...))
+			if err := ExecuteRootInProcess(t.Context(), root); !errors.Is(err, tc.err) {
+				t.Fatalf("error = %v, want %v", err, tc.err)
+			}
+			if got, err := os.ReadFile(target); err != nil || string(got) != tc.want {
+				t.Fatalf("delivered file = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// The outer workflow run delivers for the ambient profile and holds the lock of
+// its file; a step must not claim the same sink.
+func TestWorkflowStepLeavesTheAmbientProfileSinkToTheRun(t *testing.T) {
+	isolateAuthHome(t)
+	target := filepath.Join(t.TempDir(), "run.json")
+	if _, err := executeRootForTest(t, "profile", "save", "nightly", "--agent", "--deliver", "file:"+target); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZOTERO_PROFILE", "nightly")
+	spec := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{{Args: []string{"version"}}}})
+	if out, err := executeRootForTest(t, "workflow", "run", spec, "--yes"); err != nil {
+		t.Fatalf("workflow run = %v\n%s", err, out)
+	}
+	if data, err := os.ReadFile(target); err != nil || !strings.Contains(string(data), `"steps"`) {
+		t.Fatalf("delivered = %q, %v; want the report of the run", data, err)
+	}
+}
+
+func executeRootForTest(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	root := RootCmd()
+	root.SilenceErrors, root.SilenceUsage = true, true
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs(args)
+	err := ExecuteRootInProcess(t.Context(), root)
+	return out.String(), err
+}

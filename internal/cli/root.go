@@ -77,6 +77,8 @@ type rootFlags struct {
 	// Promoted or posted after Execute returns.
 	deliverSpool *deliverSpool
 	deliverSink  DeliverSink
+	// deliverExport: stdout streams an export, as opposed to a report.
+	deliverExport bool
 	// The early overlap check resolves a file sink once. Lock, stage, and
 	// publish at that path even if a symlink alias changes during execution.
 	deliverFileTarget string
@@ -288,7 +290,7 @@ func ExecuteRootInProcess(ctx context.Context, root *cobra.Command) (err error) 
 	if deliverErr != nil && isCobraUsageError(deliverErr) {
 		deliverErr = usageErr(deliverErr)
 	}
-	if derr := deliverCapturedOutput(deliverErr, deliverCtx, flags.deliverSink, flags.deliverSpool, flags.compact); derr != nil {
+	if derr := deliverCapturedOutput(deliverErr, deliverCtx, flags); derr != nil {
 		if err == nil {
 			return derr
 		}
@@ -351,17 +353,27 @@ func (t deliverTee) Write(p []byte) (int, error) {
 
 // deliverCapturedOutput delivers the spooled output and returns a classified
 // error when delivery fails: a busy file lock is 9, a webhook failure is 5.
-func deliverCapturedOutput(commandErr error, ctx context.Context, sink DeliverSink, spool *deliverSpool, compact bool) error {
-	if !shouldDeliverCapturedOutput(commandErr, spool) {
+func deliverCapturedOutput(commandErr error, ctx context.Context, flags *rootFlags) error {
+	sink, spool := flags.deliverSink, flags.deliverSpool
+	if sink.Scheme == "file" {
+		// A refusal to start has no result.
+		var refusal *cliError
+		if errors.As(commandErr, &refusal) && refusal.kind == preconditionUnmetKind {
+			return nil
+		}
+		// An export publishes what --output would: nothing when it stopped
+		// halfway, and an empty file for an empty result, which would otherwise
+		// keep rows that no longer exist. --quiet hides which one it was, so the
+		// file stays.
+		if flags.deliverExport && commandErr != nil {
+			return nil
+		}
+	}
+	emptyExport := sink.Scheme == "file" && flags.deliverExport && commandErr == nil && !flags.quiet
+	if !emptyExport && !shouldDeliverCapturedOutput(commandErr, spool) {
 		return nil
 	}
-	// A failure keeps the previous file, as --output does. A webhook receiver
-	// still hears that the command refused to run.
-	var refusal *cliError
-	if sink.Scheme == "file" && errors.As(commandErr, &refusal) && refusal.kind == preconditionUnmetKind {
-		return nil
-	}
-	err := Deliver(ctx, sink, spool, compact)
+	err := Deliver(ctx, sink, spool, flags.compact)
 	if err == nil {
 		return nil
 	}
@@ -446,8 +458,14 @@ func applySelectedProfile(cmd *cobra.Command, flags *rootFlags) error {
 	if profile == nil {
 		return profileNotFound(cmd, flags, flags.profileName, ListProfileNames())
 	}
+	// The outer run already delivers for the ambient profile and holds its file
+	// lock; a step that took the same sink would refuse itself.
+	dropDeliver := !cmd.Flags().Changed("profile") && !cmd.Flags().Changed("deliver") && inWorkflowStep(cmd.Context())
 	if err := ApplyProfileToFlags(cmd, profile); err != nil {
 		return err
+	}
+	if dropDeliver {
+		flags.deliverSpec = ""
 	}
 	flags.profileApplied = true
 	flags.profileValues = profile.Values
@@ -605,6 +623,7 @@ See README.md or the bundled SKILL.md for recipes.`,
 				}
 				spool.lock = lock
 				flags.deliverSpool = spool
+				flags.deliverExport = streamsExport(cmd)
 				// Multiplex onto the writers this execution was handed, not
 				// os.Stdout: in-process callers capture output through them (the
 				// MCP mirror's bounded buffer, the workflow runner's step

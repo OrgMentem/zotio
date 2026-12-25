@@ -2597,6 +2597,13 @@ func workflowRunStepCommandErr(root *cobra.Command, args []string) error {
 	return usageErr(fmt.Errorf("%q is a command group, so the step runs nothing; name one of its subcommands", command.CommandPath()))
 }
 
+// workflowStepKey marks the context of a command that a workflow runs as a step.
+type workflowStepKey struct{}
+
+func inWorkflowStep(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(workflowStepKey{}) != nil
+}
+
 func executeWorkflowRunStepWithRoot(ctx context.Context, root *cobra.Command, args []string, stdin *string) (string, string, error) {
 	root.SetArgs(args)
 	switch {
@@ -2624,7 +2631,7 @@ func executeWorkflowRunStepWithRoot(ctx context.Context, root *cobra.Command, ar
 	// ExecuteRootInProcess, not ExecuteContext: a step's args are Cobra args and
 	// may carry the global --deliver, whose spool this process would otherwise
 	// keep open and never unlink.
-	err := ExecuteRootInProcess(ctx, root)
+	err := ExecuteRootInProcess(context.WithValue(ctx, workflowStepKey{}, true), root)
 
 	// A command that ignores its write errors would otherwise finish with
 	// silently truncated output, and truncated output here is not cosmetic:

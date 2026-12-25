@@ -63,6 +63,17 @@ var deliverOutputFlags = map[string][]string{
 	"vault sync":         {"vault"},
 }
 
+// streamsExport reports whether cmd writes an export to stdout page by page, so
+// that a failure leaves a torn result there.
+func streamsExport(cmd *cobra.Command) bool {
+	switch commandRegistryPath(cmd) {
+	case "annotations export", "collections export", "export":
+		output, err := cmd.Flags().GetString("output")
+		return err == nil && strings.TrimSpace(output) == ""
+	}
+	return false
+}
+
 // Delivery outlives RunE and does not yet share its ownership chain. Refuse
 // overlapping output roles before either lock is acquired, not as contention.
 func validateDeliverOutputTarget(cmd *cobra.Command, flags *rootFlags) error {

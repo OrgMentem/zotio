@@ -43,7 +43,7 @@ func TestFxcWebhookWarningOmitsURLQuotedInCause(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	derr := deliverCapturedOutput(nil, context.Background(), sink, spool, false)
+	derr := deliverCapturedOutput(nil, context.Background(), &rootFlags{deliverSink: sink, deliverSpool: spool})
 	if derr == nil {
 		t.Fatal("deliverCapturedOutput reported success for a failed webhook")
 	}

@@ -318,7 +318,7 @@ func TestDeliverSpoolZeroByteWriteFailureWarns(t *testing.T) {
 		t.Fatalf("captured length = %d, want zero after failed first write", spool.Len())
 	}
 
-	derr := deliverCapturedOutput(nil, context.Background(), DeliverSink{Scheme: "file", Target: target}, spool, false)
+	derr := deliverCapturedOutput(nil, context.Background(), &rootFlags{deliverSink: DeliverSink{Scheme: "file", Target: target}, deliverSpool: spool})
 	if derr == nil || !strings.Contains(derr.Error(), "deliver to file:"+target+" failed:") {
 		t.Fatalf("deliverCapturedOutput error = %v, want delivery failure", derr)
 	}
