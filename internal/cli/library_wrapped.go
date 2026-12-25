@@ -731,18 +731,20 @@ func wrappedCardOverviewBody(report libraryWrappedReport) string {
 `, wrappedCardFont)
 	b.WriteString(wrappedSVGMonthBars(report.Items.ByMonth, 440, 336))
 
-	// Footer: venue/author left, coverage right, trust line
-	footer := make([]string, 0, 2)
-	if len(report.TopVenues) > 0 {
-		footer = append(footer, fmt.Sprintf("Top venue: %s (%d)", report.TopVenues[0].Name, report.TopVenues[0].Count))
+	// Footer: venue above author on the left, coverage and the trust line on
+	// the right. The names are cut so that neither side reaches the other.
+	y := 377
+	line := func(label string, top []libraryWrappedRankedCount, limit int) {
+		if len(top) == 0 {
+			return
+		}
+		text := fmt.Sprintf("%s: %s (%d)", label, truncate(top[0].Name, limit), top[0].Count)
+		fmt.Fprintf(&b, `  <text x="54" y="%d" fill="#9fb7d3" %s font-size="15">%s</text>
+`, y, wrappedCardFont, svgText(text))
+		y += 21
 	}
-	if len(report.TopAuthors) > 0 {
-		footer = append(footer, fmt.Sprintf("Top author: %s (%d)", report.TopAuthors[0].Name, report.TopAuthors[0].Count))
-	}
-	if len(footer) > 0 {
-		fmt.Fprintf(&b, `  <text x="54" y="381" fill="#9fb7d3" %s font-size="15">%s</text>
-`, wrappedCardFont, svgText(strings.Join(footer, "   ·   ")))
-	}
+	line("Top venue", report.TopVenues, 44)
+	line("Top author", report.TopAuthors, 30)
 	if c := report.PDFCoverage; c != nil {
 		fill := c.Percent * 120 / 100
 		fmt.Fprintf(&b, `  <rect x="560" y="371" width="120" height="8" rx="4" fill="#1b2740"/>
