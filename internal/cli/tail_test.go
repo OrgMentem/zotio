@@ -686,3 +686,51 @@ func TestEmitChanges_TagObjectDelivers(t *testing.T) {
 		t.Errorf("cursor after tag page = %d, %v; want 3", v, err)
 	}
 }
+
+func runTailOnce(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
+	cmd := RootCmd()
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetArgs(append([]string{"tail", "--follow=false", "--db", filepath.Join(t.TempDir(), "tail.db")}, args...))
+	err := cmd.Execute()
+	return out.String(), errOut.String(), err
+}
+
+// A poll delivers and moves the cursor, so a preview would consume the events.
+func TestTailRefusesDryRunBeforeAnyRequest(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
+	defer srv.Close()
+	setMutationCLIEndpoint(t, srv.URL+"/users/0")
+	if _, _, err := runTailOnce(t, "items", "--dry-run"); ExitCode(err) != 2 || requests != 0 {
+		t.Errorf("err = %v (exit %d), %d request(s); want exit 2 and none", err, ExitCode(err), requests)
+	}
+}
+
+func TestTailReadFailureKeepsItsExitCode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "Invalid key", http.StatusForbidden)
+	}))
+	defer srv.Close()
+	setMutationCLIEndpoint(t, srv.URL+"/users/0")
+	_, errOut, err := runTailOnce(t, "items", "--quiet")
+	if ExitCode(err) != 4 {
+		t.Errorf("err = %v (exit %d), want exit 4", err, ExitCode(err))
+	}
+	if errOut != "" {
+		t.Errorf("--quiet printed %q", errOut)
+	}
+}
+
+func TestTailRefusesDesktopTags(t *testing.T) {
+	setMutationCLIEndpoint(t, "http://localhost:23119/api/users/0")
+	routeLocalAPIToHandler(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("tail sent a request")
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	if _, _, err := runTailOnce(t, "tags"); ExitCode(err) != 9 {
+		t.Errorf("err = %v (exit %d), want exit 9", err, ExitCode(err))
+	}
+}
