@@ -756,6 +756,20 @@ func TestCreatorsAuditStoredSplitWinsInAnyOrder(t *testing.T) {
 	}
 }
 
+// A record with the name in firstName alone stores no split and must not take
+// the surname of every record of that name away.
+func TestCreatorsAuditIgnoresFirstNameOnlySplit(t *testing.T) {
+	creatorAuditSeedCommandStore(t,
+		creatorAuditTestItem("K1", "Misfiled", "", nil, map[string]string{"creatorType": "author", "firstName": "UNESCO"}),
+		creatorAuditTestItem("K2", "One", "", nil, map[string]string{"creatorType": "author", "lastName": "UNESCO"}),
+		creatorAuditTestItem("K3", "Two", "", nil, map[string]string{"creatorType": "author", "lastName": "Unesco"}),
+	)
+	report, _ := creatorAuditRunJSONCommand(t)
+	if len(report.Groups) != 1 || report.Groups[0].Canonical != "UNESCO" {
+		t.Fatalf("groups = %+v, want the UNESCO/Unesco group", report.Groups)
+	}
+}
+
 func TestCreatorsAuditOneRuneCJKGivenNameIsNotAnInitial(t *testing.T) {
 	for _, pair := range [][2]string{{"王, 伟", "王, 伟明"}, {"김, 민", "김, 민수"}, {"佐藤, あ", "佐藤, あい"}} {
 		groups := buildCreatorVariantGroups([]*creatorOccurrence{
