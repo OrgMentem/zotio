@@ -422,6 +422,16 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   `items enrich` warns when `--limit` left items out, and matches titles with or
   without a subtitle.
 
+- **`--fetch-pdf` is refused before the item exists.** `import url`, `import isbn`,
+  `import pmid` and `import arxiv` created the item through the Web API, then failed
+  and advised a rerun that made a second item.
+
+- **The missing-PDF check is fast on a large library.** `items missing-pdf`, `items
+  enrich --missing-pdf` and `library health` read every attachment for every item.
+
+- **`items enrich --validate` refuses a `--missing-*` mode beside it**; it ignored
+  the mode.
+
 - **`items related` honours its source and output flags.** It refuses
   `--data-source live`, which silently read the mirror, and `--csv`, `--plain`
   and `--quiet` no longer print the table.
