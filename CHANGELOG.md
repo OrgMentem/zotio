@@ -10,6 +10,12 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   `journal` and `result` come before `plan`, and a workflow report prints its
   outcome before the steps. Names and values are unchanged.
 
+- **`--quiet` prints nothing on stdout in every command**, as documented. `doctor`,
+  `workflow run`, `feedback`, `profile`, `demo` and piped exports ignored it.
+  `init --quiet` asks nothing.
+
+- **`tail` refuses a second resource** (exit 2); it was ignored.
+
 ### Fixed
 
 - **Withdrawn and removed papers count as retracted.** CrossRef withdrawal and
@@ -238,6 +244,28 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 - **MCP `workflow_submit` leaves no checkpoint behind** in the temporary directory
   after a failed group run.
+
+- **Library text cannot reorder or drive the terminal.** C1 control characters and
+  bidirectional overrides are replaced, also in the `workflow run` report and
+  grouped analytics. CSV and plain output keep bidirectional marks.
+
+- **A symlinked configuration file keeps its link.** A save replaced the link with a
+  file. `auth logout` now clears the key in the linked file too, and fails with the
+  file's name when it cannot.
+
+- **`--deliver file:` publishes only a finished export.** A failure keeps the
+  previous file, and an empty result writes an empty file. A `ZOTERO_PROFILE` with a
+  stored `deliver=file:` no longer makes every workflow step exit 9.
+
+- **`doctor` judges the mirror correctly.** The cursor of `tail` no longer makes the
+  cache stale for good, a mirror from a newer zotio is an error, and with a local
+  base URL it says that the key was not checked.
+
+- **MCP answers say when they are incomplete.** `zotero://status` and the collection
+  and item resources answer `synced: false` until an items sync has completed. A
+  `sql` result that lost rows to the size limit says `truncated: true`. `search`
+  refuses a non-boolean `fulltext`, and `"C:\papers\a.pdf"` in `args` keeps its
+  backslashes.
 
 - **The update check no longer offers an older release** to a build from source,
   and names `brew upgrade` only for a Homebrew install.
