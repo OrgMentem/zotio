@@ -709,3 +709,14 @@ func TestTagAuditTotalItemsCountsDistinctItems(t *testing.T) {
 		t.Errorf("plans = %+v, want canonical ai over 2 distinct items", plans)
 	}
 }
+
+func TestCopyableCommandRefusesControlCharacters(t *testing.T) {
+	const plain = "zotio tags rename --from 'a' --to 'A'"
+	if got := copyableCommand(plain, "zotio tags audit fix"); got != plain {
+		t.Errorf("plain = %q, want it unchanged", got)
+	}
+	got := copyableCommand("zotio tags rename --from 'a\x1b]52;c;eA==\a' --to 'A'", "zotio tags audit fix")
+	if !strings.HasPrefix(got, "# ") || strings.ContainsAny(got, "\x1b\a") {
+		t.Errorf("hostile = %q, want a comment without control characters", got)
+	}
+}

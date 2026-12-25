@@ -2017,7 +2017,7 @@ func printHealthReport(cmd *cobra.Command, report healthReport) {
 	if len(report.Skipped) > 0 {
 		fmt.Fprintln(out, bold("Skipped (precondition unmet)"))
 		for _, s := range report.Skipped {
-			fmt.Fprintf(out, "  %s — %s\n", s.Kind, s.Detail)
+			fmt.Fprintf(out, "  %s — %s\n", s.Kind, sanitizeForTerminal(s.Detail))
 			for _, r := range s.Remediation {
 				if r.Command != "" {
 					fmt.Fprintf(out, "    Fix: %s\n", r.Command)

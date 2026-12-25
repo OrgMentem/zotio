@@ -213,7 +213,7 @@ func newCollectionsStatsCmd(flags *rootFlags) *cobra.Command {
 					if err != nil {
 						return fmt.Errorf("parsing venue count for %q: %w", venue, err)
 					}
-					fmt.Fprintf(cmd.OutOrStdout(), "  %-40s %d\n", venue, count)
+					fmt.Fprintf(cmd.OutOrStdout(), "  %-40s %d\n", sanitizeForTerminal(venue), count)
 				}
 			}
 			return nil

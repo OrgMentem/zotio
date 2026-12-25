@@ -1367,7 +1367,7 @@ func printCreatorsAuditReport(cmd *cobra.Command, report creatorsAuditReport) er
 				if alias.Unsafe {
 					fmt.Fprintln(out, "    REVIEW ONLY — UNSAFE same-surname candidate; not a runnable rename command")
 				} else if creatorVariantAliasRunnable(alias) {
-					fmt.Fprintf(out, "    %s\n", sanitizeForTerminal(alias.RenameCommand))
+					fmt.Fprintf(out, "    %s\n", copyableCommand(alias.RenameCommand, "zotio creators audit fix"))
 				}
 			}
 			if len(group.Evidence) > 0 {
