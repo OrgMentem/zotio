@@ -71,6 +71,9 @@ governs only Web API requests and does not pace connector calls.`,
 			if err := refuseConnectorUnsavable(flags, body); err != nil {
 				return err
 			}
+			if _, err := itemsCreateConnectorBatch(flags, flags.via, body); err != nil {
+				return err
+			}
 			keyedAuto := keyed && (flags.via == "" || flags.via == "auto")
 			connectorBypassed := false
 			render := func(env mutation.Envelope, err error) error {
@@ -164,10 +167,24 @@ governs only Web API requests and does not pace connector calls.`,
 				if err := refuseTrashedParents(c, flags, body); err != nil {
 					return err
 				}
+				var targets []string
+				for _, item := range body {
+					for _, key := range importItemCollectionKeys(item) {
+						if !slices.Contains(targets, key) {
+							targets = append(targets, key)
+						}
+					}
+				}
+				if err := refuseTrashedTargets(flags, true, targets...); err != nil {
+					return err
+				}
 				c.OnRateLimitRetry = func() { batch.rateLimited = true }
 				batch.attachWeb(flags, c, path, body, ops)
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "items.create", ops, opts...)
+			if connectorItems != nil && env.Result != nil && env.Result.Summary.Applied > 0 {
+				env.Warnings = append(env.Warnings, connectorTagWarning(connectorItems...)...)
+			}
 			if connectorItems != nil && createNeedsMirrorRefresh(env) {
 				refreshItemsFromLocalAPI(cmd.Context(), flags)
 			}
@@ -289,7 +306,7 @@ func itemsCreateConnectorBatch(flags *rootFlags, via string, items []map[string]
 	}
 	if itemsCreateHasCollections(items) && strings.TrimSpace(flags.connectorTarget) == "" {
 		if flags.via == "connector" {
-			return nil, fmt.Errorf("--via connector cannot honor per-item collections in items create; use --via web or --connector-target C<n>")
+			return nil, usageErr(fmt.Errorf("--via connector cannot honor per-item collections in items create; use --via web or --connector-target C<n>"))
 		}
 		return nil, nil
 	}

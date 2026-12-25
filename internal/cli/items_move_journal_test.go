@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -26,7 +27,7 @@ func TestItemsMoveJournalsOnlyWhatApplyChanged(t *testing.T) {
 			return
 		}
 		collections := `["KEPAAAA2"]`
-		if gets.Add(1) == 1 {
+		if strings.Contains(r.URL.Path, "/items/") && gets.Add(1) == 1 {
 			collections = `["FRMAAAA2","KEPAAAA2"]`
 		}
 		w.Header().Set("Last-Modified-Version", "7")

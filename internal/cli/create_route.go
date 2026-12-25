@@ -216,6 +216,9 @@ func runSingleItemCreate(cmd *cobra.Command, flags *rootFlags, spec singleItemCr
 	}
 
 	env, runErr := runMutation(cmd.Context(), flags, spec.operation, ops)
+	if res.Via == "connector" && itemCreateCommitted(res) {
+		env.Warnings = append(env.Warnings, connectorTagWarning(spec.item)...)
+	}
 	// The real key reaches the envelope AND the journal via the reason's "key"
 	// field, which mutation.Run adopts into ResultItem.Key before journalling.
 	if renderErr := renderMutation(cmd, flags, env, nil); renderErr != nil {
@@ -225,6 +228,21 @@ func runSingleItemCreate(cmd *cobra.Command, flags *rootFlags, spec singleItemCr
 		refreshItemsFromLocalAPI(cmd.Context(), flags)
 	}
 	return runErr
+}
+
+// connectorTagWarning says what became of the manual tags that a run sent
+// through Zotero desktop, whose connector stores no manual tag.
+func connectorTagWarning(items ...map[string]any) []string {
+	for _, item := range items {
+		tags, _ := item["tags"].([]any)
+		for _, raw := range tags {
+			tag, isObject := raw.(map[string]any)
+			if _, isName := raw.(string); isName || isObject && itemTagType(tag) == 0 && stringFromMap(tag, "tag") != "" {
+				return []string{"Zotero desktop stored the tags of the created items as automatic tags, or dropped them if it is set not to tag items automatically; use --via web to keep manual tags"}
+			}
+		}
+	}
+	return nil
 }
 
 // createdItemKeyOf reports the new item's key when the write route returned a

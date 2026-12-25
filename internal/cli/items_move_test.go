@@ -88,6 +88,10 @@ func writePlaneTestNewItemServer[T any](t *testing.T, field string, versions map
 			}
 			return
 		}
+		if key, ok := strings.CutPrefix(r.URL.Path, "/users/0/collections/"); ok && r.Method == http.MethodGet {
+			_, _ = fmt.Fprintf(w, `{"key":%q,"version":3,"data":{"key":%q,"name":"Shelf"}}`, key, key)
+			return
+		}
 		http.Error(w, "unexpected path", http.StatusNotFound)
 	}))
 	t.Setenv("ZOTERO_BASE_URL", ts.server.URL+"/users/0")

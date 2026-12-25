@@ -307,6 +307,9 @@ type storedUploadVerdict struct {
 	// route is the routing the refusal was decided for. Only the remediation
 	// reads it, to avoid advising a route the calling command cannot take.
 	route storedUploadRoute
+	// group says the upload targets a group library, where Zotero allows no
+	// linked files, so the remediation must not offer one.
+	group bool
 }
 
 // refused reports whether the upload must not proceed.
@@ -343,6 +346,7 @@ func storedUploadDecision(ctx context.Context, flags *rootFlags, route storedUpl
 		// error, so a total read failure still names the files to go and fix.
 		return storedUploadVerdict{
 			route:  route,
+			group:  storedUploadTargetsGroup(flags),
 			reason: storedUploadReasonUnreadable,
 			detail: fmt.Sprintf(
 				"Zotero desktop's file-storage configuration could not be read, so this upload's destination cannot be established (%v)", err),
@@ -352,6 +356,7 @@ func storedUploadDecision(ctx context.Context, flags *rootFlags, route storedUpl
 	if fs.AnyUnreadableProfile() {
 		return storedUploadVerdict{
 			route:  route,
+			group:  storedUploadTargetsGroup(flags),
 			reason: storedUploadReasonUnreadable,
 			detail: fmt.Sprintf(
 				"Zotero desktop has %d profile(s) here whose configuration could not be read, so a WebDAV setting among them cannot be ruled out and this upload's destination is unproven",
@@ -584,6 +589,9 @@ func storedUploadRefusalSteps(v storedUploadVerdict) []string {
 			override,
 		}
 	case storedUploadReasonUnevaluable, storedUploadReasonUnreadable:
+		if v.group {
+			return []string{pin, override}
+		}
 		return []string{
 			pin,
 			linkedFile,
