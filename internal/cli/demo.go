@@ -1,7 +1,7 @@
 // Copyright 2026 OrgMentem. Licensed under MIT. See LICENSE.
 // Zero-setup demo library. `zotio demo` seeds a bundled sample library into a
-// separate SQLite store. ZOTIO_DEMO=1 supplies a pristine, keyless config, and
-// --data-source local keeps reads in that store without a Zotero desktop.
+// separate SQLite store. ZOTIO_DEMO=1 supplies a pristine, keyless
+// config and keeps every command in that store (see demo_guard.go).
 
 package cli
 
@@ -77,20 +77,19 @@ type demoDryRunReport struct {
 }
 
 // demoTourCommands are the copy-pasteable commands printed after seeding.
-// Each pins both demo mode and the local data source so a running Zotero
-// desktop cannot satisfy an automatic fallback.
+// Demo mode alone keeps them in the sample library.
 func demoTourCommands() []string {
 	return []string{
-		"ZOTIO_DEMO=1 zotio --data-source local library health --for citation",
-		"ZOTIO_DEMO=1 zotio --data-source local items retract-check --limit 10",
-		"ZOTIO_DEMO=1 zotio --data-source local items duplicates",
-		"ZOTIO_DEMO=1 zotio --data-source local tags audit",
-		"ZOTIO_DEMO=1 zotio --data-source local library stats",
-		"ZOTIO_DEMO=1 zotio --data-source local library wrapped --year 2026",
-		"ZOTIO_DEMO=1 zotio --data-source local search 'attention'",
-		"ZOTIO_DEMO=1 zotio --data-source local items citekey-conflicts",
-		"ZOTIO_DEMO=1 zotio --data-source local reading-list",
-		"ZOTIO_DEMO=1 zotio --data-source local annotations timeline",
+		"ZOTIO_DEMO=1 zotio library health --for citation",
+		"ZOTIO_DEMO=1 zotio items retract-check --limit 10",
+		"ZOTIO_DEMO=1 zotio items duplicates",
+		"ZOTIO_DEMO=1 zotio tags audit",
+		"ZOTIO_DEMO=1 zotio library stats",
+		"ZOTIO_DEMO=1 zotio library wrapped --year 2026",
+		"ZOTIO_DEMO=1 zotio search 'attention'",
+		"ZOTIO_DEMO=1 zotio items citekey-conflicts",
+		"ZOTIO_DEMO=1 zotio reading-list",
+		"ZOTIO_DEMO=1 zotio annotations timeline",
 	}
 }
 
@@ -104,9 +103,10 @@ func newDemoCmd(flags *rootFlags) *cobra.Command {
 short tour of commands to try.
 
 The demo library is a separate SQLite database (demo.db) beside your real
-store. Set ZOTIO_DEMO=1 and pass --data-source local to keep reads inside it.
-Without that flag, the default auto source can query a running Zotero desktop.
-No Zotero desktop and no API key are required for local demo reads.`,
+store. With ZOTIO_DEMO=1, every read stays inside it, also while Zotero runs:
+--data-source auto means local. Commands that need your own library (sync,
+watch, tail, --data-source live and applied writes) are refused with exit 9.
+No Zotero desktop and no API key are required.`,
 		Args:        cobra.NoArgs,
 		Annotations: map[string]string{"mcp:read-only": "true", "mcp:writes-files": "true", "zotio:preflight": "skip"},
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -305,9 +305,7 @@ func printDemoTour(cmd *cobra.Command, report demoReport) {
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "This sample library lives in a separate local store. You can use zotio's")
 	fmt.Fprintln(out, "local-read commands with no Zotero desktop and no API key.")
-	fmt.Fprintln(out, "Set ZOTIO_DEMO=1 and pass --data-source local to keep reads in this store.")
-	fmt.Fprintln(out, "The default auto source can query a running Zotero desktop, so do not omit")
-	fmt.Fprintln(out, "that flag when you need an isolated demo.")
+	fmt.Fprintln(out, "ZOTIO_DEMO=1 keeps every command in this store, also while Zotero runs.")
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Try these (copy-paste):")
 	for _, c := range report.Commands {

@@ -124,6 +124,9 @@ func TestMissingInputFileIsUsageError(t *testing.T) {
 		{"watch", "items", "--once", "--workflow", missing + ".json"},
 	} {
 		t.Run(args[0]+" "+args[1], func(t *testing.T) {
+			if args[0] == "tail" || args[0] == "watch" {
+				t.Setenv(demoEnvVar, "") // demo mode refuses these commands first
+			}
 			_, err := runRootCommandOffline(t, args...)
 			if ExitCode(err) != 2 {
 				t.Errorf("%v: exit = %d (%v), want 2", args, ExitCode(err), err)

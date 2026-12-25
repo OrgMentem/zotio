@@ -64,6 +64,12 @@ var preconditionRemediators = map[string]func(context.Context, *rootFlags) []str
 
 // remediationFor resolves the remediation for one failed precondition.
 func remediationFor(ctx context.Context, flags *rootFlags, precondition string) []string {
+	if demoActive() {
+		switch precondition {
+		case preconditionLiveLocalAPI, preconditionWebAPIKey, preconditionDesktopConnector:
+			return []string{"Unset ZOTIO_DEMO to use your own library, then retry."}
+		}
+	}
 	if resolve := preconditionRemediators[precondition]; resolve != nil {
 		if steps := resolve(ctx, flags); len(steps) > 0 {
 			return steps
@@ -354,6 +360,9 @@ func checkWebAPIKeyPrecondition(_ context.Context, flags *rootFlags, _ *cobra.Co
 		return false, "", configErr(err)
 	}
 	if cfg == nil || strings.TrimSpace(cfg.AuthHeader()) == "" {
+		if demoActive() {
+			return false, "demo mode (ZOTIO_DEMO) never uses a Zotero Web API key", nil
+		}
 		return false, "no Zotero Web API key is configured in config or ZOTERO_API_KEY", nil
 	}
 	return true, "", nil
@@ -366,6 +375,9 @@ func checkWebAPIKeyPrecondition(_ context.Context, flags *rootFlags, _ *cobra.Co
 var liveLocalAPIProbe func(*client.Client) bool = localAPIReachable
 
 func checkLiveLocalAPIPrecondition(_ context.Context, flags *rootFlags, _ *cobra.Command, _ capabilityEntry) (bool, string, error) {
+	if demoActive() {
+		return false, "demo mode (ZOTIO_DEMO) never reads Zotero desktop", nil
+	}
 	cfg, err := config.Load(flags.configPath)
 	if err != nil {
 		return false, "", configErr(err)

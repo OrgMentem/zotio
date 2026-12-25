@@ -728,6 +728,9 @@ See README.md or the bundled SKILL.md for recipes.`,
 		default:
 			return usageErr(fmt.Errorf("invalid --data-source value %q: must be auto, live, or local", flags.dataSource))
 		}
+		if err := applyDemoMode(cmd, flags); err != nil {
+			return err
+		}
 		// validate connector write-route selector.
 		switch flags.via {
 		case "auto", "connector", "web":
@@ -969,6 +972,11 @@ func (f *rootFlags) newClient() (*client.Client, error) {
 	// for the whole TTL, even after desktop had caught up.
 	c.NoCache = f.noCache || f.dataSource == "live" || isLocalZoteroAPI(cfg.BaseURL)
 	c.Quiet = f.quiet
+	// The demo config names the default local base, where the user's real
+	// Zotero answers.
+	if demoActive() {
+		c.Refusal = demoRefusal("this command cannot contact Zotero")
+	}
 	// the Zotero local API is read-only, so when pointed at it, route writes
 	// to the Web API (resolved lazily on the first write) while reads stay local.
 	// Only an apply persists the resolved user ID: a preview must not save config.
