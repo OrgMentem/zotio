@@ -147,6 +147,7 @@ This site does exactly that: the zotio README badge is regenerated from the main
 | --- | --- |
 | `0` | Gate passed. |
 | `2` | Usage error, including a `--baseline` file that records another library. |
+| `4` | Zotero refused access to the items of the library during `sync`; check that the API key may read it. |
 | `9` | Setup/precondition failure (missing key, a check that cannot run while Zotero desktop is configured, unsynced store, a first items sync that has not finished, a local mirror that changed library during the run, or a `--baseline` file that does not exist when `--fail-on-new` is set). |
 | `11` | Quality gate failed — findings at or above `--fail-on`, new findings at or above `--fail-on-new`, or `doctor --fail-on` with an error. |
 | `12` | Freshness gate failed (`--require-fresh`, or `doctor --fail-on` with a stale check). |
@@ -154,7 +155,7 @@ This site does exactly that: the zotio README badge is regenerated from the main
 
 An unfinished full pass for another resource can exit `1`. Run `zotio sync --full --max-pages 0` to restart an unfinished full pass without the page cap.
 
-`items` and `items-trash` are critical resources. If either fails, sync exits `13` even without `--strict`. The human summary says `Sync incomplete`, not `Sync complete`. Do not run the health gate after a failed sync. Use `--strict` to make every resource failure fail the sync command. Freshness timestamps advance only after a resource pass completes.
+`items` and `items-trash` are critical resources. If either fails, sync exits `13` even without `--strict`; if Zotero refuses access to either, it exits `4`. The human summary says `Sync incomplete`, not `Sync complete`. Do not run the health gate after a failed sync. Use `--strict` to make every resource failure fail the sync command. Freshness timestamps advance only after a resource pass completes.
 An unfinished first pass has no completion timestamp. `library health --require-fresh` therefore exits `12`; a quality gate or badge request without `--require-fresh` exits `9`.
 
 With `sync --fulltext`, private records track each document's source and fulltext version without changing the public payload. After a failed pass, an incremental retry fetches only missing or newer documents. `--full` fetches every document again. Cancellation keeps stored chunks, but only a complete pass marks fulltext search ready. Existing positive fulltext checkpoints remain valid completion evidence after an upgrade.
