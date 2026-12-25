@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -160,6 +161,9 @@ governs only Web API requests and does not pace connector calls.`,
 						return err
 					}
 				}
+				if err := refuseTrashedParents(c, flags, body); err != nil {
+					return err
+				}
 				c.OnRateLimitRetry = func() { batch.rateLimited = true }
 				batch.attachWeb(flags, c, path, body, ops)
 			}
@@ -293,6 +297,38 @@ func itemsCreateConnectorBatch(flags *rootFlags, via string, items []map[string]
 		return nil, nil
 	}
 	return items, nil
+}
+
+// refuseTrashedParents refuses children of an item in the trash: they would be
+// out of sight, and gone with it when the trash is emptied. A parent that the
+// same input creates is not looked up; one that is missing is the server's to
+// refuse.
+func refuseTrashedParents(c *client.Client, flags *rootFlags, items []map[string]any) error {
+	known := make(map[string]bool)
+	for _, item := range items {
+		if key, _ := item["key"].(string); key != "" {
+			known[key] = true
+		}
+	}
+	var parents []string
+	for _, item := range items {
+		if parent, _ := item["parentItem"].(string); parent != "" && !known[parent] {
+			known[parent] = true
+			parents = append(parents, parent)
+		}
+	}
+	for chunk := range slices.Chunk(parents, zoteroBatchWriteMax) {
+		rows, err := readUndoBatchItems(c, chunk)
+		if err != nil {
+			return classifyAPIError(err, flags)
+		}
+		for _, parent := range chunk {
+			if row, found := rows[parent]; found && row.state.trashed() {
+				return trashedParentErr(flags, parent)
+			}
+		}
+	}
+	return nil
 }
 
 // refuseConnectorUnsavable refuses an item the connector cannot save when the

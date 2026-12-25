@@ -130,6 +130,9 @@ By default this previews the planned attachment; apply with --yes.`,
 			var req storedUploadRequest
 			var err error
 			if mode == "linked-file" {
+				if err := refuseGroupLinkedFile(flags); err != nil {
+					return err
+				}
 				req, err = newLinkedFileRequest(parentKey, args[1], title)
 			} else {
 				req, err = newStoredUploadRequest(parentKey, args[1], title)
@@ -233,13 +236,13 @@ func refuseTrashedParent(c *client.Client, parentKey string, flags *rootFlags) e
 		return classifyAPIError(fmt.Errorf("reading target item %s: %w", parentKey, err), flags)
 	}
 	if itemAlreadyTrashed(body) {
-		return trashedParentErr(parentKey)
+		return trashedParentErr(flags, parentKey)
 	}
 	return nil
 }
 
-func trashedParentErr(parentKey string) error {
-	return usageErr(fmt.Errorf("target %s is in the trash; restore it first with 'zotio items restore %s'", parentKey, parentKey))
+func trashedParentErr(flags *rootFlags, parentKey string) error {
+	return usageErr(fmt.Errorf("target %s is in the trash; restore it first with '%s'", parentKey, libraryScopedCommand(flags, "zotio items restore "+parentKey+" --yes")))
 }
 
 // attachmentsAddPreviewText describes what an apply would do, for the terminal
