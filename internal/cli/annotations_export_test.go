@@ -285,8 +285,8 @@ func TestAnnotationsExportLimitCapsAnnotationsAndGroupsByTopLevelItem(t *testing
 	if group.Key != "PAPER1" || group.Title != "A Paper" || len(group.Annotations) != 2 {
 		t.Fatalf("group = %+v, want PAPER1 with the 2 newest annotations", group)
 	}
-	if group.Annotations[0].Key != "ANN3" || group.Annotations[1].Key != "ANN2" {
-		t.Fatalf("annotations = %+v, want ANN3 then ANN2", group.Annotations)
+	if group.Annotations[0].Key != "ANN2" || group.Annotations[1].Key != "ANN3" {
+		t.Fatalf("annotations = %+v, want the 2 newest, ANN2 then ANN3", group.Annotations)
 	}
 }
 
@@ -442,7 +442,7 @@ func TestAnnotationsExportCompactKeepsAnnotations(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &env); err != nil {
 		t.Fatalf("decode envelope: %v; output=%q", err, out)
 	}
-	if len(env.Results) != 1 || len(env.Results[0].Annotations) != 3 || env.Results[0].Annotations[0].Text != "text ANN3" {
+	if len(env.Results) != 1 || len(env.Results[0].Annotations) != 3 || env.Results[0].Annotations[0].Text != "text ANN1" {
 		t.Fatalf("results = %+v, want PAPER1 with its 3 annotations", env.Results)
 	}
 }

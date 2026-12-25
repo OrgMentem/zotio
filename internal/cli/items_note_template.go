@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -126,13 +125,7 @@ func noteTemplateAnnotations(cmd *cobra.Command, c *client.Client, flags *rootFl
 		}
 
 		annotations := annotationSummariesFromItems(annotationItems)
-		sort.SliceStable(annotations, func(i, j int) bool {
-			pi, pj := annotationPageNum(annotations[i].Page), annotationPageNum(annotations[j].Page)
-			if pi != pj {
-				return pi < pj
-			}
-			return annotations[i].DateAdded < annotations[j].DateAdded
-		})
+		sortAnnotationsByPosition(annotations)
 		return annotations, nil
 
 	default:

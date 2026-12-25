@@ -34,6 +34,8 @@ type annotationSummary struct {
 	// (the attachment's parent), filled whenever the owner could be read.
 	ItemKey   string `json:"item_key,omitempty"`
 	ItemTitle string `json:"item_title,omitempty"`
+	// sortIndex is annotationSortIndex, read only to order annotations.
+	sortIndex string
 }
 
 type zoteroGetter interface {
@@ -50,6 +52,10 @@ type annotationsExportFileResult struct {
 	Annotations int    `json:"annotations"`
 	Replaced    bool   `json:"replaced"`
 	DryRun      bool   `json:"dry_run,omitempty"`
+	// Truncated says --limit cut the export; Total then counts every match,
+	// when the source reports it.
+	Truncated bool `json:"truncated,omitempty"`
+	Total     *int `json:"total,omitempty"`
 }
 
 func (r annotationsExportFileResult) message() string {
@@ -65,9 +71,16 @@ func (r annotationsExportFileResult) message() string {
 	}
 }
 
+// addExtent copies a cut to the report. A complete export adds nothing.
+func (r *annotationsExportFileResult) addExtent(extent annotationExtent) {
+	if extent.Truncated {
+		r.Truncated, r.Total = true, extent.Total
+	}
+}
+
 // groupAnnotationRows groups rows by the top-level item that owns them, in
-// order of first appearance. A row whose owner could not be read is grouped
-// under its attachment key.
+// order of first appearance, with each item's annotations in reading order. A
+// row whose owner could not be read is grouped under its attachment key.
 func groupAnnotationRows(rows []annotationRow) []annotationExportItem {
 	exports := make([]annotationExportItem, 0)
 	index := make(map[string]int)
@@ -93,6 +106,9 @@ func groupAnnotationRows(rows []annotationRow) []annotationExportItem {
 		summary.ItemKey, summary.ItemTitle = "", ""
 		exports[i].Annotations = append(exports[i].Annotations, summary)
 	}
+	for _, item := range exports {
+		sortAnnotationsByPosition(item.Annotations)
+	}
 	return exports
 }
 
@@ -111,6 +127,10 @@ func newAnnotationsExportCmd(flags *rootFlags) *cobra.Command {
 		Short: "Export annotations as markdown or JSON",
 		Long: `Export annotations grouped by the top-level item that owns them. --limit caps
 the number of annotations exported, not the number of items scanned.
+The annotations of each item are in reading order (their position in the
+document); use annotations timeline for order by date. When --limit cuts the
+export, a note on stderr says so, and the JSON meta always carries truncated,
+and total when the source reports it.
 --collection and --tag are shorthand for --scope collection:KEY and
 --scope tag:NAME; together they intersect.
 
@@ -162,17 +182,19 @@ reports what was written; under --dry-run nothing is written.`,
 				return err
 			}
 
-			collect := func() ([]annotationExportItem, DataProvenance, int, error) {
+			collect := func() ([]annotationExportItem, DataProvenance, annotationExtent, int, error) {
 				reader := newAnnotationReader(cmd, flags, readFlags, c)
-				result, err := reader.collect(cmd.Context(), annotationReadQuery{Scope: scopeExpr, Limit: flagLimit})
+				result, err := reader.collect(cmd.Context(), annotationReadQuery{Scope: scopeExpr, Limit: flagLimit, WantExtent: true})
 				if err != nil {
-					return nil, DataProvenance{}, 0, err
+					return nil, DataProvenance{}, annotationExtent{}, 0, err
 				}
-				return groupAnnotationRows(result.Rows), result.Prov, len(result.Rows), nil
+				result.Prov.MetaExtra = result.Extent.meta()
+				noteTruncatedAnnotations(cmd, result.Extent, len(result.Rows))
+				return groupAnnotationRows(result.Rows), result.Prov, result.Extent, len(result.Rows), nil
 			}
 
 			if flagOutput == "" {
-				exports, prov, count, err := collect()
+				exports, prov, _, count, err := collect()
 				if err != nil {
 					return err
 				}
@@ -191,12 +213,13 @@ reports what was written; under --dry-run nothing is written.`,
 				if result.Replaced, err = checkAtomicOutputTarget(flagOutput); err != nil {
 					return err
 				}
-				exports, prov, count, err := collect()
+				exports, prov, extent, count, err := collect()
 				if err != nil {
 					return err
 				}
 				noteEmptyLocalAnnotations(cmd, prov, count)
 				result.Items, result.Annotations = len(exports), count
+				result.addExtent(extent)
 				if format == "json" {
 					// Refuse the --select that the run would refuse.
 					if _, err := annotationEnvelopeJSON(exports, flags, prov); err != nil {
@@ -215,7 +238,7 @@ reports what was written; under --dry-run nothing is written.`,
 					if result.Replaced, lockedErr = checkAtomicOutputTarget(flagOutput); lockedErr != nil {
 						return lockedErr
 					}
-					exports, prov, count, lockedErr := collect()
+					exports, prov, extent, count, lockedErr := collect()
 					if lockedErr != nil {
 						return lockedErr
 					}
@@ -230,6 +253,7 @@ reports what was written; under --dry-run nothing is written.`,
 						out = []byte(formatAnnotationExportMarkdown(exports))
 					}
 					result.Items, result.Annotations = len(exports), count
+					result.addExtent(extent)
 					return withAtomicOutputFile(flagOutput, publishedOutputMode(flagOutput, exportOutputFileMode), func(w io.Writer) error {
 						_, writeErr := w.Write(out)
 						return writeErr
@@ -397,6 +421,7 @@ func annotationSummariesFromItems(items []map[string]any) []annotationSummary {
 			Text:       zoteroString(item, "annotationText"),
 			Comment:    zoteroString(item, "annotationComment"),
 			Page:       zoteroString(item, "annotationPageLabel"),
+			sortIndex:  zoteroString(item, "annotationSortIndex"),
 		})
 	}
 	return annotations

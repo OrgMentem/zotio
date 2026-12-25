@@ -1179,7 +1179,7 @@ func isRegularLiteratureItem(itemType string) bool {
 }
 
 // annotationSummariesSorted converts stored annotation payloads into summaries
-// sorted by page then date added. The caller batch-loads annotation rows and
+// in reading order (sortAnnotationsByPosition). The caller batch-loads annotation rows and
 // passes the rows for each item here.
 func annotationSummariesSorted(rows []json.RawMessage) []annotationSummary {
 	items := make([]map[string]any, 0, len(rows))
@@ -1190,13 +1190,7 @@ func annotationSummariesSorted(rows []json.RawMessage) []annotationSummary {
 		}
 	}
 	anns := annotationSummariesFromItems(items)
-	sort.SliceStable(anns, func(i, j int) bool {
-		pi, pj := annotationPageNum(anns[i].Page), annotationPageNum(anns[j].Page)
-		if pi != pj {
-			return pi < pj
-		}
-		return anns[i].DateAdded < anns[j].DateAdded
-	})
+	sortAnnotationsByPosition(anns)
 	return anns
 }
 

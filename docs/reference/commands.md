@@ -22,7 +22,7 @@ Do not assume that every JSON response has `results`. These commands use their o
 | `auth set-token`, `auth logout`, `profile save`, `profile delete`, `feedback`, `demo`, `init`, `workflow run` | Local-state or workflow reports. |
 | `sync`, `watch`, `tail`, `workflow archive` | Event streams rather than one read envelope; bare `tail --json` reports supported resources. |
 
-`annotations export --format json` to stdout uses `{meta, results}`, with one group per owning item. With `--output FILE`, the file receives the selected Markdown document or JSON envelope, while stdout reports the file operation. `import scan`, `import targets`, and `collections gaps` have `results` arrays in their own report objects, without the ordinary provenance envelope. Error output, raw export formats, and commands that print help or shell code do not follow the read-envelope contract.
+`annotations export --format json` to stdout uses `{meta, results}`, with one group per owning item. With `--output FILE`, the file receives the selected Markdown document or JSON envelope, while stdout reports the file operation. In the envelope, `meta.truncated` says whether `--limit` cut the export, and `meta.total` counts all matching annotations when the source reports a count. `import scan`, `import targets`, and `collections gaps` have `results` arrays in their own report objects, without the ordinary provenance envelope. Error output, raw export formats, and commands that print help or shell code do not follow the read-envelope contract.
 
 A read command may also emit sibling top-level keys beside its own payload, for advisory data it did NOT match. Three commands do this, and they share one naming convention so the grammar is learned once: the rows arrive under `near_<selector>_<thing>`, the outcome under `meta.<selector>_lookup`, and the truncation count under `meta.near_<selector>_total`. `items find --title` reports `near_title_matches` (rows `{key, title, score, year, item_type}`) with `meta.title_lookup`; `items find --citekey` reports `near_citekey_matches` (rows `{cite_key, item_key, title, score}`) with `meta.citekey_lookup`; `items duplicates --by title|all` reports `near_title_groups` (rows `{group, score, count, keys, titles, item_type, requires_review}`, where `group` is `title_near`) with `meta.title_lookup`. Rows are strongest first and the score is rounded to two decimals.
 
@@ -153,6 +153,10 @@ Export annotations as markdown or JSON
 
 Export annotations grouped by the top-level item that owns them. --limit caps
 the number of annotations exported, not the number of items scanned.
+The annotations of each item are in reading order (their position in the
+document); use annotations timeline for order by date. When --limit cuts the
+export, a note on stderr says so, and the JSON meta always carries truncated,
+and total when the source reports it.
 --collection and --tag are shorthand for --scope collection:KEY and
 --scope tag:NAME; together they intersect.
 
