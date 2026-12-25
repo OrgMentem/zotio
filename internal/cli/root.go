@@ -16,6 +16,7 @@ import (
 	"zotio/internal/client"
 	"zotio/internal/cliutil"
 	"zotio/internal/config"
+	"zotio/internal/store"
 
 	"github.com/spf13/cobra"
 )
@@ -915,6 +916,9 @@ func ExitCode(err error) int {
 	var codeErr *cliError
 	if As(err, &codeErr) {
 		return codeErr.code
+	}
+	if errors.Is(err, store.ErrForeignDatabase) {
+		return 2
 	}
 	return 1
 }

@@ -3,9 +3,14 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -118,6 +123,63 @@ func TestSyncStateIsReadableInAZoneWithoutAName(t *testing.T) {
 		_, synced, _, err := s.GetSyncState("items")
 		if age := time.Since(synced); err != nil || age < 0 || age > time.Minute {
 			t.Errorf("%s: last sync = %v, %v; want a moment ago", zone, synced, err)
+		}
+		s.Close()
+	}
+}
+
+// --db can name any file. Zotero's own database must stay untouched: opening it
+// for writing would set WAL mode before the first query.
+func TestOpenRefusesAnotherApplicationsDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "zotero.sqlite")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE itemTypes (itemTypeID INTEGER PRIMARY KEY, typeName TEXT);
+		CREATE TABLE items (itemID INTEGER PRIMARY KEY, key TEXT); INSERT INTO items (key) VALUES ('ABCD2345')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := OpenWithContext(context.Background(), path); !errors.Is(err, ErrForeignDatabase) {
+		if err == nil {
+			s.Close()
+		}
+		t.Errorf("open = %v, want ErrForeignDatabase", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("the refused database changed")
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(entries) != 1 {
+		t.Errorf("files beside it = %v, %v; want none", entries, err)
+	}
+	if info, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
+		t.Errorf("mode changed: %v, %v", info, err)
+	}
+
+	// An empty file and a mirror under any name still open.
+	mirror := filepath.Join(t.TempDir(), "mirror.sqlite")
+	if err := os.WriteFile(mirror, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s, err := OpenWithContext(context.Background(), mirror)
+		if err != nil {
+			t.Fatal(err)
 		}
 		s.Close()
 	}
