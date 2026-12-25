@@ -657,24 +657,13 @@ func fetchTailWindowOnce(ctx context.Context, c *client.Client, resource, path s
 			return nil, 0, fmt.Errorf("%w: page at offset %d is at version %d, the window began at %d", errTailWindowMoved, start, version, windowVersion)
 		}
 
-		var pageItems []json.RawMessage
-		var isPage bool
-		var extractErr error
-		if tags {
-			pageItems, extractErr = decodeListPage[json.RawMessage](body, "tag change page")
-			isPage = extractErr == nil
-		} else {
-			pageItems, _, _, isPage, extractErr = extractPageItemsWithError(body, "")
-		}
+		pageItems, extractErr := decodeListPage[json.RawMessage](body, "change page")
 		if extractErr != nil {
-			err := fmt.Errorf("tail %s: decoding change page: %w", resource, extractErr)
+			err := fmt.Errorf("tail %s: %w", resource, extractErr)
 			if tagWalk != nil {
 				err = degradedErr(err)
 			}
 			return nil, 0, err
-		}
-		if !isPage {
-			return nil, 0, fmt.Errorf("tail %s: decoding change page: expected JSON array or object", resource)
 		}
 		if page == 0 && tags && zeroTagTotal(totalHeader) && (len(pageItems) > 0 || !isLocalZoteroAPI(c.Plane())) {
 			tagWalk = &zeroTotalTagWalk{version: version, seen: make(map[string]json.RawMessage)}

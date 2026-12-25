@@ -787,3 +787,24 @@ func TestTailHoldsTheCursorWhenTheDeletionFeedIsNotOne(t *testing.T) {
 		srv.Close()
 	}
 }
+
+func TestTailHoldsTheCursorWhenTheListingIsAnObject(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Last-Modified-Version", "7")
+		_, _ = io.WriteString(w, `{"status":502,"data":[]}`)
+	}))
+	defer srv.Close()
+	c := client.New(&config.Config{BaseURL: srv.URL}, 5*time.Second, 0)
+	c.NoCache = true
+	db := tailTestStore(t)
+	if err := db.SaveLibraryVersion("tail:items", srv.URL, 6); err != nil {
+		t.Fatal(err)
+	}
+	_, err := emitChangesWithHook(context.Background(), c, db, "items", "/items", DeliverSink{Scheme: "stdout"}, io.Discard, nil)
+	if err == nil || !strings.Contains(err.Error(), "decoding change page") {
+		t.Errorf("err = %v, want a refused change page", err)
+	}
+	if cursor, cerr := db.GetLibraryVersion("tail:items", srv.URL); cursor != 6 || cerr != nil {
+		t.Errorf("cursor = %d (%v), want 6", cursor, cerr)
+	}
+}

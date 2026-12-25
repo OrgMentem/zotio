@@ -122,7 +122,7 @@ func TestSyncResourceDiscardsCursorFromAnotherPlane(t *testing.T) {
 
 	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"data":%s,"next_cursor":"100","has_more":true}`, syncTestItemsJSON("first", 100))
+		fmt.Fprint(w, syncTestItemsJSON("first", 100))
 	}))
 	defer first.Close()
 	if res := syncResource(context.Background(), syncTestClient(first.URL), db, "items", 0, false, 1, false); res.Err != nil {
@@ -158,7 +158,7 @@ func TestSyncResourceDoesNotResumePartialFullPassAsIncremental(t *testing.T) {
 		queries = append(queries, r.URL.RawQuery)
 		w.Header().Set("Content-Type", "application/json")
 		if len(queries) == 1 {
-			fmt.Fprintf(w, `{"data":%s,"next_cursor":"100","has_more":true}`, syncTestItemsJSON("full", 100))
+			fmt.Fprint(w, syncTestItemsJSON("full", 100))
 			return
 		}
 		_, _ = w.Write([]byte(`[]`))
@@ -487,61 +487,6 @@ func TestSyncDoesNotSweepOnAFailedPass(t *testing.T) {
 	}
 	if !ids["SURVIVES"] {
 		t.Fatal("a failed pass reaped a row it never should have touched")
-	}
-}
-
-func TestSyncPageExtractionHelpers(t *testing.T) {
-	items, cursor, hasMore, isPage, err := extractPageItemsWithError(json.RawMessage(`[{"id":"a"},{"id":"b"}]`), "after")
-	if len(items) != 2 || cursor != "" || hasMore || !isPage || err != nil {
-		t.Fatalf("bare array extraction = len %d cursor %q hasMore %v isPage %v err %v, want len 2 empty false true nil", len(items), cursor, hasMore, isPage, err)
-	}
-
-	items, cursor, hasMore, isPage, err = extractPageItemsWithError(json.RawMessage(`{"data":[{"id":"a"}],"next_cursor":"n1","has_more":true}`), "after")
-	if len(items) != 1 || cursor != "n1" || !hasMore || !isPage || err != nil {
-		t.Fatalf("data envelope extraction = len %d cursor %q hasMore %v isPage %v err %v, want len 1 n1 true true nil", len(items), cursor, hasMore, isPage, err)
-	}
-
-	items, cursor, hasMore, isPage, err = extractPageItemsWithError(json.RawMessage(`{"widgets":[{"id":"a"}],"response_metadata":{"next_cursor":"nested"}}`), "after")
-	if len(items) != 1 || cursor != "nested" || !hasMore || !isPage || err != nil {
-		t.Fatalf("fallback envelope extraction = len %d cursor %q hasMore %v isPage %v err %v, want len 1 nested true true nil", len(items), cursor, hasMore, isPage, err)
-	}
-
-	envelope := map[string]json.RawMessage{
-		"links": json.RawMessage(`{"next":"https://api.example.test/items?page%5Bcursor%5D=from-link"}`),
-		"data":  json.RawMessage(`[]`),
-	}
-	cursor, hasMore = extractPaginationFromEnvelope(envelope, "after")
-	if cursor != "from-link" || !hasMore {
-		t.Fatalf("link pagination = cursor %q hasMore %v, want from-link true", cursor, hasMore)
-	}
-
-	envelope = map[string]json.RawMessage{
-		"has_more": json.RawMessage(`false`),
-		"data":     json.RawMessage(`[]`),
-	}
-	cursor, hasMore = extractPaginationFromEnvelope(envelope, "after")
-	if cursor != "" || hasMore {
-		t.Fatalf("empty pagination = cursor %q hasMore %v, want empty false", cursor, hasMore)
-	}
-
-	cursor = nextCursorFromLinks(map[string]json.RawMessage{
-		"links": json.RawMessage(`{"next":"https://api.example.test/items?after=after-link"}`),
-	}, "after")
-	if cursor != "after-link" {
-		t.Fatalf("nextCursorFromLinks after = %q, want after-link", cursor)
-	}
-
-	cursor = findCursorInMap(map[string]json.RawMessage{
-		"nextCursor": json.RawMessage(`"camel"`),
-		"after":      json.RawMessage(`"after"`),
-	}, []string{"after", "nextCursor"})
-	if cursor != "after" {
-		t.Fatalf("findCursorInMap = %q, want first matching key after", cursor)
-	}
-
-	cursor = findCursorInMap(map[string]json.RawMessage{"after": json.RawMessage(`""`)}, []string{"after"})
-	if cursor != "" {
-		t.Fatalf("findCursorInMap empty string = %q, want empty", cursor)
 	}
 }
 
@@ -1195,38 +1140,13 @@ func TestSyncResourcePaginatesMultiplePages(t *testing.T) {
 	syncTestAssertStoreCount(t, db, "items", 101)
 }
 
-func TestSyncResourceStopsOnStuckCursor(t *testing.T) {
-	syncTestWithHumanFriendly(t, false)
-	var requests int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"data":%s,"next_cursor":"same","has_more":true}`, syncTestItemsJSON(fmt.Sprintf("page-%d", requests), 100))
-	}))
-	defer server.Close()
-
-	db := syncTestOpenStore(t)
-	defer db.Close()
-	result := syncResource(context.Background(), syncTestClient(server.URL), db, "items", 0, false, 0, false)
-	if result.Err != nil || result.Warn != nil {
-		t.Fatalf("syncResource result Err = %v Warn = %v", result.Err, result.Warn)
-	}
-	if requests != 2 {
-		t.Fatalf("stuck cursor requests = %d, want 2", requests)
-	}
-	if result.Count != 200 {
-		t.Fatalf("stuck cursor count = %d, want 200 stored before guard abort", result.Count)
-	}
-	syncTestAssertStoreCount(t, db, "items", 200)
-}
-
 func TestSyncResourceStopsAtMaxPages(t *testing.T) {
 	syncTestWithHumanFriendly(t, false)
 	var requests int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"data":%s,"next_cursor":"next-%d","has_more":true}`, syncTestItemsJSON(fmt.Sprintf("page-%d", requests), 100), requests)
+		fmt.Fprint(w, syncTestItemsJSON(fmt.Sprintf("page-%d", requests), 100))
 	}))
 	defer server.Close()
 
@@ -1253,7 +1173,10 @@ func TestSyncResourceRefusesAnObjectForAListing(t *testing.T) {
 		`{"message":"Bad gateway"}`,
 		`{"errors":[{"code":502,"message":"Bad gateway"}]}`,
 		`{"error":"unavailable","items":[]}`,
+		`{"status":502,"data":[]}`,
+		`{"data":[{"key":"ITEM2345","version":1}],"next_cursor":"100"}`,
 		`{}`,
+		`null`,
 	} {
 		for _, resource := range []string{"items", "schema-item-fields"} {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
