@@ -54,6 +54,10 @@ func TestMCPNativeReadsKeepStartupProfileLibraryWhileCommandRuns(t *testing.T) {
 			db.Close()
 			t.Fatal(err)
 		}
+		if err := db.SaveSyncState("collections", "", 1); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
 		if err := db.Close(); err != nil {
 			t.Fatal(err)
 		}

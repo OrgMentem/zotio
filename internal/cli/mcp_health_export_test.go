@@ -31,7 +31,8 @@ func TestHealthJSONNoStore(t *testing.T) {
 
 // A mirror without a completed items pass must not read as a clean library.
 func TestHealthJSONRefusesUnfinishedItemsMirror(t *testing.T) {
-	seedMCPGraphStore(t) // items, but no items checkpoint
+	seedMCPGraphStore(t)
+	dropSyncCheckpoints(t)
 
 	data, err := mustResolveMCPLibrary(t).HealthJSON(context.Background(), "")
 	if err != nil {

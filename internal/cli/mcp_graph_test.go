@@ -159,4 +159,49 @@ func seedMCPGraphStore(t *testing.T) {
 	if _, _, err := db.UpsertBatch("items", items); err != nil {
 		t.Fatalf("seed items: %v", err)
 	}
+	for _, resource := range []string{"items", "collections"} {
+		if err := db.SaveSyncState(resource, "", 1); err != nil {
+			t.Fatalf("seed %s checkpoint: %v", resource, err)
+		}
+	}
+}
+
+// dropSyncCheckpoints leaves the rows of a store that only cached live reads.
+func dropSyncCheckpoints(t *testing.T) {
+	t.Helper()
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.DB().Exec(`DELETE FROM sync_state`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMCPResourcesRefuseMirrorWithoutCompletedPass(t *testing.T) {
+	seedMCPGraphStore(t)
+	dropSyncCheckpoints(t)
+	library := mustResolveMCPLibrary(t)
+	for name, read := range map[string]func(context.Context) ([]byte, error){
+		"children":    func(ctx context.Context) ([]byte, error) { return library.ItemChildrenJSON(ctx, "P1") },
+		"attachments": func(ctx context.Context) ([]byte, error) { return library.ItemAttachmentsJSON(ctx, "P1") },
+		"context":     func(ctx context.Context) ([]byte, error) { return library.ItemContextJSON(ctx, "P1") },
+		"related":     func(ctx context.Context) ([]byte, error) { return library.ItemRelatedJSON(ctx, "P1") },
+		"tree":        func(ctx context.Context) ([]byte, error) { return library.CollectionTreeJSON(ctx, "COLL1") },
+	} {
+		if out, err := read(t.Context()); ExitCode(err) != 9 {
+			t.Errorf("%s = %s, %v; want precondition exit 9", name, out, err)
+		}
+	}
+	data, err := library.FreshnessJSON(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var freshness struct {
+		Synced bool `json:"synced"`
+	}
+	if err := json.Unmarshal(data, &freshness); err != nil || freshness.Synced {
+		t.Errorf("freshness = %s, %v; want synced false", data, err)
+	}
 }

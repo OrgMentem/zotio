@@ -73,7 +73,7 @@ never matched to an item with the same key in this library.`,
 				return err
 			}
 			if !synced {
-				return preconditionErr(fmt.Errorf("local store not synced; run '%s' first", libraryScopedCommand(flags, "zotio sync")))
+				return preconditionErr(fmt.Errorf("local store has no completed items sync; run '%s' first", libraryScopedCommand(flags, "zotio sync")))
 			}
 			if !found {
 				return graphNotFound(args[0])
@@ -110,6 +110,9 @@ func itemRelatedReportFromLocalStore(ctx context.Context, key, group string) (it
 		return itemRelatedReport{}, false, false, nil
 	}
 	defer db.Close()
+	if ready, _, err := importItemsMirrorReady(ctx, db); err != nil || !ready {
+		return itemRelatedReport{}, false, false, err
+	}
 
 	report, found, err := buildItemRelatedReport(ctx, localQueryStore{db}, key, group, graphNodeCap)
 	return report, found, true, err

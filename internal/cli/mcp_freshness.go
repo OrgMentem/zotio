@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -36,9 +37,19 @@ func (l MCPLibrary) FreshnessJSON(ctx context.Context) ([]byte, error) {
 		held[sqlStringValue(row["resource_type"])] = sqlIntValue(row["count"])
 	}
 
+	// A store that only cached live reads is not synced. A state that cannot
+	// be read is reported by its own entry below.
+	synced, _, readyErr := importItemsMirrorReady(ctx, db)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	entries := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		rt := sqlStringValue(row["resource_type"])
+		if strings.HasPrefix(rt, "tail:") {
+			continue // an internal cursor, not a resource
+		}
 		count := held[rt]
 		_, lastSynced, _, syncErr := db.GetSyncStateContext(ctx, rt)
 		if err := ctx.Err(); err != nil {
@@ -72,7 +83,7 @@ func (l MCPLibrary) FreshnessJSON(ctx context.Context) ([]byte, error) {
 	}
 
 	return json.MarshalIndent(map[string]any{
-		"synced":       true,
+		"synced":       synced && readyErr == nil,
 		"generated_at": time.Now().UTC().Format(time.RFC3339),
 		"resources":    entries,
 	}, "", "  ")
