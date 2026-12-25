@@ -693,6 +693,11 @@ func resolveFixture(t *testing.T, citekey string) (string, map[string]string) {
 	items := map[string]string{"NTKEYAAA": "ITEMAAAA", "NTKEYBBB": "ITEMBBBB"}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		if r.Method == http.MethodGet && r.URL.Query().Get("format") == "versions" {
+			w.Header().Set("Last-Modified-Version", "7")
+			_, _ = w.Write([]byte(`{"NTKEYAAA":7,"NTKEYBBB":7}`))
+			return
+		}
 		if r.Method != http.MethodGet || items[key] == "" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -1532,5 +1537,87 @@ func TestCreateChildNoteRecreateAfterDeleteUsesANewToken(t *testing.T) {
 	}
 	if nextKey != 2 {
 		t.Fatalf("created %d notes, want exactly 2", nextKey)
+	}
+}
+
+// A conflict solved by hand, or by a pull, leaves no record behind. The records
+// of the other note and of the same note key in another library stay.
+func TestVaultPushAndPullRemoveSolvedConflictRecords(t *testing.T) {
+	for name, tc := range map[string]struct {
+		newCmd func(*rootFlags) *cobra.Command
+		region string
+		base   string
+	}{
+		"push converges": {newVaultPushCmd, "remote text", "base"},
+		"pull converges": {newVaultPullCmd, "remote text", "base"},
+		"pull writes":    {newVaultPullCmd, "local text", "local text"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outDir, files := resolveFixture(t, "smith2024")
+			body := strings.Replace(files["a.md"], "\nlocal text\n", "\n"+tc.region+"\n", 1)
+			body = strings.Replace(body, sha256hex("base"), sha256hex(tc.base), 1)
+			writeFile(t, filepath.Join(outDir, "a.md"), body)
+			set, err := loadVaultNoteSet(outDir)
+			if err != nil || len(set.notes) != 2 {
+				t.Fatalf("load notes = %d, %v", len(set.notes), err)
+			}
+			// The run itself writes a version 7 record for b.md.
+			record := func(n *pushNote) string {
+				path, err := writeConflictArtifact(outDir, n, 6, "<p>remote</p>")
+				if err != nil {
+					t.Fatalf("write conflict record: %v", err)
+				}
+				return path
+			}
+			solved, other := record(set.notes[0]), record(set.notes[1])
+			group := *set.notes[0]
+			group.runLibrary = "groups/5"
+			groupRecord := record(&group)
+
+			cmd := tc.newCmd(&rootFlags{yes: true, maxChanges: -1})
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			cmd.SetArgs([]string{"--vault", outDir})
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&bytes.Buffer{})
+			// b.md stays in conflict, so the run itself may report failure.
+			runErr := cmd.Execute()
+
+			if _, err := os.Stat(solved); !os.IsNotExist(err) {
+				t.Errorf("solved record still listed (run: %v)\n%s", runErr, out.String())
+			}
+			for _, path := range []string{other, groupRecord} {
+				if _, err := os.Stat(path); err != nil {
+					t.Errorf("record of another note or library removed: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// A copied note file binds the same child note, so its records share a name
+// prefix. Cleaning up after one file keeps the open record of the other.
+func TestConflictCleanupKeepsTheRecordOfACopiedNote(t *testing.T) {
+	outDir, files := resolveFixture(t, "smith2024")
+	writeFile(t, filepath.Join(outDir, "a copy.md"), files["a.md"])
+	set, err := loadVaultNoteSet(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byFile := map[string]*pushNote{}
+	for _, n := range set.notes {
+		byFile[filepath.Base(n.path)] = n
+	}
+	open, err := writeConflictArtifact(outDir, byFile["a.md"], 7, "<p>remote</p>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	removeConflictArtifacts(outDir, byFile["a copy.md"])
+	if _, err := os.Stat(open); err != nil {
+		t.Fatalf("cleanup of the copy removed the record of a.md: %v", err)
+	}
+	removeConflictArtifacts(outDir, byFile["a.md"])
+	if _, err := os.Stat(open); !os.IsNotExist(err) {
+		t.Fatalf("a.md's own cleanup left its record: %v", err)
 	}
 }
