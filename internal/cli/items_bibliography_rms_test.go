@@ -412,6 +412,66 @@ func TestItemsBibliographyRefusesLargeManuscriptBib(t *testing.T) {
 	if ExitCode(err) != 2 || out.Len() != 0 || len(api.snapshot()) != 0 {
 		t.Fatalf("err = %v, output = %q, renders = %v; want exit 2 and nothing rendered", err, out.String(), api.snapshot())
 	}
+	for _, want := range []string{"cannot render 51 entries", "--format csljson", "pandoc --citeproc --bibliography"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+}
+
+// The refusal sends large manuscripts to the CSL-JSON export, so that export
+// must return every cited work as one array, in first-citation order.
+func TestItemsBibliographyExportsLargeManuscriptAsCSLJSON(t *testing.T) {
+	isolateCSLTestEnv(t)
+	citeKeys := map[string]string{}
+	var tex strings.Builder
+	var want []string
+	for i := 120; i > 0; i-- {
+		key := fmt.Sprintf("K%03d", i)
+		citeKeys[key] = "ref" + key
+		want = append(want, "ref"+key)
+		fmt.Fprintf(&tex, "\\cite{ref%s}\n", key)
+	}
+	mbSeedCiteKeys(t, citeKeys)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		keys := splitNonEmpty(r.URL.Query().Get("itemKey"), ",")
+		if len(keys) > 50 {
+			t.Errorf("request names %d item keys, want at most 50", len(keys))
+		}
+		if r.URL.Query().Get("format") == "json" {
+			_, _ = w.Write([]byte(bibliographyScopeJSONWithCiteKeys(keys, citeKeys)))
+			return
+		}
+		slices.Sort(keys)
+		rows := make([]map[string]string, 0, len(keys))
+		for _, key := range keys {
+			rows = append(rows, map[string]string{"id": "1/" + key, "type": "book"})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": rows})
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_API_KEY", "testkey")
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	manuscript := filepath.Join(t.TempDir(), "thesis.tex")
+	writeTestFile(t, manuscript, tex.String())
+
+	out, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography", "--manuscript", manuscript, "--format", "csljson"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
+		t.Fatalf("decode CSL-JSON: %v", err)
+	}
+	got := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		got = append(got, entry.ID)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ids = %v, want %v", got, want)
+	}
 }
 
 // The manuscript cites BETA's key, so BETA must not lose it to an item that
