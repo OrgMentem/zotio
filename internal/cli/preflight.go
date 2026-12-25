@@ -253,7 +253,7 @@ func preconditionRemediation(precondition string) []string {
 		return []string{
 			"Create a Zotero API key at https://www.zotero.org/settings/keys.",
 			"Set it with: export ZOTERO_API_KEY=<key>, or save it with: printf %s \"$ZOTERO_API_KEY\" | zotio auth set-token --stdin.",
-			"Run 'zotio doctor' to verify authentication, then retry.",
+			"Run 'zotio doctor' to see which key and library it uses, then retry.",
 		}
 	case preconditionLiveLocalAPI:
 		return []string{
