@@ -57,14 +57,14 @@ type writeContractRow struct {
 // writeContractExemptions names library-writing commands that have no row.
 // Each value is the concrete reason.
 var writeContractExemptions = map[string]string{
+	// The import_pdf tests cover its preview, saves and duplicate attach.
+	"import pdf": "needs the desktop connector's recognition endpoint",
 	// The command runs only against the desktop local API, which is
 	// recognized by port 23119, so this fixture cannot serve it.
 	// TestSearchesMaterializeSeparatesMembershipReadsFromApplyWrites covers
 	// preview, dry run and the versioned apply,
 	// TestSearchesMaterializeCollectionPaginationAndChangeCap the change cap,
 	// and TestSearchesMaterializeRefresh the journaled run.
-	// The import_pdf tests cover its preview, saves and duplicate attach.
-	"import pdf":           "needs the desktop connector's recognition endpoint",
 	"searches materialize": "needs a desktop local API base URL on port 23119",
 }
 
