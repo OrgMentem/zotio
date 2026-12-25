@@ -322,6 +322,7 @@ names each create's destination.`,
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "import.apply", ops, runOptions...)
 			env.Warnings = append(env.Warnings, libraryWarnings...)
+			env.Warnings = append(env.Warnings, importApplyTagWarning(env, m)...)
 			if warning := importApplyUnresolvedWarning(flags, m); warning != "" {
 				env.Warnings = append(env.Warnings, warning)
 			}
@@ -366,6 +367,27 @@ func importApplyEntryCollection(entry importManifestEntry, defaultCollection str
 		return key
 	}
 	return defaultCollection
+}
+
+// importApplyTagWarning is connectorTagWarning for a run that saved items
+// through Zotero desktop.
+func importApplyTagWarning(env mutation.Envelope, m importManifest) []string {
+	if env.Result == nil {
+		return nil
+	}
+	if !slices.ContainsFunc(env.Result.Items, func(item mutation.ResultItem) bool {
+		detail, _ := item.Reason.(map[string]any)
+		return item.Status == "applied" && detail["via"] == "connector"
+	}) {
+		return nil
+	}
+	var items []map[string]any
+	for _, entry := range m.Entries {
+		if importApplyCreates(entry) {
+			items = append(items, entry.Item)
+		}
+	}
+	return connectorTagWarning(items...)
 }
 
 // importApplyCreates reports whether entry is a create that apply will run.
