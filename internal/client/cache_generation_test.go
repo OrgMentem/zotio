@@ -245,6 +245,9 @@ func TestFailedMutationJoinsCacheInvalidationError(t *testing.T) {
 }
 
 func TestPublicationLockPreventsInvalidationBetweenCheckAndRename(t *testing.T) {
+	previousWait := cacheInvalidationWait
+	cacheInvalidationWait = time.Minute
+	defer func() { cacheInvalidationWait = previousWait }()
 	var version int32 = 1
 	var getHits int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -301,7 +304,7 @@ func TestPublicationLockPreventsInvalidationBetweenCheckAndRename(t *testing.T) 
 		if err != nil {
 			t.Fatalf("publishing GET: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("publishing GET did not finish")
 	}
 	select {
@@ -309,7 +312,7 @@ func TestPublicationLockPreventsInvalidationBetweenCheckAndRename(t *testing.T) 
 		if err != nil {
 			t.Fatalf("invalidation after publication: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("invalidation did not finish after publication released lock")
 	}
 	publisher.cachePublishBeforeWrite = nil

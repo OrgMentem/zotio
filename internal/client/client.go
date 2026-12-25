@@ -871,6 +871,11 @@ func (c *Client) cacheGenerationSnapshot(namespace string) (cacheGenerationToken
 	return cacheGenerationToken{namespace: namespace, memory: c.cacheGeneration, marker: generations[namespace]}, nil
 }
 
+// cacheInvalidationWait bounds how long an invalidation waits for the writer of
+// one cache file. Giving up leaves an entry from before the write for other
+// processes to serve, so it outlasts a slow disk. A var so tests can extend it.
+var cacheInvalidationWait = 2 * time.Second
+
 func (c *Client) acquireCachePublicationLock(operation string, wait time.Duration) (*cliutil.WriterLock, error) {
 	deadline := time.Now().Add(wait)
 	for {
@@ -1011,7 +1016,7 @@ func (c *Client) invalidateCache(path string) error {
 		}
 	}
 
-	lock, err := c.acquireCachePublicationLock("invalidating response cache", 250*time.Millisecond)
+	lock, err := c.acquireCachePublicationLock("invalidating response cache", cacheInvalidationWait)
 	if err != nil {
 		return err
 	}
