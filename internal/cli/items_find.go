@@ -706,10 +706,11 @@ func findItemsCandidateSQL(q findItemsQuery) (string, []any) {
 		clauses = append(clauses, `(
 			COALESCE(json_extract(data, '$.data.archiveID'), '') LIKE '%' || ? || '%' ESCAPE '\'
 			OR COALESCE(json_extract(data, '$.data.url'), '') LIKE '%' || ? || '%' ESCAPE '\'
+			OR COALESCE(json_extract(data, '$.data.DOI'), '') LIKE '%' || ? || '%' ESCAPE '\'
 			OR COALESCE(json_extract(data, '$.data.extra'), '') LIKE '%' || ? || '%' ESCAPE '\'
 		)`)
 		escaped := escapeSQLiteLikeLiteral(q.ArXiv)
-		args = append(args, escaped, escaped, escaped)
+		args = append(args, escaped, escaped, escaped, escaped)
 	}
 	if q.ISBN != "" {
 		clauses = append(clauses, `COALESCE(json_extract(data, '$.data.ISBN'), '') <> ''`)
@@ -952,6 +953,7 @@ func findRowMatchesExact(row map[string]any, query findItemsQuery) bool {
 	if query.ArXiv != "" {
 		if normalizeFindArxivID(d.ArchiveID) == query.ArXiv ||
 			normalizeFindArxivID(d.URL) == query.ArXiv ||
+			strings.EqualFold(normalizeDOI(d.DOI), arxivSelfDOICanonicalPrefix+query.ArXiv) ||
 			extractArxivIDFromString(d.Extra) == query.ArXiv {
 			return true
 		}

@@ -79,6 +79,8 @@ func TestFindRowMatchesExactRejectsPrefixOverMatch(t *testing.T) {
 		{"citationKey field exact", "citationKey", "smith2023", findItemsQuery{Citekey: "smith2023"}, true},
 		{"citationKey field longer stored", "citationKey", "smith2023a", findItemsQuery{Citekey: "smith2023"}, false},
 		{"citationKey field exact long", "citationKey", "smith2023a", findItemsQuery{Citekey: "smith2023a"}, true},
+		{"arxiv doi", "DOI", "https://doi.org/10.48550/arXiv.2006.1100", findItemsQuery{ArXiv: "2006.1100"}, true},
+		{"arxiv doi longer stored", "DOI", "10.48550/arXiv.2006.11001", findItemsQuery{ArXiv: "2006.1100"}, false},
 		{"archiveID exact", "archiveID", "arXiv:2006.1100", findItemsQuery{ArXiv: "2006.1100"}, true},
 		{"archiveID longer stored", "archiveID", "arXiv:2006.11001", findItemsQuery{ArXiv: "2006.1100"}, false},
 		{"archiveID exact long", "archiveID", "arXiv:2006.11001", findItemsQuery{ArXiv: "2006.11001"}, true},
