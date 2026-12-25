@@ -178,6 +178,7 @@ func runSingleItemCreate(cmd *cobra.Command, flags *rootFlags, spec singleItemCr
 	// A collection named only in the item body needs filing like --to does.
 	collectionRequested := cmd.Flags().Changed("to") || connectorCollectionKeyFromItem(spec.item) != ""
 	var res itemCreateResult
+	var createErr error
 	ops := []mutation.Op{{
 		ID:   spec.operation,
 		Key:  spec.key,
@@ -196,6 +197,7 @@ func runSingleItemCreate(cmd *cobra.Command, flags *rootFlags, spec singleItemCr
 			} else {
 				res, err = routeCreateItem(cmd.Context(), flags, c, spec.item, itemCreateSourceURI(spec.item), collectionRequested)
 			}
+			createErr = err
 			return singleItemCreateApplyResult(res, err, spec.key)
 		},
 	}}
@@ -216,6 +218,9 @@ func runSingleItemCreate(cmd *cobra.Command, flags *rootFlags, spec singleItemCr
 	}
 
 	env, runErr := runMutation(cmd.Context(), flags, spec.operation, ops)
+	if errors.Is(createErr, errTrashedTarget) {
+		runErr = preferApplyErr(runErr, createErr)
+	}
 	if res.Via == "connector" && itemCreateCommitted(res) {
 		env.Warnings = append(env.Warnings, connectorTagWarning(spec.item)...)
 	}
@@ -361,6 +366,11 @@ func routeCreateItemVia(ctx context.Context, flags *rootFlags, via string, webCl
 }
 
 func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via string, webClient itemPoster, item map[string]any, sourceURI string, collectionRequested bool, opt routeCreateOptions) (itemCreateResult, error) {
+	if via == "web" {
+		if err := refuseTrashedTargets(flags, true, importItemCollectionKeys(item)...); err != nil {
+			return itemCreateResult{}, err
+		}
+	}
 	switch via {
 	case "web":
 		if err := refuseConnectorTargetOnWebRoute(flags, via); err != nil {

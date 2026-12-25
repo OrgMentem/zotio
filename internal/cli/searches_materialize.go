@@ -83,7 +83,8 @@ func runSearchesMaterializeMutation(cmd *cobra.Command, flags *rootFlags, search
 	// library, so a mistyped target would read as an empty collection and
 	// every search hit would be planned as an add. Ask for the collection
 	// itself first: a missing one exits 3.
-	if _, err := readClient.Get("/collections/"+url.PathEscape(toCollection), nil); err != nil {
+	target, err := readClient.Get("/collections/"+url.PathEscape(toCollection), nil)
+	if err != nil {
 		return classifyAPIError(fmt.Errorf("cannot read target collection %s; refusing refresh: %w", toCollection, err), flags)
 	}
 	collectionPath := "/collections/" + url.PathEscape(toCollection) + "/items"
@@ -130,6 +131,10 @@ func runSearchesMaterializeMutation(cmd *cobra.Command, flags *rootFlags, search
 		if !matched[key] {
 			stale = append(stale, key)
 		}
+	}
+
+	if len(adds) != 0 && itemAlreadyTrashed(target) {
+		return trashedTargetErr(toCollection)
 	}
 
 	var writeClient *client.Client

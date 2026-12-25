@@ -5,6 +5,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -124,6 +125,16 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 				if err := refuseChildFiling(args[0], currentBody); err != nil {
 					return err
 				}
+			}
+			filed := importItemCollectionKeys(currentData)
+			var targets []string
+			for _, key := range importItemCollectionKeys(body) {
+				if !slices.Contains(filed, key) {
+					targets = append(targets, key)
+				}
+			}
+			if err := refuseTrashedTargets(flags, true, targets...); err != nil {
+				return err
 			}
 			if parent, _ := body["parentItem"].(string); parent != "" {
 				if err := refuseTrashedParent(writeClient, parent, flags); err != nil {

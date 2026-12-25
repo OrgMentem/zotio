@@ -291,6 +291,11 @@ func TestWritesRefuseInputsThatDoSomethingElse(t *testing.T) {
 	connectorFlags := semanticsFlags()
 	connectorFlags.via = "connector"
 	connectorPreview := &rootFlags{asJSON: true, maxChanges: -1, via: "connector"}
+	bib := writeUploadFixture(t, "refs.bib", []byte("@book{a, title={T}}"))
+	importOne := &cobra.Command{RunE: func(cmd *cobra.Command, _ []string) error {
+		return runSingleItemCreate(cmd, flags, singleItemCreate{operation: "import.pmid", key: "1",
+			item: map[string]any{"itemType": "book", "title": "x", "collections": []string{"CTRSAB23"}}})
+	}}
 	for _, tc := range []struct {
 		name, mention string
 		cmd           *cobra.Command
@@ -312,6 +317,10 @@ func TestWritesRefuseInputsThatDoSomethingElse(t *testing.T) {
 		{"create in a trashed collection", "in the trash", newItemsCreateCmd(flags), []string{"--items", `{"itemType":"book","title":"x","collections":["CTRSAB23"]}`}},
 		{"new item in a trashed collection", "in the trash", newItemsNewCmd(flags), []string{"--item-type", "book", "--to", "CTRSAB23"}},
 		{"note moved under a trashed item", "in the trash", newItemsUpdateCmd(flags), []string{"NTEAAB23", "--stdin"}},
+		{"import into a trashed collection", "in the trash", importOne, nil},
+		{"file import into a trashed collection", "in the trash", newImportFileCmd(flags), []string{bib, "--to", "CTRSAB23", "--reimport"}},
+		{"item replaced into a trashed collection", "in the trash", newItemsUpdateCmd(flags), []string{"ITEMAB23", "--collections", `["CQLLAB23","CTRSAB23"]`}},
+		{"search refreshed into a trashed collection", "in the trash", newSearchesMaterializeCmd(flags), []string{"SRCHAB23", "--to", "CTRSAB23"}},
 		{"collections over the connector", "cannot honor per-item collections", newItemsCreateCmd(connectorPreview), []string{"--items", `{"itemType":"book","title":"x","collections":["CQLLAB23"]}`}},
 		{"delete a tag with an operator", "reads as OR", newTagsDeleteCmd(flags), []string{"a || b"}},
 		{"rename a tag with an operator", "reads as OR", newTagsRenameCmd(flags), []string{"--from", "a || b", "--to", "c"}},
@@ -319,19 +328,24 @@ func TestWritesRefuseInputsThatDoSomethingElse(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stubZoteroFileStorage(t, "", true)
 			writes := semanticsServer(t, map[string]string{
-				"/items/ITEMAB23":          `{"key":"ITEMAB23","version":7,"data":{"itemType":"book","collections":["CQLLAB23"]}}`,
-				"/items/TRSHAB23":          `{"key":"TRSHAB23","version":7,"data":{"itemType":"book","deleted":1}}`,
-				"/items/TRSHAB23/children": `[]`,
-				"/items/new":               `{"itemType":"attachment","title":""}`,
-				"/items/NTEAAB23":          `{"key":"NTEAAB23","version":7,"data":{"itemType":"note"}}`,
-				"/items":                   `[{"key":"TRSHAB23","version":7,"data":{"version":7,"itemType":"book","deleted":1}}]`,
-				"/collections/CQLLAB23":    `{"key":"CQLLAB23","version":7,"data":{"key":"CQLLAB23","name":"a","parentCollection":false}}`,
-				"/collections/CTRSAB23":    `{"key":"CTRSAB23","version":7,"data":{"key":"CTRSAB23","name":"t","parentCollection":false,"deleted":true}}`,
-				"/collections/CLIVAB23":    `{"key":"CLIVAB23","version":7,"data":{"key":"CLIVAB23","name":"b","parentCollection":"CTRSAB23"}}`,
+				"/items/ITEMAB23":             `{"key":"ITEMAB23","version":7,"data":{"itemType":"book","collections":["CQLLAB23"]}}`,
+				"/items/TRSHAB23":             `{"key":"TRSHAB23","version":7,"data":{"itemType":"book","deleted":1}}`,
+				"/items/TRSHAB23/children":    `[]`,
+				"/items/new":                  `{"itemType":"attachment","title":""}`,
+				"/items/NTEAAB23":             `{"key":"NTEAAB23","version":7,"data":{"itemType":"note"}}`,
+				"/items":                      `[{"key":"TRSHAB23","version":7,"data":{"version":7,"itemType":"book","deleted":1}}]`,
+				"/searches/SRCHAB23/items":    `[{"key":"ITEMAB23","version":7,"data":{"itemType":"book","collections":[]}}]`,
+				"/collections/CTRSAB23/items": `[]`,
+				"/collections/CQLLAB23":       `{"key":"CQLLAB23","version":7,"data":{"key":"CQLLAB23","name":"a","parentCollection":false}}`,
+				"/collections/CTRSAB23":       `{"key":"CTRSAB23","version":7,"data":{"key":"CTRSAB23","name":"t","parentCollection":false,"deleted":true}}`,
+				"/collections/CLIVAB23":       `{"key":"CLIVAB23","version":7,"data":{"key":"CLIVAB23","name":"b","parentCollection":"CTRSAB23"}}`,
 			})
 			out, err := runSemanticsCmd(tc.cmd, `{"parentItem":"TRSHAB23"}`, tc.args...)
 			if err == nil || len(writes()) != 0 || !strings.Contains(err.Error()+out, tc.mention) {
 				t.Fatalf("err = %v, writes = %+v, want a refusal naming %q; out=%s", err, writes(), tc.mention, out)
+			}
+			if strings.HasSuffix(tc.name, "a trashed collection") && ExitCode(err) != 2 {
+				t.Errorf("exit = %d (%v), want 2", ExitCode(err), err)
 			}
 		})
 	}
@@ -716,6 +730,53 @@ func TestWebCreateIntoACollectionNeedsNoDesktop(t *testing.T) {
 		cmd, args := run(flags)
 		if out, err := runSemanticsCmd(cmd, "", args...); err != nil || len(writes()) != before+1 {
 			t.Errorf("%s = %v, %d writes; want one create; out=%s", name, err, len(writes())-before, out)
+		}
+	}
+}
+
+func TestJournalUndoWarnsOfARestoredNoteUnderATrashedParent(t *testing.T) {
+	setMutationCLIEndpoint(t, "")
+	installJournalIdentityRecorders(t)
+	note, parent := undoBatchKey(1), undoBatchKey(2)
+	plane := &undoBatchPlane{t: t, items: map[string]map[string]any{
+		note:   {"version": float64(9), "itemType": "note", "deleted": float64(1), "parentItem": parent},
+		parent: {"version": float64(9), "itemType": "book", "deleted": float64(1), "parentItem": false},
+	}, children: map[string][]map[string]any{}}
+	server := httptest.NewServer(http.HandlerFunc(plane.serve))
+	defer server.Close()
+	writeUndoBatchEntry(t, mutation.JournalEntry{RunID: "trash1", Library: "user", Timestamp: time.Now(), Ops: []mutation.JournalOp{
+		{ID: "t", Key: note, Kind: "item_trash", Status: "applied", Changes: []mutation.Change{{Field: "deleted", Add: true}}},
+	}})
+	out, _, err := runJournalIdentityCommand(t, "--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", "trash1", "--json", "--yes", "--batch")
+	if err != nil || !strings.Contains(out, "stays out of sight because its parent "+parent) {
+		t.Fatalf("undo = %v, want a warning naming %s; out=%s", err, parent, out)
+	}
+}
+
+func TestImportApplyTagWarning(t *testing.T) {
+	m := importManifest{Entries: []importManifestEntry{{Action: "create", Status: "resolved",
+		Item: map[string]any{"itemType": "book", "tags": []any{map[string]any{"tag": "to-read"}}}}}}
+	for via, want := range map[string]int{"connector": 1, "web": 0} {
+		env := mutation.Envelope{Result: &mutation.Result{Items: []mutation.ResultItem{{Status: "applied", Reason: map[string]any{"via": via}}}}}
+		if got := importApplyTagWarning(env, m); len(got) != want {
+			t.Errorf("%s: warnings = %v, want %d", via, got, want)
+		}
+	}
+}
+
+func TestImportApplyRefusesATrashedCollection(t *testing.T) {
+	seedImportApplyCollections(t, "CTRSAB23")
+	manifestPath := writeImportApplyTestManifest(t, importApplyCollectionManifest(""))
+	for _, mode := range []string{"none", "linked-file"} {
+		writes := semanticsServer(t, map[string]string{
+			"/collections/CTRSAB23": `{"key":"CTRSAB23","version":7,"data":{"key":"CTRSAB23","name":"t","deleted":true}}`,
+			"/items/new":            `{"itemType":"journalArticle","title":"","creators":[]}`,
+		})
+		flags := semanticsFlags()
+		flags.via = "web"
+		out, err := runSemanticsCmd(newImportApplyCmd(flags), "", "--to", "CTRSAB23", "--attach-mode", mode, manifestPath)
+		if err == nil || len(writes()) != 0 || !strings.Contains(err.Error()+out, "in the trash") {
+			t.Errorf("%s: err = %v, writes = %+v, want a refusal; out=%s", mode, err, writes(), out)
 		}
 	}
 }

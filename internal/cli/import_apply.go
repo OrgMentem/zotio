@@ -454,13 +454,18 @@ func confirmImportApplyCollectionLive(flags *rootFlags, key string) error {
 	if err != nil {
 		return unverified(err)
 	}
-	if _, err := c.Get(replacePathParam("/collections/{collectionKey}", "collectionKey", key), map[string]string{}); err != nil {
+	data, err := c.Get(replacePathParam("/collections/{collectionKey}", "collectionKey", key), map[string]string{})
+	if err != nil {
 		classified := classifyAPIError(err, flags)
 		if ExitCode(classified) == 3 {
 			return notFoundErr(fmt.Errorf("destination collection %s does not exist in Zotero; check the key", key))
 		}
 		return unverified(err)
 	}
+	if itemAlreadyTrashed(data) {
+		return trashedTargetErr(key)
+	}
+	flags.rememberTarget(key)
 	return nil
 }
 
@@ -1295,6 +1300,9 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 // error, never a clean failure that invites another replay. A nil detail with
 // an error is an ordinary failure.
 func postImportApplyParent(writeClient importApplyPoster, flags *rootFlags, writeToken string, entryNumber int, entryTitle string, item map[string]any) (string, map[string]any, error) {
+	if err := refuseTrashedTargets(flags, true, importItemCollectionKeys(item)...); err != nil {
+		return "", nil, err
+	}
 	data, _, err := writeClient.PostWithHeaders("/items", []map[string]any{item}, map[string]string{"Zotero-Write-Token": writeToken})
 	if err != nil {
 		if isCommittedCreateConflict(err) {

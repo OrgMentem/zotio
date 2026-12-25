@@ -62,7 +62,10 @@ type rootFlags struct {
 	// creation write route; auto uses the desktop connector when local.
 	via             string
 	connectorTarget string
-	freshnessMeta   any
+	// checkedTargets are the collections, as group/key, that this invocation
+	// found not to be in the trash.
+	checkedTargets map[string]bool
+	freshnessMeta  any
 	// numeric group ID selected via --group ("" = personal). Under --group all
 	// the fan-out wrapper owns this field: it holds the library currently being
 	// executed, never the "all" sentinel.
