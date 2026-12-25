@@ -768,8 +768,13 @@ type FulltextSearch struct {
 	ParentKeys []string
 }
 
+// fulltextOwnerSQL is the item a full-text hit belongs to: the attachment's
+// parent, or a standalone attachment itself.
+const fulltextOwnerSQL = `COALESCE(NULLIF(attachment.parent_key, ''), attachment.id)`
+
 // SearchFulltextContext searches only synced attachment full text and resolves
-// every hit to its parent bibliographic item. Unresolved and trashed parents are
+// every hit to its parent bibliographic item, or to the attachment itself when
+// it stands alone. Unresolved and trashed parents are
 // excluded because they cannot produce an actionable library result. Hits are
 // ordered by FTS rank, then parent and attachment key, so equal ranks are
 // deterministic.
@@ -795,10 +800,10 @@ JOIN resources attachment
 	AND attachment.id = resources_fts.id
 JOIN resources parent
 	ON parent.resource_type = 'items'
-	AND parent.id = attachment.parent_key
+	AND parent.id = ` + fulltextOwnerSQL + `
 WHERE resources_fts MATCH ?
 	AND resources_fts.resource_type = 'fulltext'
-	AND COALESCE(parent.item_type, '') NOT IN ('attachment', 'note', 'annotation')
+	AND (parent.id = attachment.id OR COALESCE(parent.item_type, '') NOT IN ('attachment', 'note', 'annotation'))
 	AND ` + ItemNotTrashedSQL("attachment"))
 	args = append(args, ftsContentQuery(q.Query))
 	if q.ParentKeys != nil {
@@ -833,8 +838,8 @@ WHERE resources_fts MATCH ?
 }
 
 // FulltextIndexedParentsContext reports which of parentKeys have at least one
-// child attachment whose synced full text is non-blank: the documents
-// SearchFulltextContext can match for that parent. A parent outside the
+// child attachment, or are a standalone attachment, whose synced full text is
+// non-blank: the documents SearchFulltextContext can match for that key. A parent outside the
 // result has nothing to search, which a caller must not report as "searched,
 // no match". The value is true when Zotero's index limit cut at least one of
 // those documents short, so a search does not see all of it; a missing page or
@@ -852,7 +857,7 @@ func (s *Store) FulltextIndexedParentsContext(ctx context.Context, parentKeys []
 		return nil, err
 	}
 	rows, err := s.queryWithBusyRetryContext(ctx, `
-SELECT attachment.parent_key, MAX(
+SELECT `+fulltextOwnerSQL+` AS owner, MAX(
 	COALESCE(json_extract(ft.data, '$.indexedPages') BETWEEN 1 AND json_extract(ft.data, '$.totalPages') - 1, 0)
 	OR COALESCE(json_extract(ft.data, '$.indexedChars') BETWEEN 1 AND json_extract(ft.data, '$.totalChars') - 1, 0))
 FROM resources ft
@@ -860,10 +865,10 @@ JOIN resources attachment
 	ON attachment.resource_type = 'items'
 	AND attachment.id = ft.id
 WHERE ft.resource_type = 'fulltext'
-	AND attachment.parent_key IN (SELECT value FROM json_each(?))
+	AND owner IN (SELECT value FROM json_each(?))
 	AND trim(COALESCE(json_extract(ft.data, '$.content'), '')) <> ''
 	AND `+ItemNotTrashedSQL("attachment")+`
-GROUP BY attachment.parent_key`, string(keys))
+GROUP BY owner`, string(keys))
 	if err != nil {
 		return nil, err
 	}

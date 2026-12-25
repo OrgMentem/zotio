@@ -90,3 +90,23 @@ func TestFsFulltextIndexedParents(t *testing.T) {
 		t.Fatalf("no keys = %v, %v; want an empty set", empty, err)
 	}
 }
+
+// A standalone attachment has no parent item: it is its own result.
+func TestFsStandaloneAttachmentOwnsItsFulltext(t *testing.T) {
+	s := fsSeedRankedFulltext(t)
+	if _, _, err := s.UpsertBatch("items", []json.RawMessage{json.RawMessage(`{"key":"ALONE","data":{"key":"ALONE","itemType":"attachment","title":"Alone"}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertKeyed("fulltext", []string{"ALONE"}, []json.RawMessage{json.RawMessage(`{"content":"solitary text"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, keys := range [][]string{nil, {"ALONE"}} {
+		if got := fsFulltextKeys(t, s, FulltextSearch{Query: "solitary", ParentKeys: keys}); got != "ALONE" {
+			t.Errorf("cohort %v = %q, want ALONE", keys, got)
+		}
+	}
+	indexed, err := s.FulltextIndexedParentsContext(context.Background(), []string{"ALONE"})
+	if _, ok := indexed["ALONE"]; err != nil || !ok {
+		t.Errorf("indexed = %v (%v), want ALONE", indexed, err)
+	}
+}
