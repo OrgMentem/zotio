@@ -110,6 +110,11 @@ check the library and explicitly pass --reimport.`,
 				return fmt.Errorf("no items found in %s", filePath)
 			}
 
+			if !flagReimport && resolveMutationMode(flags).Apply {
+				if err := refuseUnconfirmedImportFile(content, format); err != nil {
+					return err
+				}
+			}
 			batch := newImportFileBatch(flags, items)
 			ops := make([]mutation.Op, 0, len(items))
 			for i := range items {
@@ -148,7 +153,7 @@ check the library and explicitly pass --reimport.`,
 	}
 	cmd.Flags().StringVar(&flagFormat, "format", "", "Input format (bibtex, ris, csljson; csljson requires --via connector)")
 	cmd.Flags().StringVar(&flagCollection, "to", "", "Destination collection key to add imported items to")
-	cmd.Flags().BoolVar(&flagReimport, "reimport", false, "With --via connector, import again even though an earlier import of this exact file was never confirmed and may have committed")
+	cmd.Flags().BoolVar(&flagReimport, "reimport", false, "Import again even though an earlier --via connector import of this exact file was never confirmed and may have committed")
 
 	return cmd
 }
@@ -289,6 +294,25 @@ func (b *importFileBatch) failRange(start, end int, err error) {
 	for i := start; i < end; i++ {
 		b.fatal[i] = err
 	}
+}
+
+// refuseUnconfirmedImportFile refuses the Web route for a file that an earlier
+// connector run sent to Zotero desktop without a confirmed outcome: the user
+// who turns to the Web API because desktop failed may have every record already.
+func refuseUnconfirmedImportFile(content []byte, format string) error {
+	path, _, err := importFilePendingPath(content, format)
+	if err != nil {
+		return err
+	}
+	prior, err := readImportFilePending(path)
+	if err != nil || prior == nil {
+		return err
+	}
+	return unconfirmedImportFileErr(prior, path)
+}
+
+func unconfirmedImportFileErr(prior *importFilePending, path string) error {
+	return preconditionErr(fmt.Errorf("an earlier import of this exact file (session %s, started %s) was sent to Zotero desktop and its outcome was never confirmed, so it may already have created every record; importing again can duplicate them: check the library, then rerun with --reimport (or delete %s)", prior.Session, prior.StartedAt, path))
 }
 
 // importFileViaConnector routes the file through the Zotero desktop translator.
@@ -522,7 +546,7 @@ func (s *importFileConnectorSession) dispatch(cmd *cobra.Command, conn *connecto
 	if prior, err := readImportFilePending(pendingPath); err != nil {
 		return err
 	} else if prior != nil && !s.reimport {
-		return preconditionErr(fmt.Errorf("an earlier import of this exact file (session %s, started %s) was sent to Zotero desktop and its outcome was never confirmed, so it may already have created every record; importing again can duplicate them: check the library, then rerun with --reimport (or delete %s)", prior.Session, prior.StartedAt, pendingPath))
+		return unconfirmedImportFileErr(prior, pendingPath)
 	}
 	if err := writeImportFilePending(pendingPath, newImportFilePending(sessionID, identity, s.format, s.records, target)); err != nil {
 		return fmt.Errorf("recording import intent before dispatch: %w", err)

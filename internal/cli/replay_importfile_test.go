@@ -356,3 +356,40 @@ func TestImportPDFUnknownSaveJournalsAndRefusesReplay(t *testing.T) {
 		})
 	}
 }
+
+// Desktop took the file and never answered; the Web route must not post the
+// records a second time.
+func TestImportFileWebRefusesAnUnconfirmedConnectorImport(t *testing.T) {
+	importfileJournal(t)
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		_, _ = io.WriteString(w, `{"success":{"0":"ABCD2345"},"unchanged":{},"failed":{}}`)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	content := []byte("@book{a, title={Sent}}")
+	path := filepath.Join(t.TempDir(), "refs.bib")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pending, identity, err := importFilePendingPath(content, "bibtex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeImportFilePending(pending, newImportFilePending("sess", identity, "bibtex", 1, "")); err != nil {
+		t.Fatal(err)
+	}
+	flags := &rootFlags{asJSON: true, yes: true, via: "web", maxChanges: -1}
+	if _, err := importfileRunCommand(t, context.Background(), newImportFileCmd(flags), path); err == nil || ExitCode(err) != 9 || !strings.Contains(err.Error(), "--reimport") || posts.Load() != 0 {
+		t.Fatalf("err = %v after %d posts, want a refusal that names --reimport", err, posts.Load())
+	}
+	if env, err := importfileRunCommand(t, context.Background(), newImportFileCmd(&rootFlags{asJSON: true, via: "web", maxChanges: -1}), path); err != nil || env.Plan.Summary.Planned != 1 || posts.Load() != 0 {
+		t.Fatalf("preview: err = %v, plan = %+v; want the plan and no post", err, env.Plan)
+	}
+	if _, err := importfileRunCommand(t, context.Background(), newImportFileCmd(flags), "--reimport", path); err != nil || posts.Load() != 1 {
+		t.Fatalf("--reimport: err = %v after %d posts, want one post", err, posts.Load())
+	}
+}
