@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -276,5 +277,35 @@ func TestResumablePaginatedFetchRefusesARepeatedKey(t *testing.T) {
 	_, err = resumablePaginatedFetch(context.Background(), c, "/items", nil, 100, 0, "", "", func([]json.RawMessage) error { return nil }, "jsonl", nil)
 	if ExitCode(err) != 9 || !strings.Contains(err.Error(), "repeats K99") {
 		t.Fatalf("error = %v (exit %d), want a repeated-key refusal", err, ExitCode(err))
+	}
+}
+
+// Web tag listings report Total-Results 0 (ADR 0010).
+func TestExportTagsWalksPastZeroTotal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Total-Results", "0")
+		w.Header().Set("Last-Modified-Version", "5")
+		if r.URL.Query().Get("start") == "0" {
+			_, _ = w.Write([]byte(`[{"tag":"alpha"},{"tag":"beta"}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	useTestServer(t, srv)
+
+	cmd := newExportCmd(&rootFlags{})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{"tags"})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("export tags: %v", err)
+	}
+	if got, want := out.String(), "{\"tag\":\"alpha\"}\n{\"tag\":\"beta\"}\n"; got != want {
+		t.Fatalf("export tags = %q, want %q", got, want)
 	}
 }
