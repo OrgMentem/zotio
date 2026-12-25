@@ -797,17 +797,19 @@ func truncateRunes(s string, max int) (string, bool) {
 func renderBundleMarkdown(b summarizeBundle, level int, withPrompt bool) string {
 	h := strings.Repeat("#", level)
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "%s %s\n", h, b.Citation)
+	// Title, venue, DOI and URL are library text outside any fence: a line
+	// break in one would turn the rest into top-level Markdown.
+	fmt.Fprintf(&sb, "%s %s\n", h, singleLine(b.Citation))
 
 	var meta []string
 	if b.Key != "" {
 		meta = append(meta, "`"+b.Key+"`")
 	}
 	if b.DOI != "" {
-		meta = append(meta, "doi:"+b.DOI)
+		meta = append(meta, "doi:"+singleLine(b.DOI))
 	}
 	if b.URL != "" {
-		meta = append(meta, b.URL)
+		meta = append(meta, singleLine(b.URL))
 	}
 	if len(meta) > 0 {
 		sb.WriteString(strings.Join(meta, " · ") + "\n")
