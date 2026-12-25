@@ -37,6 +37,8 @@ JSON reports use `preview: true` for every preview mode. `dry_run: true` means y
 - **Identity from the citekey.** Filenames key off `data.citationKey` (native in Zotero 7+), falling back to a non-blank `Citation Key:` line in the item's Extra field, then to the item key (the result is sanitized for use as a filename) — lining up with your `[@citekey]` cites.
 - **Backlinks baked in.** Frontmatter carries `zotero://select/...`; each annotation links to `zotero://open-pdf/...?annotation=<key>`.
 - **Tags, venue, and related items.** Frontmatter also carries `zotero_tags` (the item's manual and automatic Zotero tags, de-duplicated and sorted), `venue` (`publicationTitle`, else `bookTitle`, else `proceedingsTitle`; the key is left out when the item has none), and `related` (the item's `dc:relation` neighbours in both directions, de-duplicated and sorted). A related item that has a note in the same sync run appears as a `[[note name]]` wikilink; any other related item in the same library appears as a `zotero://select/...` link, so a narrower `--scope` turns wikilinks into select links. A related item in another library keeps its exact Zotero URI. In a Logseq vault the properties are `zotero-tags::`, `venue::`, and `related::`. The tool never writes `tags`: that key stays yours, and `zotero_tags` is separate so a hand-edited `tags` list is never overwritten.
+- **Needs a completed sync.** `vault sync` exits 9 until one items sync has finished, so that a mirror which holds only part of the library does not empty the annotations block of your notes.
+- **Notes stay in the notes folder.** `sync`, `push`, `pull`, and `resolve` read only the notes directly in it. If you move a note into a subfolder, the next `vault sync` creates a new, empty note for the item, and later edits in the moved note do not reach Zotero. `vault audit` does read subfolders.
 - **Idempotent, non-clobbering.** Re-runs update only the managed frontmatter keys and the fenced title, abstract, and annotations blocks. Prose outside those fences, your `## Notes` region, and extra frontmatter are preserved verbatim; edits inside a fenced block are overwritten at the next sync.
 - **Scoped.** `--collection`, `--tag`, `--item-type`, `--limit` reuse the local query planner. `--scope` selects a cohort with the shared grammar (`collection:KEY`, `tag:NAME`, `item:KEY`, `query:TEXT`, `saved-search:KEY`), and arms joined with ` AND ` select only the items in every arm, for example `--scope 'collection:ABCD1234 AND tag:include'`. `--scope` cannot be combined with `--item-type`, and it is refused with `--collection` or `--tag` when they select a different cohort than `--scope`; a `--collection` or `--tag` that names one of the AND arms agrees with the scope.
 
@@ -93,6 +95,8 @@ zotio vault resolve <citekey> --keep-vault --allow-destructive --yes  # republis
 zotio vault resolve <citekey> --keep-remote --allow-destructive --yes # pull remote over the vault region
 zotio vault resolve <citekey> --recreate --yes    # re-create a note deleted in Zotero
 ```
+
+The target of `resolve` is a citation key, item key, note key, or note file name (with or without `.md`) that names one note. `--recreate` exits 9 while the bound Zotero note still exists; choose a side with `--keep-vault` or `--keep-remote` instead.
 
 `--keep-vault` and `--keep-remote` overwrite one side, so they need `--allow-destructive` to apply. Without it the preview prints `ok:false` with `destructive_opt_in_required` and exits non-zero. Previews also evaluate `--max-changes` like apply.
 
