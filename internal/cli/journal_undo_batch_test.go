@@ -418,34 +418,50 @@ func TestJournalUndoLeavesAlreadyTrashedItemAlone(t *testing.T) {
 // undo must not report it as gone. A Web create that is absent there is gone,
 // whatever a stale mirror row says.
 func TestJournalUndoTellsUnsyncedCreateFromGone(t *testing.T) {
-	const key = "PRNT2345"
-	for _, via := range []string{"connector", "web"} {
-		for _, extra := range [][]string{nil, {"--yes"}, {"--yes", "--batch"}} {
-			t.Run(strings.Join(append([]string{via}, extra...), " "), func(t *testing.T) {
-				setMutationCLIEndpoint(t, "")
-				installJournalIdentityRecorders(t)
-				mirrorWriteThrough = applyMirrorWriteThrough
-				t.Cleanup(func() { mirrorWriteThrough = nil })
-				plane := &undoBatchPlane{t: t, items: map[string]map[string]any{}, children: map[string][]map[string]any{}}
-				server := httptest.NewServer(http.HandlerFunc(plane.serve))
-				defer server.Close()
-				itemsUpdateSeedMirrorRow(t, helpersTestDefaultDBPath(t, "zotio"), `{"key":"`+key+`","version":1,"data":{"key":"`+key+`","itemType":"book"}}`)
-				writeUndoBatchEntry(t, mutation.JournalEntry{
-					RunID: "create1", Library: "user", Timestamp: time.Now(),
-					Ops: []mutation.JournalOp{{ID: "c", Key: key, Kind: "item_create", Status: "applied", Reason: map[string]any{"via": via, "key": key}, Changes: []mutation.Change{{Field: "item", Add: "created"}}}},
-				})
-				args := append([]string{"--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", "create1", "--json"}, extra...)
-				out, _, err := runJournalIdentityCommand(t, args...)
-				if via == "web" {
-					if err != nil || strings.Contains(out, "not_on_write_plane") {
-						t.Fatalf("undo = %v, want a clean no-op; out=%s", err, out)
-					}
-					return
-				}
-				if ExitCode(err) != 1 || !strings.Contains(out, `"not_on_write_plane"`) || strings.Contains(out, "already_trashed") {
-					t.Fatalf("undo = exit %d (%v), want a not_on_write_plane conflict; out=%s", ExitCode(err), err, out)
-				}
-			})
-		}
+	const key, synced = "PRNT2345", "SYNC2345"
+	for _, tc := range []struct {
+		name, via string
+		args      []string
+		exit      int
+		patches   int
+		want, not string
+	}{
+		{"connector preview", "connector", nil, 1, 0, `"not_on_write_plane"`, "already_trashed"},
+		// Undoing only the synced item would close the run to a later undo.
+		{"connector apply", "connector", []string{"--yes"}, 1, 0, "nothing was undone", "already_trashed"},
+		{"connector batch", "connector", []string{"--yes", "--batch"}, 1, 0, "nothing was undone", "already_trashed"},
+		{"connector continue", "connector", []string{"--yes", "--continue-on-error"}, 1, 1, `"not_on_write_plane"`, "already_trashed"},
+		{"web preview", "web", nil, 0, 0, `"ok"`, "not_on_write_plane"},
+		{"web apply", "web", []string{"--yes"}, 0, 1, "already_trashed", "not_on_write_plane"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setMutationCLIEndpoint(t, "")
+			installJournalIdentityRecorders(t)
+			mirrorWriteThrough = applyMirrorWriteThrough
+			t.Cleanup(func() { mirrorWriteThrough = nil })
+			plane := &undoBatchPlane{t: t, items: map[string]map[string]any{
+				synced: {"version": float64(40), "itemType": "note", "deleted": float64(0)},
+			}, children: map[string][]map[string]any{}}
+			server := httptest.NewServer(http.HandlerFunc(plane.serve))
+			defer server.Close()
+			itemsUpdateSeedMirrorRow(t, helpersTestDefaultDBPath(t, "zotio"), `{"key":"`+key+`","version":1,"data":{"key":"`+key+`","itemType":"book"}}`)
+			create := func(key string) mutation.JournalOp {
+				return mutation.JournalOp{ID: key, Key: key, Kind: "item_create", Status: "applied", Reason: map[string]any{"via": tc.via, "key": key}, Changes: []mutation.Change{{Field: "item", Add: "created"}}}
+			}
+			writeUndoBatchEntry(t, mutation.JournalEntry{RunID: "create1", Library: "user", Timestamp: time.Now(), Ops: []mutation.JournalOp{create(synced), create(key)}})
+			args := append([]string{"--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", "create1", "--json"}, tc.args...)
+			out, stderr, err := runJournalIdentityCommand(t, args...)
+			exit := 0
+			if err != nil {
+				exit = ExitCode(err)
+				out += err.Error()
+			}
+			if exit != tc.exit || !strings.Contains(out, tc.want) || strings.Contains(out, tc.not) {
+				t.Fatalf("undo = exit %d (%v), want exit %d with %s and without %s; out=%s stderr=%s", exit, err, tc.exit, tc.want, tc.not, out, stderr)
+			}
+			if plane.patches != tc.patches || len(plane.posts) != 0 {
+				t.Fatalf("writes: %d PATCH, %d POST, want %d PATCH", plane.patches, len(plane.posts), tc.patches)
+			}
+		})
 	}
 }
