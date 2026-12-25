@@ -121,7 +121,8 @@ func fetchAttachmentFileURLError(c *client.Client, key string) (string, bool, er
 			return "", false, nil
 		}
 		var apiErr *client.APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+		// Zotero answers 400 for an item that is not a file attachment.
+		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusBadRequest) {
 			return "", false, nil
 		}
 		return "", false, err
