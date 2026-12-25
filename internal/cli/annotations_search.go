@@ -123,7 +123,7 @@ and annotations timeline.`,
 						if herr := requireLocalResourceHydrated(cmd.Context(), db, "items"); herr != nil {
 							return herr
 						}
-						return notFoundErr(fmt.Errorf("item %s not found in the local mirror; run 'zotio sync'", key))
+						return notFoundErr(fmt.Errorf("item %s not found in the local mirror; run '%s'", key, syncCommandFor("zotio sync")))
 					})
 					if ierr != nil {
 						return true, ierr

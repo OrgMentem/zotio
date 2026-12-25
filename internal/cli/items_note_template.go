@@ -101,10 +101,10 @@ func noteTemplateAnnotations(cmd *cobra.Command, c *client.Client, flags *rootFl
 	case "local":
 		db, err := openStoreForRead(cmd.Context(), "zotio")
 		if err != nil {
-			return nil, preconditionErr(fmt.Errorf("opening local database: %w\nRun 'zotio sync' first.", err))
+			return nil, preconditionErr(fmt.Errorf("opening local database: %w\nRun '%s' first.", err, syncCommandFor("zotio sync")))
 		}
 		if db == nil {
-			return nil, preconditionErr(fmt.Errorf("no local data. Run 'zotio sync' first"))
+			return nil, preconditionErr(fmt.Errorf("no local data. Run '%s' first", syncCommandFor("zotio sync")))
 		}
 		defer db.Close()
 		annByKey, err := db.AnnotationsForItems([]string{itemKey})

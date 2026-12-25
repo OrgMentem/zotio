@@ -43,9 +43,9 @@ func newItemsFulltextCmd(flags *rootFlags) *cobra.Command {
 				if err != nil || db == nil {
 					if flags.dataSource == "local" {
 						if err != nil {
-							return preconditionErr(fmt.Errorf("opening local database: %w\nRun 'zotio sync --fulltext' first.", err))
+							return preconditionErr(fmt.Errorf("opening local database: %w\nRun '%s' first.", err, syncCommandFor("zotio sync --fulltext")))
 						}
-						return preconditionErr(fmt.Errorf("no local data. Run 'zotio sync --fulltext' first"))
+						return preconditionErr(fmt.Errorf("no local data. Run '%s' first", syncCommandFor("zotio sync --fulltext")))
 					}
 				} else {
 					defer db.Close()
@@ -64,7 +64,7 @@ func newItemsFulltextCmd(flags *rootFlags) *cobra.Command {
 						return printFulltext(cmd.OutOrStdout(), data, flags)
 					}
 					if flags.dataSource == "local" {
-						return notFoundErr(fmt.Errorf("no local full text for item %s. Run 'zotio sync --fulltext' first", itemKey))
+						return notFoundErr(fmt.Errorf("no local full text for item %s. Run '%s' first", itemKey, syncCommandFor("zotio sync --fulltext")))
 					}
 				}
 			}
