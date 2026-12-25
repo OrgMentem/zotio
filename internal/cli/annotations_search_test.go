@@ -471,6 +471,11 @@ func seedAnnotationSearchStore(t *testing.T, items []json.RawMessage) {
 		_ = db.Close()
 		t.Fatalf("seed annotation search items: %v", err)
 	}
+	// Without a completed pass an empty local list is a refusal.
+	if err := db.SaveSyncState("items", "", len(items)); err != nil {
+		_ = db.Close()
+		t.Fatalf("seed items checkpoint: %v", err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close annotation search store: %v", err)
 	}
