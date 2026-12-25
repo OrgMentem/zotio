@@ -642,6 +642,9 @@ func resolveLocalSchema(ctx context.Context, db *store.Store, path string, param
 		}
 	}
 	if errors.Is(err, store.ErrNotFound) {
+		if _, lastSynced, _, syncErr := db.GetSyncStateContext(ctx, resource); syncErr == nil && !lastSynced.IsZero() && params["itemType"] != "" {
+			return nil, DataProvenance{}, notFoundErr(fmt.Errorf("the mirrored Zotero schema has no item type %q", params["itemType"]))
+		}
 		return nil, DataProvenance{}, preconditionErr(fmt.Errorf("%s is not in the local mirror for this request; run '%s' first", path, syncCommandFor("zotio sync --resources "+resource)))
 	}
 	if err != nil {
@@ -930,13 +933,14 @@ func requireLocalListSynced(ctx context.Context, db *store.Store, path string) (
 	return "", preconditionErr(fmt.Errorf("no local data for %q. Run '%s' first", resource, syncCommandFor("zotio sync")))
 }
 
-// noteIncompleteMirror says on stderr that a local list answered from the
-// prefix an unfinished first sync stored.
+// noteIncompleteMirror warns that a local list answered from the prefix an
+// unfinished first sync stored. The result is partial and no output field says
+// so, so --quiet does not hide it.
 func noteIncompleteMirror(flags *rootFlags, prov DataProvenance, err error) {
-	if err != nil || prov.unfinishedPass == "" || flags.quiet {
+	if err != nil || prov.unfinishedPass == "" {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "note: the local mirror is incomplete: the first sync of %s has not finished; run '%s' to complete it\n", prov.unfinishedPass, libraryScopedCommand(flags, "zotio sync"))
+	fmt.Fprintf(os.Stderr, "warning: the local mirror is incomplete: the first sync of %s has not finished; run '%s' to complete it\n", prov.unfinishedPass, libraryScopedCommand(flags, "zotio sync"))
 }
 
 // resolveLocalTrashList reproduces the live /items/trash list's default order
