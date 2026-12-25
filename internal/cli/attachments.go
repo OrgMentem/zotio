@@ -188,13 +188,11 @@ By default this previews the planned attachment; apply with --yes.`,
 					if viaConnector {
 						return applyConnectorReparentUpload(cmd.Context(), cmd, flags, c, req)
 					}
-					if err := refuseTrashedParent(c, parentKey, flags); err != nil {
-						return "failed", nil, err
-					}
 					switch {
 					case mode == "linked-file":
 						return applyLinkedAttachment(c, req, flags)
 					default:
+						req.ExistingParent = true
 						return applyStoredUpload(cmd.Context(), c, req, flags)
 					}
 				},
@@ -279,6 +277,11 @@ func applyStoredUpload(ctx context.Context, c *client.Client, req storedUploadRe
 	if c == nil {
 		return "failed", nil, fmt.Errorf("missing write client")
 	}
+	if req.ExistingParent {
+		if err := refuseTrashedParent(c, req.ParentKey, flags); err != nil {
+			return "failed", nil, err
+		}
+	}
 	outcome, err := uploadStoredAttachment(ctx, c, req, flags)
 	var conflict *storedConflictError
 	if errors.As(err, &conflict) {
@@ -323,6 +326,9 @@ func failedStoredUploadWithChild(req storedUploadRequest, outcome storedUploadOu
 func applyLinkedAttachment(c *client.Client, req storedUploadRequest, flags *rootFlags) (string, any, error) {
 	if c == nil {
 		return "failed", nil, fmt.Errorf("missing write client")
+	}
+	if err := refuseTrashedParent(c, req.ParentKey, flags); err != nil {
+		return "failed", nil, err
 	}
 	key, created, err := ensureLinkedAttachment(c, req, flags)
 	var conflict *storedConflictError
@@ -453,6 +459,9 @@ type storedUploadRequest struct {
 	WriteToken  string
 	// Route words the storage guard's refusal; the zero value makes no claim.
 	Route storedUploadRoute
+	// ExistingParent says that this run did not create the parent, so it may be
+	// in the trash.
+	ExistingParent bool
 }
 
 // Upload outcome statuses.

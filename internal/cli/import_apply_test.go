@@ -825,6 +825,8 @@ func TestImportApplyLinkedFileAttachRecoveredAfterLostResponseIsApplied(t *testi
 		path := strings.TrimPrefix(r.URL.Path, "/users/0")
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.Method == http.MethodGet && path == "/items/MATCH1":
+			_, _ = fmt.Fprint(w, `{"key":"MATCH1","version":1,"data":{"key":"MATCH1","itemType":"book"}}`)
 		case r.Method == http.MethodGet && path == "/items/MATCH1/children":
 			if child == nil {
 				_, _ = fmt.Fprint(w, `[]`)

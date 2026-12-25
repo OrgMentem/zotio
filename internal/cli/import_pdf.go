@@ -595,7 +595,7 @@ func applyImportPDFAttach(ctx context.Context, flags *rootFlags, path string, sc
 		result.DuplicateNote = err.Error()
 		return "failed", result, err
 	}
-	req.Route = storedUploadImportPDFAttach
+	req.Route, req.ExistingParent = storedUploadImportPDFAttach, true
 	status, reason, err := applyStoredUpload(ctx, c, req, flags)
 	if m, ok := reason.(map[string]any); ok {
 		if key, ok := m["item_key"].(string); ok {
