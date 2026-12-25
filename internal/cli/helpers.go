@@ -1526,18 +1526,24 @@ func splitCamelCase(s string) []string {
 // printAutoCards renders items as labeled cards — one block per item.
 // Used for complex responses with many fields or nested data.
 func printAutoCards(w io.Writer, items []map[string]any) error {
-	headers := prioritizeAllHeaders(items[0])
-
+	// Each card shows its own fields: a list can start with a note, which has no
+	// title, creators or DOI, and must not hide them in the items below it.
+	cardHeaders := make([][]string, len(items))
 	// Longest label ("header:") among the fields shown in card bodies,
 	// so every value starts at the same column.
 	maxLen := 0
-	for _, h := range headers {
-		if l := len(h) + 1; l > maxLen {
-			maxLen = l
+	for i, item := range items {
+		cardHeaders[i] = prioritizeAllHeaders(item)
+		for _, h := range cardHeaders[i] {
+			maxLen = max(maxLen, len(h)+1)
 		}
 	}
 
 	for i, item := range items {
+		headers := cardHeaders[i]
+		if len(headers) == 0 {
+			continue
+		}
 		if i > 0 {
 			fmt.Fprintln(w)
 		}
@@ -1554,7 +1560,7 @@ func printAutoCards(w io.Writer, items []map[string]any) error {
 		fmt.Fprintln(w, head)
 
 		// Remaining fields indented — skip empty, zero, and false values
-		for _, h := range headers[2:] {
+		for _, h := range headers[min(2, len(headers)):] {
 			v := formatCellValue(item[h])
 			if t := strings.TrimSpace(v); t == "" || t == "false" || t == "0" || t == "[]" || t == "null" {
 				continue

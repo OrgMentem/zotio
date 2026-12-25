@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"zotio/internal/config"
 	"zotio/internal/mutation"
 
 	"github.com/spf13/cobra"
@@ -203,5 +205,71 @@ func TestSaveProfileStoreKeepsASymlink(t *testing.T) {
 	}
 	if data, err := os.ReadFile(target); err != nil || !strings.Contains(string(data), "linked") {
 		t.Fatalf("linked store = %q, %v; want the saved profile", data, err)
+	}
+}
+
+func TestPrintTableHonorsTheMachineFormats(t *testing.T) {
+	long := strings.Repeat("long group name ", 5)
+	for want, flags := range map[string]*rootFlags{
+		"id,name\n1,\"a, b\"\n2," + long + "\n": {csv: true},
+		"id\tname\n1\ta, b\n2\t" + long + "\n":  {plain: true},
+	} {
+		var out strings.Builder
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := flags.printTable(cmd, []string{"id", "name"}, [][]string{{"1", "a, b"}, {"2", long}}); err != nil || out.String() != want {
+			t.Errorf("output = %q, %v; want %q", out.String(), err, want)
+		}
+	}
+}
+
+// A list that starts with a note must still show the title of an article.
+func TestCardsShowTheFieldsOfEachItem(t *testing.T) {
+	var out strings.Builder
+	if err := printAutoCards(&out, []map[string]any{
+		{"key": "NOTE2345", "itemType": "note"},
+		{"key": "ABCD2345", "itemType": "book", "title": "A Title", "DOI": "10.1/x"},
+		{"key": "ONLY2345"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"A Title", "10.1/x", "ONLY2345"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("cards miss %q:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestInitJSONKeepsQuestionsOffStdout(t *testing.T) {
+	isolateAuthHome(t)
+	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1/api/users/0")
+	fastRetryBackoff(t)
+	var out, errOut strings.Builder
+	root := RootCmd()
+	root.SilenceErrors, root.SilenceUsage = true, true
+	root.SetIn(strings.NewReader(""))
+	root.SetOut(&out)
+	root.SetErr(&errOut)
+	root.SetArgs([]string{"init", "--json"})
+	_ = ExecuteRootInProcess(t.Context(), root)
+	if !json.Valid([]byte(out.String())) || !strings.Contains(errOut.String(), "[Y/n]") {
+		t.Fatalf("stdout = %q, stderr = %q; want one JSON document and the questions on stderr", out.String(), errOut.String())
+	}
+}
+
+func TestSetTokenDropsAByteOrderMark(t *testing.T) {
+	isolateAuthHome(t)
+	root := RootCmd()
+	root.SilenceErrors, root.SilenceUsage = true, true
+	root.SetIn(strings.NewReader("\ufefftest-token\r\n"))
+	root.SetOut(&strings.Builder{})
+	root.SetErr(&strings.Builder{})
+	root.SetArgs([]string{"auth", "set-token", "--stdin"})
+	if err := ExecuteRootInProcess(t.Context(), root); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load("")
+	if err != nil || cfg.ZoteroApiKey != "test-token" {
+		t.Fatalf("stored key = %q, %v; want test-token", cfg.ZoteroApiKey, err)
 	}
 }

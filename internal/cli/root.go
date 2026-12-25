@@ -1061,6 +1061,19 @@ func (f *rootFlags) printTable(w *cobra.Command, headers []string, rows [][]stri
 	if f.asJSON {
 		return fmt.Errorf("printTable does not support JSON output")
 	}
+	if f.csv || f.plain {
+		// An aligned, clipped table is no machine format.
+		for _, row := range append([][]string{headers}, rows...) {
+			cells := make([]string, len(row))
+			for i, cell := range row {
+				cells[i] = plainCell(cell)
+			}
+			if err := writeTabularRow(w.OutOrStdout(), cells, f.csv); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	clipped := make([][]string, len(rows))
 	for i, row := range rows {
 		cells := make([]string, len(row))

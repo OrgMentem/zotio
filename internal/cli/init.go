@@ -208,11 +208,19 @@ func runInitUpdateCheckStep(cmd *cobra.Command, in *bufio.Reader, cfg *config.Co
 	return true, initStepReport{Step: initStepUpdates, OK: true, Status: "enabled"}
 }
 
+// initPromptWriter keeps questions out of the JSON report on stdout.
+func initPromptWriter(cmd *cobra.Command) io.Writer {
+	if asJSON, err := cmd.Flags().GetBool("json"); err == nil && asJSON {
+		return cmd.ErrOrStderr()
+	}
+	return cmd.OutOrStdout()
+}
+
 // Ask a [Y/n] question until the answer parses and report (yes, answered).
 // An empty line means yes; end of input before any answer reports answered=false.
 func promptInitYesNo(cmd *cobra.Command, in *bufio.Reader, question string) (bool, bool, error) {
 	for {
-		fmt.Fprint(cmd.OutOrStdout(), question)
+		fmt.Fprint(initPromptWriter(cmd), question)
 		answer, err := readPrompt(commandContext(cmd), func() (string, error) { return in.ReadString('\n') })
 		if err != nil && !errors.Is(err, io.EOF) {
 			return false, false, err
@@ -226,7 +234,7 @@ func promptInitYesNo(cmd *cobra.Command, in *bufio.Reader, question string) (boo
 		case "n", "no":
 			return false, true, nil
 		default:
-			fmt.Fprintln(cmd.OutOrStdout(), "Please answer yes or no.")
+			fmt.Fprintln(initPromptWriter(cmd), "Please answer yes or no.")
 		}
 	}
 }
@@ -300,7 +308,7 @@ func runInitAPIKeyStep(cmd *cobra.Command, flags *rootFlags, in *bufio.Reader, c
 		return false, initStepReport{Step: initStepAPIKey, OK: false, Status: "missing", Remediation: remediation}
 	}
 
-	out := cmd.OutOrStdout()
+	out := initPromptWriter(cmd)
 	fmt.Fprintln(out, "Zotero reads work through the local API without a key; writes need a Zotero Web API key.")
 	fmt.Fprintln(out, "Create one at https://www.zotero.org/settings/keys and paste it here.")
 	fmt.Fprint(out, "API key: ")
@@ -332,7 +340,7 @@ func readInitSecret(cmd *cobra.Command, in *bufio.Reader) (string, error) {
 			// The abandoned read never turns the echo back on.
 			_ = term.Restore(int(f.Fd()), state)
 		}
-		fmt.Fprintln(cmd.OutOrStdout())
+		fmt.Fprintln(initPromptWriter(cmd))
 		return secret, err
 	}
 	line, err := readPrompt(commandContext(cmd), func() (string, error) { return in.ReadString('\n') })
