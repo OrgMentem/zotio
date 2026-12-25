@@ -305,3 +305,93 @@ func TestSyncResourceRefusesAnotherLibrary(t *testing.T) {
 		t.Fatalf("mirrored libraries = %v, want the second one absent", libraries)
 	}
 }
+
+// A live read of another account answers, but caching its rows would make the
+// mirror look already mixed, and sync only warns about such a mirror.
+func TestLiveReadOfAnotherLibraryIsNotCached(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	helpersTestIsolateConfigEnv(t)
+	fake := newDeletedFeedFake("/users/0")
+	openLibrary(fake, librarySyncFirst, 10, 0, 2)
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+	base := srv.URL + "/users/0"
+	dbPath := helpersTestDefaultDBPath(t, "zotio")
+	read := func() {
+		t.Helper()
+		data, prov, err := resolveRead(context.Background(), syncTestClient(base), &rootFlags{dataSource: "auto"}, "items", false, "/items", nil, nil)
+		var rows []json.RawMessage
+		if err != nil || prov.Source != "live" || json.Unmarshal(data, &rows) != nil || len(rows) == 0 {
+			t.Fatalf("live read = %s, %+v, %v", data, prov, err)
+		}
+	}
+	mirrored := func(library, index int) bool {
+		t.Helper()
+		ids, err := erasedTestOpen(t, dbPath).ResourceIDs("items")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids[librarySyncObject(library, index, 1, `"itemType":"book"`).key]
+	}
+
+	// A mirror that names no library takes the rows of any.
+	read()
+	if !mirrored(librarySyncFirst, 0) {
+		t.Fatal("a read into an empty mirror was not cached")
+	}
+	erasedTestSync(t, base, dbPath)
+
+	openLibrary(fake, librarySyncSecond, 40, 1000, 2)
+	read()
+	if mirrored(librarySyncSecond, 1000) {
+		t.Fatal("a read of another library was cached")
+	}
+	_, err := runDeletedFeedSync(t, base, dbPath, "--resources", deletedFeedResources)
+	requireLibraryRefusal(t, err, "users/555", "users/777")
+
+	// ID 0 names no library.
+	openLibrary(fake, 0, 40, 2000, 1)
+	read()
+	if !mirrored(0, 2000) {
+		t.Fatal("a row without a library was not cached")
+	}
+
+	// A mirror that already mixes both keeps caching both.
+	foreign := librarySyncObject(librarySyncSecond, 980, 9, `"itemType":"book","title":"Foreign"`)
+	if _, _, err := erasedTestOpen(t, dbPath).UpsertBatch("items", []json.RawMessage{json.RawMessage(foreign.raw)}); err != nil {
+		t.Fatal(err)
+	}
+	openLibrary(fake, librarySyncSecond, 40, 1000, 2)
+	read()
+	if !mirrored(librarySyncSecond, 1000) {
+		t.Fatal("a mixed mirror stopped caching one of its libraries")
+	}
+}
+
+// A replacement that stops early leaves a mirror that was never synced. The
+// checkpoints of the first library would hide older objects of the second.
+func TestSyncUnfinishedReplacementIsAnUnfinishedFirstSync(t *testing.T) {
+	fake, base, dbPath := newLibrarySync(t)
+	// The second library's objects are older than the first one's checkpoint.
+	openLibrary(fake, librarySyncSecond, 5, 1000, 120)
+	fake.mu.Lock()
+	fake.version = 40
+	fake.mu.Unlock()
+	db := erasedTestOpen(t, dbPath)
+	if _, err := runDeletedFeedSync(t, base, dbPath, "--resources", deletedFeedResources, "--full", "--max-pages", "1"); err == nil {
+		t.Fatal("a capped replacement = nil, want an incomplete full sync")
+	}
+	if ready, _, err := importItemsMirrorReady(context.Background(), db); err != nil || ready {
+		t.Fatalf("mirror ready = %v, %v; want an unfinished first sync", ready, err)
+	}
+	for _, resource := range []string{"items", "collections", "searches"} {
+		if synced, err := db.HasSyncBaselineContext(context.Background(), resource, base); err != nil || synced {
+			t.Fatalf("%s baseline = %v, %v; want none", resource, synced, err)
+		}
+	}
+	erasedTestSync(t, base, dbPath)
+	// The two rows of the first library stay until a full sync completes.
+	for _, resource := range []string{"items", "searches"} {
+		syncTestAssertStoreCount(t, db, resource, 122)
+	}
+}

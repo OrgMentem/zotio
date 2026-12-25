@@ -109,4 +109,9 @@ trashed. The query that reads the trash on purpose is unchanged.
   short visit to another desktop profile would sweep the first library and its
   deletion markers (ADR 0007). `sync --full --max-pages 0` replaces it on
   request. For that, a full pass sweeps collections and saved searches of more
-  than one page from one complete key listing, as it does items.
+  than one page from one complete key listing, as it does items. A replacement
+  first forgets every library checkpoint, so one that stops early counts as an
+  unfinished first sync. A live read of a library that the mirror does not hold
+  answers, but its rows are not cached: they would make the mirror look mixed.
+  A full pass keeps a collection erased during the run, which items still name,
+  for the incremental reconciliation to repair them (ADR 0007).

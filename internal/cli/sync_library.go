@@ -112,7 +112,7 @@ func guardSyncLibrary(ctx context.Context, c syncHTTPClient, db *store.Store, ru
 		if served == "" || len(previous) == 0 {
 			return ctx, nil
 		}
-		return ctx, prepareLibraryReplacement(ctx, c, db, strings.Join(previous, ", "), served)
+		return ctx, prepareLibraryReplacement(ctx, db, strings.Join(previous, ", "), served)
 	}
 	if served != "" && !slices.Contains(libraries, served) {
 		return ctx, foreignLibraryErr(libraries, served, run.dbFlag)
@@ -152,17 +152,14 @@ func replaceLibraryCommand(dbFlag string) string {
 	return renderFollowUpCommand(activeGroupIDLocked(), strconv.Quote, parts...)
 }
 
-// prepareLibraryReplacement reports the replacement and drops the full-text
-// checkpoint, which belongs to the previous library: the next --fulltext pass
-// would otherwise skip every older document of the new one.
-func prepareLibraryReplacement(ctx context.Context, c syncHTTPClient, db *store.Store, previous, served string) error {
+// prepareLibraryReplacement reports the replacement and forgets the
+// checkpoints, which belong to the previous library: until the new one has
+// been read whole, the mirror counts as never synced, and a later pass must
+// not ask for changes since a version of the other library.
+func prepareLibraryReplacement(ctx context.Context, db *store.Store, previous, served string) error {
 	warnSyncLibrary(ctx, "library_replaced", fmt.Sprintf("replacing library %s in the local mirror with library %s", previous, served))
-	version, err := db.GetLibraryVersion("fulltext", c.Plane())
-	if err == nil && version > 0 {
-		err = db.ResetLibraryVersionContext(ctx, "fulltext", c.Plane(), 0)
-	}
-	if err != nil {
-		return fmt.Errorf("resetting the fulltext checkpoint of the previous library: %w", err)
+	if err := db.ForgetLibraryCheckpointsContext(ctx); err != nil {
+		return fmt.Errorf("forgetting the checkpoints of the previous library: %w", err)
 	}
 	return nil
 }
@@ -212,14 +209,45 @@ func rowLibraryIdentity(row json.RawMessage) string {
 	return library
 }
 
+// libraryEvidenceSQL selects the mirrored rows that show which library the
+// mirror holds. A row with an unconfirmed local write is no evidence: the Web
+// API key can belong to another account than the desktop.
+const libraryEvidenceSQL = `resources WHERE resource_type IN ('items', 'items-trash', 'collections', 'searches')
+  AND json_extract(data, '$.library.type') IN ('user', 'group') AND CAST(json_extract(data, '$.library.id') AS INTEGER) > 0
+  AND NOT EXISTS (SELECT 1 FROM pending_writes w WHERE w.resource_type = resources.resource_type AND w.id = resources.id)`
+
+// ownLibraryRows drops the rows of a live read that name a library the mirror
+// does not hold. Cached, they would make the mirror look already mixed, and
+// guardSyncLibrary only warns about such a mirror. A mirror that names no
+// library takes every row.
+func ownLibraryRows(ctx context.Context, db *store.Store, rows []json.RawMessage) ([]json.RawMessage, error) {
+	taken := map[string]bool{}
+	kept := rows[:0]
+	for _, row := range rows {
+		if library := rowLibraryIdentity(row); library != "" {
+			take, known := taken[library]
+			if !known {
+				if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+libraryEvidenceSQL+`
+  AND json_extract(data, '$.library.type') || 's/' || CAST(json_extract(data, '$.library.id') AS INTEGER) = ?)
+  OR NOT EXISTS(SELECT 1 FROM `+libraryEvidenceSQL+`)`, library).Scan(&take); err != nil {
+					return nil, fmt.Errorf("reading the mirror's library: %w", err)
+				}
+				taken[library] = take
+			}
+			if !take {
+				continue
+			}
+		}
+		kept = append(kept, row)
+	}
+	return kept, nil
+}
+
 // mirroredLibraryResources lists, per library the mirrored rows name, the
-// resources that hold them. A row with an unconfirmed local write is no
-// evidence: the Web API key can belong to another account than the desktop.
+// resources that hold them.
 func mirroredLibraryResources(ctx context.Context, db *store.Store) (map[string][]string, error) {
 	rows, err := db.QueryContext(ctx, `SELECT DISTINCT resource_type, json_extract(data, '$.library.type') AS kind, CAST(json_extract(data, '$.library.id') AS INTEGER) AS library_id
-FROM resources WHERE resource_type IN ('items', 'items-trash', 'collections', 'searches')
-  AND json_extract(data, '$.library.type') IN ('user', 'group') AND CAST(json_extract(data, '$.library.id') AS INTEGER) > 0
-  AND NOT EXISTS (SELECT 1 FROM pending_writes w WHERE w.resource_type = resources.resource_type AND w.id = resources.id)`)
+FROM `+libraryEvidenceSQL)
 	if err != nil {
 		return nil, fmt.Errorf("reading the mirror's library: %w", err)
 	}

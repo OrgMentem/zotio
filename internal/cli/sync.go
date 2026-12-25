@@ -208,7 +208,7 @@ type syncChangeTrackerContextKey struct{}
 type syncChangeTracker struct {
 	upserted  atomic.Int64
 	deleted   atomic.Int64
-	resources sync.Map // store resource types with a changed or reaped row
+	resources sync.Map // store resource type -> *atomic.Int64, its changed and reaped rows
 }
 
 func syncChangeTrackerFrom(ctx context.Context) *syncChangeTracker {
@@ -219,8 +219,26 @@ func syncChangeTrackerFrom(ctx context.Context) *syncChangeTracker {
 func (t *syncChangeTracker) addDeleted(resource string, n int) {
 	if t != nil && n > 0 {
 		t.deleted.Add(int64(n))
-		t.resources.Store(resource, true)
+		t.add(resource, n)
 	}
+}
+
+func (t *syncChangeTracker) add(resource string, rows int) {
+	count, _ := t.resources.LoadOrStore(resource, new(atomic.Int64))
+	count.(*atomic.Int64).Add(int64(rows))
+}
+
+// changedRows is the number of rows of resource changed or reaped so far; 0
+// without a tracker.
+func (t *syncChangeTracker) changedRows(resource string) int {
+	if t == nil {
+		return 0
+	}
+	count, ok := t.resources.Load(resource)
+	if !ok {
+		return 0
+	}
+	return int(count.(*atomic.Int64).Load())
 }
 
 func (t *syncChangeTracker) changedResources() []string {
@@ -288,7 +306,7 @@ func trackSyncRowChanges(ctx context.Context, db *store.Store, rowRefs func() []
 		for i := range refs {
 			if syncRowChanged(before[i], after[i]) {
 				changed++
-				tracker.resources.Store(refs[i].resource, true)
+				tracker.add(refs[i].resource, 1)
 			}
 		}
 		tracker.upserted.Add(changed)
@@ -735,8 +753,8 @@ Exit codes & warnings:
 				recordSyncReaped(ctx, "items-trash", "key_listing", reaped.trashReaped)
 				reconciliationIncomplete = reaped.incomplete
 			} else if len(fullObservation.heldCollections) > 0 {
-				kept, err := reapHeldCollections(ctx, db, fullObservation.heldCollections, itemsListed)
-				reconciliationIncomplete = kept
+				incomplete, err := reapHeldCollections(ctx, c, db, fullObservation.heldCollections, itemsListed)
+				reconciliationIncomplete = incomplete
 				if err != nil {
 					fullIncompleteResources = append(fullIncompleteResources, err.Error())
 				}
@@ -1233,12 +1251,28 @@ func FanoutReportErrors(errs []cliutil.FanoutError) error {
 	if len(errs) == 0 {
 		return nil
 	}
+	report := &fanoutReportError{}
 	details := make([]string, 0, len(errs))
 	for _, fanoutErr := range errs {
 		details = append(details, fmt.Sprintf("%s: %v", fanoutErr.Source, fanoutErr.Err))
+		if errors.Is(fanoutErr.Err, context.Canceled) {
+			report.canceled = append(report.canceled, fanoutErr.Err)
+		}
 	}
-	return fmt.Errorf("%d fanout request(s) failed: %s", len(errs), strings.Join(details, "; "))
+	report.message = fmt.Sprintf("%d fanout request(s) failed: %s", len(errs), strings.Join(details, "; "))
+	return report
 }
+
+// fanoutReportError keeps in its chain only the causes that carry a
+// cancellation, which give an interrupted run its exit code. The typed code of
+// one source, such as a DOI that was not found, is not the code of the run.
+type fanoutReportError struct {
+	message  string
+	canceled []error
+}
+
+func (e *fanoutReportError) Error() string   { return e.message }
+func (e *fanoutReportError) Unwrap() []error { return e.canceled }
 
 func cachedSchemaItemTypes(db *store.Store) ([]string, error) {
 	rows, err := db.SchemaItemTypes()
@@ -1855,7 +1889,10 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 	listingVersionFixed := false
 	listingVersionStable := true
 	pagesObserved := 0
-	if !full && (!tagListing || !headRefresh) {
+	// An uncapped whole listing starts over after a stop: a local edit to a
+	// page already read changes neither the total nor the version of Zotero 7
+	// to 9 that a resume checks. Only a page cap needs the saved offset.
+	if !full && (!readAll || maxPages > 0) && (!tagListing || !headRefresh) {
 		savedCursor, savedScope, _, _, stateErr := db.GetSyncResumeState(resource)
 		if stateErr != nil {
 			return syncResult{Resource: resource, Err: fmt.Errorf("reading sync cursor for %s: %w", resource, stateErr), Duration: time.Since(started)}
@@ -1896,6 +1933,17 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 	var extractFailureTotal int
 	var consumedTotal int
 	var totalCount int
+	// stateCount is the count the sync state records; above zero it moves
+	// last_changed_at. A whole listing brings every row back on every run, so
+	// it records the rows it changed instead of the rows it read.
+	tracker := syncChangeTrackerFrom(ctx)
+	changedBefore := tracker.changedRows(storeResource)
+	stateCount := func() int {
+		if tracker != nil && (full || readAll) {
+			return tracker.changedRows(storeResource) - changedBefore
+		}
+		return totalCount
+	}
 	anomalyEmitted := false
 	completedNaturally := false
 	incompleteReason := ""
@@ -2317,7 +2365,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			if resumeCursor == "" {
 				resumeCursor = "0"
 			}
-			if err := db.SaveSyncResumeStateContext(ctx, resource, resumeCursor, syncCursorScope(c.Plane(), full, effectiveSince, libraryVersion, listingVersion, totals), totalCount); err != nil {
+			if err := db.SaveSyncResumeStateContext(ctx, resource, resumeCursor, syncCursorScope(c.Plane(), full, effectiveSince, libraryVersion, listingVersion, totals), stateCount()); err != nil {
 				fmt.Fprintf(os.Stderr, "\nwarning: failed to save sync state for %s: %v\n", resource, err)
 			}
 		}
@@ -2630,7 +2678,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			// Clear the resume cursor before advancing the version. If the version
 			// write then fails, the next run can safely repeat this pass; advancing
 			// it first could leave a stale cursor that skips rows on resume.
-			if serr := db.SaveSyncResumeStateContext(ctx, resource, "", "", totalCount); serr != nil {
+			if serr := db.SaveSyncResumeStateContext(ctx, resource, "", "", stateCount()); serr != nil {
 				return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("persisting sync checkpoint: %w", serr), Duration: time.Since(started)}
 			}
 			// Stamps converge with the pass they cover: the library-version

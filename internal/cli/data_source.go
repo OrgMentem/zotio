@@ -398,8 +398,8 @@ func writeThroughCacheForPath(ctx context.Context, c *client.Client, resourceTyp
 	// Only rows shaped like the target resource are stored: a scoped child
 	// read must never land rows under a resource they do not belong to, and
 	// rendered formats (bibtex, ris, …) carry no row identity at all.
-	rows := filterWriteThroughRows(target, candidates)
-	if len(rows) == 0 {
+	rows, err := ownLibraryRows(ctx, db, filterWriteThroughRows(target, candidates))
+	if err != nil || len(rows) == 0 {
 		return
 	}
 	if err := db.UpsertReadCacheContext(ctx, target, rows); err != nil {

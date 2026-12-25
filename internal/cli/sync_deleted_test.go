@@ -139,6 +139,18 @@ func (f *deletedFeedFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(body)
 		return
 	}
+	if key, ok := strings.CutPrefix(path, "/items/"); ok && key != "trash" {
+		for _, o := range append(slices.Clone(f.lists["items"]), f.lists["items/trash"]...) {
+			if o.key == key {
+				w.Header().Set("Last-Modified-Version", strconv.Itoa(f.version))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(o.raw))
+				return
+			}
+		}
+		http.NotFound(w, r)
+		return
+	}
 	list := strings.TrimPrefix(path, "/")
 	objs, ok := f.lists[list]
 	if !ok {

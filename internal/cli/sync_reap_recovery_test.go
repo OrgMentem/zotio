@@ -420,3 +420,48 @@ func TestSyncRefusesFullWithLatestOnly(t *testing.T) {
 		t.Errorf("sync --full --latest-only: exit %d (%v), want 2", ExitCode(err), err)
 	}
 }
+
+// Another client can erase a collection after the items pass read its members.
+// The read by key no longer names it, so the row stays: it is what makes a
+// later sync repair them.
+func TestSyncFullKeepsCollectionErasedDuringTheRun(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	fake := newDeletedFeedFake("/users/0")
+	members := func(collections ...string) {
+		fake.set("items",
+			deletedFeedObject{key: recoveryMemberA, version: 5, raw: string(recoveryMember(recoveryMemberA, collections...))},
+			deletedFeedObject{key: recoveryMemberB, version: 5, raw: string(recoveryMember(recoveryMemberB, collections...))})
+	}
+	fake.set("collections")
+	fake.set("items/trash")
+	members(recoveryCollKey)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The erase lands between the items listing and the read of a member.
+		if key, ok := strings.CutPrefix(r.URL.Path, "/users/0/items/"); ok && key != "trash" {
+			w.Header().Set("Last-Modified-Version", "10")
+			_, _ = w.Write(recoveryMember(key))
+			return
+		}
+		fake.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	recoverySeed(t, dbPath).Close()
+	db := erasedTestOpen(t, dbPath)
+	sync := func(args ...string) {
+		t.Helper()
+		args = append([]string{"--resources", "collections,items,items-trash"}, args...)
+		if _, err := runDeletedFeedSync(t, srv.URL+"/users/0", dbPath, args...); err != nil {
+			t.Fatalf("sync %v: %v", args, err)
+		}
+	}
+	sync("--full")
+	if !recoveryCollectionMirrored(t, db) {
+		t.Fatal("removed a collection erased during the run, with its members unrepaired")
+	}
+	members()
+	sync()
+	if links := recoveryMemberCollections(t, db, recoveryMemberA); recoveryCollectionMirrored(t, db) || len(links) != 0 {
+		t.Errorf("after the next sync: collection mirrored = %v, links = %v; want neither", recoveryCollectionMirrored(t, db), links)
+	}
+}

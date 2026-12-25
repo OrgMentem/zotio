@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"zotio/internal/client"
+	"zotio/internal/cliutil"
 	"zotio/internal/config"
 	"zotio/internal/store"
 )
@@ -1479,5 +1480,23 @@ func TestSyncRefusedItemsFailTheRun(t *testing.T) {
 		if ExitCode(err) != 4 {
 			t.Errorf("sync %v: %v (exit %d), want exit 4\n%s", args, err, ExitCode(err), out)
 		}
+	}
+}
+
+// A Ctrl-C must stay reachable through the joined report, and the typed code of
+// one source must not become the code of the run.
+func TestFanoutReportErrorsKeepsOnlyTheCancellationInItsChain(t *testing.T) {
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	notFound := cliutil.FanoutError{Source: "a", Err: notFoundErr(errors.New("no record"))}
+	err := FanoutReportErrors([]cliutil.FanoutError{notFound, {Source: "b", Err: fmt.Errorf("fetching: %w", context.Canceled)}})
+	if want := "2 fanout request(s) failed: a: no record; b: fetching: context canceled"; err.Error() != want {
+		t.Errorf("message = %q, want %q", err, want)
+	}
+	if got := ExitCode(interruptedErr(stopped, err)); got != exitInterrupted {
+		t.Errorf("interrupted exit = %d, want %d", got, exitInterrupted)
+	}
+	if got := ExitCode(FanoutReportErrors([]cliutil.FanoutError{notFound})); got != 1 {
+		t.Errorf("exit = %d, want 1", got)
 	}
 }

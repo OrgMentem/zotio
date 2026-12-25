@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"zotio/internal/store"
@@ -173,5 +174,38 @@ func TestSyncResumeDiscardsCursorWithoutWatermark(t *testing.T) {
 	}
 	if v, _, _ := db.StoredLibraryVersionContext(context.Background(), "items"); v != 100 {
 		t.Errorf("checkpoint = %d, want 100", v)
+	}
+}
+
+// A local edit on Zotero 7 to 9 changes neither the total nor the version that
+// a resume checks, so an interrupted whole listing must start over.
+func TestSyncInterruptedWholeListingStartsOverOnOldDesktop(t *testing.T) {
+	d := newSinceDesktop(t, "9.0.5", false)
+	var failSecondPage atomic.Bool
+	withDefaultTransport(t, authConfigRoundTripper(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if failSecondPage.Load() && r.URL.Path == "/api/users/0/items" && r.URL.Query().Get("start") == "100" {
+			http.Error(w, "busy", http.StatusBadRequest)
+		} else {
+			d.ServeHTTP(w, r)
+		}
+		return w.Result(), nil
+	}))
+	for i := range 130 {
+		d.save("items", checkpointKey(i), "old")
+	}
+	d.upload(50)
+	dbPath := filepath.Join(t.TempDir(), "data.db")
+	syncSinceDesktop(t, dbPath)
+
+	failSecondPage.Store(true)
+	if _, err := runDeletedFeedSync(t, oldDesktopBase, dbPath, "--resources", sinceResources); err == nil {
+		t.Fatal("sync with a failing second page = nil")
+	}
+	failSecondPage.Store(false)
+	d.save("items", checkpointKey(0), "edited")
+	syncSinceDesktop(t, dbPath)
+	if got := mirrorTitle(t, dbPath, "items", checkpointKey(0)); got != "edited" {
+		t.Errorf("title = %q, want the edit of an item on the first page", got)
 	}
 }

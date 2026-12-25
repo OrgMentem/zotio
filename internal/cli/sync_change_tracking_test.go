@@ -188,3 +188,36 @@ func TestTrackSyncRowChanges_UntrackedRunDoesNoChangeDetection(t *testing.T) {
 		t.Fatalf("untracked write did not land: %v", err)
 	}
 }
+
+// doctor reports last_changed_at as the age of the data, and a whole listing
+// brings every row back on every run.
+func TestSyncWholeListingRecordsOnlyChangedRows(t *testing.T) {
+	d := newSinceDesktop(t, "9.0.5", false)
+	d.save("items", "ITEMAAA2", "old")
+	d.save("items", "ITEMAAA3", "old")
+	d.upload(50)
+	dbPath := filepath.Join(t.TempDir(), "data.db")
+	syncSinceDesktop(t, dbPath)
+	state := func() (count int, changed string) {
+		t.Helper()
+		db := erasedTestOpen(t, dbPath)
+		defer db.Close()
+		if err := db.QueryRowContext(context.Background(),
+			`SELECT total_count, CAST(last_changed_at AS TEXT) FROM sync_state WHERE resource_type = 'items'`).Scan(&count, &changed); err != nil {
+			t.Fatal(err)
+		}
+		return count, changed
+	}
+	_, first := state()
+	for _, args := range [][]string{nil, {"--full"}} {
+		syncSinceDesktop(t, dbPath, args...)
+		if count, changed := state(); count != 0 || changed != first {
+			t.Errorf("quiet sync %v recorded %d rows changed at %s, want none since %s", args, count, changed, first)
+		}
+	}
+	d.save("items", "ITEMAAA2", "edited")
+	syncSinceDesktop(t, dbPath)
+	if count, changed := state(); count != 1 || changed == first {
+		t.Errorf("after one edit: %d rows changed at %s, want 1 after %s", count, changed, first)
+	}
+}

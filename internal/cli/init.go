@@ -377,6 +377,9 @@ func runInitSyncStep(cmd *cobra.Command, flags *rootFlags, in *bufio.Reader, loc
 	}
 
 	resources, syncErr := runInitialSync(cmd, flags)
+	if ExitCode(syncErr) == 9 {
+		return false, initStepReport{Step: initStepSync, OK: false, Status: "failed", Remediation: "follow the reported instruction, then rerun " + libraryScopedCommand(flags, "zotio init"), Detail: syncErr.Error()}, resources, syncErr
+	}
 	if syncErr != nil {
 		return false, initStepReport{Step: initStepSync, OK: false, Status: "failed", Remediation: "rerun " + libraryScopedCommand(flags, "zotio sync") + " after fixing the reported API error", Detail: syncErr.Error()}, resources, apiErr(syncErr)
 	}
@@ -454,6 +457,11 @@ func runInitialSync(cmd *cobra.Command, flags *rootFlags) ([]initSyncResourceRep
 		}
 		reports = append(reports, r)
 		fmt.Fprintf(cmd.ErrOrStderr(), "  %s: %d synced (%s)\n", resource, res.Count, r.Status)
+		// A precondition, such as a mirror of another library, would refuse
+		// every later resource too, and keeps its exit code and remedy.
+		if ExitCode(res.Err) == 9 {
+			return reports, res.Err
+		}
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "First sync finished in %.1fs.\n", time.Since(started).Seconds())
 	if len(failures) > 0 {
