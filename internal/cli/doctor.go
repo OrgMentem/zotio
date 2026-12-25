@@ -833,6 +833,9 @@ func renderCacheReport(w io.Writer, rep map[string]any) {
 			}
 		}
 	}
+	if message, ok := rep["error"]; ok {
+		fmt.Fprintf(w, "    error: %v\n", message)
+	}
 	if hint, ok := rep["hint"]; ok {
 		fmt.Fprintf(w, "    hint: %v\n", hint)
 	}
