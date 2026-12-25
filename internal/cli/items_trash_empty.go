@@ -112,7 +112,6 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 				links[jsonStringField(entry, "key")] = parseItemLink(entry)
 			}
 
-			var applyErr error
 			ops := make([]mutation.Op, 0, len(entries))
 			for _, entry := range sortTrashItems(entries) {
 				key := jsonStringField(entry, "key")
@@ -144,9 +143,6 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 						// The version came from the trash listing just read, so
 						// an ambiguous delete reconciles like items delete does.
 						_, _, status, detail, writeErr := deleteWithVersionGuard(c, path, version)
-						if writeErr != nil {
-							applyErr = classifyAPIError(writeErr, flags)
-						}
 						return status, detail, writeErr
 					},
 				})
@@ -198,7 +194,7 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 			if env.Mode == "preview" && wantsHumanTable(cmd.OutOrStdout(), flags) {
 				printTrashDeletePreview(cmd.OutOrStdout(), ops)
 			}
-			return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, applyErr), nil)
+			return renderMutationResult(cmd, flags, env, runErr, nil)
 		},
 	}
 	cmd.Flags().StringVar(&olderThan, "older-than", "", "Only items whose dateModified is older than this age (e.g. 30d, 720h)")

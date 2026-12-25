@@ -147,8 +147,8 @@ func TestItemsCreateReportsBatchWriteFailures(t *testing.T) {
 
 	env, err := runKeyed(t, newItemsCreateCmd(&rootFlags{asJSON: true, yes: true, maxChanges: -1}), "",
 		"--items", `[{"itemType":"book","title":"x"},{"itemType":"book","title":"y"},{"itemType":"book","title":"z"}]`)
-	if err == nil || ExitCode(err) != 1 {
-		t.Fatalf("items create error = %v, exit=%d; want exit 1 after every item failed", err, ExitCode(err))
+	if err == nil || ExitCode(err) != 2 {
+		t.Fatalf("items create error = %v, exit=%d; want exit 2 after Zotero rejected every item", err, ExitCode(err))
 	}
 	if env.OK || env.Result == nil || env.Result.Summary.Applied != 0 || env.Result.Summary.Failed != 3 {
 		t.Fatalf("result = %+v, want 0 applied and 3 failed", env.Result)

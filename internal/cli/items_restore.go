@@ -41,7 +41,6 @@ func newItemsRestoreCmd(flags *rootFlags) *cobra.Command {
 				return clientErr
 			}
 
-			var applyErr error
 			parents := map[string]string{} // target key to its parent
 			ops := make([]mutation.Op, 0, len(keys))
 			for _, key := range keys {
@@ -86,11 +85,7 @@ func newItemsRestoreCmd(flags *rootFlags) *cobra.Command {
 					// restore and lets the field stay out of reverse.go's reversibleFields.
 					Changes: []mutation.Change{{Field: "deleted", Remove: true}},
 					Apply: func() (string, any, error) {
-						status, detail, patchErr := patchWithVersionGuard(c, path, map[string]any{"deleted": 0}, version)
-						if patchErr != nil {
-							applyErr = classifyAPIError(patchErr, flags)
-						}
-						return status, detail, patchErr
+						return patchWithVersionGuard(c, path, map[string]any{"deleted": 0}, version)
 					},
 				})
 			}
@@ -99,7 +94,7 @@ func newItemsRestoreCmd(flags *rootFlags) *cobra.Command {
 			// shape: .result.items[i] works for every other mutation.
 			env, runErr := runMutation(cmd.Context(), flags, "items.restore", ops)
 			env.Warnings = append(env.Warnings, hidden...)
-			return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, applyErr), nil)
+			return renderMutationResult(cmd, flags, env, runErr, nil)
 		},
 	}
 	cmd.Flags().StringVar(&keysFrom, "keys-from", "", "Read item keys from a file or '-' for stdin (lines or JSON), instead of positional keys")

@@ -65,7 +65,6 @@ func newCollectionsCreateCmd(flags *rootFlags) *cobra.Command {
 			// applyChangeToItemData always refuses the replay -- a collection
 			// key must never land on an item.
 			var (
-				applyErr       error // classified failure returned as the command's own error
 				batchExecuted  bool
 				batchTransport error // set only when the POST itself failed (not a per-element rejection)
 				batchAmbiguous error // set when the POST left an outcome Zotero may have committed
@@ -86,10 +85,8 @@ func newCollectionsCreateCmd(flags *rootFlags) *cobra.Command {
 					if postErr != nil {
 						if isCommittedCreateConflict(postErr) {
 							batchAmbiguous = collectionCreateRefusal(flags, ops, token, postErr)
-							applyErr = batchAmbiguous
 						} else {
 							batchTransport = classifyAPIError(postErr, flags)
-							applyErr = batchTransport
 						}
 					} else if envErr := checkBatchEnvelope(data, len(ops)); envErr != nil {
 						// A 2xx without the batch envelope proves nothing: it may
@@ -98,11 +95,9 @@ func newCollectionsCreateCmd(flags *rootFlags) *cobra.Command {
 						// zero failures and report every collection applied, so
 						// the envelope must be verified first.
 						batchEnvelope = fmt.Errorf("collections create: %w; the outcome of the %d collection(s) in that request is unknown", envErr, len(ops))
-						applyErr = batchEnvelope
 					} else {
 						batchFailed = decodeBatchWriteResponse(data).Failed
 						batchKeys = createdCollectionKeysByIndex(data)
-						applyErr = batchWriteFailuresError("collections create", batchFailed)
 					}
 				}
 				if batchTransport != nil {
@@ -119,7 +114,7 @@ func newCollectionsCreateCmd(flags *rootFlags) *cobra.Command {
 						err := ambiguousCreateRefusal("collections create", "collection", fmt.Errorf("%s", failure.detail(strconv.Itoa(index))))
 						return "conflict", map[string]any{"via": "web", "committed": true, "outcome": "unknown", "message": err.Error()}, err
 					}
-					return "failed", failure.detail(strconv.Itoa(index)), nil
+					return "failed", failure.detail(strconv.Itoa(index)), batchWriteFailuresError("collections create", map[string]batchWriteFailure{strconv.Itoa(index): failure})
 				}
 				if key := batchKeys[strconv.Itoa(index)]; key != "" {
 					return "applied", map[string]any{"key": key}, nil
@@ -141,7 +136,7 @@ func newCollectionsCreateCmd(flags *rootFlags) *cobra.Command {
 			env, runErr := runMutation(cmd.Context(), flags, "collections.create", ops, func(o *mutation.Options) {
 				o.ContinueOnError = true
 			})
-			return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, applyErr), collectionWriteLine("create", "created"))
+			return renderMutationResult(cmd, flags, env, runErr, collectionWriteLine("create", "created"))
 		},
 	}
 	cmd.Flags().StringVar(&bodyName, "name", "", "Collection name")

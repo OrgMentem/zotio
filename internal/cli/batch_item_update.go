@@ -131,7 +131,7 @@ func (b *batchItemUpdater) outcome(index int) (string, any, error) {
 		if failure.Code == 412 || failure.Code == 428 {
 			return "conflict", detail, nil
 		}
-		return "failed", detail, nil
+		return "failed", detail, batchRefusal(fmt.Sprintf("%s: %s", b.operation, failure.detail(strconv.Itoa(index))), failure.Code)
 	}
 	if b.unattributable[start] {
 		// The response named an index this request cannot own, so the absence

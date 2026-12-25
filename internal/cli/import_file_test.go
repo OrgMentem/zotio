@@ -199,8 +199,8 @@ func TestImportFileReportsBatchWriteFailures(t *testing.T) {
 
 	filePath := writeImportFixture(t, "@article{example,\n  title = {Example}\n}\n")
 	env, raw, err := runImportFile(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, filePath)
-	if err == nil || ExitCode(err) != 13 {
-		t.Fatalf("import error = %v, exit=%d; want degraded failure", err, ExitCode(err))
+	if err == nil || ExitCode(err) != 2 {
+		t.Fatalf("import error = %v, exit=%d; want the class of the refusal, not a partial run", err, ExitCode(err))
 	}
 	if env.Result == nil || env.Result.Summary.Failed != 1 || env.Result.Summary.Applied != 0 {
 		t.Fatalf("result = %s, want the single record failed", raw)

@@ -72,18 +72,21 @@ func TestCollectionsCreateFailClosedOnBadBatchResponse(t *testing.T) {
 	cases := []struct {
 		name       string
 		body       string
+		wantCode   int
 		wantSubstr []string
 	}{
 		{
 			name:       "per_element_failure",
 			body:       `{"successful":{},"success":{},"unchanged":{},"failed":{"0":{"code":400,"message":"name is required"}}}`,
+			wantCode:   2, // a value the server rejected
 			wantSubstr: []string{"index 0", "code 400", "name is required"},
 		},
 		{
 			// A 2xx body that is not the batch envelope proves nothing: a proxy error
 			// page must fail with unknown outcome, never report the collection applied.
-			name: "non_envelope_body",
-			body: `{"error":"proxy error"}`,
+			name:     "non_envelope_body",
+			body:     `{"error":"proxy error"}`,
+			wantCode: 1,
 			wantSubstr: []string{
 				"collections create",
 				"not a batch envelope",
@@ -109,8 +112,8 @@ func TestCollectionsCreateFailClosedOnBadBatchResponse(t *testing.T) {
 			cmd.SetArgs([]string{"--name", "Example"})
 			err := cmd.Execute()
 			// Nothing applied, so this is not the partial-write exit 13.
-			if err == nil || ExitCode(err) != 1 {
-				t.Fatalf("collections create error = %v, exit=%d; want general failure (exit 1)", err, ExitCode(err))
+			if err == nil || ExitCode(err) != tc.wantCode {
+				t.Fatalf("collections create error = %v, exit=%d; want %d", err, ExitCode(err), tc.wantCode)
 			}
 			for _, want := range tc.wantSubstr {
 				if !strings.Contains(err.Error(), want) {

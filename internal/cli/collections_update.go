@@ -65,20 +65,15 @@ func newCollectionsUpdateCmd(flags *rootFlags) *cobra.Command {
 				ExpectedVersion: version,
 				Changes:         []mutation.Change{{Field: "collection", Add: body}},
 			}}
-			var applyErr error
 			// Only the PATCH itself is the write (PUT would be a full
 			// replace: it needs name and resets an omitted parentCollection);
 			// routing just this call through the mutation engine journals it
 			// and (best-effort) mirror-replays it.
 			ops[0].Apply = func() (string, any, error) {
-				status, detail, patchErr := patchWithVersionGuard(c, path, body, version)
-				if patchErr != nil {
-					applyErr = classifyAPIError(patchErr, flags)
-				}
-				return status, detail, patchErr
+				return patchWithVersionGuard(c, path, body, version)
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "collections.update", ops)
-			return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, applyErr), collectionWriteLine("update", "updated"))
+			return renderMutationResult(cmd, flags, env, runErr, collectionWriteLine("update", "updated"))
 		},
 	}
 	cmd.Flags().StringVar(&bodyName, "name", "", "New collection name")

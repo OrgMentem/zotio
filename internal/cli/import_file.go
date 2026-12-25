@@ -144,15 +144,10 @@ check the library and explicitly pass --reimport.`,
 			env, runErr := runMutation(cmd.Context(), flags, "import.file", ops, func(o *mutation.Options) {
 				o.ContinueOnError = true
 			})
-			if runErr != nil && env.Result != nil && env.Result.Summary.Failed > 0 && !isJournalBarrier(runErr) && !errors.Is(runErr, errMissingWriteKey) {
+			if runErr != nil && env.Result != nil && env.Result.Summary.Failed > 0 && env.Result.Summary.Applied > 0 && !isJournalBarrier(runErr) && !errors.Is(runErr, errMissingWriteKey) {
 				// Zotero answers a batched write with HTTP 200 even when it
-				// rejected elements; that stays exit 13, not a hard failure.
-				// The journal barrier and a missing API key keep their exit 9:
-				// neither run sent a record.
-				runErr = degradedErr(runErr)
-				if env.Result.Summary.Applied > 0 {
-					env.Warnings = append(env.Warnings, fmt.Sprintf("%d record(s) were created; import a file with only the corrected records next, because importing this one again after an edit creates them a second time", env.Result.Summary.Applied))
-				}
+				// rejected some elements.
+				env.Warnings = append(env.Warnings, fmt.Sprintf("%d record(s) were created; import a file with only the corrected records next, because importing this one again after an edit creates them a second time", env.Result.Summary.Applied))
 			}
 			return renderMutationResult(cmd, flags, env, runErr, nil)
 		},
@@ -231,7 +226,8 @@ func (b *importFileBatch) apply(index int) (string, any, error) {
 			err := ambiguousCreateRefusal("import file", "record", fmt.Errorf("%s", failure.detail(strconv.Itoa(index))))
 			return "conflict", map[string]any{"via": "web", "committed": true, "outcome": "unknown", "message": err.Error()}, err
 		}
-		return "failed", failure.detail(strconv.Itoa(index)), nil
+		detail := failure.detail(strconv.Itoa(index))
+		return "failed", detail, batchRefusal("import file: "+detail, failure.Code)
 	}
 	if b.keys[index] == "" {
 		err := ambiguousCreateRefusal("import file", "record", fmt.Errorf("could not read created item key from /items response"))

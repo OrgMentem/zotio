@@ -389,7 +389,7 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 			return itemCreateResult{Via: "web"}, &client.AmbiguousWriteError{Method: http.MethodPost, Path: "/items", Attempts: 1, Err: envErr}
 		}
 		if failure, rejected := decodeBatchWriteResponse(data).Failed["0"]; rejected && !failure.Malformed {
-			return itemCreateResult{Via: "web"}, fmt.Errorf("%s", failure.detail("0"))
+			return itemCreateResult{Via: "web"}, batchRefusal(failure.detail("0"), failure.Code)
 		}
 		createdKey, ok := createdItemKey(data)
 		if !ok {

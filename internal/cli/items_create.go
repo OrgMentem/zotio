@@ -200,8 +200,8 @@ governs only Web API requests and does not pace connector calls.`,
 					// Keep the engine's partial exit code, with the cause.
 					runErr = degradedErr(batch.err)
 				case env.Result.Summary.Applied == 0 && batch.transportErr != nil:
-					runErr = batch.transportErr
-				default:
+					runErr = &cliError{code: ExitCode(runErr), err: batch.transportErr}
+				case ExitCode(runErr) == 1:
 					runErr = batch.err
 				}
 			}
@@ -550,7 +550,7 @@ func (b *itemsCreateBatch) attachWebChunk(flags *rootFlags, c itemsCreateWebPost
 				if failure.Malformed {
 					return reportUnknown(unknownRefusal("item at "+location, fmt.Errorf("batch response carried a malformed failure entry, so its outcome is unknown")))
 				}
-				return "failed", itemsCreateFailureReason(detail, clientKey), nil
+				return "failed", itemsCreateFailureReason(detail, clientKey), batchRefusal("items create: batch write failed: "+detail, failure.Code)
 			}
 			key := keys[index]
 			if key == "" {

@@ -69,20 +69,15 @@ func newCollectionsMoveCmd(flags *rootFlags) *cobra.Command {
 				// reverse.go's reversibleFields, so undo correctly refuses it.
 				Changes: []mutation.Change{{Field: "collection", Add: body}},
 			}}
-			var applyErr error
 			// Only the PATCH itself is the write (PUT would be a full
 			// replace: it needs name and resets an omitted parentCollection);
 			// routing just this call through the mutation engine journals it
 			// and (best-effort) mirror-replays it.
 			ops[0].Apply = func() (string, any, error) {
-				status, detail, patchErr := patchWithVersionGuard(c, path, body, version)
-				if patchErr != nil {
-					applyErr = classifyAPIError(patchErr, flags)
-				}
-				return status, detail, patchErr
+				return patchWithVersionGuard(c, path, body, version)
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "collections.move", ops)
-			return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, applyErr), collectionWriteLine("move", "moved"))
+			return renderMutationResult(cmd, flags, env, runErr, collectionWriteLine("move", "moved"))
 		},
 	}
 	cmd.Flags().StringVar(&flagTo, "to", "", "New parent collection key (use root or empty string for top-level)")

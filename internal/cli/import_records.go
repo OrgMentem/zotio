@@ -387,7 +387,7 @@ func (b *importBatch) attachChunk(ops []mutation.Op, ch importChunk, number int)
 			if rec.update && (failure.Code == http.StatusNotFound || strings.Contains(failure.Message, rec.key)) {
 				message += fmt.Sprintf("; a non-zero version updates an existing %s, and key %s is not in this library: to copy a library or restore an archive into another library, use zotio import snapshot", importKeyKind(b.resource), rec.key)
 			}
-			return "failed", nil, errors.New(message)
+			return "failed", nil, batchRefusal(message, failure.Code)
 		}
 		if raw, ok := unchanged[index]; ok {
 			if rec.key != "" && !rec.update {

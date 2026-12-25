@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"zotio/internal/client"
-	"zotio/internal/cliutil"
 	"zotio/internal/mutation"
 
 	"github.com/spf13/cobra"
@@ -212,24 +211,8 @@ func runTagsMutationForKeys(cmd *cobra.Command, flags *rootFlags, operation, kin
 
 	env, runErr := runMutation(cmd.Context(), flags, operation, ops, runOptions...)
 	env.Warnings = append(env.Warnings, warnings...)
-	// A request-level failure carries information the engine's generic error
-	// cannot express. Its message must win over runErr, because the same request
-	// failure also marks its items failed and therefore always makes runErr
-	// non-nil. Exit 13 stays when an earlier request applied (preferApplyErr).
-	// Per-object rejections never enter updater.Err(), so their own conflict or
-	// failed status still uses the engine's exit contract. The journal barrier
-	// is not generic: it outranks an earlier chunk's request failure.
-	if updater != nil && !isJournalBarrier(runErr) {
-		if batchErr := updater.Err(); batchErr != nil {
-			// The mutation envelope already reports every item as failed, and
-			// renderMutationResult marks the error rendered so no second JSON
-			// document follows it.
-			if cliutil.ClassifyHTTPError(batchErr.Error()) == cliutil.HTTPErrConflict {
-				runErr = preferApplyErr(runErr, apiErr(redactedAPIError(batchErr, batchErr.Error(), liveSecrets(flags), "")))
-			} else {
-				runErr = preferApplyErr(runErr, classifyAPIError(batchErr, flags))
-			}
-		}
+	if updater != nil {
+		runErr = batchRunErr(runErr, updater.Err(), flags)
 	}
 	return renderMutationResult(cmd, flags, env, runErr, itemTagsSingleLine(add, automatic, tagNames))
 }

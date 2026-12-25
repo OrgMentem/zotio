@@ -388,8 +388,8 @@ func ensureLinkedAttachment(c *client.Client, req storedUploadRequest, flags *ro
 	}
 	key, ok := createdItemKey(resp)
 	if !ok {
-		if reason := importRejection(resp); reason != "" && checkBatchEnvelope(resp, 1) == nil {
-			return "", false, errors.New(reason)
+		if refused := importRejection(resp); refused != nil && checkBatchEnvelope(resp, 1) == nil {
+			return "", false, refused
 		}
 		return "", false, fmt.Errorf("could not read created linked-file attachment key from /items response")
 	}
@@ -761,8 +761,8 @@ func createStoredAttachmentChild(c *client.Client, req storedUploadRequest, flag
 	}
 	key, ok := createdItemKey(resp)
 	if !ok {
-		if reason := importRejection(resp); reason != "" && checkBatchEnvelope(resp, 1) == nil {
-			return "", errors.New(reason)
+		if refused := importRejection(resp); refused != nil && checkBatchEnvelope(resp, 1) == nil {
+			return "", refused
 		}
 		// The create was accepted but its response proves nothing: reconcile
 		// against the parent's children before declaring the outcome unknown.

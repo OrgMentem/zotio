@@ -62,6 +62,11 @@ func (a snapshotApply) operations(groups [][]*snapshotWrite) ([]mutation.Op, []*
 						a.post(batch)
 					}
 					outcome := batch.outcomes[i]
+					if detail, ok := outcome.reason.(map[string]any); ok && outcome.status == "failed" {
+						if code, _ := detail["code"].(int); code > 0 {
+							return outcome.status, detail, batchRefusal(fmt.Sprint(detail["message"]), code)
+						}
+					}
 					return outcome.status, outcome.reason, nil
 				},
 				Dispatched: func() bool { return batch.outcomes != nil && batch.outcomes[i].dispatched },

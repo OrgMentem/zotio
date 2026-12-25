@@ -38,9 +38,9 @@ func reasonString(r any) string {
 	}
 }
 
-// importRejection reads a Zotero write response and returns the message for
+// importRejection reads a Zotero write response and returns the refusal of
 // a record listed under "failed" (HTTP 200 can still reject objects).
-func importRejection(raw json.RawMessage) string {
+func importRejection(raw json.RawMessage) error {
 	var resp struct {
 		Failed map[string]struct {
 			Code    int    `json:"code"`
@@ -48,7 +48,7 @@ func importRejection(raw json.RawMessage) string {
 		} `json:"failed"`
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &resp) != nil || len(resp.Failed) == 0 {
-		return ""
+		return nil
 	}
 	keys := make([]string, 0, len(resp.Failed))
 	for k := range resp.Failed {
@@ -56,7 +56,7 @@ func importRejection(raw json.RawMessage) string {
 	}
 	sort.Strings(keys)
 	f := resp.Failed[keys[0]]
-	return fmt.Sprintf("zotero rejected the record (code %d): %s", f.Code, f.Message)
+	return batchRefusal(fmt.Sprintf("zotero rejected the record (code %d): %s", f.Code, f.Message), f.Code)
 }
 
 func newImportCmd(flags *rootFlags) *cobra.Command {

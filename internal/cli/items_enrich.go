@@ -644,7 +644,9 @@ Providers, partial results and the lookup cache:
 				runOptions = append(runOptions, func(o *mutation.Options) { o.ContinueOnError = true })
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "items.enrich", ops, runOptions...)
-			runErr = enrichBatchRunErr(updater, runErr, flags)
+			if updater != nil {
+				runErr = batchRunErr(runErr, updater.Err(), flags)
+			}
 			// Merge, never replace: runMutation has already put the applied
 			// run's run_id here, and journal undo needs it. Only benign skips
 			// live in skipped (no match, guarded, nothing to fill); a failed

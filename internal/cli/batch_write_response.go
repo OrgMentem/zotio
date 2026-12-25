@@ -92,8 +92,10 @@ func batchWriteFailuresError(operation string, failures map[string]batchWriteFai
 	})
 
 	details := make([]string, 0, len(indexes))
+	codes := make([]int, 0, len(indexes))
 	for _, index := range indexes {
 		details = append(details, failures[index].detail(index))
+		codes = append(codes, failures[index].Code)
 	}
-	return fmt.Errorf("%s: batch write failed: %s", operation, strings.Join(details, "; "))
+	return batchRefusal(fmt.Sprintf("%s: batch write failed: %s", operation, strings.Join(details, "; ")), codes...)
 }

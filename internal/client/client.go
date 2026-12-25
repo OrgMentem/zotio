@@ -42,6 +42,13 @@ type transportError struct {
 func (e *transportError) Error() string { return e.msg }
 func (e *transportError) Unwrap() error { return e.err }
 
+// IsTransportError reports whether a request of this client got no response,
+// as opposed to a failed request to some other service.
+func IsTransportError(err error) bool {
+	var transport *transportError
+	return errors.As(err, &transport)
+}
+
 func redactTransportError(err error) error {
 	var urlErr *url.Error
 	if !errors.As(err, &urlErr) {

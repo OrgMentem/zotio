@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -62,7 +61,7 @@ func runMutationWithWriteThrough(ctx context.Context, flags *rootFlags, operatio
 		opts.RunID, releaseJournalTarget = bindJournalWriteTarget(ctx, flags, opts.RunID, ops)
 		defer releaseJournalTarget()
 	}
-	missingKey, restoreApply := watchMissingWriteKey(ops)
+	applyErrs, restoreApply := watchApplyErrors(ops)
 	defer restoreApply()
 	var observe func(op mutation.Op, item mutation.ResultItem) error
 	recordOutcomes := resolveMutationMode(flags).Apply && (mutationOutcomeRecorder != nil || writeThrough && mirrorPermanentDelete != nil)
@@ -120,13 +119,13 @@ func runMutationWithWriteThrough(ctx context.Context, flags *rootFlags, operatio
 			env.Warnings = append(env.Warnings, fmt.Sprintf("applied but not journaled: %v (journal undo unavailable for this run)", journalErr))
 		}
 	}
-	if keyErr := missingKey(); keyErr != nil && (env.Result == nil || env.Result.Summary.Applied == 0) {
+	if keyErr := firstMissingWriteKey(applyErrs); keyErr != nil && (env.Result == nil || env.Result.Summary.Applied == 0) {
 		// Nothing reached the library because no Web API key exists: that is a
 		// setup precondition (exit 9 with credential guidance), not a per-item
 		// write failure. The envelope still lists the refused operation.
 		return env, keyErr
 	}
-	return env, classifyMutationErr(env, err)
+	return env, classifyRefusedWrites(env, classifyMutationErr(env, err), applyErrs, flags)
 }
 
 // journalBarrierError is the exit-9 precondition runMutation returns when the
@@ -168,18 +167,13 @@ func opTargetLabel(op mutation.Op, item mutation.ResultItem) string {
 	return "operation " + op.ID
 }
 
-// watchMissingWriteKey wraps each op's Apply, in place, to record the first
-// missing-Web-API-key refusal; restore puts the original Apply functions back.
+// watchApplyErrors wraps each op's Apply, in place, to record the error it
+// returned at the op's index: the envelope keeps only its text, and the exit
+// code needs its class. restore puts the original Apply functions back.
 // In place because some Apply functions write back into the op the engine
 // holds (duplicate resolve marks a half-applied merge on its own op).
-// Selection clients defer the missing-key refusal to the first write so keyless
-// planning and no-op applies still work; without this, the refusal surfaced as
-// an ordinary failed item and exit 1.
-func watchMissingWriteKey(ops []mutation.Op) (missingKey func() error, restore func()) {
-	var (
-		mu    sync.Mutex
-		first error
-	)
+func watchApplyErrors(ops []mutation.Op) (applyErrs []error, restore func()) {
+	applyErrs = make([]error, len(ops))
 	originals := make([]func() (string, any, error), len(ops))
 	for i := range ops {
 		apply := ops[i].Apply
@@ -189,27 +183,29 @@ func watchMissingWriteKey(ops []mutation.Op) (missingKey func() error, restore f
 		}
 		ops[i].Apply = func() (string, any, error) {
 			status, reason, err := apply()
-			if err != nil && errors.Is(err, errMissingWriteKey) {
-				mu.Lock()
-				if first == nil {
-					first = err
-				}
-				mu.Unlock()
-			}
+			applyErrs[i] = err
 			return status, reason, err
 		}
-	}
-	missingKey = func() error {
-		mu.Lock()
-		defer mu.Unlock()
-		return first
 	}
 	restore = func() {
 		for i := range ops {
 			ops[i].Apply = originals[i]
 		}
 	}
-	return missingKey, restore
+	return applyErrs, restore
+}
+
+// firstMissingWriteKey returns the first missing-Web-API-key refusal.
+// Selection clients defer the missing-key refusal to the first write so keyless
+// planning and no-op applies still work; without this, the refusal surfaced as
+// an ordinary failed item and exit 1.
+func firstMissingWriteKey(applyErrs []error) error {
+	for _, err := range applyErrs {
+		if errors.Is(err, errMissingWriteKey) {
+			return err
+		}
+	}
+	return nil
 }
 
 // classifyMutationErr types the engine's errors for the exit-code contract. A

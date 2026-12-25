@@ -1316,8 +1316,8 @@ func postImportApplyParent(writeClient importApplyPoster, flags *rootFlags, writ
 		// A 2xx without a readable key is a rejection only when the envelope
 		// says so explicitly; anything else leaves a dispatched create's
 		// outcome unproven, so it is a committed conflict, never a clean failure.
-		if reason := importRejection(data); reason != "" && checkBatchEnvelope(data, 1) == nil {
-			return "", nil, errors.New(reason)
+		if refused := importRejection(data); refused != nil && checkBatchEnvelope(data, 1) == nil {
+			return "", nil, refused
 		}
 		refusal := ambiguousCreateRefusal("import apply", fmt.Sprintf("manifest entry %d %q", entryNumber, entryTitle),
 			fmt.Errorf("could not read created item key from /items response"))
