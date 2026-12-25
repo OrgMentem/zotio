@@ -1337,6 +1337,9 @@ already exists, or a create that resolves to the Web route) uploads through the
 Zotero Web API, which always lands in Zotero's own cloud storage; that upload is
 refused when the desktop keeps files elsewhere, unless --allow-zotero-cloud.
 
+Without a stored file (--attach-mode none or linked-file, and no --fetch-pdf)
+items are created through the Web API, so --via connector is refused there.
+
 An entry with no DOI or source URL records the file's own file:// URI as the
 attachment's provenance, so the local path becomes item metadata and syncs.
 
@@ -1470,7 +1473,7 @@ zotio import file <path> [flags]
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--format` | `string` |  | Input format (bibtex, ris, csljson; csljson requires --via connector) |
-| `--reimport` | `bool` | `false` | With --via connector, import again even though an earlier import of this exact file was never confirmed and may have committed |
+| `--reimport` | `bool` | `false` | Import again even though an earlier --via connector import of this exact file was never confirmed and may have committed |
 | `--to` | `string` |  | Destination collection key to add imported items to |
 
 ### `zotio import isbn`
@@ -1545,12 +1548,11 @@ completed run is journaled and rendered. An interrupted or uncertain import
 refuses another save. Check the library and reconcile the earlier session
 before removing the guard file named in the refusal.
 
---to &lt;key&gt; files the created item into the collection with that key after import.
+--to &lt;key&gt; files the created item into the collection with that key.
 --collection-name &lt;name&gt; does the same by exact name, creating the collection
-when it does not exist (like 'items add-to-collection'). Pass at most one. This
-is a separate step, not part of the connector call: the saveStandaloneAttachment
-endpoint saves into whatever the desktop pane currently targets and accepts no
-collection parameter.
+when it does not exist (like 'items add-to-collection'), which needs a Web API
+key. Pass at most one. Zotero saves a PDF into the library that is selected in
+its window, so the import is refused while a group library is selected there.
 
 --via connector hands work to the running Zotero desktop, which surfaces its
 own progress UI; zotio cannot dismiss it and the connector protocol exposes no
