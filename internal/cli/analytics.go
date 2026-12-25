@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -225,6 +226,15 @@ var analyticsItemTypes = map[string]bool{
 	"note": true, "annotation": true, "preprint": true, "dataset": true,
 }
 
+// analyticsRows lists one resource kind. An item just trashed through zotio keeps
+// its live row until the next sync, and must not be counted with it.
+func analyticsRows(db *store.Store, kind string) ([]json.RawMessage, error) {
+	if kind == "items" {
+		return db.QueryItemsContext(context.Background(), store.ItemQuery{})
+	}
+	return db.List(kind, 0)
+}
+
 func analyticsScopeForType(db *store.Store, kind, itemType string) (analyticsScope, error) {
 	if itemType == "" {
 		status, err := db.Status()
@@ -234,7 +244,7 @@ func analyticsScopeForType(db *store.Store, kind, itemType string) (analyticsSco
 		if store.IsInternalResourceType(kind) || (!analyticsResourceKinds[kind] && status[kind] == 0) {
 			return analyticsScope{}, unknownAnalyticsTypeErr(kind)
 		}
-		rows, err := db.List(kind, 0)
+		rows, err := analyticsRows(db, kind)
 		if err != nil {
 			return analyticsScope{}, fmt.Errorf("listing %s: %w", kind, err)
 		}
@@ -243,7 +253,7 @@ func analyticsScopeForType(db *store.Store, kind, itemType string) (analyticsSco
 
 	// Item types are a view over the items mirror, not resource_type values.
 	requested := itemType
-	rows, err := db.List("items", 0)
+	rows, err := analyticsRows(db, "items")
 	if err != nil {
 		return analyticsScope{}, fmt.Errorf("listing items: %w", err)
 	}
