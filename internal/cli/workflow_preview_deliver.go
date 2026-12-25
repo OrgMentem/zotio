@@ -17,15 +17,10 @@ func (e *workflowRunCreateEvidence) previewDeliverSink(sink DeliverSink) Deliver
 	return DeliverSink{Scheme: "stdout"}
 }
 
-// deliveryWithheld reports whether this step's --deliver sink was withheld.
-func (e *workflowRunCreateEvidence) deliveryWithheld() bool {
-	return e != nil && e.withheldDeliver != ""
-}
-
 // withheldDeliverReason is the step report's note on a withheld delivery. It
 // names only the scheme; the step's args already hold the target.
 func (e *workflowRunCreateEvidence) withheldDeliverReason() string {
-	if !e.deliveryWithheld() {
+	if e == nil || e.withheldDeliver == "" {
 		return ""
 	}
 	return fmt.Sprintf("--deliver %s runs only on apply", e.withheldDeliver)
