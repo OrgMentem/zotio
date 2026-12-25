@@ -220,6 +220,9 @@ type storedUploadRoute struct {
 	// the operator to switch --via. import apply's attach entries are such a
 	// caller: they always upload through the Web API, whatever --via says.
 	noConnectorReparent bool
+	// noAttachMode marks a command without an --attach-mode flag, so its
+	// remediation names 'attachments add' instead.
+	noAttachMode bool
 	// detail carries the classified connector failure for
 	// webRouteCauseConnectorUnavailable.
 	detail string
@@ -235,6 +238,10 @@ var storedUploadToExistingItem = storedUploadRoute{kind: storedUploadKindExistin
 // storedUploadImportApplyAttach is the route for an import apply attach entry:
 // an item already in the library, in a command whose --via never reaches it.
 var storedUploadImportApplyAttach = storedUploadRoute{kind: storedUploadKindExistingItem, noConnectorReparent: true}
+
+// storedUploadImportPDFAttach is the route for import pdf --on-duplicate attach:
+// it always uploads through the Web API and has no --attach-mode flag.
+var storedUploadImportPDFAttach = storedUploadRoute{kind: storedUploadKindExistingItem, noConnectorReparent: true, noAttachMode: true}
 
 // storedUploadCreateFellBack builds the route for a create that the Web API
 // uploader picked up, carrying the recorded reason it did.
@@ -502,7 +509,10 @@ func storedUploadRefusalRemediation(reason storedUploadReason) []string {
 // the only way an operator recognises that is by being told which profile was
 // read and how to point at another one.
 func storedUploadRefusalSteps(v storedUploadVerdict) []string {
-	const linkedFile = "Use '--attach-mode linked-file' to record the local path without uploading; the file stays on this machine and is not synced."
+	linkedFile := "Use '--attach-mode linked-file' to record the local path without uploading; the file stays on this machine and is not synced."
+	if v.route.noAttachMode {
+		linkedFile = "Or record the local path without uploading: 'zotio attachments add <existing-key> <file> --attach-mode linked-file'; the file stays on this machine and is not synced."
+	}
 	const override = "Pass --allow-zotero-cloud to upload into Zotero's cloud storage anyway."
 
 	pin := fmt.Sprintf("Point %s at the Zotero profile this library belongs to, so the destination can be established.", zoteroprefs.ProfileDirEnv)
@@ -575,6 +585,15 @@ func storedUploadRefusalSteps(v storedUploadVerdict) []string {
 			override,
 		}
 	default:
+		if v.route.noAttachMode {
+			return []string{
+				"'--via connector' does not help here: 'import pdf --on-duplicate attach' always uploads through the Web API. Attach the file with 'zotio attachments add <existing-key> <file> --via connector', which creates a temporary parent plus the file in one desktop session, moves the attachment onto your item, and trashes the temporary parent (Zotero desktop must be running).",
+				"Or attach the file by hand in Zotero desktop (right-click the item -> Add Attachment -> Attach Stored Copy of File); Zotero then syncs the bytes to your own file store.",
+				pin,
+				linkedFile,
+				override,
+			}
+		}
 		if v.route.noConnectorReparent {
 			return []string{
 				"'--via connector' does not help here: 'import apply' uploads every attach entry through the Web API, so the same refusal repeats. Attach those files one at a time with 'zotio attachments add <existing-key> <file> --via connector', which creates a temporary parent plus the file in one desktop session, moves the attachment onto your item, and trashes the temporary parent (Zotero desktop must be running, and one throwaway item is created and trashed in your library). Then remove the attach entries from the manifest.",
