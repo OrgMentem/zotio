@@ -79,6 +79,8 @@ func parseDeliverSink(ctx context.Context, spec string) (DeliverSink, error) {
 		if target == "" {
 			return DeliverSink{}, fmt.Errorf("--deliver file:<path> requires a path")
 		}
+		// A shell does not expand ~ after "file:".
+		target = cliutil.ExpandTilde(target)
 	case "webhook":
 		// A value read from a CRLF file ends in \r; net/http rejects it.
 		target = strings.TrimSpace(target)

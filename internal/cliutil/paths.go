@@ -374,14 +374,16 @@ func envDir(name string) (string, bool, *PathIgnoredOverride) {
 // CleanPathOverride trims, tilde-expands, and validates raw as an
 // absolute path, returning the cleaned path and whether it is usable.
 func CleanPathOverride(raw string) (string, bool) {
-	expanded := expandTilde(strings.TrimSpace(raw))
+	expanded := ExpandTilde(strings.TrimSpace(raw))
 	if expanded == "" || !filepath.IsAbs(expanded) {
 		return "", false
 	}
 	return filepath.Clean(expanded), true
 }
 
-func expandTilde(path string) string {
+// ExpandTilde replaces a leading ~ with the home directory, for a path that no
+// shell expanded.
+func ExpandTilde(path string) string {
 	if path == "~" {
 		if home, err := HomeDir(); err == nil {
 			return home

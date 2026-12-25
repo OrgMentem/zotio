@@ -58,6 +58,11 @@ func main() {
 	allowUnauth := flag.Bool("allow-unauthenticated", false, "disable bearer-token auth for the http transport (NOT recommended; loopback is not a per-user boundary)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+	if flag.NArg() > 0 {
+		// Go reads `--allow-unauthenticated false` as true and stops at "false".
+		fmt.Fprintf(os.Stderr, "unexpected argument %q; write a flag value as --flag=value\n", flag.Arg(0))
+		os.Exit(2)
+	}
 	if *showVersion {
 		fmt.Printf("zotio-mcp %s\n", cli.Version())
 		return
@@ -450,13 +455,13 @@ func resolveMCPAuthToken(flagToken, tokenFile string, allowUnauth bool) (token, 
 		if err != nil {
 			return "", "", false, err
 		}
-		token := strings.TrimRight(string(tokenBytes), "\r\n")
+		token := strings.TrimSpace(strings.TrimPrefix(string(tokenBytes), "\ufeff"))
 		if token == "" {
 			return "", "", false, errors.New("token file is empty")
 		}
 		return token, "flag:--mcp-auth-token-file", false, nil
 	}
-	if v := os.Getenv("ZOTIO_MCP_TOKEN"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("ZOTIO_MCP_TOKEN")); v != "" {
 		return v, "env:ZOTIO_MCP_TOKEN", false, nil
 	}
 	buf := make([]byte, 32)

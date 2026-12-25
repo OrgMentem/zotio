@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -324,7 +325,7 @@ func TestResolveMCPAuthToken(t *testing.T) {
 
 	t.Run("token file wins over environment", func(t *testing.T) {
 		t.Setenv("ZOTIO_MCP_TOKEN", "env-token")
-		tokenFile := writeMCPTokenFile(t, "file-token\n")
+		tokenFile := writeMCPTokenFile(t, "\ufefffile-token \r\n")
 
 		gotToken, gotSource, gotGen, err := resolveMCPAuthToken("", tokenFile, false)
 		if err != nil {
@@ -544,5 +545,22 @@ func TestMCPHTTPServerKeepsStreamingPastItsReadAndIdleDeadlines(t *testing.T) {
 	}
 	if got != frames {
 		t.Errorf("received %d of %d frames; a deadline severed a live stream", got, frames)
+	}
+}
+
+// Go reads `--allow-unauthenticated false` as true: the server must refuse to
+// start instead of serving the write tools without a token.
+func TestMainRefusesASurplusArgument(t *testing.T) {
+	if os.Getenv("ZOTIO_TEST_MCP_MAIN") == "1" {
+		os.Args = []string{"zotio-mcp", "--transport", "stdio", "--allow-unauthenticated", "false"}
+		main()
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMainRefusesASurplusArgument$")
+	cmd.Env = append(os.Environ(), "ZOTIO_TEST_MCP_MAIN=1", "HOME="+t.TempDir())
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "unexpected argument") {
+		t.Fatalf("zotio-mcp = %v, output %s; want exit 2", err, out)
 	}
 }
