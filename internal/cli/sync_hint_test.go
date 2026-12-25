@@ -307,3 +307,20 @@ func TestSyncHintMissingTable_Guard(t *testing.T) {
 		}
 	})
 }
+
+// A plain sync never refreshes the full text, so its old stamp must not make
+// the whole mirror look old.
+func TestReadSyncHintStateContext_FulltextAgeDoesNotCount(t *testing.T) {
+	db := newSyncHintTestStore(t)
+	recent := time.Now().Add(-time.Minute).Truncate(time.Second)
+	for resource, at := range map[string]time.Time{"items": recent, "fulltext": recent.Add(-48 * time.Hour)} {
+		if _, err := db.DB().Exec(
+			`INSERT INTO sync_state(resource_type, last_synced_at, total_count) VALUES (?, ?, 1)`, resource, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state, err := readSyncHintStateContext(context.Background(), db, "")
+	if err != nil || !state.hasState || !state.lastSynced.Equal(recent) {
+		t.Errorf("state = %+v, %v; want the items stamp %v", state, err, recent)
+	}
+}
