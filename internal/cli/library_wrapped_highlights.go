@@ -4,7 +4,6 @@ package cli
 
 import (
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
@@ -58,21 +57,21 @@ func queryLibraryWrappedItemRows(db localQueryStore, year int) ([]wrappedItemRow
 	rows, err := db.QueryRaw(`
 SELECT id,
 	COALESCE(NULLIF(`+citationTextSQL(savedSearchTextFields["title"])+`,''),'(untitled)') AS title,
-	COALESCE(json_extract(data,'$.data.dateAdded'),'') AS date_added,
 	`+citationTextSQL(citationDateFields)+` AS pub_date,
+	`+wrappedAddedColumns(wrappedDateAdded)+`,
 	COALESCE(json_extract(data,'$.data.tags'),'[]') AS tags
 FROM resources
 WHERE resource_type='items'
 	AND `+wrappedNotTrashed+`
 	AND COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), '') NOT IN ('attachment','note','annotation')
-	AND SUBSTR(COALESCE(json_extract(data,'$.data.dateAdded'),''), 1, 4) = ?`, fmt.Sprintf("%04d", year))
+	AND `+wrappedInYearSQL(wrappedDateAdded), wrappedYearArgs(year)...)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]wrappedItemRow, 0, len(rows))
 	for _, row := range rows {
-		added, err := parseWrappedTimestamp(sqlStringValue(row["date_added"]))
-		if err != nil {
+		added, ok := wrappedAddedAt(row)
+		if !ok {
 			continue
 		}
 		out = append(out, wrappedItemRow{
@@ -84,13 +83,6 @@ WHERE resource_type='items'
 		})
 	}
 	return out, nil
-}
-
-func parseWrappedTimestamp(s string) (time.Time, error) {
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t, nil
-	}
-	return time.Parse("2006-01-02", strings.TrimSpace(s)[:min(len(strings.TrimSpace(s)), 10)])
 }
 
 var wrappedYearRe = regexp.MustCompile(`\b(1[5-9]\d\d|20\d\d)\b`)
@@ -252,11 +244,11 @@ LEFT JOIN resources att ON att.resource_type='items' AND att.id=a.parent_key
 WHERE a.resource_type='items'
 	AND `+store.ItemNotTrashedSQL("a")+`
 	AND a.item_type='annotation'
-	AND SUBSTR(COALESCE(json_extract(a.data,'$.data.dateAdded'),''), 1, 4) = ?
+	AND `+wrappedInYearSQL(`json_extract(a.data,'$.data.dateAdded')`)+`
 	AND COALESCE(a.parent_key,'') <> ''
 GROUP BY item
 ORDER BY count DESC, item ASC
-LIMIT 1`, fmt.Sprintf("%04d", year))
+LIMIT 1`, wrappedYearArgs(year)...)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
