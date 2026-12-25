@@ -188,13 +188,11 @@ By default this previews the planned attachment; apply with --yes.`,
 					if viaConnector {
 						return applyConnectorReparentUpload(cmd.Context(), cmd, flags, c, req)
 					}
-					switch {
-					case mode == "linked-file":
+					if mode == "linked-file" {
 						return applyLinkedAttachment(c, req, flags)
-					default:
-						req.ExistingParent = true
-						return applyStoredUpload(cmd.Context(), c, req, flags)
 					}
+					req.ExistingParent = true
+					return applyStoredUpload(cmd.Context(), c, req, flags)
 				},
 			}
 			// The shared terminal preview prints only each op's kind and key, which
