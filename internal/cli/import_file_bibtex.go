@@ -572,7 +572,11 @@ func bibTeXItemFromFields(entryType string, fields map[string]string, warnings *
 			setImportField(item, strings.ToUpper(id), value)
 		}
 	}
-	setImportField(item, "url", verbatim("url"))
+	link, more := splitBibTeXURLs(take("url"))
+	setImportField(item, "url", decodeLaTeXVerbatim(link))
+	for _, extra := range more {
+		addImportExtra(item, "URL: "+decodeLaTeXVerbatim(extra))
+	}
 	if how := take("howpublished"); how != "" {
 		link := bibTeXLinkPattern.FindStringSubmatch(how)
 		if link == nil || !setImportField(item, "url", decodeLaTeXVerbatim(link[1]+link[2])) || link[0] != how {
@@ -602,12 +606,19 @@ func bibTeXItemFromFields(entryType string, fields map[string]string, warnings *
 		addImportExtra(item, "Chapter: "+chapter)
 	}
 	addImportExtra(item, text("note"))
-	if keywords := text("keywords"); keywords != "" {
-		separator := ","
-		if strings.Contains(keywords, ";") {
-			separator = ";"
-		}
+	if raw := take("keywords"); raw != "" {
 		seen := map[string]bool{}
+		keywords, separator := decodeLaTeX(raw), ","
+		switch {
+		case strings.Contains(keywords, ";"):
+			separator = ";"
+		case !strings.Contains(keywords, ",") && strings.Contains(raw, "\n"):
+			// EndNote writes one keyword to a line.
+			keywords = ""
+			for line := range strings.Lines(raw) {
+				addImportTag(item, seen, decodeLaTeX(line))
+			}
+		}
 		for keyword := range strings.SplitSeq(keywords, separator) {
 			addImportTag(item, seen, keyword)
 		}
@@ -616,6 +627,28 @@ func bibTeXItemFromFields(entryType string, fields map[string]string, warnings *
 		warnings.skip(name)
 	}
 	return finishImportItem(item)
+}
+
+var bibTeXNextURL = regexp.MustCompile(`(?i)[\s,;]+https?://`)
+
+// splitBibTeXURLs returns the first URL of a url field and any others. EndNote
+// writes several to a field, and joined they are no URL at all.
+func splitBibTeXURLs(raw string) (first string, more []string) {
+	at := bibTeXNextURL.FindStringIndex(raw)
+	if at == nil || strings.Trim(raw[:at[0]], "{} \t\r\n") == "" {
+		return raw, nil
+	}
+	raw = strings.Trim(raw, "{} \t\r\n")
+	for {
+		at := bibTeXNextURL.FindStringIndex(raw)
+		if at == nil {
+			break
+		}
+		more = append(more, raw[:at[0]])
+		raw = strings.TrimLeft(raw[at[0]:], ",; \t\r\n")
+	}
+	more = append(more, raw)
+	return more[0], more[1:]
 }
 
 // setBibTeXDate prefers BibLaTeX's date, then year with month and day as an

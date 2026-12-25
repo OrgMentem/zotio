@@ -285,7 +285,7 @@ func isASCIILetter(c byte) bool {
 // latexVerbatimEscapes are the only escapes decoded in doi, url and eprint:
 // everything else, including %20, is part of the identifier.
 var latexVerbatimEscapes = strings.NewReplacer(
-	`{\_}`, "_", `\_`, "_", `\%`, "%", `\&`, "&", `\#`, "#", `\~{}`, "~",
+	`{\_}`, "_", `{\%}`, "%", `{\&}`, "&", `{\#}`, "#", `\_`, "_", `\%`, "%", `\&`, "&", `\#`, "#", `\~{}`, "~",
 )
 
 func decodeLaTeXVerbatim(value string) string {
