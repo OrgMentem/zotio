@@ -2862,6 +2862,9 @@ The command pages the whole live trash and plans one permanent delete per item.
 is not in the trash is a usage error. Without a filter the whole trash is
 selected, so read the count in the preview first.
 
+The notes under a trashed item go with it. A Zotero API key without notes access
+cannot see them, so the command refuses such a key (exit 9).
+
 Each permanent delete leaves a deletion marker in the local mirror, as
 'items delete --permanent' does.
 
