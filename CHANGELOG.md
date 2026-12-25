@@ -148,9 +148,9 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   or purged in Zotero since the last sync.
 
 - **Smaller fixes.** `items file` returns usable paths on Windows. `items open
-  --launch --dry-run` launches nothing. `items similar`, `items tags list` and
-  `journal list` honour `--quiet`, and `items similar` honours `--csv` and
-  `--plain`.
+  --launch --dry-run` and `doctor --ensure-live --launch --dry-run` launch
+  nothing. `items similar`, `items tags list` and `journal list` honour
+  `--quiet`, and `items similar` honours `--csv` and `--plain`.
 
 - **Highlights of trashed items no longer appear in item bundles.** `items
   summarize`, note templates, vault sync, `collections bundle` and the MCP item

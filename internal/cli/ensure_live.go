@@ -101,6 +101,23 @@ func printEnsureLiveReachable(cmd *cobra.Command, flags *rootFlags) error {
 	return nil
 }
 
+// printEnsureLiveWouldLaunch reports the launch that --dry-run held back. The
+// JSON status stays "unreachable", so a preview never reads as a live desktop.
+func printEnsureLiveWouldLaunch(cmd *cobra.Command, flags *rootFlags, uri string) error {
+	if flags.quiet {
+		return nil
+	}
+	if flags.asJSON {
+		return printJSONFiltered(cmd.OutOrStdout(), map[string]any{
+			"status":   "unreachable",
+			"uri":      uri,
+			"launched": false,
+		}, flags)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "would open: %s\n", uri)
+	return nil
+}
+
 // implement the doctor --ensure-live precondition remediation primitive.
 // ensureLiveReadiness bounds the launch plus the readiness polling. It is a
 // variable so a test can shrink it.
@@ -117,6 +134,10 @@ func ensureLive(cmd *cobra.Command, flags *rootFlags, launch bool) error {
 	if !launch {
 		return preconditionErr(fmt.Errorf("Zotero desktop / local API not reachable; pass --launch to start it, or open Zotero and enable Settings -> Advanced -> 'Allow other applications to communicate with Zotero'"))
 	}
+	const uri = "zotero://select/library"
+	if flags.dryRun {
+		return printEnsureLiveWouldLaunch(cmd, flags, uri)
+	}
 	if cliutil.IsVerifyEnv() {
 		return nil
 	}
@@ -125,7 +146,7 @@ func ensureLive(cmd *cobra.Command, flags *rootFlags, launch bool) error {
 	// this context and is killed on cancellation or deadline.
 	ctx, cancel := context.WithTimeout(cmd.Context(), ensureLiveReadiness)
 	defer cancel()
-	if err := launchURI(ctx, "zotero://select/library"); err != nil {
+	if err := launchURI(ctx, uri); err != nil {
 		if ctx.Err() != nil {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return preconditionErr(fmt.Errorf("launched Zotero but the local API did not become reachable within 15s; ensure Settings -> Advanced -> 'Allow other applications' is enabled"))
