@@ -1226,8 +1226,12 @@ func replaceOrInsertStateComment(body string, st pushState) string {
 		// stub in place and inserting a second comment that would make the next
 		// parse span both.
 		lineEnd := len(body)
-		if nl := strings.Index(body[i:], eol); nl >= 0 {
+		if nl := strings.IndexByte(body[i:], '\n'); nl >= 0 {
+			// Past the prefix, so lineEnd-1 is always inside body.
 			lineEnd = i + nl
+			if body[lineEnd-1] == '\r' {
+				lineEnd--
+			}
 		}
 		return body[:i] + comment + body[lineEnd:]
 	}
