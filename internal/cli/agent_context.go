@@ -165,7 +165,6 @@ var globalFlagAppliesTo = map[string]string{
 	"allow-zotero-cloud": "writes",
 	"continue-on-error":  "writes",
 	"max-failures":       "writes",
-	"idempotent":         "writes",
 	"ignore-missing":     "writes",
 	"via":                "writes",
 	"connector-target":   "writes",
@@ -176,6 +175,9 @@ var globalFlagAppliesTo = map[string]string{
 func agentContextGlobalFlags(rootCmd *cobra.Command) []agentContextGlobalFlag {
 	out := []agentContextGlobalFlag{}
 	rootCmd.PersistentFlags().VisitAll(func(f *pflag.Flag) {
+		if f.Hidden {
+			return
+		}
 		appliesTo := globalFlagAppliesTo[f.Name]
 		if appliesTo == "" {
 			appliesTo = "all"

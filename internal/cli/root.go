@@ -539,7 +539,10 @@ See README.md or the bundled SKILL.md for recipes.`,
 	rootCmd.PersistentFlags().BoolVar(&flags.dryRun, "dry-run", false, "Preview writes without sending them; read requests still run")
 	rootCmd.PersistentFlags().BoolVar(&flags.noCache, "no-cache", false, "Bypass response cache")
 	rootCmd.PersistentFlags().BoolVar(&flags.noInput, "no-input", false, "Disable all interactive prompts (for CI/agents)")
-	rootCmd.PersistentFlags().BoolVar(&flags.idempotent, "idempotent", false, "Accepted for compatibility; it has no effect, because Zotero never reports that a created object already exists")
+	rootCmd.PersistentFlags().BoolVar(&flags.idempotent, "idempotent", false, "Deprecated: it has no effect, because Zotero never reports that a created object already exists")
+	// Hidden, not MarkDeprecated: Cobra prints its deprecation notice to the
+	// SetOut writer, so it would land in front of the JSON on stdout.
+	_ = rootCmd.PersistentFlags().MarkHidden("idempotent")
 	rootCmd.PersistentFlags().BoolVar(&flags.ignoreMissing, "ignore-missing", false, "Treat missing delete targets as a successful no-op")
 	rootCmd.PersistentFlags().StringVar(&flags.selectFields, "select", "", "Comma-separated fields to include in output (e.g. --select id,name,status)")
 	rootCmd.PersistentFlags().BoolVar(&flags.yes, "yes", false, "Apply writes instead of previewing them (no prompt exists; mutating commands preview by default)")
@@ -621,6 +624,9 @@ See README.md or the bundled SKILL.md for recipes.`,
 			// flag printed its whole report. A --deliver sink set up below still
 			// receives what the command writes.
 			cmd.SetOut(io.Discard)
+		}
+		if cmd.Flags().Changed("idempotent") && !flags.quiet {
+			fmt.Fprintln(cmd.ErrOrStderr(), "warning: --idempotent is deprecated and has no effect; remove it, because a later release will reject it")
 		}
 		if flags.deliverSpec != "" {
 			// The command context carries Ctrl-C/MCP cancellation and the
