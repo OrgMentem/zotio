@@ -95,6 +95,9 @@ native streaming instead of polling.`,
   # Pipe to jq for filtering
   zotio tail items --interval 30s | jq 'select(.event == "upsert")'`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if flags.dryRun {
+				return usageErr(fmt.Errorf("tail cannot preview: --dry-run is not supported (each poll delivers its events and moves the cursor); a workflow previews unless --yes is given"))
+			}
 			if cmd.Flags().Changed("allow-destructive") && workflowPath == "" {
 				return usageErr(fmt.Errorf("--allow-destructive requires --workflow"))
 			}
@@ -142,6 +145,10 @@ native streaming instead of polling.`,
 				return err
 			}
 			c.NoCache = true
+			if resource == "tags" && isLocalZoteroAPI(c.Plane()) {
+				// Desktop tags carry no version, so no poll would ever see one.
+				return preconditionErr(fmt.Errorf("tail tags: %w. %s", errTailVersionUnavailable, tailWebSetup))
+			}
 
 			// The change-feed endpoint (items -> /items, etc.).
 			path, err := syncResourcePath(resource)
@@ -172,7 +179,7 @@ native streaming instead of polling.`,
 			cmd.SetContext(ctx)
 			defer cmd.SetContext(previous)
 
-			fmt.Fprintln(cmd.ErrOrStderr(), tailStartBanner(resource, interval, follow))
+			fmt.Fprintln(watchStatus(cmd, flags), tailStartBanner(resource, interval, follow))
 
 			// Run a trigger after delivery. Delivered events are recorded as
 			// owed before the cursor advances and cleared only after a
@@ -197,7 +204,6 @@ native streaming instead of polling.`,
 					inv := workflowRunInvocation{
 						Yes:              flags.yes,
 						AllowDestructive: flags.allowDestructive,
-						DryRun:           flags.dryRun,
 						Agent:            flags.agent,
 						NoInput:          flags.noInput,
 						Config:           flags.configPath,
@@ -251,7 +257,11 @@ native streaming instead of polling.`,
 			// poll that was stopped did not do its work.
 			if pollErr != nil && (!follow || !stoppedByCancel(ctx, pollErr)) {
 				if !follow || errors.Is(pollErr, errTailVersionUnavailable) {
-					return fmt.Errorf("initial tail poll: %w", pollErr)
+					err := fmt.Errorf("initial tail poll: %w", pollErr)
+					if errors.As(pollErr, new(tailReadError)) {
+						return classifyAPIError(err, flags)
+					}
+					return err
 				}
 				fmt.Fprintln(cmd.ErrOrStderr(), tailPollErrorLine(pollErr))
 			}
@@ -272,7 +282,7 @@ native streaming instead of polling.`,
 					if !errors.Is(ctx.Err(), context.Canceled) {
 						return ctx.Err()
 					}
-					fmt.Fprintln(cmd.ErrOrStderr(), "\nShutting down gracefully...")
+					fmt.Fprintln(watchStatus(cmd, flags), "\nShutting down gracefully...")
 					return nil
 				case <-timer.C:
 					if err := poll(); err != nil && !stoppedByCancel(ctx, err) {
@@ -572,6 +582,12 @@ const tailPageSize = 100
 // start because the library moved while it was being paged.
 const tailMaxWindowAttempts = 3
 
+// tailReadError marks a failed read of the change feed, as opposed to a failed
+// delivery or workflow, so its exit code names the API failure.
+type tailReadError struct{ error }
+
+func (e tailReadError) Unwrap() error { return e.error }
+
 // errTailWindowMoved marks a window whose pages were read at different
 // library versions.
 var errTailWindowMoved = errors.New("the library changed while the change window was being read")
@@ -627,7 +643,7 @@ func fetchTailWindowOnce(ctx context.Context, c *client.Client, resource, path s
 		}
 		body, version, totalHeader, err := c.GetWithVersionAndHeaderContext(ctx, path, params, "Total-Results")
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, tailReadError{err}
 		}
 		if version <= 0 && tagWalk == nil {
 			return nil, 0, fmt.Errorf("tail %s: %w: no positive Last-Modified-Version at offset %d. %s", resource, errTailVersionUnavailable, start, tailWebSetup)
