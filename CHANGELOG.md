@@ -806,9 +806,9 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   page.
 
 - **Nothing is filed under a parent in the trash.** `items create`, `attachments add`,
-  `import apply`, `import pdf`, `vault push` and `collections create`, `move` and
-  `update` refuse it, because the new object would go with the parent when the trash is
-  emptied.
+  `import apply`, `import pdf`, `vault resolve --recreate` and `collections create`,
+  `move` and `update` refuse it, because the new object would go with the parent when the
+  trash is emptied. `vault push` skips such a note and says how to restore the item.
 
 - **An empty selector does not change what a write means** (exit 2): `--to` or `--from`
   of `items move`, `--to` of `items new`, `--parent-collection` of `collections create`.
