@@ -136,6 +136,7 @@ func TestCollectionsCreateStdinCannotRename(t *testing.T) {
 		"current version":     `{"name":"x","key":"ABCD2345","version":5}`,
 		"version without key": `[{"name":"x","version":0}]`,
 		"bad key":             `{"name":"x","key":"nope"}`,
+		"over one request":    "[" + strings.Repeat(`{"name":"x"},`, zoteroBatchWriteMax) + `{"name":"x"}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			writes := semanticsServer(t, nil)

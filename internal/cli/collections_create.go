@@ -195,6 +195,10 @@ func collectionCreateBody(cmd *cobra.Command, name, parent string, stdinBody boo
 		if len(payloads) == 0 {
 			return nil, usageErr(fmt.Errorf("parsing stdin JSON: collection payload is empty"))
 		}
+		// The batch is one request, and Zotero refuses a larger one whole.
+		if len(payloads) > zoteroBatchWriteMax {
+			return nil, usageErr(fmt.Errorf("stdin holds %d collections; Zotero takes at most %d in one request, so split the input", len(payloads), zoteroBatchWriteMax))
+		}
 		collections := make([]map[string]any, 0, len(payloads))
 		for i, payload := range payloads {
 			fields, ok := payload.(map[string]any)
