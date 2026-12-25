@@ -4,9 +4,11 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/spf13/cobra"
 
+	"zotio/internal/client"
 	"zotio/internal/mutation"
 )
 
@@ -40,6 +42,7 @@ func newItemsRestoreCmd(flags *rootFlags) *cobra.Command {
 			}
 
 			var applyErr error
+			parents := map[string]string{} // target key to its parent
 			ops := make([]mutation.Op, 0, len(keys))
 			for _, key := range keys {
 				path := replacePathParam("/items/{itemKey}", "itemKey", key)
@@ -54,6 +57,9 @@ func newItemsRestoreCmd(flags *rootFlags) *cobra.Command {
 				}
 				if version <= 0 {
 					return apiErr(fmt.Errorf("reading item version for %s: response did not include a version", key))
+				}
+				if link := parseItemLink(body); link.parent != "" {
+					parents[key] = link.parent
 				}
 				// A live item must not report an applied restore: `journal undo`
 				// inverts every applied restore and would trash it. A body that
@@ -88,13 +94,44 @@ func newItemsRestoreCmd(flags *rootFlags) *cobra.Command {
 					},
 				})
 			}
+			hidden := stillHiddenAfterRestore(c, keys, parents)
 			// Shared envelope, not a bespoke {action,resource,key,status,success}
 			// shape: .result.items[i] works for every other mutation.
 			env, runErr := runMutation(cmd.Context(), flags, "items.restore", ops)
+			env.Warnings = append(env.Warnings, hidden...)
 			return renderMutationResult(cmd, flags, env, preferApplyErr(runErr, applyErr), nil)
 		},
 	}
 	cmd.Flags().StringVar(&keysFrom, "keys-from", "", "Read item keys from a file or '-' for stdin (lines or JSON), instead of positional keys")
 
 	return cmd
+}
+
+// stillHiddenAfterRestore warns about each target whose parent, or the parent
+// of its parent, is in the trash and not restored in the same run. Such an item
+// is neither visible nor listed in the trash, and emptying the trash destroys
+// it with that parent. A parent that cannot be read does not stop the restore.
+func stillHiddenAfterRestore(c *client.Client, keys []string, parents map[string]string) []string {
+	links := map[string]itemLink{}
+	trashed := map[string]bool{}
+	var warnings []string
+	for _, key := range keys {
+		// An annotation lies two levels down.
+		for parent, depth := parents[key], 0; parent != "" && depth < 2; depth++ {
+			if _, read := links[parent]; !read {
+				body, _, err := c.GetWithVersion(replacePathParam("/items/{itemKey}", "itemKey", parent), nil)
+				if err != nil && !isNotFoundOrLag(err) {
+					warnings = append(warnings, fmt.Sprintf("could not check whether the parent %s of %s is in the trash: %v", parent, key, err))
+				}
+				links[parent] = parseItemLink(body)
+				trashed[parent] = itemAlreadyTrashed(body)
+			}
+			if trashed[parent] && !slices.Contains(keys, parent) {
+				warnings = append(warnings, fmt.Sprintf("%s stays out of sight because its parent %s is in the trash, and emptying the trash would destroy it; restore %s too", key, parent, parent))
+				break
+			}
+			parent = links[parent].parent
+		}
+	}
+	return warnings
 }
