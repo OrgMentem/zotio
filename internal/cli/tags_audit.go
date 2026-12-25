@@ -673,9 +673,8 @@ func printTagAuditReport(cmd *cobra.Command, flags *rootFlags, totalTags int, pl
 				"# %s carries an automatic (type 1) tag; kept the frequency canonical instead of --prefer %s",
 				sanitizeForTerminal(plan.Canonical), prefer)))
 		}
-		names := append([]string{plan.Canonical}, plan.Aliases...)
-		for _, command := range plan.RenameCommands {
-			fmt.Fprintln(cmd.OutOrStdout(), copyableCommand(command, names...))
+		for i, command := range plan.RenameCommands {
+			fmt.Fprintln(cmd.OutOrStdout(), copyableCommand(command, plan.Canonical, plan.Aliases[i]))
 		}
 	}
 	return nil
