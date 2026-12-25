@@ -27,7 +27,7 @@ func init() {
 	// SQLite's LIKE, lower() and NOCASE fold ASCII only. Live tag filtering
 	// folds with strings.ToLower, so the local tag query calls the same.
 	sqlite.MustRegisterDeterministicScalarFunction("zotio_lower", 1, textFunction(strings.ToLower))
-	sqlite.MustRegisterDeterministicScalarFunction("zotio_note_title", 1, textFunction(noteTitle))
+	sqlite.MustRegisterDeterministicScalarFunction("zotio_note_title", 1, textFunction(NoteTitle))
 }
 
 var (
@@ -37,10 +37,10 @@ var (
 	noteOpeningTag = regexp.MustCompile(`^<[^>\n]+[^/]>\n`)
 )
 
-// noteTitle derives the title Zotero gives a note, which the API payload does
+// NoteTitle derives the title Zotero gives a note, which the API payload does
 // not carry: the first line of the note's text, at most 120 characters
 // (Zotero.Utilities.Item.noteToTitle).
-func noteTitle(note string) string {
+func NoteTitle(note string) string {
 	original := strings.TrimSpace(note)
 	text := noteBlockEnd.ReplaceAllString(original, "$1\n")
 	text = noteLineBreak.ReplaceAllString(text, " ")

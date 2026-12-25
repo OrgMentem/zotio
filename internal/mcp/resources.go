@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -711,7 +710,7 @@ func (l nativeLibrary) itemBundle(ctx context.Context, key string) (map[string]a
 }
 
 // summarizeItems extracts {key, title, itemType} from full item payloads for a
-// compact manifest listing.
+// compact manifest listing, in the order of items.
 func summarizeItems(items []json.RawMessage) []map[string]string {
 	out := make([]map[string]string, 0, len(items))
 	for _, raw := range items {
@@ -727,11 +726,18 @@ func summarizeItems(items []json.RawMessage) []map[string]string {
 		if entry["key"] == "" {
 			entry["key"] = stringField(data["key"])
 		}
-		entry["title"] = stringField(data["title"])
+		// The fields, and their order, that the store sorts by.
+		for _, field := range []string{"title", "caseName", "nameOfAct", "subject"} {
+			if entry["title"] = stringField(data[field]); entry["title"] != "" {
+				break
+			}
+		}
+		if note := stringField(data["note"]); entry["title"] == "" && data["itemType"] == "note" {
+			entry["title"] = store.NoteTitle(note)
+		}
 		entry["itemType"] = stringField(data["itemType"])
 		out = append(out, entry)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i]["title"] < out[j]["title"] })
 	return out
 }
 
