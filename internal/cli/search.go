@@ -417,6 +417,11 @@ func outputSearchResults(cmd *cobra.Command, flags *rootFlags, results []json.Ra
 		if err != nil {
 			return err
 		}
+		if flags.selectFields != "" {
+			if data, err = applyFieldFlags(data, flags); err != nil {
+				return err
+			}
+		}
 		wrapped, err := wrapWithProvenance(data, prov)
 		if err != nil {
 			return err
