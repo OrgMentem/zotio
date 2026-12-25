@@ -854,6 +854,9 @@ func TestStoredAttachmentContentTypeRequiresPDFMagic(t *testing.T) {
 	if got := storedAttachmentContentType("paper.pdf", []byte("%PDF-1.7\nbody")); got != "application/pdf" {
 		t.Fatalf("content type = %q, want application/pdf for PDF magic", got)
 	}
+	if got := storedAttachmentContentType("Book.EPUB", []byte("PK\x03\x04\n\x00")); got != "application/epub+zip" {
+		t.Fatalf("content type = %q, want application/epub+zip for a ZIP named .epub", got)
+	}
 }
 
 func TestPostUploadPayloadGuardsPrivateDials(t *testing.T) {

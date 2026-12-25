@@ -912,6 +912,8 @@ func verifyReparentTarget(ctx context.Context, c *client.Client, parentKey strin
 		return "", fmt.Errorf("decoding target item %s: %w", parentKey, err)
 	}
 	switch {
+	case itemAlreadyTrashed(body):
+		return "", trashedParentErr(parentKey)
 	case envelope.Data.ItemType == "attachment":
 		return "", usageErr(fmt.Errorf("target %s is an attachment; attachments cannot hold child attachments", parentKey))
 	case envelope.Data.ItemType == "note":
