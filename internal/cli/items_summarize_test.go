@@ -508,3 +508,13 @@ func TestSummarizeEmptyCohortItemsIsArray(t *testing.T) {
 		t.Fatalf("items = %s, want []", got["items"])
 	}
 }
+
+func TestItemsSummarizeRefusesKeyWithCohort(t *testing.T) {
+	seedSummarizeScopeStore(t)
+	for _, cohort := range [][]string{{"--scope", "tag:to-read"}, {"--collection", "COLS"}} {
+		_, err := runSummarize(t, &rootFlags{asJSON: true}, append([]string{"ABCD2345", "--no-fulltext"}, cohort...)...)
+		if err == nil || ExitCode(err) != 2 {
+			t.Errorf("key with %v: error = %v, want a usage error", cohort, err)
+		}
+	}
+}
