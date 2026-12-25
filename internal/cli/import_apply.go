@@ -1429,11 +1429,13 @@ func (s *importApplyConnectorSession) run() {
 		return
 	}
 	s.via = via
-	if via != "connector" {
-		return
-	}
+	// An unconfirmed connector run may have created the items, so it stops a
+	// rerun on the Web route too.
 	if err := s.checkIntents(); err != nil {
 		s.routeErr = err
+		return
+	}
+	if via != "connector" {
 		return
 	}
 
