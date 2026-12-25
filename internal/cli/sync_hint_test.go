@@ -324,3 +324,22 @@ func TestReadSyncHintStateContext_FulltextAgeDoesNotCount(t *testing.T) {
 		t.Errorf("state = %+v, %v; want the items stamp %v", state, err, recent)
 	}
 }
+
+// The stamps are local-time text, so a change of offset puts them out of order.
+func TestReadSyncHintStateContext_ComparesInstants(t *testing.T) {
+	db := newSyncHintTestStore(t)
+	oldest := time.Date(2026, 3, 1, 10, 0, 0, 0, time.FixedZone("AEST", 10*3600)) // 00:00 UTC
+	for resource, at := range map[string]time.Time{
+		"items":       oldest,
+		"collections": time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC),
+	} {
+		if _, err := db.DB().Exec(
+			`INSERT INTO sync_state(resource_type, last_synced_at, total_count) VALUES (?, ?, 1)`, resource, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state, err := readSyncHintStateContext(context.Background(), db, "")
+	if err != nil || !state.lastSynced.Equal(oldest) {
+		t.Errorf("state = %+v, %v; want the oldest stamp %v", state, err, oldest)
+	}
+}
