@@ -77,7 +77,7 @@ func runSearchesMaterializeMutation(cmd *cobra.Command, flags *rootFlags, search
 				fmt.Sprintf("saved search %s could not be executed, so no membership is known to materialize: %v", searchKey, err),
 				remediationFor(cmd.Context(), flags, preconditionLiveLocalAPI))
 		}
-		return err
+		return classifyAPIError(err, flags)
 	}
 	// The local API answers /collections/<unknown>/items with the whole
 	// library, so a mistyped target would read as an empty collection and
