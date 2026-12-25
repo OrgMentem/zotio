@@ -143,7 +143,7 @@ type workflowRunStepReport struct {
 	Output      string        `json:"output"`
 	Destructive bool          `json:"destructive,omitempty"`
 	Plan        []mutation.Op `json:"plan,omitempty"`
-	ops         []mutation.Op // every planned operation, for the preview line of watch and tail
+	ops         []mutation.Op // the planned operations that change something, for the preview line of watch and tail
 }
 
 func newWorkflowRunCmd(flags *rootFlags) *cobra.Command {
@@ -1822,7 +1822,7 @@ type workflowRunCreateEvidence struct {
 	plan    []mutation.Op
 
 	maxChanges *int
-	ops        []mutation.Op // every planned operation of the step
+	ops        []mutation.Op // the planned operations of the step that change something
 }
 
 // workflowRunStepFrom returns the enclosing workflow step's collector, or nil
@@ -1844,7 +1844,8 @@ func (e *workflowRunCreateEvidence) capMaxChanges(own int) int {
 	return *e.maxChanges
 }
 
-// plannedOps returns the operations every mutation of the step planned.
+// plannedOps returns the operations of every mutation of the step that would
+// change something.
 func (e *workflowRunCreateEvidence) plannedOps() []mutation.Op {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1870,7 +1871,11 @@ func recordWorkflowRunMutation(ctx context.Context, env *mutation.Envelope) {
 		return
 	}
 	evidence.mu.Lock()
-	evidence.ops = append(evidence.ops, env.Plan.Operations...)
+	for _, op := range env.Plan.Operations {
+		if len(op.Changes) > 0 {
+			evidence.ops = append(evidence.ops, op)
+		}
+	}
 	if env.Plan.Summary.Destructive > 0 {
 		evidence.plan = append(evidence.plan, env.Plan.Operations...)
 	}
