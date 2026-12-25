@@ -322,7 +322,7 @@ func (b *importBatch) attachChunk(ops []mutation.Op, ch importChunk, number int)
 			data, status, err = b.client.PostVersionedObjects(b.path, body)
 		} else {
 			token := createBatchWriteToken("import."+b.resource, strconv.Itoa(ch.start), body)
-			data, status, err = b.client.PostWithHeaders(b.path, body, map[string]string{"Zotero-Write-Token": token})
+			data, status, err = postCreateBatch(b.client, b.path, body, token)
 		}
 		dispatched = status != 0 || client.IsAmbiguousWriteError(err)
 		if err != nil {
