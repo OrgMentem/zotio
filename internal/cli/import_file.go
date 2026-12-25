@@ -251,7 +251,7 @@ func (b *importFileBatch) runBatch(start int) {
 	// is answered 412 instead of duplicated, and the window below reports the
 	// committed conflict instead of inviting another replay.
 	token := createBatchWriteToken("zotio.import.file", strconv.Itoa(start), b.items[start:end])
-	data, _, err := b.client.PostWithHeaders("/items", b.items[start:end], map[string]string{"Zotero-Write-Token": token})
+	data, _, err := postCreateBatch(b.client, "/items", b.items[start:end], token)
 	if err != nil {
 		if isCommittedCreateConflict(err) {
 			ambiguousErr := ambiguousCreateRefusal("import file", fmt.Sprintf("the %d record(s) starting at record %d", end-start, start+1), err)

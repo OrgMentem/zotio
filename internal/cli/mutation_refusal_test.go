@@ -203,7 +203,7 @@ func TestClassifyRefusedWrites(t *testing.T) {
 		{name: "unanswered write", ops: []outcome{{status: "failed", reason: map[string]any{"committed": true}, err: &client.AmbiguousWriteError{Method: "PATCH", Path: "/items/K", Attempts: 1, Err: errors.New("reset")}}}, want: 5},
 		{name: "canceled", ops: []outcome{failed(&client.AmbiguousWriteError{Method: "PATCH", Path: "/items/K", Attempts: 1, Err: context.Canceled})}, want: 1},
 		{name: "another service unreachable", ops: []outcome{failed(fmt.Errorf("downloading PDF: %w", dial))}, want: 1},
-		{name: "typed local error", ops: []outcome{failed(preconditionErr(errors.New("local")))}, want: 1},
+		{name: "local precondition, nothing sent", ops: []outcome{failed(preconditionErr(errors.New("local")))}, want: 9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ops := make([]mutation.Op, len(tc.ops))

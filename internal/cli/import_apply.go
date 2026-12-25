@@ -1303,7 +1303,7 @@ func postImportApplyParent(writeClient importApplyPoster, flags *rootFlags, writ
 	if err := refuseTrashedTargets(flags, true, importItemCollectionKeys(item)...); err != nil {
 		return "", nil, err
 	}
-	data, _, err := writeClient.PostWithHeaders("/items", []map[string]any{item}, map[string]string{"Zotero-Write-Token": writeToken})
+	data, _, err := postCreateBatch(writeClient, "/items", []map[string]any{item}, writeToken)
 	if err != nil {
 		if isCommittedCreateConflict(err) {
 			refusal := ambiguousCreateRefusal("import apply", fmt.Sprintf("manifest entry %d %q", entryNumber, entryTitle), err)

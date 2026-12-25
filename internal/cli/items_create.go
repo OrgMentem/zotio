@@ -457,7 +457,7 @@ func (b *itemsCreateBatch) attachWebChunk(flags *rootFlags, c itemsCreateWebPost
 			data, status, postErr = c.PostVersionedObjects(path, body)
 		} else {
 			token := createBatchWriteToken("zotio.items.create", position, body)
-			data, status, postErr = c.PostWithHeaders(path, body, map[string]string{"Zotero-Write-Token": token})
+			data, status, postErr = postCreateBatch(c, path, body, token)
 		}
 		dispatched = status != 0 || client.IsAmbiguousWriteError(postErr) || b.rateLimited
 		if postErr != nil {

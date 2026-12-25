@@ -48,7 +48,11 @@ func isCommittedCreateConflict(err error) bool {
 // and must not label the request safely retryable: a blind retry mints a
 // duplicate for every committed record.
 func ambiguousCreateRefusal(operation, what string, cause error) error {
-	return fmt.Errorf("%s: refusing automatic retry of %s: %w; the request may already be committed in Zotero, so retrying could create duplicates: find the item(s) by title in Zotero and create only the missing one(s); Zotero refuses this exact request again for up to 12 hours, also after you delete them", operation, what, cause)
+	spent := ""
+	if !client.IsAmbiguousWriteError(cause) && apiStatus(cause) == http.StatusPreconditionFailed {
+		spent = ". That includes a request it refused in full: if you find none of the item(s), re-run after 12 hours"
+	}
+	return fmt.Errorf("%s: refusing automatic retry of %s: %w; the request may already be committed in Zotero, so retrying could create duplicates: find the item(s) by title in Zotero and create only the missing one(s); Zotero refuses this exact request again for up to 12 hours, also after you delete them%s", operation, what, cause, spent)
 }
 
 // createBatchWriteToken derives a stable Zotero write token for one batch of
@@ -379,9 +383,7 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 		if webClient == nil {
 			return itemCreateResult{}, fmt.Errorf("missing Web API write client")
 		}
-		data, _, err := webClient.PostWithHeaders("/items", []map[string]any{item}, map[string]string{
-			"Zotero-Write-Token": createItemWriteToken(item),
-		})
+		data, _, err := postCreateBatch(webClient, "/items", []map[string]any{item}, createItemWriteToken(item))
 		if err != nil {
 			return itemCreateResult{Via: "web"}, classifyAPIError(err, flags)
 		}

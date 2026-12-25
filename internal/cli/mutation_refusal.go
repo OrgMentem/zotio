@@ -85,6 +85,10 @@ func writeFailureClass(item mutation.ResultItem, err error, flags *rootFlags) (i
 	if err == nil {
 		return 1, nil
 	}
+	var local *cliError
+	if errors.As(err, &local) && local.code == 9 && !isZoteroWriteFailure(err) && !mutation.OpLanded(item) {
+		return local.code, err // a local precondition stopped the write before it was sent
+	}
 	if !isZoteroWriteFailure(err) || item.Status == "conflict" && mutation.OpLanded(item) {
 		// Not Zotero's answer, or a conflict whose text already says what may
 		// have landed: classifyAPIError would add the wrong hint and cut it.
