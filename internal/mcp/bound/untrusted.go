@@ -3,6 +3,7 @@
 package bound
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -171,14 +172,46 @@ func LibraryRawJSON(data json.RawMessage) (string, error) {
 	}
 }
 
+// longRowBytes is the size from which a row of a list that exceeds MaxBytes is
+// shortened: one PDF text or long note must not push out the rows after it.
+const longRowBytes = 4000
+
+func shortenLongRows(items []json.RawMessage) []json.RawMessage {
+	out := make([]json.RawMessage, len(items))
+	for i, item := range items {
+		out[i] = item
+		if len(item) <= longRowBytes {
+			continue
+		}
+		var row any
+		decoder := json.NewDecoder(bytes.NewReader(item))
+		decoder.UseNumber()
+		if decoder.Decode(&row) != nil {
+			continue
+		}
+		row = truncateLibraryJSON(row, 25, 1000)
+		if object, ok := row.(map[string]any); ok {
+			object["_zotio_truncated"] = true
+		}
+		if short, err := json.Marshal(row); err == nil && len(short) < len(item) {
+			out[i] = short
+		}
+	}
+	return out
+}
+
 func boundedLibraryListEnvelope(items []json.RawMessage, originalBytes int) []byte {
+	total := len(items)
+	if originalBytes > MaxBytes {
+		items = shortenLongRows(items[:min(total, MaxItems)])
+	}
 	build := func(subset []json.RawMessage) any {
 		out := map[string]any{
 			"_zotio_provenance": json.RawMessage(libraryJSONProvenance),
-			"count":             len(items),
+			"count":             total,
 			"items":             subset,
 		}
-		if len(subset) < len(items) {
+		if originalBytes > MaxBytes || len(subset) < total {
 			out["truncated"] = true
 			out["returned_count"] = len(subset)
 			out["original_bytes"] = originalBytes

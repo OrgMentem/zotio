@@ -405,3 +405,26 @@ func TestLibraryJSONCorrectsTheTruncatedFlagItInvalidates(t *testing.T) {
 		t.Fatalf("rows = %d of %d, truncated = %v; want fewer rows marked truncated", len(payload.Rows), len(rows), payload.Truncated)
 	}
 }
+
+// One PDF text at the top of the ranking must not hide the hits after it.
+func TestLibraryJSONListShortensALongRowInsteadOfDroppingTheRest(t *testing.T) {
+	rows := []json.RawMessage{json.RawMessage(`{"key":"LONG2345","content":"` + strings.Repeat("x", 2*MaxBytes) + `"}`)}
+	for range 20 {
+		rows = append(rows, json.RawMessage(`{"key":"ABCD2345","title":"A Title"}`))
+	}
+	got, err := LibraryJSON(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		Count     int              `json:"count"`
+		Items     []map[string]any `json:"items"`
+		Truncated bool             `json:"truncated"`
+	}
+	if err := json.Unmarshal([]byte(got), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Count != 21 || len(payload.Items) != 21 || !payload.Truncated || payload.Items[0]["_zotio_truncated"] != true || payload.Items[1]["title"] != "A Title" {
+		t.Fatalf("count = %d, items = %d, truncated = %v, first = %.80v", payload.Count, len(payload.Items), payload.Truncated, payload.Items)
+	}
+}
