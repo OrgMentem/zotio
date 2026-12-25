@@ -891,9 +891,7 @@ func renderBundleMarkdown(b summarizeBundle, level int, withPrompt bool) string 
 }
 
 func summarizeInlineQuote(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	s = strings.ReplaceAll(s, "\n", " / ")
+	s = strings.ReplaceAll(normalizeNewlines(s), "\n", " / ")
 	return fmt.Sprintf("%q", s)
 }
 
