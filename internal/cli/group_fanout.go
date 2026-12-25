@@ -749,7 +749,8 @@ func runGroupFanout(cmd *cobra.Command, args []string, flags *rootFlags, run fun
 	// of an empty result set writes "[]", which parses as JSON, so an empty
 	// group would have flipped a --csv run into a JSON aggregate the caller
 	// never asked for.
-	structured := jsonPayloads > 0 && textPayloads == 0
+	// An explicit --json keeps the aggregate when no library printed anything.
+	structured := textPayloads == 0 && (jsonPayloads > 0 || flags.asJSON)
 	if err := writeFanoutReport(finalOut, flags, report, structured); err != nil {
 		return err
 	}

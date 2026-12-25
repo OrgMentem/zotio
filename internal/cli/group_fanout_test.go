@@ -423,6 +423,24 @@ func TestGroupFanoutRunsPreconditionsPerLibrary(t *testing.T) {
 	}
 }
 
+// Under --json the aggregate stays JSON when every library failed without a
+// payload of its own.
+func TestGroupFanoutKeepsJSONWhenEveryLibraryFails(t *testing.T) {
+	fx := newFanoutFixture(t, "")
+	isolateFanoutEnv(t, fx.server.URL+"/users/0")
+	out, _, err := runFanoutCmd(t, "items", "list", "--group", "all", "--json", "--data-source", "local")
+	if err == nil {
+		t.Fatalf("items list with no mirror succeeded: %s", out)
+	}
+	report := decodeFanoutReport(t, out)
+	if report.Meta.LibrariesFail != report.Meta.LibrariesTotal || len(report.Results) != 0 {
+		t.Errorf("report = %+v, want every library failed and no rows", report.Meta)
+	}
+	if block := fanoutBlock(t, report, "99"); block.Error == "" {
+		t.Error("group 99 block names no error")
+	}
+}
+
 // The gate is an allowlist: the default is NOT fanned out, and each refusal
 // names the property repetition would break.
 func TestGroupFanoutRefusesCommandsNotOnTheAllowlist(t *testing.T) {
