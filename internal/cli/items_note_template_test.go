@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -999,5 +1000,21 @@ func TestNoteTemplateSkipsAttachmentsWithoutAnnotations(t *testing.T) {
 	out := runNoteTemplateTestCommandWithFlags(t, &rootFlags{dataSource: "live", noCache: true}, "PAPR2345")
 	if !strings.Contains(out, "kept highlight") {
 		t.Fatalf("output = %s, want the PDF's annotation", out)
+	}
+}
+
+func TestNoteAuthorsLeaveOutOtherRoles(t *testing.T) {
+	creator := func(role, last string) any { return map[string]any{"creatorType": role, "lastName": last} }
+	for _, tc := range []struct {
+		creators []any
+		want     []string
+	}{
+		{[]any{creator("translator", "Guyer"), creator("author", "Kant")}, []string{"Kant"}},
+		{[]any{creator("editor", "Wood")}, []string{"Wood"}},
+		{[]any{creator("author", "A"), creator("author", "B"), creator("author", "C"), creator("author", "D")}, []string{"A", "B", "C"}},
+	} {
+		if got := noteAuthors(tc.creators); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("noteAuthors(%v) = %v, want %v", tc.creators, got, tc.want)
+		}
 	}
 }

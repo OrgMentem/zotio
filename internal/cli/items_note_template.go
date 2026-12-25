@@ -170,12 +170,14 @@ func noteMetadataFromItem(raw json.RawMessage) (itemNoteMetadata, error) {
 	return meta, nil
 }
 
+// noteAuthors names up to three authors, or creators of another role when the
+// item has no author, as annotations export does.
 func noteAuthors(raw any) []string {
 	creators, ok := raw.([]any)
 	if !ok {
 		return nil
 	}
-	authors := make([]string, 0, 3)
+	var authors, others []string
 	for _, creator := range creators {
 		creatorObj, ok := creator.(map[string]any)
 		if !ok {
@@ -188,12 +190,16 @@ func noteAuthors(raw any) []string {
 		if displayName == "" {
 			continue
 		}
-		authors = append(authors, displayName)
-		if len(authors) == 3 {
-			break
+		if role, _ := stringValue(creatorObj["creatorType"]); role == "" || strings.EqualFold(role, "author") {
+			authors = append(authors, displayName)
+		} else {
+			others = append(others, displayName)
 		}
 	}
-	return authors
+	if len(authors) == 0 {
+		authors = others
+	}
+	return authors[:min(len(authors), 3)]
 }
 
 func yearFromDate(date string) string {
