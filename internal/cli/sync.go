@@ -393,6 +393,9 @@ Exit codes & warnings:
   # Latest-only: refresh head of each resource, no historical backfill
   zotio sync --latest-only`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if full && latestOnly && sinceVersion == 0 {
+				return usageErr(errors.New("--full reads everything and --latest-only one page; pass one of them"))
+			}
 			if flags.dryRun {
 				return usageErr(fmt.Errorf("sync cannot preview: --dry-run is not supported (it would still have to fetch and write the local mirror)"))
 			}
@@ -608,7 +611,7 @@ Exit codes & warnings:
 			// access warning. The incremental reconciliation below only acts for
 			// those: it needs a successfully observed pass to build on.
 			cleanSync := map[string]bool{}
-			trashListed := false
+			trashListed, itemsListed := false, false
 			var failedResources []string
 			var criticalFailed []string
 			var warnedResources []string
@@ -620,6 +623,9 @@ Exit codes & warnings:
 				cleanSync[res.Resource] = res.Err == nil && res.Warn == nil
 				if res.Resource == "items-trash" {
 					trashListed = cleanSync[res.Resource] && res.Incomplete == ""
+				}
+				if res.Resource == "items" {
+					itemsListed = cleanSync[res.Resource] && res.Incomplete == ""
 				}
 				if cleanSync[res.Resource] && res.Deferred != nil {
 					deferred[res.Resource] = *res.Deferred
@@ -689,6 +695,12 @@ Exit codes & warnings:
 				recordSyncReaped(ctx, "collections", "key_listing", reaped.collectionsReaped)
 				recordSyncReaped(ctx, "items-trash", "key_listing", reaped.trashReaped)
 				reconciliationIncomplete = reaped.incomplete
+			} else if len(fullObservation.heldCollections) > 0 {
+				kept, err := reapHeldCollections(ctx, db, fullObservation.heldCollections, itemsListed)
+				reconciliationIncomplete = kept
+				if err != nil {
+					fullIncompleteResources = append(fullIncompleteResources, err.Error())
+				}
 			}
 			var moved incrementalReapOutcome
 			restoreMovedDescendants(ctx, c, db, &moved)
@@ -2455,6 +2467,11 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			}
 		}
 		readyToSweep := shouldSweep && observedEverything && sweepVerified
+		if readyToSweep && resource == "collections" {
+			if err := holdCollectionsWithMembers(ctx, db, seenKeys); err != nil {
+				return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("reading the members of deleted collections: %w", err), Duration: time.Since(started)}
+			}
+		}
 		if readyToSweep && storeResource == resource {
 			// A top-level alias fetches a strict subset, so only the canonical
 			// resource can sweep. A sweep failure must not advance its checkpoint.
