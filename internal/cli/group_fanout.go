@@ -707,6 +707,7 @@ func runGroupFanout(cmd *cobra.Command, args []string, flags *rootFlags, run fun
 
 	for _, lib := range libs {
 		outcome := runFanoutLibrary(cmd, args, flags, lib, run)
+		outcome.err = interruptedErr(cmd.Context(), outcome.err)
 		block := fanoutLibraryResult{Library: lib, Status: "ok", Store: outcome.store}
 		payload := bytes.TrimSpace(outcome.payload)
 		// Retained, not copied: runFanoutLibrary gives each library its own
@@ -972,21 +973,27 @@ func firstLine(text string) string {
 // When every library failed the same way there is no partial result to
 // describe, so the shared code is propagated unchanged — an all-libraries auth
 // failure stays exit 4, and a quality gate that tripped everywhere stays 11
-// rather than being flattened into "incomplete".
+// rather than being flattened into "incomplete". A stopped run exits 130.
 func fanoutExitStatus(libs []fanoutLibrary, failures []error) error {
 	if len(failures) == 0 {
 		return nil
 	}
 	messages := make([]string, 0, len(failures))
 	code := ExitCode(failures[0])
-	uniform := true
+	uniform, interrupted := true, false
 	for _, err := range failures {
 		messages = append(messages, err.Error())
+		if ExitCode(err) == exitInterrupted {
+			interrupted = true
+		}
 		if ExitCode(err) != code {
 			uniform = false
 		}
 	}
 	joined := fmt.Errorf("%d of %d libraries failed: %s", len(failures), len(libs), strings.Join(messages, "; "))
+	if interrupted {
+		return &cliError{code: exitInterrupted, err: joined}
+	}
 	if len(failures) == len(libs) && uniform {
 		return &cliError{code: code, err: joined}
 	}

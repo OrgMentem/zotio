@@ -1030,8 +1030,8 @@ Exit codes and the JSON outcome field:
       answer) or "watch_failed" (the directories could not be watched).
   10  the configured base URL is not a local Zotero, so there is no connector
       to wait for.
-  1   interrupted (SIGINT/SIGTERM) or stdin closed under --watch-stdin; nothing
-      is printed on stdout.
+  130 interrupted (Ctrl-C, SIGTERM); no outcome is printed.
+  1   stdin closed under --watch-stdin; no outcome is printed.
 
 --timeout replaces the global request timeout for this command; a connector
 ping is bounded to 3s, or 10s for the stall re-checks past the startup window.

@@ -338,7 +338,7 @@ func parseManuscriptCitationOccurrences(path string) ([]bibcheckOccurrence, stri
 
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, "", fmt.Errorf("reading manuscript %q: %w", path, err)
+		return nil, "", inputFileErr(fmt.Errorf("reading manuscript %q: %w", path, err))
 	}
 	content := string(data)
 	if format == "tex" {
@@ -606,7 +606,7 @@ func (w *bibcheckIncludeWalker) walkRoot(root string) ([]bibcheckOccurrence, err
 	}
 	data, err := os.ReadFile(root)
 	if err != nil {
-		return nil, fmt.Errorf("reading manuscript %q: %w", root, err)
+		return nil, inputFileErr(fmt.Errorf("reading manuscript %q: %w", root, err))
 	}
 	visited[abs] = true
 	label := w.label(abs, root)

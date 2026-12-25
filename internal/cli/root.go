@@ -137,7 +137,7 @@ func Execute() error {
 	// on the CLI path; newClient seeds the client base context from it. The
 	// execution goes through ExecuteRootInProcess like every other in-process
 	// one, so spool delivery and cleanup live in exactly one place.
-	err := ExecuteRootInProcess(client.InterruptContext(), rootCmd)
+	err := interruptedErr(client.InterruptContext(), ExecuteRootInProcess(client.InterruptContext(), rootCmd))
 	if err != nil && strings.Contains(err.Error(), "unknown flag") {
 		msg := err.Error()
 		// Extract the flag name from the error message (e.g., "unknown flag: --foob")

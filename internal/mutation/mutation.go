@@ -424,6 +424,10 @@ func RunObserved(o Options, operation string, ops []Op, onOutcome func(op Op, it
 			}
 			return env, fmt.Errorf("mutation incomplete: %w", o.Context.Err())
 		}
+		if o.Context != nil && o.Context.Err() != nil {
+			// The last op failed because the run was stopped: name the cause.
+			return env, fmt.Errorf("%w: %w", ErrIncomplete, o.Context.Err())
+		}
 		return env, ErrIncomplete
 	}
 	return env, nil

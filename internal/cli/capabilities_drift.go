@@ -112,7 +112,11 @@ and network failures.`,
 				if probe.global {
 					getter = sc
 				}
-				if _, err := getter.Get(probe.path, probe.params); err != nil {
+				_, err := getter.Get(probe.path, probe.params)
+				if ctxErr := cmd.Context().Err(); ctxErr != nil {
+					return ctxErr // a stopped probe is not drift
+				}
+				if err != nil {
 					report.Findings = append(report.Findings, capabilitiesDriftFinding(probe.path, err))
 					continue
 				}

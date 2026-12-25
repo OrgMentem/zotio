@@ -309,6 +309,11 @@ releases feed at most once a day.`,
 				report["library"] = "personal"
 			}
 
+			// Every probe a stop cut short reads as an unreachable service, so
+			// the report would be wrong: print none.
+			if err := cmd.Context().Err(); err != nil {
+				return err
+			}
 			report["status"] = doctorOverallStatus(report)
 
 			if flags.asJSON {

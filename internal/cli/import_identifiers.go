@@ -144,7 +144,7 @@ wins over --yes.`,
 			}
 			item, err := fetchPubMedItem(cmd, flags.timeout, pmid)
 			if err != nil {
-				return err
+				return providerErr(err)
 			}
 			addImportCollection(item, flagCollection)
 
@@ -304,7 +304,7 @@ wins over --yes.`,
 			}
 			item, err := fetchArxivItem(cmd, flags.timeout, id)
 			if err != nil {
-				return err
+				return providerErr(err)
 			}
 			addImportCollection(item, flagCollection)
 
@@ -439,7 +439,7 @@ wins over --yes.`,
 			}
 			item, err := fetchOpenLibraryItem(cmd, flags.timeout, isbn)
 			if err != nil {
-				return err
+				return providerErr(err)
 			}
 			addImportCollection(item, flagCollection)
 
