@@ -7,6 +7,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -289,6 +290,7 @@ func TestWritesRefuseInputsThatDoSomethingElse(t *testing.T) {
 	groupFlags.group = "42"
 	connectorFlags := semanticsFlags()
 	connectorFlags.via = "connector"
+	connectorPreview := &rootFlags{asJSON: true, maxChanges: -1, via: "connector"}
 	for _, tc := range []struct {
 		name, mention string
 		cmd           *cobra.Command
@@ -306,6 +308,11 @@ func TestWritesRefuseInputsThatDoSomethingElse(t *testing.T) {
 		{"new item to an unset variable", "--to must not be empty", newItemsNewCmd(flags), []string{"--item-type", "book", "--to", ""}},
 		{"new attachment over the connector", "cannot save", newItemsNewCmd(connectorFlags), []string{"--item-type", "attachment"}},
 		{"linked file in a group", "My Library only", newAttachmentsAddCmd(groupFlags), []string{"ITEMAB23", file, "--attach-mode", "linked-file"}},
+		{"move into a trashed collection", "in the trash", newItemsMoveCmd(flags), []string{"ITEMAB23", "--to", "CTRSAB23"}},
+		{"create in a trashed collection", "in the trash", newItemsCreateCmd(flags), []string{"--items", `{"itemType":"book","title":"x","collections":["CTRSAB23"]}`}},
+		{"new item in a trashed collection", "in the trash", newItemsNewCmd(flags), []string{"--item-type", "book", "--to", "CTRSAB23"}},
+		{"note moved under a trashed item", "in the trash", newItemsUpdateCmd(flags), []string{"NTEAAB23", "--stdin"}},
+		{"collections over the connector", "cannot honor per-item collections", newItemsCreateCmd(connectorPreview), []string{"--items", `{"itemType":"book","title":"x","collections":["CQLLAB23"]}`}},
 		{"delete a tag with an operator", "reads as OR", newTagsDeleteCmd(flags), []string{"a || b"}},
 		{"rename a tag with an operator", "reads as OR", newTagsRenameCmd(flags), []string{"--from", "a || b", "--to", "c"}},
 	} {
@@ -316,12 +323,13 @@ func TestWritesRefuseInputsThatDoSomethingElse(t *testing.T) {
 				"/items/TRSHAB23":          `{"key":"TRSHAB23","version":7,"data":{"itemType":"book","deleted":1}}`,
 				"/items/TRSHAB23/children": `[]`,
 				"/items/new":               `{"itemType":"attachment","title":""}`,
+				"/items/NTEAAB23":          `{"key":"NTEAAB23","version":7,"data":{"itemType":"note"}}`,
 				"/items":                   `[{"key":"TRSHAB23","version":7,"data":{"version":7,"itemType":"book","deleted":1}}]`,
 				"/collections/CQLLAB23":    `{"key":"CQLLAB23","version":7,"data":{"key":"CQLLAB23","name":"a","parentCollection":false}}`,
 				"/collections/CTRSAB23":    `{"key":"CTRSAB23","version":7,"data":{"key":"CTRSAB23","name":"t","parentCollection":false,"deleted":true}}`,
 				"/collections/CLIVAB23":    `{"key":"CLIVAB23","version":7,"data":{"key":"CLIVAB23","name":"b","parentCollection":"CTRSAB23"}}`,
 			})
-			out, err := runSemanticsCmd(tc.cmd, "", tc.args...)
+			out, err := runSemanticsCmd(tc.cmd, `{"parentItem":"TRSHAB23"}`, tc.args...)
 			if err == nil || len(writes()) != 0 || !strings.Contains(err.Error()+out, tc.mention) {
 				t.Fatalf("err = %v, writes = %+v, want a refusal naming %q; out=%s", err, writes(), tc.mention, out)
 			}
@@ -547,6 +555,167 @@ func TestItemsRestoreWarnsOfATrashedParent(t *testing.T) {
 					t.Errorf("writes = %d", got)
 				}
 			})
+		}
+	}
+}
+
+// Each sentence must say what happened, not what the plan was.
+func TestOneItemOutcomeLines(t *testing.T) {
+	change := []mutation.Change{{Field: "tags", Remove: "a", Add: "b"}}
+	envelope := func(mode, status string, changes []mutation.Change, reason any) mutation.Envelope {
+		op := mutation.Op{Key: "ITEMAB23", Changes: changes}
+		if len(changes) == 0 {
+			op.NoOpReason = reason
+		}
+		env := mutation.Envelope{Mode: mode, Plan: mutation.Plan{Summary: mutation.PlanSummary{Planned: 1}, Operations: []mutation.Op{op}}}
+		if status != "" {
+			env.Result = &mutation.Result{Items: []mutation.ResultItem{{Key: "ITEMAB23", Status: status, Reason: reason}}}
+		}
+		return env
+	}
+	gone := map[string]any{"message": "item no longer carries it"}
+	for name, line := range map[string]func(mutation.Envelope) string{
+		"tags rename": tagRenameSingleLine("a", "b"), "creators rename": creatorRenameSingleLine("a", "b"),
+	} {
+		if got := line(envelope("apply", "applied", change, nil)); !strings.HasPrefix(got, "renamed") {
+			t.Errorf("%s applied = %q", name, got)
+		}
+		if got := line(envelope("preview", "", change, nil)); !strings.HasPrefix(got, "would rename") {
+			t.Errorf("%s preview = %q", name, got)
+		}
+		for _, status := range []string{"no_op", "conflict", "failed"} {
+			if got := line(envelope("apply", status, change, gone)); !strings.HasPrefix(got, status) || strings.Contains(got, "renamed") || !strings.Contains(got, "no longer carries it") {
+				t.Errorf("%s %s = %q", name, status, got)
+			}
+		}
+	}
+	if got := itemTagsSingleLine(false, true, []string{"foo"})(envelope("preview", "", nil, nil)); !strings.Contains(got, "no automatic tag foo") {
+		t.Errorf("tags remove --automatic-only = %q", got)
+	}
+	added := []mutation.Change{{Field: "collections", Add: "B"}}
+	if got := itemMoveSingleLine("A", "B")(envelope("apply", "applied", added, nil)); !strings.Contains(got, "it was not in A") {
+		t.Errorf("move from a wrong collection = %q", got)
+	}
+	moved := append(added, mutation.Change{Field: "collections", Remove: "A"})
+	if got := itemMoveSingleLine("A", "B")(envelope("apply", "applied", moved, nil)); strings.Contains(got, "not in") {
+		t.Errorf("move = %q", got)
+	}
+	if got := collectionWriteLine("delete", "deleted")(envelope("preview", "", nil, gone)); strings.Contains(got, "would delete") {
+		t.Errorf("collections delete of a missing collection = %q", got)
+	}
+}
+
+// Zotero's tag search ignores case; the rename does not. No item is renamed.
+func TestTagsRenameNamesAnotherSpelling(t *testing.T) {
+	writes := semanticsServer(t, map[string]string{
+		"/items": `[{"key":"ITEMAB23","version":7,"data":{"version":7,"itemType":"book","tags":[{"tag":"MachineLearning"}]}}]`,
+	})
+	out, err := runSemanticsCmd(newTagsRenameCmd(semanticsFlags()), "", "--from", "machinelearning", "--to", "ML")
+	if err != nil || !strings.Contains(out, "tag_not_found") || !strings.Contains(out, "another spelling") || len(writes()) != 0 {
+		t.Fatalf("rename = %v; out=%s", err, out)
+	}
+}
+
+func TestJournalUndoSaysWhatItLeft(t *testing.T) {
+	semanticsServer(t, map[string]string{
+		"/items/ITEMAB23": `{"key":"ITEMAB23","version":7,"data":{"itemType":"book","DOI":"10.1/later","tags":[{"tag":"x","type":1}],"collections":[]}}`,
+	})
+	c, err := semanticsFlags().newWriteClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		change mutation.Change
+		want   string
+	}{
+		"edited field":  {mutation.Change{Field: "DOI", Remove: "10.1/run", Add: ""}, "DOI"},
+		"retyped tag":   {mutation.Change{Field: "tags", Remove: "x"}, `tag "x"`},
+		"reversed now":  {mutation.Change{Field: "DOI", Remove: "10.1/run", Add: "10.1/later"}, ""},
+		"tag long gone": {mutation.Change{Field: "tags", Remove: "y"}, ""},
+	} {
+		status, detail, _, err := applyUndoMembership(c, "/items/ITEMAB23", []mutation.Change{tc.change}, nil)
+		reason, _ := detail.(map[string]any)
+		message, _ := reason["message"].(string)
+		if err != nil || status != "no_op" || !strings.HasSuffix(message, tc.want) || (message != "") != (tc.want != "") {
+			t.Errorf("%s = %s, %v, %v; want no_op naming %q", name, status, detail, err, tc.want)
+		}
+	}
+}
+
+func TestDuplicateMergeKeepsAManualTagManual(t *testing.T) {
+	automatic := []map[string]any{{"tag": "x", "type": 1}, {"tag": "y", "type": float64(1)}}
+	next, added := duplicateResolveUnionTags(automatic, []map[string]any{{"tag": "x"}, {"tag": "y", "type": float64(1)}})
+	if len(next) != 2 || itemTagType(next[0]) != 0 || itemTagType(next[1]) != 1 || len(added) != 1 || added[0]["tag"] != "x" {
+		t.Errorf("union = %v, added = %v; want x manual and y automatic", next, added)
+	}
+	if itemTagType(automatic[0]) != 1 {
+		t.Error("the union changed its input")
+	}
+	if _, added := duplicateResolveUnionTags([]map[string]any{{"tag": "x"}}, automatic[:1]); len(added) != 0 {
+		t.Errorf("added = %v, want a manual tag to stay", added)
+	}
+}
+
+// Zotero desktop stores what the connector sends as automatic tags.
+func TestItemsCreateWarnsOfManualTagsOnTheConnector(t *testing.T) {
+	for tags, want := range map[string]bool{`[{"tag":"to-read"}]`: true, `[{"tag":"to-read","type":1}]`: false, `[]`: false} {
+		isolateItemsCreateConnectorEnv(t)
+		newItemsCreateConnectorFixture(t, []itemsCreateFixtureItem{{key: "TAGGED22", title: "Tagged"}}, 0)
+		flags := &rootFlags{asJSON: true, yes: true, via: "connector", maxChanges: -1,
+			timeout: 5 * time.Second, configPath: testConfigFile(t, "http://127.0.0.1:23119/api/users/0")}
+		out, err := runItemsCreate(t, flags, "--items", `[{"itemType":"journalArticle","title":"Tagged","tags":`+tags+`}]`)
+		if err != nil || strings.Contains(out, "automatic tags") != want {
+			t.Errorf("tags %s: err = %v, warned = %v, want %v", tags, err, !want, want)
+		}
+	}
+}
+
+// One SQL variable per key would exceed SQLite's limit.
+func TestCreatorsScopeTakesALargeSelection(t *testing.T) {
+	db := seedStoreWithItems(t, []json.RawMessage{json.RawMessage(`{"key":"ITEMAB23","version":1,"data":{"key":"ITEMAB23","itemType":"book","creators":[{"creatorType":"author","lastName":"Smith","firstName":"J"}]}}`)})
+	keys := make([]string, 40000)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("K%07d", i)
+	}
+	keys[0] = "ITEMAB23"
+	found, err := queryCreatorAuditOccurrences(db, scopeResult{Keys: keys})
+	if err != nil || len(found) != 1 {
+		t.Fatalf("occurrences = %d, %v; want 1", len(found), err)
+	}
+}
+
+// With Zotero closed the Web API is the only plane, and it must be enough.
+func TestWebCreateIntoACollectionNeedsNoDesktop(t *testing.T) {
+	writes := semanticsServer(t, map[string]string{
+		"/keys/current":                 `{"userID":1,"access":{"user":{"library":true,"write":true,"notes":true}}}`,
+		"/items/new":                    `{"itemType":"book","title":"","collections":[]}`,
+		"/users/1/collections/CQLLAB23": `{"key":"CQLLAB23","version":7,"data":{"name":"a"}}`,
+	})
+	server := strings.TrimSuffix(os.Getenv("ZOTERO_BASE_URL"), "/users/0")
+	withBase(t, &zoteroWebAPIBase, server)
+	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:23119/api/users/0")
+	t.Setenv("ZOTERO_USER_ID", "1")
+	next := http.DefaultTransport
+	withDefaultTransport(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Port() == "23119" {
+			return nil, errors.New("connection refused")
+		}
+		return next.RoundTrip(r)
+	}))
+	for name, run := range map[string]func(*rootFlags) (*cobra.Command, []string){
+		"items create": func(flags *rootFlags) (*cobra.Command, []string) {
+			return newItemsCreateCmd(flags), []string{"--items", `{"itemType":"book","title":"x","collections":["CQLLAB23"]}`}
+		},
+		"items new": func(flags *rootFlags) (*cobra.Command, []string) {
+			return newItemsNewCmd(flags), []string{"--item-type", "book", "--field", "title=x", "--to", "CQLLAB23"}
+		},
+	} {
+		flags := semanticsFlags()
+		flags.via = "web"
+		before := len(writes())
+		cmd, args := run(flags)
+		if out, err := runSemanticsCmd(cmd, "", args...); err != nil || len(writes()) != before+1 {
+			t.Errorf("%s = %v, %d writes; want one create; out=%s", name, err, len(writes())-before, out)
 		}
 	}
 }
