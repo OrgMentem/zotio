@@ -792,7 +792,8 @@ func (s *Store) SearchFulltextContext(ctx context.Context, q FulltextSearch) ([]
 SELECT
 	parent.id,
 	attachment.id,
-	COALESCE(json_extract(parent.data, '$.data.title'), ''),
+	COALESCE(json_extract(parent.data, '$.data.title'), json_extract(parent.data, '$.data.caseName'),
+		json_extract(parent.data, '$.data.nameOfAct'), json_extract(parent.data, '$.data.subject'), ''),
 	substr(snippet(resources_fts, 2, '', '', ' … ', 24), 1, 4096)
 FROM resources_fts
 JOIN resources attachment
@@ -958,7 +959,8 @@ func (s *Store) SearchAnnotationsContext(ctx context.Context, q AnnotationSearch
 SELECT
 	a.data,
 	COALESCE(item.id, ''),
-	COALESCE(json_extract(item.data, '$.data.title'), json_extract(item.data, '$.title'), '')
+	COALESCE(json_extract(item.data, '$.data.title'), json_extract(item.data, '$.title'), json_extract(item.data, '$.data.caseName'),
+		json_extract(item.data, '$.data.nameOfAct'), json_extract(item.data, '$.data.subject'), '')
 FROM resources a`)
 	if query != "" {
 		sb.WriteString(`

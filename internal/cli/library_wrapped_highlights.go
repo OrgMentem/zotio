@@ -57,9 +57,9 @@ type wrappedItemRow struct {
 func queryLibraryWrappedItemRows(db localQueryStore, year int) ([]wrappedItemRow, error) {
 	rows, err := db.QueryRaw(`
 SELECT id,
-	COALESCE(NULLIF(TRIM(json_extract(data,'$.data.title')),''),'(untitled)') AS title,
+	COALESCE(NULLIF(`+citationTextSQL(savedSearchTextFields["title"])+`,''),'(untitled)') AS title,
 	COALESCE(json_extract(data,'$.data.dateAdded'),'') AS date_added,
-	COALESCE(json_extract(data,'$.data.date'),'') AS pub_date,
+	`+citationTextSQL(citationDateFields)+` AS pub_date,
 	COALESCE(json_extract(data,'$.data.tags'),'[]') AS tags
 FROM resources
 WHERE resource_type='items'
@@ -267,7 +267,7 @@ LIMIT 1`, fmt.Sprintf("%04d", year))
 	}
 
 	titleRows, err := db.QueryRaw(`
-SELECT COALESCE(NULLIF(TRIM(json_extract(data,'$.data.title')),''),'(untitled)') AS title
+SELECT COALESCE(NULLIF(`+citationTextSQL(savedSearchTextFields["title"])+`,''),'(untitled)') AS title
 FROM resources WHERE resource_type='items' AND id = ?`, itemKey)
 	if err != nil || len(titleRows) == 0 {
 		return nil, err

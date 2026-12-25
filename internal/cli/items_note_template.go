@@ -150,16 +150,14 @@ func noteMetadataFromItem(raw json.RawMessage) (itemNoteMetadata, error) {
 		dataObj = obj
 	}
 
-	title, _ := stringValue(dataObj["title"])
 	doi, _ := stringValue(dataObj["DOI"])
 	abstractNote, _ := stringValue(dataObj["abstractNote"])
 	extra, _ := stringValue(dataObj["extra"])
-	date, _ := stringValue(dataObj["date"])
 
 	meta := itemNoteMetadata{
-		Title:    title,
+		Title:    zoteroItemTitle(dataObj),
 		Authors:  noteAuthors(dataObj["creators"]),
-		Year:     yearFromDate(date),
+		Year:     yearFromDate(zoteroFirstString(dataObj, citationDateFields)),
 		DOI:      doi,
 		Abstract: strings.TrimSpace(abstractNote),
 		// One parser for "what is this item's citekey": resolveCiteKey reads
@@ -170,34 +168,16 @@ func noteMetadataFromItem(raw json.RawMessage) (itemNoteMetadata, error) {
 	return meta, nil
 }
 
-// noteAuthors names up to three authors, or creators of another role when the
-// item has no author, as annotations export does.
+// noteAuthors names up to three of the creators an item is cited by.
 func noteAuthors(raw any) []string {
-	creators, ok := raw.([]any)
-	if !ok {
-		return nil
-	}
-	var authors, others []string
-	for _, creator := range creators {
-		creatorObj, ok := creator.(map[string]any)
-		if !ok {
-			continue
-		}
-		lastName, _ := stringValue(creatorObj["lastName"])
-		firstName, _ := stringValue(creatorObj["firstName"])
-		name, _ := stringValue(creatorObj["name"])
-		displayName := formatCreatorDisplayName(lastName, firstName, name)
-		if displayName == "" {
-			continue
-		}
-		if role, _ := stringValue(creatorObj["creatorType"]); role == "" || strings.EqualFold(role, "author") {
+	var authors []string
+	for _, creator := range leadCreators(raw) {
+		lastName, _ := stringValue(creator["lastName"])
+		firstName, _ := stringValue(creator["firstName"])
+		name, _ := stringValue(creator["name"])
+		if displayName := formatCreatorDisplayName(lastName, firstName, name); displayName != "" {
 			authors = append(authors, displayName)
-		} else {
-			others = append(others, displayName)
 		}
-	}
-	if len(authors) == 0 {
-		authors = others
 	}
 	return authors[:min(len(authors), 3)]
 }

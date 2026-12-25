@@ -137,7 +137,11 @@ func exportItemKey(raw json.RawMessage) string {
 }
 
 func exportItemTitle(raw json.RawMessage) string {
-	return jsonStringField(raw, "title")
+	var item map[string]any
+	if json.Unmarshal(raw, &item) != nil {
+		return ""
+	}
+	return zoteroItemTitle(item)
 }
 
 func exportItemVersion(raw json.RawMessage) int {
