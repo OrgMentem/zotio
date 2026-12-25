@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -630,7 +631,7 @@ func TestRunSingleItemCreateSaveItemsFailureIsFailed(t *testing.T) {
 }
 
 // TestRunSingleItemCreateConnectorFilingFailureWithoutWebKeyStillApplied
-// covers the edge where confirmConnectorCreate raced and WebKey is still empty
+// covers the edge where connectorSaveMark.confirm raced and WebKey is still empty
 // but FilingFailed proves SaveItems committed. The mutation must still be
 // applied (journaled) with a retry message, even though the key is empty.
 func TestRunSingleItemCreateConnectorFilingFailureWithoutWebKeyStillApplied(t *testing.T) {
@@ -674,6 +675,8 @@ type itemsCreateConnectorFixture struct {
 	filingStatus   int
 	saveStatus     int
 	surfaced       []itemsCreateFixtureItem
+	earlier        []itemsCreateFixtureItem // in the library before the save
+	groupSelected  bool
 	saveItems      int
 	updateSessions int
 	savedIDs       []string
@@ -699,6 +702,12 @@ func newItemsCreateConnectorFixture(t *testing.T, surfaced []itemsCreateFixtureI
 		switch r.URL.Path {
 		case "/connector/ping":
 			w.WriteHeader(http.StatusOK)
+		case "/connector/getSelectedCollection":
+			selection := selectedCollectionJSON([]fakeConnectorTarget{{id: "L1", name: "My Library"}, {id: "C1234567", name: "Filed", level: 1}, {id: "L7", name: "Lab"}})
+			if fixture.groupSelected {
+				selection = strings.Replace(selection, `"libraryID":1`, `"libraryID":7`, 1)
+			}
+			_, _ = io.WriteString(w, selection)
 		case "/connector/saveItems":
 			fixture.saveItems++
 			var payload struct {
@@ -747,13 +756,18 @@ func newItemsCreateConnectorFixture(t *testing.T, surfaced []itemsCreateFixtureI
 			w.Header().Set("Last-Modified-Version", "1")
 			_ = json.NewEncoder(w).Encode([]any{})
 		case "/api/users/0/items/top":
-			// confirmConnectorCreate's per-item key recovery. Its sorted,
+			// connectorSaveMark.confirm's per-item key recovery. Its sorted,
 			// bounded shape is what keeps recovery from matching a stale
 			// same-title item, so record the exact request it sends.
-			fixture.recoveryReqs = append(fixture.recoveryReqs, r.Method+" "+r.URL.Path+"?"+r.URL.Query().Encode())
+			// The read before the save finds only what was there earlier.
+			visible := fixture.earlier
+			if fixture.saveItems > 0 {
+				fixture.recoveryReqs = append(fixture.recoveryReqs, r.Method+" "+r.URL.Path+"?"+r.URL.Query().Encode())
+				visible = slices.Concat(fixture.earlier, fixture.surfaced)
+			}
 			rows := []any{}
 			added := time.Now().UTC().Format(time.RFC3339)
-			for _, item := range fixture.surfaced {
+			for _, item := range visible {
 				rows = append(rows, map[string]any{
 					"key": item.key, "title": item.title,
 					"itemType": "journalArticle", "dateAdded": added,

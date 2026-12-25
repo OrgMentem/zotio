@@ -62,9 +62,9 @@ wins over --yes.`,
 			}
 
 			if flagStdin {
-				stdinData, err := readAllContext(commandContext(cmd), cmd.InOrStdin())
+				stdinData, err := readStdinUTF8(cmd)
 				if err != nil {
-					return fmt.Errorf("reading stdin: %w", err)
+					return err
 				}
 				var stdinFields map[string]any
 				if err := json.Unmarshal(stdinData, &stdinFields); err != nil {

@@ -496,12 +496,6 @@ func markConnectorSave(ctx context.Context, flags *rootFlags) connectorSaveMark 
 	return connectorSaveMark{after: after, prior: prior, err: err}
 }
 
-// confirmConnectorCreate matches on title, type and time only, so it can adopt
-// an item that predates the save; prefer markConnectorSave.
-func confirmConnectorCreate(ctx context.Context, flags *rootFlags, item map[string]any, createdAfter time.Time) (string, int, error) {
-	return connectorSaveMark{after: createdAfter}.confirm(ctx, flags, item)
-}
-
 // confirm asks the library for the item this save created. Best-effort: an
 // unresolvable answer leaves the original error in place.
 //
