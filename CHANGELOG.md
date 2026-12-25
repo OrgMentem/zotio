@@ -344,6 +344,84 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **`schema drift` says what it compared.** It no longer reports "unchanged" when
   the schema version changed, and `--update` keeps a deep baseline deep.
 
+- **PDF imports use the paper's own DOI.** `import scan`, `import resolve` and
+  `import pdf` read it from the first page. A paper without a DOI is no longer
+  taken for the first work that it cites.
+
+- **Connector creates go to the right place.** An item goes into the collection
+  named in its own body, also without `--to`, and a create that Zotero saved
+  despite an error is still filed. With a group library selected in Zotero,
+  creates go to the personal library, and `import file` asks you to select My
+  Library. A group collection with the same path no longer makes `--to`
+  ambiguous. `attachments add --via connector` creates its temporary parent in
+  the personal library.
+
+- **A create never reports an older item as the new one.** An existing item with
+  the same title could be taken for the create, and `journal undo` then trashed
+  it.
+
+- **Connector flags are refused where they have no effect.** `--connector-target`
+  is refused when a create goes through the Web API. `import apply` refuses `--via
+  connector` for creates that only the Web API makes, and `--fetch-pdf` with
+  `--attach-mode linked-file`.
+
+- **Deleting a failed manifest entry no longer duplicates the entries after it.**
+  A rerun of `import apply` created them a second time. Upgrade note: before you
+  apply a manifest again that an older version applied, run `zotio sync` and
+  `import resolve` on it.
+
+- **A file name can no longer run a command.** The resume command that `import
+  apply` prints quotes the path for the shell. A name with `$(...)` in it ran as a
+  command when the text was pasted.
+
+- **`items enrich` does not write another work's metadata.** It stops with
+  `identity_changed` when the live item has another DOI, PMID or title than the
+  synced copy. A refused create no longer deletes a PDF that was there before, a
+  rerun with `--attach-mode linked-file` no longer attaches the file twice, and a
+  landing page is not attached as a PDF. `--repair-pdf` with a `library health`
+  report repairs only the findings that recommend it; it attached a second PDF to
+  every other item in the report. `--keys ""` is refused; it worked on the whole
+  library.
+
+- **An unconfirmed import is not repeated on another route.** When Zotero desktop
+  never confirmed an `import file` or `import apply`, a rerun through the Web API
+  created every record again. It is now refused; `--reimport` overrides it. A
+  rerun of `import url` after midnight no longer creates the item a second time.
+
+- **`import pdf` settles its destination before it saves.** `--to` and an existing
+  `--collection-name` need no Web API key. An ambiguous name, a file that is not a
+  PDF, an unknown `--connector-target` and a selected group library are refused
+  first. Two files of one DOI create one item; `--on-duplicate create` makes both.
+
+- **`import scan` reads PDFs safely.** Crafted files no longer crash or stall it.
+  DOIs with escaped characters or in the old SICI form are read whole or not at
+  all, and an arXiv PDF finds its arXiv item in the library.
+
+- **`import apply` says what it leaves out.** Creates without metadata are named in
+  a warning. A manifest that is not UTF-8 is refused. Created items reach the
+  local mirror at once, and a linked file must exist before its item is created.
+
+- **A mirror without a complete items sync is not an empty library.** `import
+  discover`, `import monitor`, `import pdf` and `items find` no longer take every
+  work for new. `import monitor` keeps a work that shares its title with another
+  one as a `skip` entry, and says when OpenAlex ended a search early.
+
+- **Provider metadata is stored as Zotero takes it.** `import url` uses DataCite
+  for datasets, software and preprints, and software creators have the right role.
+  Titles keep their subtitle and lose escaped or MathML markup. "Kurt Vonnegut,
+  Jr." has the family name Vonnegut. An old arXiv ID is stored without its subject
+  class.
+
+- **`import file --via connector` refuses a broken or non-UTF-8 file**, which
+  Zotero read partly or with replacement characters.
+
+- **`items find --isbn` refuses a malformed ISBN** and accepts any kind of dash.
+  Hints keep `--group`.
+
+- **`items enrich --validate` and `items retract-check` cover a DOI in Extra.**
+  `items enrich` warns when `--limit` left items out, and matches titles with or
+  without a subtitle.
+
 - **`items related` honours its source and output flags.** It refuses
   `--data-source live`, which silently read the mirror, and `--csv`, `--plain`
   and `--quiet` no longer print the table.
