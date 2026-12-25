@@ -509,7 +509,7 @@ Providers, partial results and the lookup cache:
 					return err
 				}
 				// Each provider the run gave up on is named once.
-				for _, warning := range run.unavailableWarnings() {
+				for _, warning := range append(run.limitWarnings(), run.unavailableWarnings()...) {
 					fmt.Fprintln(cmd.ErrOrStderr(), "warning: "+sanitizeForTerminal(warning))
 				}
 				// The report is printed, but a run in which a provider could
@@ -635,6 +635,7 @@ Providers, partial results and the lookup cache:
 			journal["providers"] = providers
 			journal["lookup_cache"] = cacheSummary
 			env.Journal = journal
+			warnings = append(warnings, run.limitWarnings()...)
 			warnings = append(warnings, run.unavailableWarnings()...)
 			if w := lookupCache.warning(); w != "" {
 				warnings = append(warnings, w)
@@ -867,10 +868,11 @@ func filterEnrichRowsByKeys(rows []map[string]any, allow map[string]bool) []map[
 // provider lookups so remediation stays bounded and cheap. Every queued item's
 // outcome is recorded on the session, in queue order.
 func buildEnrichProposals(ctx context.Context, db localQueryStore, s *enrichSession, category string, limit int, collection string, keyFilter map[string]bool, email string, useOpenAlex bool, useSemanticScholar bool, attachMode string, pdfDir string) ([]enrichProposal, []enrichOutcome, error) {
-	rows, err := enrichWorkQueueForKeys(ctx, db, category, limit, collection, keyFilter)
+	rows, err := enrichWorkQueueForKeys(ctx, db, category, enrichProbeLimit(limit), collection, keyFilter)
 	if err != nil {
 		return nil, nil, fmt.Errorf("querying %s work queue: %w", category, err)
 	}
+	rows = s.limitQueue(rows, category, limit)
 
 	// Each candidate triggers an independent
 	// CrossRef/Unpaywall lookup, so resolve them through a bounded fan-out
@@ -1043,6 +1045,15 @@ func applyEnrichQueueLimit(rows []map[string]any, limit int) []map[string]any {
 	return rows
 }
 
+// enrichProbeLimit asks a queue for one row more than --limit, which shows
+// whether the limit left anything out.
+func enrichProbeLimit(limit int) int {
+	if limit <= 0 {
+		return limit
+	}
+	return limit + 1
+}
+
 // queryEnrichWorkQueueKeyChunk must select exactly what the unkeyed queue in
 // enrichWorkQueue selects, only narrowed to the given keys: a cohort passed
 // through --scope/--keys is a filter on the queue, never a second definition of
@@ -1204,7 +1215,7 @@ func validateEnrichItems(ctx context.Context, db localQueryStore, s *enrichSessi
 	// The key filter runs in Go, so a SQL LIMIT has to come off whenever a
 	// selection is present: it would spend the budget on rows the filter then
 	// drops and validate fewer items than the selection actually holds.
-	queueLimit := limit
+	queueLimit := enrichProbeLimit(limit)
 	if keyFilter != nil {
 		queueLimit = 0
 	}
@@ -1212,7 +1223,7 @@ func validateEnrichItems(ctx context.Context, db localQueryStore, s *enrichSessi
 	if err != nil {
 		return report, fmt.Errorf("querying validation work queue: %w", err)
 	}
-	rows = applyEnrichQueueLimit(filterEnrichRowsByKeys(rows, keyFilter), limit)
+	rows = s.limitQueue(filterEnrichRowsByKeys(rows, keyFilter), "validate", limit)
 
 	type outcome struct {
 		validated     bool

@@ -473,6 +473,9 @@ type enrichSession struct {
 	mu        sync.Mutex
 	providers map[string]*enrichProvider
 	outcomes  []enrichOutcome
+	// limited names the queues that --limit cut short.
+	limited []string
+	limit   int
 }
 
 func newEnrichSession(opts enrichSessionOptions) *enrichSession {
@@ -824,6 +827,23 @@ func (s *enrichSession) providerSummary() map[string]enrichProviderStats {
 		}
 	}
 	return summary
+}
+
+// limitWarnings names the work queues that --limit cut short.
+func (s *enrichSession) limitWarnings() []string {
+	if len(s.limited) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("--limit %d left out items of: %s; rerun with a higher --limit (0 = no limit) to cover them", s.limit, strings.Join(s.limited, ", "))}
+}
+
+// limitQueue applies --limit to a work queue read with enrichProbeLimit and
+// remembers a queue that held more.
+func (s *enrichSession) limitQueue(rows []map[string]any, category string, limit int) []map[string]any {
+	if limit > 0 && len(rows) > limit {
+		s.limited, s.limit = append(s.limited, category), limit
+	}
+	return applyEnrichQueueLimit(rows, limit)
 }
 
 // unavailableWarnings names every provider this run gave up on, once each, in
