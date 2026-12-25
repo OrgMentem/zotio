@@ -192,7 +192,7 @@ An applied run records a checkpoint sidecar (`<spec>.checkpoint.json`, or `<spec
 zotio workflow run workflow.json --yes --resume
 ```
 
-Resume is spec-hash- and variable-verified: it refuses if the spec or the resolved `--var` set changed since the checkpoint (exit 1), or if `--config` differs (exit 9). A step whose completion is uncertain is **not** silently replayed: a failed step that created objects, or may have, blocks the resume. A `when` skip is decided again if the step it names runs again. A run started by a trigger also keeps its change batch in the checkpoint, and resume uses that batch. Re-running `--yes` while a checkpoint exists is refused — resume it, or delete the sidecar to start over. A successful run removes the sidecar.
+Resume is spec-hash- and variable-verified: it refuses if the spec or the resolved `--var` set changed since the checkpoint (exit 1), if `--config` differs (exit 9), or if a step's `--profile` now selects another group (exit 2). A step whose completion is uncertain is **not** silently replayed: a failed step that created objects, or may have, blocks the resume. A `when` skip is decided again if the step it names runs again. A run started by a trigger also keeps its change batch in the checkpoint, and resume uses that batch. Re-running `--yes` while a checkpoint exists is refused — resume it, or delete the sidecar to start over. A successful run removes the sidecar.
 
 ## Triggers
 

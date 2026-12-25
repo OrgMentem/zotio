@@ -205,7 +205,7 @@ printf %s "$ZOTERO_API_KEY" | zotio auth set-token --stdin
 
 To read while the desktop app is **closed**, set a key and `ZOTERO_BASE_URL=https://api.zotero.org/users/<id>`.
 
-Run `zotio doctor` to verify setup — it reports a `writes:` line (e.g. "available (auto-routed to Web API; reads stay local)", or read-only guidance when no key is set).
+Run `zotio doctor` to verify setup — it reports a `writes:` line (e.g. "available (auto-routed to Web API; reads stay local; the key itself is not checked here)", or guidance when no key is set).
 
 ## Agent Mode
 
