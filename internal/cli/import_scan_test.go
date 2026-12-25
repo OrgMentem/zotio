@@ -304,7 +304,7 @@ func TestItemsWithPDFSetExcludesTrashedAttachments(t *testing.T) {
 		t.Fatalf("seed trashed attachment: %v", err)
 	}
 
-	withPDF, err := itemsWithPDFSet(context.Background(), db)
+	withPDF, _, err := itemsWithPDFSet(context.Background(), db)
 	if err != nil {
 		t.Fatalf("itemsWithPDFSet: %v", err)
 	}
@@ -327,7 +327,7 @@ func TestItemsWithPDFSetPropagatesReadError(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
-	if _, err := itemsWithPDFSet(context.Background(), db); err == nil {
+	if _, _, err := itemsWithPDFSet(context.Background(), db); err == nil {
 		t.Fatal("itemsWithPDFSet error = nil, want closed-store read error")
 	}
 }
@@ -993,5 +993,44 @@ func TestPDFScanWorkIsBounded(t *testing.T) {
 	}
 	if picker.seen != pdfMaxDOIs {
 		t.Errorf("examined %d DOIs, want %d", picker.seen, pdfMaxDOIs)
+	}
+}
+
+// A book has no DOI, so the next pass over its folder knows it by its content.
+func TestScanFindsAStoredFileWithoutADOI(t *testing.T) {
+	db, err := store.OpenWithContext(context.Background(), filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	dir := t.TempDir()
+	child, alone, other := writeScanFile(t, dir, "book.pdf", "a book"), writeScanFile(t, dir, "scan.pdf", "a scan"), writeScanFile(t, dir, "new.pdf", "another")
+	sum := func(path string) string {
+		md5, err := fileMD5(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return md5
+	}
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{
+		json.RawMessage(`{"key":"BOOK2345","data":{"key":"BOOK2345","itemType":"book","title":"The Book"}}`),
+		json.RawMessage(`{"key":"ATTA2345","data":{"key":"ATTA2345","itemType":"attachment","parentItem":"BOOK2345","contentType":"application/pdf","md5":"` + sum(child) + `"}}`),
+		json.RawMessage(`{"key":"ALNE2345","data":{"key":"ALNE2345","itemType":"attachment","title":"scan.pdf","contentType":"application/pdf","md5":"` + sum(alone) + `"}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := buildLibraryDOIIndex(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]scanResult{
+		child: {Status: "duplicate", ItemKey: "BOOK2345", Title: "The Book"},
+		alone: {Status: "duplicate", ItemKey: "ALNE2345", Title: "scan.pdf"},
+		other: {Status: "unidentified"},
+	} {
+		got, err := classifyPDFWithErr(context.Background(), path, idx, nil)
+		if err != nil || got.Status != want.Status || got.ItemKey != want.ItemKey || got.Title != want.Title {
+			t.Errorf("%s = %+v, err = %v; want %+v", filepath.Base(path), got, err, want)
+		}
 	}
 }

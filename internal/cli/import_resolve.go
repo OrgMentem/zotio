@@ -273,6 +273,10 @@ func resolveImportManifestEntry(ctx context.Context, path string, idx libraryDOI
 		entry.Identifier = res.DOI
 	}
 
+	if res.sameFile {
+		entry.Note = importStoredFileNote
+	}
+
 	var resolveErr error
 	if entry.Action == "create" {
 		// A "create" action means classifyPDF found a DOI: "new" is only
@@ -297,6 +301,8 @@ func resolveImportManifestEntry(ctx context.Context, path string, idx libraryDOI
 	}
 	return importManifestEntryResolution{Entry: entry, Err: resolveErr}, nil
 }
+
+const importStoredFileNote = "the library already stores this file"
 
 type importManifestRefreshSource struct {
 	Index      int
@@ -325,6 +331,15 @@ func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m import
 	sources := make([]importManifestRefreshSource, 0, len(m.Entries))
 	for i := range m.Entries {
 		entry := &m.Entries[i]
+		if entry.Action == "recognize" && entry.Path != "" {
+			// An apply since then may have stored it. A file that cannot be
+			// read fails there with its own reason.
+			if same, err := idx.storedFile(entry.Path); err == nil && same.key != "" {
+				entry.Classification, entry.Action, entry.Status = "duplicate", manifestActionForStatus("duplicate"), "resolved"
+				entry.MatchedKey, entry.Title, entry.Note = same.key, same.title, importStoredFileNote
+			}
+			continue
+		}
 		if entry.Action != "create" || entry.Identifier == "" {
 			continue
 		}

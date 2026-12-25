@@ -290,6 +290,9 @@ func importPDFOp(cmd *cobra.Command, flags *rootFlags, conn *connector.Client, p
 func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connector.Client, path, label string, index int, opts importPDFOptions) mutation.Op {
 	kind := importPDFCreateKind
 	changes := []mutation.Change{{Field: "pdf", Add: label}}
+	if opts.Duplicate.sameFile && opts.OnDuplicate == "attach" {
+		opts.OnDuplicate = "skip" // the item has this very file
+	}
 	if isImportPDFDuplicate(opts.Duplicate) {
 		changes = append(changes, mutation.Change{Field: "duplicate", Add: map[string]any{
 			"item_key": opts.Duplicate.ItemKey,
@@ -339,6 +342,9 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 						DOI:           opts.Duplicate.DOI,
 						DuplicateOf:   opts.Duplicate.ItemKey,
 						DuplicateNote: fmt.Sprintf("DOI %s already has an item %s (%s); not creating a duplicate (use --on-duplicate attach or create to override)", opts.Duplicate.DOI, opts.Duplicate.ItemKey, pdfNote),
+					}
+					if opts.Duplicate.sameFile {
+						result.DuplicateNote = fmt.Sprintf("the library already stores this file in item %s; not creating a duplicate (use --on-duplicate create to override)", opts.Duplicate.ItemKey)
 					}
 					if opts.Collection != "" || opts.SessionCollection != "" {
 						result.CollectionNote = "not filed: skipped duplicate, no new item was created"
@@ -449,7 +455,11 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 			if isImportPDFDuplicate(opts.Duplicate) && opts.OnDuplicate == "create" {
 				result.DOI = opts.Duplicate.DOI
 				result.DuplicateOf = opts.Duplicate.ItemKey
-				result.DuplicateNote = fmt.Sprintf("DOI %s matched existing item %s; created a new item because --on-duplicate create was requested", opts.Duplicate.DOI, opts.Duplicate.ItemKey)
+				matched := "DOI " + opts.Duplicate.DOI
+				if opts.Duplicate.sameFile {
+					matched = "this file"
+				}
+				result.DuplicateNote = fmt.Sprintf("%s matched existing item %s; created a new item because --on-duplicate create was requested", matched, opts.Duplicate.ItemKey)
 			}
 			// Filed only after getRecognizedItem, which waits for recognition:
 			// updating the session earlier would file the PDF, not the parent
