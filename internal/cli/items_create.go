@@ -63,6 +63,9 @@ governs only Web API requests and does not pace connector calls.`,
 			if keyed && flags.via == "connector" {
 				return usageErr(fmt.Errorf("the desktop connector cannot honor client item keys; use --via web"))
 			}
+			if err := refuseConnectorUnsavable(flags, body); err != nil {
+				return err
+			}
 			keyedAuto := keyed && (flags.via == "" || flags.via == "auto")
 			connectorBypassed := false
 			render := func(env mutation.Envelope, err error) error {
@@ -282,7 +285,43 @@ func itemsCreateConnectorBatch(flags *rootFlags, via string, items []map[string]
 		}
 		return nil, nil
 	}
+	if _, reason := connectorUnsavable(items); reason != "" {
+		return nil, nil
+	}
 	return items, nil
+}
+
+// refuseConnectorUnsavable refuses an item the connector cannot save when the
+// caller asked for the connector, by --via or by a save target the Web API does
+// not have. Other runs take the Web route instead.
+func refuseConnectorUnsavable(flags *rootFlags, items []map[string]any) error {
+	if flags.via != "connector" && (flags.via == "web" || strings.TrimSpace(flags.connectorTarget) == "") {
+		return nil
+	}
+	index, reason := connectorUnsavable(items)
+	if reason == "" {
+		return nil
+	}
+	return usageErr(fmt.Errorf("%s: the desktop connector cannot save %s; use --via web without --connector-target", itemsCreatePosition(index, ""), reason))
+}
+
+// connectorUnsavable finds the first item that Zotero's connector would accept
+// and then store differently: it ignores parentItem and relations, and skips an
+// attachment it cannot download.
+func connectorUnsavable(items []map[string]any) (int, string) {
+	for i, item := range items {
+		if parent, _ := item["parentItem"].(string); parent != "" {
+			return i, "a child item under its parent"
+		}
+		if relations, _ := item["relations"].(map[string]any); len(relations) > 0 {
+			return i, "an item's relations"
+		}
+		switch item["itemType"] {
+		case "attachment", "annotation":
+			return i, fmt.Sprintf("an item of type %v", item["itemType"])
+		}
+	}
+	return 0, ""
 }
 
 // itemsCreateBatch retains the first diagnostic of each kind. Unknown outcomes
@@ -780,6 +819,10 @@ func prepareItemsCreateObject(index int, item map[string]any) (map[string]any, b
 		if err := validateKeyArg("item", key); err != nil {
 			return nil, false, fmt.Errorf("index %d: %w", index, err)
 		}
+	}
+	// Zotero desktop saves an object without a type as an empty web page.
+	if itemType, _ := item["itemType"].(string); strings.TrimSpace(itemType) == "" {
+		return nil, false, usageErr(fmt.Errorf("%s: \"itemType\" is missing; every item needs one, such as \"journalArticle\"", itemsCreatePosition(index, key)))
 	}
 	if version, present := item["version"]; present && (!hasKey || !isItemsCreateZeroVersion(version)) {
 		raw, err := json.Marshal(version)

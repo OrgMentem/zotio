@@ -278,3 +278,71 @@ func TestPrepareItemsCreateObjectTrimsTags(t *testing.T) {
 		t.Errorf("blank tag = %v, want a usage error", err)
 	}
 }
+
+func TestWritesRefuseInputsThatDoSomethingElse(t *testing.T) {
+	file := writeUploadFixture(t, "paper.pdf", []byte(uploadFixturePDF))
+	flags := semanticsFlags()
+	connectorFlags := semanticsFlags()
+	connectorFlags.via = "connector"
+	for _, tc := range []struct {
+		name, mention string
+		cmd           *cobra.Command
+		args          []string
+	}{
+		{"move to an unset variable", "--to must not be empty", newItemsMoveCmd(flags), []string{"ITEMAB23", "--from", "CQLLAB23", "--to", ""}},
+		{"move from an unset variable", "--from must not be empty", newItemsMoveCmd(flags), []string{"ITEMAB23", "--to", "CQLLAB23", "--from", ""}},
+		{"linked file on a trashed item", "in the trash", newAttachmentsAddCmd(flags), []string{"TRSHAB23", file, "--attach-mode", "linked-file"}},
+		{"stored file on a trashed item", "in the trash", newAttachmentsAddCmd(flags), []string{"TRSHAB23", file}},
+		{"create without a type", "itemType", newItemsCreateCmd(flags), []string{"--items", `{"items":[{"itemType":"book"}]}`}},
+		{"delete a tag with an operator", "reads as OR", newTagsDeleteCmd(flags), []string{"a || b"}},
+		{"rename a tag with an operator", "reads as OR", newTagsRenameCmd(flags), []string{"--from", "a || b", "--to", "c"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubZoteroFileStorage(t, "", true)
+			writes := semanticsServer(t, map[string]string{
+				"/items/ITEMAB23":          `{"key":"ITEMAB23","version":7,"data":{"itemType":"book","collections":["CQLLAB23"]}}`,
+				"/items/TRSHAB23":          `{"key":"TRSHAB23","version":7,"data":{"itemType":"book","deleted":1}}`,
+				"/items/TRSHAB23/children": `[]`,
+				"/items":                   `[]`,
+			})
+			out, err := runSemanticsCmd(tc.cmd, "", tc.args...)
+			if err == nil || len(writes()) != 0 || !strings.Contains(err.Error()+out, tc.mention) {
+				t.Fatalf("err = %v, writes = %+v, want a refusal naming %q; out=%s", err, writes(), tc.mention, out)
+			}
+		})
+	}
+}
+
+// Zotero's connector ignores parentItem and relations and still answers 201.
+func TestItemsCreateKeepsChildItemsOffTheConnector(t *testing.T) {
+	for name, item := range map[string]map[string]any{
+		"child note": {"itemType": "note", "parentItem": "ABCD2345", "note": "x"},
+		"relations":  {"itemType": "book", "title": "T", "relations": map[string]any{"dc:relation": "http://zotero.org/users/1/items/ABCD2345"}},
+		"attachment": {"itemType": "attachment", "linkMode": "linked_url", "url": "https://example.org"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			items := []map[string]any{{"itemType": "book", "title": "plain"}, item}
+			if got, err := itemsCreateConnectorBatch(&rootFlags{via: "auto"}, "connector", items); got != nil || err != nil {
+				t.Errorf("auto = %v, %v; want the Web route", got, err)
+			}
+			input, err := json.Marshal(items)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, flags := range []*rootFlags{{via: "connector"}, {via: "auto", connectorTarget: "C5"}} {
+				for _, flags.yes = range []bool{false, true} {
+					isolateItemsCreateConnectorEnv(t)
+					flags.asJSON, flags.maxChanges = true, -1
+					fixture := newItemsCreateConnectorFixture(t, nil, 0)
+					flags.configPath = testConfigFile(t, "http://127.0.0.1:23119/api/users/0")
+					if _, err := runItemsCreate(t, flags, "--items", string(input)); err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "index 1") || fixture.saveItems != 0 {
+						t.Errorf("via %s, target %q, yes %v = %v, %d saves; want a usage error for index 1", flags.via, flags.connectorTarget, flags.yes, err, fixture.saveItems)
+					}
+				}
+			}
+		})
+	}
+	if got, err := itemsCreateConnectorBatch(&rootFlags{}, "connector", []map[string]any{{"itemType": "note", "note": "x", "relations": map[string]any{}}}); len(got) != 1 || err != nil {
+		t.Errorf("standalone note = %v, %v; want the connector route", got, err)
+	}
+}
