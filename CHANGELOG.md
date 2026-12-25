@@ -315,6 +315,48 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **A small crafted file or page can no longer stall an import.** Macros, shared
   fields and nested or unclosed markup have limits.
 
+- **An audit refuses a library that is only partly synced.** `items audit`, `items
+  duplicates`, `items authors`, `items bibcheck`, `items retract-check`, `items
+  venues`, `items stale`, `items citekey-conflicts`, `items missing-pdf`, `items
+  unfiled`, `items related`, `tags audit`, `tags inventory`, `creators audit`,
+  `library wrapped` and their fix commands exit 9 when the first items sync has not
+  finished. They reported zeros, or part of the library, with exit 0. `library
+  health` warns there and never writes a baseline from it, and `zotero://health`
+  answers `synced: false`.
+
+- **Manuscript citations are read more completely.** `items bibcheck` and `items
+  bibliography --manuscript` read the natbib, biblatex, csquotes, REVTeX and
+  apacite commands, and Pandoc keys with accents and `@{...}`. They no longer read
+  Quarto and pandoc-crossref labels, URLs, HTML comments, `\verb` text or macro
+  parameters as citations. A `%` inside `\url{}` no longer hides the rest of the
+  line. A `--fail-on` gate can therefore report more or fewer findings.
+
+- **An empty `--keys-from` no longer widens `tags audit fix`** to the whole
+  library. It is refused with exit 2.
+
+- **Suggested commands name their group.** Commands from `creators audit`, `items
+  audit`, `items bibcheck`, `items preprint-check` and `collections gaps` carry
+  `--group` when the run did.
+
+- **`creators audit` and `creators rename` handle more names.** A one-word name is
+  written in the single field; Zotero refused it before. A comma means "Last,
+  First" unless a suffix such as Jr. or Ph.D. follows. Variants are found whatever
+  the item order, and `--orcid` no longer exits 13 for a DOI that CrossRef does not
+  hold.
+
+- **`collections gaps` and `import discover` read Semantic Scholar references
+  again.** Every answer with a CorpusId failed to decode.
+
+- **`items preprint-check` says when `--limit` left preprints unchecked**, and
+  preprints of other servers no longer use up the limit of `fix`.
+
+- **`library health --badge` prints a badge for every refused run.**
+
+- **Smaller audit fixes.** `collections stats --csv` and `--plain` are refused,
+  because they printed the venues only. `library stats` counts "1498-1501" as 1498.
+  `schema new-item-template --item-type note` works. Audits remove control
+  characters from library text and offer no command to copy for such a name.
+
 - **The citation check fits each item type.** `missing_citation` no longer flags
   complete cases, statutes, emails, patents and podcasts, and does not require an
   author on legal sources. It now requires a book title on book sections. A
