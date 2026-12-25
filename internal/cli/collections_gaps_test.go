@@ -95,7 +95,7 @@ func TestBuildCollectionGapsReportRanksExcludesAndLooksUpOnlyTopTitles(t *testin
 	if err != nil {
 		t.Fatalf("buildCollectionGapsReportWithCache: %v", err)
 	}
-	wantSummary := collectionGapsSummary{ItemsScanned: 1, ReferencesSeen: 5, UniqueCitedDOIs: 4, AlreadyInLibrary: 1, Gaps: 3}
+	wantSummary := collectionGapsSummary{ItemsTotal: 1, ItemsScanned: 1, ReferencesSeen: 5, UniqueCitedDOIs: 4, AlreadyInLibrary: 1, Gaps: 3}
 	if report.Summary != wantSummary {
 		t.Fatalf("summary = %+v, want %+v", report.Summary, wantSummary)
 	}
@@ -390,5 +390,52 @@ func TestCollectionsGapsSaysWhenLimitLeavesItemsUnscanned(t *testing.T) {
 		if got := stderr.String(); !strings.Contains(got, "2 of 3 DOI-bearing collection items") {
 			t.Errorf("json=%v: stderr = %q, want the unscanned count", asJSON, got)
 		}
+	}
+}
+
+// JSON readers do not see the stderr warning, so the summary carries the
+// collection's DOI item total. A --limit cut alone stays a complete, exit 0 run.
+func TestCollectionsGapsJSONReportsItemsTotal(t *testing.T) {
+	seedCommandMirror(t, true,
+		`{"key":"S1","data":{"key":"S1","itemType":"journalArticle","DOI":"10.1000/s1","collections":["COL"]}}`,
+		`{"key":"S2","data":{"key":"S2","itemType":"journalArticle","DOI":"10.1000/s2","collections":["COL"]}}`,
+		`{"key":"S3","data":{"key":"S3","itemType":"journalArticle","DOI":"10.1000/s3","collections":["COL"]}}`,
+		`{"key":"NODOI","data":{"key":"NODOI","itemType":"book","collections":["COL"]}}`,
+		`{"key":"ELSEWHERE","data":{"key":"ELSEWHERE","itemType":"journalArticle","DOI":"10.1000/elsewhere"}}`,
+	)
+	stubGapProviders(t, `[{"cited":"10.1000/gap"}]`)
+
+	for _, tt := range []struct {
+		name, limit string
+		compact     bool
+		wantScanned int
+	}{
+		{name: "limited", limit: "1", wantScanned: 1},
+		{name: "limited_compact", limit: "1", compact: true, wantScanned: 1},
+		{name: "unlimited", limit: "0", wantScanned: 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := newCollectionsGapsCmd(&rootFlags{asJSON: true, compact: tt.compact, noCache: true})
+			var stdout, stderr bytes.Buffer
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			cmd.SetArgs([]string{"COL", "--limit", tt.limit})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			var got struct {
+				Summary    map[string]int `json:"summary"`
+				Incomplete *bool          `json:"incomplete"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+				t.Fatalf("decode %q: %v", stdout.String(), err)
+			}
+			if got.Summary["items_total"] != 3 || got.Summary["items_scanned"] != tt.wantScanned {
+				t.Errorf("summary = %v, want items_total 3 and items_scanned %d", got.Summary, tt.wantScanned)
+			}
+			if got.Incomplete == nil || *got.Incomplete {
+				t.Errorf("incomplete = %v, want false", got.Incomplete)
+			}
+		})
 	}
 }
