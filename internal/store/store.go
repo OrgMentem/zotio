@@ -2122,7 +2122,7 @@ func (s *Store) SearchContext(ctx context.Context, query string, limit int) ([]j
 		 ORDER BY rank
 		 LIMIT ?`,
 		// ftsMatchQuery preserves documented boolean operators and phrases.
-		ftsMatchQuery(query), limit,
+		ftsContentQuery(query), limit,
 	)
 	if err != nil {
 		return nil, err
@@ -2157,7 +2157,7 @@ func (s *Store) SearchByTypeContext(ctx context.Context, query, resourceType str
 		 WHERE resources_fts MATCH ? AND f.resource_type = ?
 		 ORDER BY rank
 		 LIMIT ?`,
-		ftsMatchQuery(query), resourceType, limit,
+		ftsContentQuery(query), resourceType, limit,
 	)
 	if err != nil {
 		return nil, err
