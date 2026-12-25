@@ -16,6 +16,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -677,6 +678,7 @@ type itemsCreateConnectorFixture struct {
 	surfaced       []itemsCreateFixtureItem
 	earlier        []itemsCreateFixtureItem // in the library before the save
 	groupSelected  bool
+	shifted        bool // a row moves to the next page while the pages are read
 	saveItems      int
 	updateSessions int
 	savedIDs       []string
@@ -756,7 +758,7 @@ func newItemsCreateConnectorFixture(t *testing.T, surfaced []itemsCreateFixtureI
 			w.Header().Set("Last-Modified-Version", "1")
 			_ = json.NewEncoder(w).Encode([]any{})
 		case "/api/users/0/items/top":
-			// connectorSaveMark.confirm's per-item key recovery. Its sorted,
+			// the key recovery after a save, once for the batch. Its sorted,
 			// bounded shape is what keeps recovery from matching a stale
 			// same-title item, so record the exact request it sends.
 			// The read before the save finds only what was there earlier.
@@ -767,7 +769,13 @@ func newItemsCreateConnectorFixture(t *testing.T, surfaced []itemsCreateFixtureI
 			}
 			rows := []any{}
 			added := time.Now().UTC().Format(time.RFC3339)
-			for _, item := range visible {
+			start, _ := strconv.Atoi(r.URL.Query().Get("start"))
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			if fixture.shifted && start > 0 {
+				start--
+			}
+			visible = visible[min(start, len(visible)):]
+			for _, item := range visible[:min(limit, len(visible))] {
 				rows = append(rows, map[string]any{
 					"key": item.key, "title": item.title,
 					"itemType": "journalArticle", "dateAdded": added,
@@ -948,8 +956,8 @@ func TestItemsCreateConnectorBatchSaveItemsErrorIsReconciled(t *testing.T) {
 			if fixture.updateSessions != 0 {
 				t.Fatalf("updateSession requests = %d, want 0 -- no filing runs after a SaveItems error", fixture.updateSessions)
 			}
-			if len(fixture.recoveryReqs) != len(created) {
-				t.Fatalf("key-recovery requests = %v, want one per item in the failed save", fixture.recoveryReqs)
+			if len(fixture.recoveryReqs) != 1 {
+				t.Fatalf("key-recovery requests = %v, want one for the whole failed save", fixture.recoveryReqs)
 			}
 		})
 	}
@@ -1190,11 +1198,11 @@ func TestItemsCreateConnectorBatchFilingFailureIsAppliedAndJournaled(t *testing.
 			if fixture.saveSession == "" || fixture.saveSession != fixture.filedSession {
 				t.Fatalf("updateSession sessionID = %q, want the saveItems session %q", fixture.filedSession, fixture.saveSession)
 			}
-			// Key recovery is one sorted, bounded lookup per committed item; the
+			// Key recovery is one sorted, bounded lookup for the batch; the
 			// recovery window is collapsed to zero above, so it cannot re-poll.
-			wantRecovery := fmt.Sprintf("GET /api/users/0/items/top?direction=desc&limit=%d&sort=dateAdded", recentItemLookupLimit)
-			if len(fixture.recoveryReqs) != len(created) {
-				t.Fatalf("key-recovery requests = %v, want one per committed item (%d)", fixture.recoveryReqs, len(created))
+			wantRecovery := fmt.Sprintf("GET /api/users/0/items/top?direction=desc&limit=%d&sort=dateAdded&start=0", recentItemLookupLimit)
+			if len(fixture.recoveryReqs) != 1 {
+				t.Fatalf("key-recovery requests = %v, want one for the batch", fixture.recoveryReqs)
 			}
 			for _, req := range fixture.recoveryReqs {
 				if req != wantRecovery {
@@ -1851,5 +1859,51 @@ func TestItemsCreateConnectorMaxFailuresStillReportsDispatchedMember(t *testing.
 	first, second := env.Result.Items[0], env.Result.Items[1]
 	if first.Status != "conflict" || second.Status != "applied" || second.Key != "SAVEIT02" {
 		t.Fatalf("items = %+v, want first conflict and second applied under SAVEIT02, not not_attempted", env.Result.Items)
+	}
+}
+
+// Keys past the first page of recent items must be found too, in one recovery
+// window for the batch.
+func TestItemsCreateConnectorFindsTheKeysOfALargeBatch(t *testing.T) {
+	isolateItemsCreateConnectorEnv(t)
+	const total = 2*recentItemLookupLimit + 5
+	var created []itemsCreateFixtureItem
+	var input []map[string]any
+	for i := range total {
+		created = append(created, itemsCreateFixtureItem{key: fmt.Sprintf("BATCH%03d", i), title: fmt.Sprintf("Item %d", i)})
+		input = append(input, map[string]any{"itemType": "journalArticle", "title": created[i].title})
+	}
+	// Two items that nothing tells apart get no key, and cost no wait.
+	created = append(created, itemsCreateFixtureItem{key: "TWINAAA2", title: "Twin"}, itemsCreateFixtureItem{key: "TWINBBB2", title: "Twin"})
+	input = append(input, map[string]any{"itemType": "journalArticle", "title": "Twin"}, map[string]any{"itemType": "journalArticle", "title": "twin"})
+	fixture := newItemsCreateConnectorFixture(t, created, 0)
+	fixture.shifted = true
+	body, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := &rootFlags{
+		asJSON: true, yes: true, via: "connector", maxChanges: -1,
+		timeout: 5 * time.Second, configPath: testConfigFile(t, "http://127.0.0.1:23119/api/users/0"),
+	}
+	out, err := runItemsCreate(t, flags, "--items", string(body))
+	if err != nil {
+		t.Fatalf("items create: %v; %s", err, out)
+	}
+	var env mutation.Envelope
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatal(err)
+	}
+	for i, item := range env.Result.Items {
+		want := ""
+		if i < total {
+			want = created[i].key
+		}
+		if got, _ := item.Reason.(map[string]any)["key"].(string); got != want {
+			t.Fatalf("item %d key = %q, want %q", i, got, want)
+		}
+	}
+	if len(fixture.recoveryReqs) != 3 {
+		t.Errorf("key-recovery requests = %d, want the 3 pages once", len(fixture.recoveryReqs))
 	}
 }

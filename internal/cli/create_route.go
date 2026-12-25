@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -539,6 +540,71 @@ func (m connectorSaveMark) confirm(ctx context.Context, flags *rootFlags, item m
 			return "", 0, err
 		}
 	}
+}
+
+// confirmAll finds the keys of every item of one save, "" where there is no
+// single match. All items share one recovery window and one read per poll:
+// confirming a large batch item by item would wait that window for each. Items
+// of the same title and type cannot be told apart, so none of them gets a key.
+func (m connectorSaveMark) confirmAll(ctx context.Context, flags *rootFlags, items []map[string]any) []string {
+	keys := make([]string, len(items))
+	if m.err != nil {
+		return keys
+	}
+	c, err := flags.newClient()
+	if err != nil {
+		return keys
+	}
+	c.SetContext(ctx)
+	type identity struct{ title, itemType string }
+	identify := func(title, itemType string) identity {
+		return identity{strings.ToLower(strings.TrimSpace(title)), itemType}
+	}
+	waiting := make(map[identity]int, len(items)) // index of the one item with this identity
+	twins := make(map[identity]bool)
+	for i, item := range items {
+		title, _ := item["title"].(string)
+		itemType, _ := item["itemType"].(string)
+		id := identify(title, itemType)
+		if id.title == "" || itemType == "" || twins[id] {
+			continue
+		}
+		if _, seen := waiting[id]; seen {
+			delete(waiting, id)
+			twins[id] = true
+			continue
+		}
+		waiting[id] = i
+	}
+	deadline := time.Now().Add(connectorCreateRecoveryWindow)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	for len(waiting) > 0 {
+		// One failed read is no answer; the next poll asks again.
+		recent, _ := recentTopItemsSince(c, m.after)
+		found := make(map[identity][]string)
+		for _, item := range recent {
+			// An item added between two page reads moves a row to the next
+			// page, so one key can be listed twice.
+			id := identify(item.title, item.itemType)
+			if !m.prior[item.key] && !slices.Contains(found[id], item.key) {
+				found[id] = append(found[id], item.key)
+			}
+		}
+		for id, i := range waiting {
+			if len(found[id]) == 1 {
+				keys[i] = found[id][0]
+			}
+			if len(found[id]) > 0 {
+				delete(waiting, id)
+			}
+		}
+		if len(waiting) == 0 || time.Now().After(deadline) || sleepWithContext(ctx, connectorCreateRecoveryInterval) != nil {
+			break
+		}
+	}
+	return keys
 }
 
 // connectorCreateRecoveryWindow bounds the wait for a connector-created item to

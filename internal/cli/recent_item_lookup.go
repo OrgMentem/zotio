@@ -13,8 +13,8 @@ import (
 	"zotio/internal/client"
 )
 
-// How far back through recently added top-level items to look. Generous enough
-// for a batch, small enough that an unrelated same-title item cannot collide.
+// How far back through recently added top-level items a single lookup goes, and
+// the page size where a batch reads its whole time window (recentTopItemsSince).
 const recentItemLookupLimit = 50
 
 // Slack subtracted from the pre-write wall clock before comparing against
