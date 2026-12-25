@@ -9,6 +9,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -389,7 +390,7 @@ func itemFromEmbeddedMeta(page pageContent, article map[string]any, rawURL, acce
 	metas := page.metas
 	title := firstMeta(metas, "citation_title")
 	if title == "" && article != nil {
-		title = jsonldTitle(article)
+		title = jsonldPageTitle(article, cmp.Or(firstMeta(metas, "og:title"), page.title))
 	}
 	if title == "" {
 		title = firstMeta(metas, "og:title", "dc.title", "twitter:title")
@@ -583,11 +584,25 @@ func pagesFromMeta(metas map[string][]string, article map[string]any) string {
 // JSON-LD authors, then dc.creator tags (repeated tags become multiple
 // authors).
 func creatorsFromMeta(metas map[string][]string, article map[string]any) []map[string]any {
-	names := metas["citation_author"]
-	if len(names) == 0 {
-		names = metas["citation_authors"]
+	if creators := creatorsFromNames(metas["citation_author"]); len(creators) > 0 {
+		return creators
 	}
-	if creators := creatorsFromNames(names); len(creators) > 0 {
+	if creators := creatorsFromNames(metas["citation_authors"]); len(creators) > 0 {
+		if firstMeta(metas, "citation_pmid") == "" || strings.Contains(strings.Join(metas["citation_authors"], ";"), ",") {
+			return creators
+		}
+		// PubMed lists its authors as "Watson JD;Crick FH". Elsewhere "Wei LI"
+		// ends in the family name.
+		creators = creators[:0]
+		for _, name := range splitAndTrim(strings.Join(metas["citation_authors"], ";"), ";") {
+			creator := parseCreatorName(name)
+			if last, initials, ok := splitPubmedName(name); ok && initials == strings.ToUpper(initials) {
+				creator = importCreator("author", initials, last)
+			}
+			if creator != nil {
+				creators = append(creators, creator)
+			}
+		}
 		return creators
 	}
 	if article != nil {
@@ -632,7 +647,21 @@ func parseCreatorName(name string) map[string]any {
 	return splitCreatorName(name)
 }
 
+// organisationNameRE matches a word that only the name of a group holds.
+var organisationNameRE = regexp.MustCompile(`(?:^|\s)(?:Collaborations?|Consortium|Organi[sz]ation|Association|Committee|Institute|University|Society|Foundation|Agency|Commission|Ministry|Department|Working Group|Study Group|Task Force)(?:\s|$)`)
+
+// familyFirstNameRE matches a Chinese or Japanese name, which is written with
+// the family name first. Korean writes foreign names in Hangul too, given name
+// first, and its own without a space.
+var familyFirstNameRE = regexp.MustCompile(`^(\p{Han}+)[ \x{3000}]([\p{Han}\p{Hiragana}\p{Katakana}]+)$`)
+
 func splitCreatorName(name string) map[string]any {
+	if organisationNameRE.MatchString(name) && !strings.Contains(name, ",") {
+		return importCreator("author", "", name)
+	}
+	if m := familyFirstNameRE.FindStringSubmatch(name); m != nil {
+		return importCreator("author", m[2], m[1])
+	}
 	if comma := strings.Index(name, ","); comma >= 0 {
 		return importCreator("author", name[comma+1:], name[:comma])
 	}
@@ -1098,6 +1127,17 @@ func jsonldArticleType(m map[string]any) string {
 
 func jsonldTitle(article map[string]any) string {
 	return jsonldString(article, "headline", "name")
+}
+
+// jsonldPageTitle is jsonldTitle, except for a page that is itself titled by the
+// entity's name: Wikipedia puts its short description into headline.
+func jsonldPageTitle(article map[string]any, pageTitle string) string {
+	name, title := jsonldString(article, "name"), jsonldTitle(article)
+	pageTitle = strings.ToLower(pageTitle)
+	if name != "" && strings.HasPrefix(pageTitle, strings.ToLower(name)) && !strings.Contains(pageTitle, strings.ToLower(title)) {
+		return name
+	}
+	return title
 }
 
 func jsonldString(m map[string]any, keys ...string) string {

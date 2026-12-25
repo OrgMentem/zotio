@@ -36,7 +36,8 @@ type crossRefWork struct {
 	Reference      []crossRefReference `json:"reference"`
 	// Publisher backs the `book` arm of the citation-core check, whose
 	// predicate requires a publisher that no other CrossRef field carries.
-	Publisher string `json:"publisher"`
+	Publisher string   `json:"publisher"`
+	ISBN      []string `json:"ISBN"`
 	// Volume, Issue and Page are the render-critical fields: a reference can be
 	// fully identified and still print as "Author (2020). Title. Journal." with
 	// no volume and no page range. CrossRef is the only honest oracle for them,
@@ -331,6 +332,13 @@ func crossRefItemFromWork(work crossRefWork, fallbackDOI string) map[string]any 
 		if containerTitle := firstCrossRefString(work.ContainerTitle, ""); containerTitle != "" {
 			setCrossRefContainerTitle(item, containerTitle)
 		}
+	}
+	switch item["itemType"] {
+	case "book", "bookSection", "conferencePaper":
+		setImportField(item, "publisher", html.UnescapeString(work.Publisher))
+		setImportField(item, "ISBN", strings.Join(work.ISBN, " "))
+	case "thesis", "report", "dataset":
+		setImportField(item, "publisher", html.UnescapeString(work.Publisher))
 	}
 	// Include the abstract (CrossRef returns JATS XML).
 	if abstract := stripJATS(work.Abstract); abstract != "" {
