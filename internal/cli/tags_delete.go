@@ -26,6 +26,11 @@ func tagsDeleteCarrierKeys(c *client.Client, tagNames []string, limit int) ([]st
 	if limit > 100 {
 		limit = 100
 	}
+	for _, tagName := range tagNames {
+		if err := refuseTagOrOperator(tagName); err != nil {
+			return nil, 0, err
+		}
+	}
 	seen := map[string]struct{}{}
 	var keys []string
 	matched := 0
@@ -63,6 +68,15 @@ func tagsDeleteCarrierKeys(c *client.Client, tagNames []string, limit int) ([]st
 		}
 	}
 	return keys, matched, nil
+}
+
+// refuseTagOrOperator refuses a name that Zotero's tag filter reads as "a OR b".
+// It has no escape, so the query would miss the items that carry the tag.
+func refuseTagOrOperator(name string) error {
+	if !tagOrOperatorRE.MatchString(name) {
+		return nil
+	}
+	return usageErr(fmt.Errorf("tag %q contains ' || ', which Zotero's tag search reads as OR, so its items cannot be found by tag; use 'zotio items tags remove' and 'zotio items tags add' with item keys", name))
 }
 
 // zoteroLiteralTagQuery returns name as a value for the /items `tag` filter
