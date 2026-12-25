@@ -298,6 +298,9 @@ func TestVaultBlocksTreatLoneCRAsLineBreak(t *testing.T) {
 	if want := vaultAbstractBegin + "\n> [!abstract]\n> a\n> \n> b\n> c\n" + vaultAbstractEnd; block != want {
 		t.Errorf("abstract block = %q, want %q", block, want)
 	}
+	if title := managedTitleBlock(vaultMeta{Title: "a\r\n# b"}); title != vaultTitleBegin+"\n# a # b\n"+vaultTitleEnd {
+		t.Errorf("title block = %q", title)
+	}
 	if line := renderAnnotationLine("", annotationSummary{Text: "x\r# y", Comment: "z\r- w"}); line != "- x # y\n  - Note: z - w\n" {
 		t.Errorf("annotation line = %q", line)
 	}
