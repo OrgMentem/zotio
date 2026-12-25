@@ -662,6 +662,14 @@ func recentTopItemsSince(c *client.Client, floor time.Time) ([]recentTopItem, er
 	}
 }
 
+// recentParentsCache keeps one read of the recent items for all the entries of
+// a session: SaveItems created every parent before the first file went out, and
+// reading them again for each entry costs a session of 1,000 PDFs hours.
+type (
+	recentParentsKey   struct{}
+	recentParentsCache struct{ items []recentTopItem }
+)
+
 // snapshotRecentParents records, just before a connector save, every
 // top-level item already added inside the window that starts at floor. None of
 // them can be the parent that save creates, so recovery never binds a write to
@@ -705,14 +713,22 @@ func confirmStoredConnectorKeys(ctx context.Context, flags *rootFlags, item map[
 	if routeDeadline, ok := ctx.Deadline(); ok && routeDeadline.Before(deadline) {
 		deadline = routeDeadline
 	}
+	cache, shared := ctx.Value(recentParentsKey{}).(*recentParentsCache)
+	if !shared {
+		cache = &recentParentsCache{}
+	}
 	var lastChildErr error
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", "", parentMatches, fileMatches, err
 		}
-		recent, err := recentTopItemsSince(local, createdAfter)
-		if err != nil {
-			return "", "", 0, 0, err
+		recent := cache.items
+		cached := recent != nil
+		if !cached {
+			if recent, err = recentTopItemsSince(local, createdAfter); err != nil {
+				return "", "", 0, 0, err
+			}
+			cache.items = recent
 		}
 		parents := make([]string, 0, len(recent))
 		for _, candidate := range recent {
@@ -756,6 +772,10 @@ func confirmStoredConnectorKeys(ctx context.Context, flags *rootFlags, item map[
 				return "", "", parentMatches, fileMatches, lastChildErr
 			}
 			return "", "", parentMatches, fileMatches, fmt.Errorf("the manifest PDF from this source URL did not appear under a recent matching parent within %s", storedConnectorRecoveryTimeout)
+		}
+		cache.items = nil
+		if cached {
+			continue // the parent may have appeared since that read
 		}
 		if err := sleepWithContext(ctx, connectorReparentPollInterval); err != nil {
 			return "", "", parentMatches, fileMatches, err
@@ -1589,6 +1609,7 @@ func (s *importApplyConnectorSession) run() {
 			return
 		}
 	}
+	ctx = context.WithValue(ctx, recentParentsKey{}, &recentParentsCache{})
 	for i, entry := range batch {
 		source, err := openVerifiedAttachmentSource(requests[i])
 		if err != nil {
