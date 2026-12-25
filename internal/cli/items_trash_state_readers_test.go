@@ -29,7 +29,8 @@ func TestMirrorReadersSkipItemsInTheTrash(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.UpsertBatch("items-trash", []json.RawMessage{json.RawMessage(gone), json.RawMessage(pdf)}); err != nil {
+	// UpsertKeyed, as mirrorTrashedItem does it: the live rows stay.
+	if _, err := db.UpsertKeyed("items-trash", []string{"GONE", "GONEPDF"}, []json.RawMessage{json.RawMessage(gone), json.RawMessage(pdf)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SaveSyncState("items", "", 3); err != nil {
