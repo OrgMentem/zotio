@@ -218,6 +218,8 @@ sidecar; continue it with --yes --resume, which skips the completed steps.`,
 				if renderErr := renderWorkflowRunReport(cmd, flags, report); renderErr != nil {
 					return renderErr
 				}
+			} else {
+				printWorkflowRunWarnings(cmd, report)
 			}
 			return err
 		},
@@ -2702,10 +2704,12 @@ func renderWorkflowRunReport(cmd *cobra.Command, flags *rootFlags, report workfl
 		if label == "" {
 			label = "(root)"
 		}
+		// Arguments, reasons and errors can carry library or remote text.
+		label = sanitizeForTerminal(label)
 		if step.Error != "" {
-			fmt.Fprintf(out, "%d\t%s\t%s: %s\n", step.Index, label, step.Status, step.Error)
+			fmt.Fprintf(out, "%d\t%s\t%s: %s\n", step.Index, label, step.Status, sanitizeErrorForTerminal(step.Error))
 		} else if step.Reason != "" {
-			fmt.Fprintf(out, "%d\t%s\t%s (%s)\n", step.Index, label, step.Status, step.Reason)
+			fmt.Fprintf(out, "%d\t%s\t%s (%s)\n", step.Index, label, step.Status, sanitizeForTerminal(step.Reason))
 		} else {
 			fmt.Fprintf(out, "%d\t%s\t%s\n", step.Index, label, step.Status)
 		}
@@ -2716,17 +2720,21 @@ func renderWorkflowRunReport(cmd *cobra.Command, flags *rootFlags, report workfl
 				if err != nil {
 					return err
 				}
-				fmt.Fprintf(out, "  plan: %s\n", plan)
+				fmt.Fprintf(out, "  plan: %s\n", sanitizeErrorForTerminal(string(plan)))
 			} else if step.Output != "" {
-				fmt.Fprintln(out, step.Output)
+				fmt.Fprintln(out, sanitizeErrorForTerminal(step.Output))
 			}
 		}
 	}
-	// Warnings go to stderr, apart from the report on stdout.
-	for _, warning := range report.Warnings {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
-	}
+	printWorkflowRunWarnings(cmd, report)
 	return nil
+}
+
+// printWorkflowRunWarnings keeps warnings on stderr, apart from the report.
+func printWorkflowRunWarnings(cmd *cobra.Command, report workflowRunReport) {
+	for _, warning := range report.Warnings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", sanitizeForTerminal(warning))
+	}
 }
 
 func workflowRunFailureCount(report workflowRunReport) int {
