@@ -146,6 +146,9 @@ AND arms.`,
 		Annotations: map[string]string{"mcp:read-only": "false"},
 		Args:        cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireMirrorOnlySource(flags, cmd.CommandPath()); err != nil {
+				return err
+			}
 			if err := validateLimitFlag("--limit", flagLimit); err != nil {
 				return err
 			}

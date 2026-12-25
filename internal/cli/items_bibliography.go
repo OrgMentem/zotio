@@ -142,6 +142,10 @@ and line and exits 11.`,
 				return usageErr(fmt.Errorf("--follow-includes requires --manuscript"))
 			}
 
+			if err := requireLiveOnlySource(flags, cmd.CommandPath(), "the Zotero Web API"); err != nil {
+				return err
+			}
+
 			wc, err := webAPIReadClient(cmd, flags, "items bibliography")
 			if err != nil {
 				return err

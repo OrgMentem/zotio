@@ -527,3 +527,11 @@ func TestItemsSummarizeUnknownCollectionMatchesScope(t *testing.T) {
 		t.Fatalf("--collection: error = %v, output %s; --scope: error = %v; want the same refusal", err, out, scopeErr)
 	}
 }
+
+func TestItemsSummarizeRefusesLiveDataSource(t *testing.T) {
+	seedSummarizeScopeStore(t)
+	_, err := runSummarize(t, &rootFlags{asJSON: true, dataSource: "live"}, "S1")
+	if err == nil || ExitCode(err) != 2 {
+		t.Fatalf("error = %v, want a usage error", err)
+	}
+}

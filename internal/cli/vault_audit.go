@@ -57,6 +57,9 @@ key, so a missing or duplicated citekey renames or collides notes on the next
 		Args:        cobra.NoArgs,
 		Annotations: map[string]string{"mcp:read-only": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireMirrorOnlySource(flags, cmd.CommandPath()); err != nil {
+				return err
+			}
 			if err := requireTabularOutput(flags, cmd.CommandPath()); err != nil {
 				return err
 			}

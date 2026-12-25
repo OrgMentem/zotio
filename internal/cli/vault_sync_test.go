@@ -1176,3 +1176,17 @@ func TestVaultSyncUnknownCollectionMatchesScope(t *testing.T) {
 		t.Fatalf("--collection: error = %v; --scope: error = %v; want the same refusal", err, scopeErr)
 	}
 }
+
+func TestVaultMirrorReadersRefuseLiveDataSource(t *testing.T) {
+	seedVaultStore(t)
+	for _, newCmd := range []func(*rootFlags) *cobra.Command{newVaultSyncCmd, newVaultAuditCmd} {
+		cmd := newCmd(&rootFlags{asJSON: true, maxChanges: -1, dataSource: "live"})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs([]string{"--vault", t.TempDir()})
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		if err := cmd.Execute(); err == nil || ExitCode(err) != 2 {
+			t.Errorf("%s: error = %v, want a usage error", cmd.Name(), err)
+		}
+	}
+}
