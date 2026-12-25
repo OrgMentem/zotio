@@ -3493,7 +3493,7 @@ Examples:
 
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--db` | `string` |  | Database path (default: ~/.local/share/zotio/data.db) |
+| `--db` | `string` |  | Path of zotio's own mirror, not of Zotero's database (default: ~/.local/share/zotio/data.db) |
 | `--fulltext` | `bool` | `false` | Search synced PDF full text and return parent item context |
 | `--limit` | `int` | `50` | Maximum results to return (0 = no limit) |
 | `--scope` | `string` |  | Item cohort: library \| collection:KEY \| tag:NAME \| item:KEY \| query:TEXT \| saved-search:KEY; combine arms with AND to intersect, e.g. collection:KEY AND tag:NAME (default: the whole library); requires --fulltext |
@@ -3691,7 +3691,7 @@ Examples:
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--concurrency` | `int` | `4` | Number of parallel sync workers |
-| `--db` | `string` |  | Database path (default: ~/.local/share/zotio/data.db) |
+| `--db` | `string` |  | Path of zotio's own mirror, not of Zotero's database (default: ~/.local/share/zotio/data.db) |
 | `--full` | `bool` | `false` | Full resync (ignore previous checkpoint) |
 | `--fulltext` | `bool` | `false` | Also sync PDF full-text content (slower; one request per attachment) |
 | `--latest-only` | `bool` | `false` | Refresh the head only; reset the resume offset and cap data pages at 1. Keep the previous tag snapshot if the new one does not fit. --since-version takes precedence. |
@@ -3906,7 +3906,7 @@ Examples:
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--allow-destructive` | `bool` | `false` | Allow destructive steps in --workflow (requires --workflow) |
-| `--db` | `string` |  | Database path (default: ~/.local/share/zotio/data.db) |
+| `--db` | `string` |  | Path of zotio's own mirror, not of Zotero's database (default: ~/.local/share/zotio/data.db) |
 | `--follow` | `bool` | `true` | Keep running (set --follow=false for single poll) |
 | `--interval` | `duration` | `10s` | Poll interval |
 | `--resource` | `string` |  | Resource type to tail |
@@ -4240,7 +4240,7 @@ Examples:
 
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--db` | `string` |  | Database path (default: ~/.local/share/zotio/data.db) |
+| `--db` | `string` |  | Path of zotio's own mirror, not of Zotero's database (default: ~/.local/share/zotio/data.db) |
 | `--full` | `bool` | `false` | Full resync, as sync --full: ignore the stored checkpoint and per-row versions |
 
 ### `zotio workflow run`
