@@ -853,9 +853,6 @@ func startNoteTemplateLiveServer(t *testing.T, annotationStatus int) *httptest.S
 		case "/users/0/items/PAPER1":
 			_, _ = w.Write([]byte(`{"key":"PAPER1","version":9,"data":{"key":"PAPER1","itemType":"journalArticle","title":"Live Paper","date":"2026"}}`))
 		case "/users/0/items/PAPER1/children":
-			if got := r.URL.Query().Get("itemType"); got != "attachment" {
-				t.Errorf("item children itemType = %q, want attachment", got)
-			}
 			_, _ = w.Write([]byte(`[{"key":"LIVEPDF","version":9,"data":{"key":"LIVEPDF","itemType":"attachment","parentItem":"PAPER1","contentType":"application/pdf"}}]`))
 		case "/users/0/items/LIVEPDF/children":
 			if got := r.URL.Query().Get("itemType"); got != "annotation" {
@@ -973,5 +970,34 @@ func TestLogseqTemplateKeepsMultiLineAbstractInItsBlock(t *testing.T) {
 	out := renderLogseqNoteTemplate(itemNoteMetadata{Abstract: "a\r\n- b\n\nc"}, nil, time.Unix(0, 0))
 	if !strings.Contains(out, "- ## Abstract\n  - a\n    - b\n    \n    c\n- ## Key Points\n") {
 		t.Fatalf("abstract left its block:\n%q", out)
+	}
+}
+
+// The Web API answers 400 to /children of a link or a Word file.
+func TestNoteTemplateSkipsAttachmentsWithoutAnnotations(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/users/0/items/PAPR2345":
+			_, _ = w.Write([]byte(`{"key":"PAPR2345","data":{"key":"PAPR2345","itemType":"journalArticle","title":"A Paper"}}`))
+		case "/users/0/items/PAPR2345/children":
+			_, _ = w.Write([]byte(`[
+				{"key":"DOCX2345","data":{"key":"DOCX2345","itemType":"attachment","linkMode":"imported_file","contentType":"application/msword"}},
+				{"key":"LINK2345","data":{"key":"LINK2345","itemType":"attachment","linkMode":"linked_url","contentType":"text/html"}},
+				{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","linkMode":"imported_file","contentType":"application/pdf"}}
+			]`))
+		case "/users/0/items/PDFA2345/children":
+			_, _ = w.Write([]byte(`[{"key":"ANNA2345","data":{"key":"ANNA2345","itemType":"annotation","parentItem":"PDFA2345","annotationText":"kept highlight"}}]`))
+		default:
+			http.Error(w, "/children can only be called on PDF, EPUB, and snapshot attachments", http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	useTestServer(t, srv)
+
+	out := runNoteTemplateTestCommandWithFlags(t, &rootFlags{dataSource: "live", noCache: true}, "PAPR2345")
+	if !strings.Contains(out, "kept highlight") {
+		t.Fatalf("output = %s, want the PDF's annotation", out)
 	}
 }
