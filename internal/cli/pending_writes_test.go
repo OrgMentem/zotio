@@ -479,3 +479,73 @@ func TestReconcilePendingWritesKeepsLaterWriteAfterCreatorRenameLanded(t *testin
 		t.Fatalf("pending = %v, %v; want the marker kept", pending, err)
 	}
 }
+
+// items update --tags replaces the whole list. Once the plane shows a list that
+// is neither the one written nor an earlier one, someone edited it since.
+func TestReconcilePendingWritesDoesNotReplayAListTheReadPlaneMovedOn(t *testing.T) {
+	const key = "LSTS2345"
+	row := func(tags ...string) json.RawMessage {
+		list := make([]map[string]any, 0, len(tags))
+		for _, tag := range tags {
+			list = append(list, map[string]any{"tag": tag})
+		}
+		raw, err := json.Marshal(map[string]any{"key": key, "data": map[string]any{"key": key, "itemType": "book", "tags": list}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	set := func(tags ...any) mutation.Change {
+		list := make([]any, 0, len(tags))
+		for _, tag := range tags {
+			list = append(list, map[string]any{"tag": tag})
+		}
+		return mutation.Change{Field: "tags_set", Add: list}
+	}
+	for _, tc := range []struct {
+		name    string
+		page    json.RawMessage
+		want    string
+		pending int
+	}{
+		{"before both writes", row("old"), "x y", 1},
+		{"between the writes", row("first"), "x y", 1},
+		{"written, other order", row("y", "x"), "y x", 0},
+		{"edited since", row("x", "y", "z"), "x y z", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := syncTestOpenStore(t)
+			defer db.Close()
+			if _, err := db.UpsertKeyed("items", []string{key}, []json.RawMessage{row("old")}); err != nil {
+				t.Fatal(err)
+			}
+			if err := recordMirroredWrite(db, key, row("first"), []mutation.Change{set("first")}, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := recordMirroredWrite(db, key, row("x", "y"), []mutation.Change{set("x", "y")}, false); err != nil {
+				t.Fatal(err)
+			}
+			merged, pending, err := reconcilePendingWrites(t.Context(), db, "items", []json.RawMessage{tc.page})
+			if err != nil || len(merged) != 1 {
+				t.Fatalf("rows = %d, %v", len(merged), err)
+			}
+			var item struct {
+				Data struct {
+					Tags []struct {
+						Tag string `json:"tag"`
+					} `json:"tags"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(merged[0], &item); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, tag := range item.Data.Tags {
+				got = append(got, tag.Tag)
+			}
+			if strings.Join(got, " ") != tc.want || pending != tc.pending {
+				t.Errorf("tags = %v, pending %d; want %s, %d", got, pending, tc.want, tc.pending)
+			}
+		})
+	}
+}

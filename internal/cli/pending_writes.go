@@ -299,7 +299,7 @@ func replayPendingChanges(raw json.RawMessage, encoded []byte) (json.RawMessage,
 		return nil, false, false
 	}
 	for _, change := range changes {
-		if pendingScalarMovedOn(data, change) {
+		if pendingScalarMovedOn(data, change) || pendingListSettled(data, change) {
 			continue
 		}
 		if !applyChangeToItemData(data, change.Change) {
@@ -335,6 +335,22 @@ func pendingScalarMovedOn(data map[string]any, change pendingChange) bool {
 	}
 	live := stringFromMap(data, change.Field)
 	return live != written && !slices.Contains(change.Was, live)
+}
+
+// pendingListSettled is the same rule for a replaced tag or collection list, and
+// also reports a list that already equals the written one in another order. An
+// entry with no Was list replays over any other state.
+func pendingListSettled(data map[string]any, change pendingChange) bool {
+	list := pendingListOf(change.Field)
+	if list == "" {
+		return false
+	}
+	written, okWritten := pendingListState(change.Field, change.Add)
+	live, okLive := pendingListState(change.Field, data[list])
+	if !okWritten || !okLive {
+		return false
+	}
+	return live == written || len(change.Was) > 0 && !slices.Contains(change.Was, live)
 }
 
 // pendingWriteID resolves the row key the same way the store does, so a marker

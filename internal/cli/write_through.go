@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"zotio/internal/mutation"
@@ -994,7 +995,7 @@ func applyCollectionsSetChangeToData(data map[string]any, c mutation.Change) boo
 }
 
 // pendingChange is one marker entry: the applied change plus, for a scalar
-// field, the values the read plane could still show while it lags the write.
+// field or a replaced list (pendingListState), the values the read plane could still show while it lags the write.
 type pendingChange struct {
 	mutation.Change
 	Was []string `json:"was,omitempty"`
@@ -1042,9 +1043,94 @@ func pendingChangesWithWas(db *store.Store, key string, changes []mutation.Chang
 	for i, c := range changes {
 		if _, ok := isMirrorScalarChange(c); ok {
 			entries[i].Was = []string{stringFromMap(item.Data, c.Field)}
+		} else if list := pendingListOf(c.Field); list != "" {
+			entries[i].Was = pendingListWas(db, key, c.Field, item.Data[list])
 		}
 	}
 	return entries
+}
+
+// pendingListOf names the item list a whole-list replacement writes.
+func pendingListOf(field string) string {
+	switch field {
+	case "tags_set":
+		return "tags"
+	case "collections_set":
+		return "collections"
+	}
+	return ""
+}
+
+// pendingListWas returns the states of a list the read plane could still show
+// while it lags a replacement: the mirrored one and those behind an earlier
+// replacement that is still pending. An earlier change to single members has no
+// recorded state, so then there is no list and the replacement always replays.
+func pendingListWas(db *store.Store, key, field string, mirrored any) []string {
+	state, ok := pendingListState(field, mirrored)
+	if !ok {
+		return nil
+	}
+	pending, err := db.PendingWrites("items")
+	if err != nil {
+		return nil
+	}
+	was := []string{state}
+	if mark, ok := pending[key]; ok && !mark.Deleted {
+		var earlier []pendingChange
+		if json.Unmarshal(mark.Changes, &earlier) != nil {
+			return nil
+		}
+		for _, change := range earlier {
+			switch change.Field {
+			case pendingListOf(field), "item":
+				return nil
+			case field:
+				written, ok := pendingListState(field, change.Add)
+				if !ok || len(change.Was) == 0 {
+					return nil
+				}
+				was = append(append(was, written), change.Was...)
+			}
+		}
+	}
+	slices.Sort(was)
+	return slices.Compact(was)
+}
+
+// pendingListState encodes a tag or collection list without its order, which
+// the planes do not keep.
+func pendingListState(field string, value any) (string, bool) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return "", false
+	}
+	members := []string{}
+	if field == "collections_set" {
+		if json.Unmarshal(raw, &members) != nil {
+			return "", false
+		}
+	} else {
+		var tags []map[string]any
+		if json.Unmarshal(raw, &tags) != nil {
+			return "", false
+		}
+		for _, tag := range tags {
+			name, ok := tag["tag"].(string)
+			if !ok {
+				return "", false
+			}
+			kind := 0
+			if tag["type"] != nil {
+				if kind, ok = mirrorTagTypeNumber(tag["type"]); !ok {
+					return "", false
+				}
+			}
+			members = append(members, fmt.Sprintf("%d:%s", kind, name))
+		}
+	}
+	slices.Sort(members)
+	encoded, err := json.Marshal(slices.Compact(members))
+	return string(encoded), err == nil
 }
 
 // undoKindToMirrorKind maps the journal-undo kinds that trash or restore an
