@@ -400,6 +400,7 @@ func TestImportApplyRefusesAnUnconfirmedImportOnTheWebRoute(t *testing.T) {
 	importfileJournal(t)
 	pdf := writeUploadFixture(t, "sent.pdf", []byte(uploadFixturePDF))
 	record := func(identity []byte, format string) string {
+		t.Helper()
 		path, sum, err := importFilePendingPath(identity, format)
 		if err != nil {
 			t.Fatal(err)
@@ -413,6 +414,21 @@ func TestImportApplyRefusesAnUnconfirmedImportOnTheWebRoute(t *testing.T) {
 	if _, err := prepareStoredCreate(1, pdf); err == nil || ExitCode(err) != 9 {
 		t.Fatalf("stored create of a PDF in flight: err = %v, want a refusal", err)
 	}
+	item := map[string]any{"itemType": "book", "title": "Sent"}
+	m := importManifest{SchemaVersion: 1, Entries: []importManifestEntry{
+		{Action: "create", Status: "resolved", Path: pdf, Item: item},
+		{Action: "attach", MatchedKey: "ABCD2345", Path: pdf},
+	}}
+	cmd := newImportApplyCmd(&rootFlags{})
+	cmd.SetContext(context.Background())
+	flags := &rootFlags{via: "web"}
+	for _, mode := range []string{"stored", "linked-file"} {
+		for _, op := range importApplyOps(cmd, flags, nil, nil, m, mode, false, "") {
+			if status, _, err := op.Apply(); status != "failed" || ExitCode(err) != 9 {
+				t.Errorf("%s of %s: %s, %v; want a refusal of the PDF in flight", op.ID, mode, status, err)
+			}
+		}
+	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
@@ -420,21 +436,14 @@ func TestImportApplyRefusesAnUnconfirmedImportOnTheWebRoute(t *testing.T) {
 		t.Fatalf("stored create without a pending import: %v", err)
 	}
 
-	m := importManifest{SchemaVersion: 1, Entries: []importManifestEntry{{Action: "create", Status: "resolved", Path: pdf, Item: map[string]any{"itemType": "book", "title": "Sent"}}}}
-	cmd := newImportApplyCmd(&rootFlags{})
-	cmd.SetContext(context.Background())
-	flags := &rootFlags{via: "web"}
-	session := &importApplyConnectorSession{cmd: cmd, flags: flags, collectionKey: "COLL2345", manifest: m, entries: []*importApplyStoredEntry{{number: 1}}}
-	if err := session.checkIntents(); err != nil {
-		t.Fatal(err)
-	}
-	entry := session.entries[0]
-	if err := writeImportFilePending(entry.intentPath, newImportFilePending("sess", entry.intentIdentity, "import.apply.stored.entry", 1, "")); err != nil {
-		t.Fatal(err)
-	}
+	// The connector run had its own target and another manifest around the
+	// record; the rerun has neither.
+	record([]byte(createBatchWriteToken("", "", item)+":1"), "import.apply.stored.entry")
+	m.Entries = []importManifestEntry{{Action: "skip"}, m.Entries[0]}
 	for _, mode := range []string{"stored", "none", "linked-file"} {
 		ops := importApplyOps(cmd, flags, nil, nil, m, mode, false, "COLL2345")
-		if status, _, err := ops[0].Apply(); status != "failed" || ExitCode(err) != 9 || !strings.Contains(err.Error(), "--reimport") {
+		op := ops[len(ops)-1]
+		if status, _, err := op.Apply(); status != "failed" || ExitCode(err) != 9 || !strings.Contains(err.Error(), "--reimport") {
 			t.Errorf("%s: %s, %v; want a refusal before any request", mode, status, err)
 		}
 	}
