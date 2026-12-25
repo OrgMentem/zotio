@@ -338,6 +338,7 @@ func RegisterPrompts(s *server.MCPServer) {
 				"Assess and remediate library health for scope "+scope+". First read `zotero://freshness`; if the store is stale or unsynced, run `sync` through `command_run`. "+
 					"Read the resource `zotero://health/{scope}` with {scope} replaced by that value (or run `library health` through `command_run` with `scope` and `--for citation` or `--for systematic-review`) to get ranked findings and a `remediation_plan`. "+
 					"Triage by severity (critical first). For each autofixable finding, run its `recommended_action` command through `command_run` in PREVIEW first, inspect the mutation plan, then re-run with `yes`. "+
+					"A command that ends in `--keys-from -` reads stdin, which a tool call does not have: pass the item keys of the plan step, or the `item_key` of the finding, instead, comma-separated in the `keys` flag of `items enrich` or as positional `args` of `items move`. "+
 					"A destructive fix, such as `items duplicates resolve`, also needs `allow-destructive`; never set it before the user has approved the plan. Re-read the same health resource to confirm the findings cleared.",
 			), nil
 		},
