@@ -533,7 +533,7 @@ func (c *Config) ClearTokens() error {
 	// A save killed between its temp write and rename leaves a complete copy of
 	// the secret in a dot-temp file; logout runs under the installation writer
 	// lock, so no live writer owns one.
-	for _, target := range []string{c.Path, c.legacyScrubPath()} {
+	for _, target := range []string{c.Path, resolvedConfigPath(c.Path), c.legacyScrubPath()} {
 		if target != "" {
 			errs = append(errs, cliutil.RemoveAtomicTemps(target))
 		}
@@ -677,6 +677,32 @@ func (c *Config) validateConfigWriteTarget() error {
 	return nil
 }
 
+// writeConfigFile replaces a config file atomically. A config that is a symlink,
+// for example into a dotfiles repository, keeps its link: replacing the link
+// would leave the old file, and an API key in it, behind a reported logout.
+// A link into a store that refuses writes, such as Nix, is replaced by a file:
+// failing there would stop a logout before it removes the credentials file.
+func writeConfigFile(path string, data []byte, fileMode, dirMode os.FileMode) error {
+	if target := resolvedConfigPath(path); target != path {
+		if err := cliutil.AtomicWritePrivateFile(target, data, fileMode, dirMode); err == nil {
+			return nil
+		}
+	}
+	return cliutil.AtomicWritePrivateFile(path, data, fileMode, dirMode)
+}
+
+// resolvedConfigPath returns the file that a save of path writes.
+func resolvedConfigPath(path string) string {
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return path
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return path
+	}
+	return target
+}
+
 // publish writes the config and refreshes the in-memory file snapshot.
 func (c *Config) publish() error {
 	if err := c.validateConfigWriteTarget(); err != nil {
@@ -702,7 +728,7 @@ func (c *Config) publish() error {
 	if err != nil {
 		return fmt.Errorf("marshaling config: %w", err)
 	}
-	if err := cliutil.AtomicWritePrivateFile(c.Path, data, 0o600, 0o700); err != nil {
+	if err := writeConfigFile(c.Path, data, 0o600, 0o700); err != nil {
 		return err
 	}
 	// Match the Load snapshot, which includes credentials from the separate file.
@@ -758,7 +784,7 @@ func (c *Config) scrubLegacyCredentials(path string) error {
 	if err != nil {
 		return fmt.Errorf("cannot marshal scrubbed legacy config %s: %w", path, err)
 	}
-	if err := cliutil.AtomicWritePrivateFile(path, scrubbedData, 0o600, 0o700); err != nil {
+	if err := writeConfigFile(path, scrubbedData, 0o600, 0o700); err != nil {
 		return fmt.Errorf("cannot write scrubbed legacy config %s: %w", path, err)
 	}
 	return nil
