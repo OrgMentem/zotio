@@ -3,11 +3,9 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -68,7 +66,7 @@ func newItemsNoteTemplateCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			anns, err := noteTemplateAnnotations(cmd.Context(), c, flags, args[0], provenance)
+			anns, err := noteTemplateAnnotations(cmd, c, flags, args[0], data, provenance)
 			if err != nil {
 				var ce *cliError
 				if errors.As(err, &ce) {
@@ -98,10 +96,10 @@ func newItemsNoteTemplateCmd(flags *rootFlags) *cobra.Command {
 // the item metadata. In auto mode this prevents a live item from being combined
 // with stale mirror annotations, while preserving local fallback when the item
 // read already fell back to the mirror.
-func noteTemplateAnnotations(ctx context.Context, c *client.Client, flags *rootFlags, itemKey string, provenance DataProvenance) ([]annotationSummary, error) {
+func noteTemplateAnnotations(cmd *cobra.Command, c *client.Client, flags *rootFlags, itemKey string, item json.RawMessage, provenance DataProvenance) ([]annotationSummary, error) {
 	switch provenance.Source {
 	case "local":
-		db, err := openStoreForRead(ctx, "zotio")
+		db, err := openStoreForRead(cmd.Context(), "zotio")
 		if err != nil {
 			return nil, preconditionErr(fmt.Errorf("opening local database: %w\nRun 'zotio sync' first.", err))
 		}
@@ -118,40 +116,15 @@ func noteTemplateAnnotations(ctx context.Context, c *client.Client, flags *rootF
 	case "live":
 		liveFlags := *flags
 		liveFlags.dataSource = "live"
-		attachments, _, err := fetchResolvedZoteroItems(
-			ctx,
-			c,
-			&liveFlags,
-			"/items/"+url.PathEscape(itemKey)+"/children",
-			map[string]string{"itemType": "attachment"},
-			0,
-		)
+		parent, err := decodeZoteroItem(item)
 		if err != nil {
-			return nil, fmt.Errorf("reading attachment children for %s: %w", itemKey, err)
+			return nil, err
+		}
+		annotationItems, err := newAnnotationReader(cmd, flags, &liveFlags, c).childAnnotations(cmd.Context(), itemKey, parent)
+		if err != nil {
+			return nil, fmt.Errorf("reading annotations for %s: %w", itemKey, err)
 		}
 
-		var annotationItems []map[string]any
-		for _, attachment := range attachments {
-			if zoteroString(attachment, "itemType") != "attachment" {
-				continue
-			}
-			attachmentKey := zoteroString(attachment, "key")
-			if attachmentKey == "" {
-				continue
-			}
-			items, _, err := fetchResolvedZoteroItems(
-				ctx,
-				c,
-				&liveFlags,
-				"/items/"+url.PathEscape(attachmentKey)+"/children",
-				map[string]string{"itemType": "annotation"},
-				0,
-			)
-			if err != nil {
-				return nil, fmt.Errorf("reading annotation children for %s: %w", attachmentKey, err)
-			}
-			annotationItems = append(annotationItems, items...)
-		}
 		annotations := annotationSummariesFromItems(annotationItems)
 		sort.SliceStable(annotations, func(i, j int) bool {
 			pi, pj := annotationPageNum(annotations[i].Page), annotationPageNum(annotations[j].Page)
