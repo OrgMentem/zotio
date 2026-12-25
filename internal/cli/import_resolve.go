@@ -128,7 +128,7 @@ func emitLibraryWarnings(cmd *cobra.Command, flags *rootFlags, warnings ...strin
 	}
 	for _, warning := range warnings {
 		if warning != "" {
-			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", sanitizeForTerminal(warning))
 		}
 	}
 }

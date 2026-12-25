@@ -510,7 +510,7 @@ Providers, partial results and the lookup cache:
 				}
 				// Each provider the run gave up on is named once.
 				for _, warning := range run.unavailableWarnings() {
-					fmt.Fprintln(cmd.ErrOrStderr(), "warning: "+warning)
+					fmt.Fprintln(cmd.ErrOrStderr(), "warning: "+sanitizeForTerminal(warning))
 				}
 				// The report is printed, but a run in which a provider could
 				// not answer is a partial result: exit 13 when some checks
