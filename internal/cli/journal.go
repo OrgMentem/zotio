@@ -964,6 +964,7 @@ entry it lists.`,
 				}
 			})
 			attachUndoRefusals(&env, refused)
+			env.Warnings = append(env.Warnings, hiddenAfterUndo(writeClient, env)...)
 			if redirectErr != nil && errors.Is(runErr, mutation.ErrIncomplete) && env.Result.Summary.Applied == 0 {
 				runErr = apiErr(redirectErr)
 			}
@@ -1141,6 +1142,7 @@ type undoChildData struct {
 	ContentType string `json:"contentType"`
 	DateAdded   string `json:"dateAdded"`
 	Deleted     any    `json:"deleted"`
+	ParentItem  any    `json:"parentItem"` // a key, or false for none
 }
 
 type undoItemState struct {
@@ -1645,6 +1647,41 @@ func createsThatMayHoldNotes(c *client.Client, inverse []mutation.Op) ([]string,
 		}
 	}
 	return blocked, nil
+}
+
+// hiddenAfterUndo warns about restored items that still lie under a trashed
+// parent, as items restore does. It is advice: an item that cannot be read is
+// left out.
+func hiddenAfterUndo(c *client.Client, env mutation.Envelope) []string {
+	if c == nil || env.Result == nil {
+		return nil
+	}
+	restores := make(map[string]bool)
+	for _, op := range env.Plan.Operations {
+		restores[op.ID] = op.Kind == "undo.item_trash"
+	}
+	var keys []string
+	for _, item := range env.Result.Items {
+		if item.Status == "applied" && restores[item.OpID] {
+			keys = append(keys, item.Key)
+		}
+	}
+	parents := map[string]string{}
+	for chunk := range slices.Chunk(keys, zoteroBatchWriteMax) {
+		rows, err := readUndoBatchItems(c, chunk)
+		if err != nil {
+			continue
+		}
+		for key, row := range rows {
+			if parent, _ := row.state.Data.ParentItem.(string); parent != "" {
+				parents[key] = parent
+			}
+		}
+	}
+	if len(parents) == 0 {
+		return nil
+	}
+	return stillHiddenAfterRestore(c, keys, parents)
 }
 
 // readUndoBatchItems reads up to zoteroBatchWriteMax items from the write
