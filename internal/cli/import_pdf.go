@@ -385,7 +385,7 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 			if prior, err := readImportFilePending(pendingPath); err != nil {
 				return "failed", nil, err
 			} else if prior != nil {
-				return "failed", nil, preconditionErr(fmt.Errorf("an earlier save of this exact PDF (session %s, started %s) may already have committed; check the library and reconcile that session before removing %s and retrying", prior.Session, prior.StartedAt, pendingPath))
+				return "failed", nil, unconfirmedPDFImportErr(prior, pendingPath)
 			}
 			if err := writeImportFilePending(pendingPath, newImportFilePending(sessionID, identity, "pdf", 1, sessionTarget)); err != nil {
 				return "failed", nil, fmt.Errorf("recording PDF import intent before dispatch: %w", err)

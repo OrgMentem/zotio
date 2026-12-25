@@ -894,7 +894,14 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 				entrySession = &importApplyConnectorSession{cmd: cmd, flags: flags, collectionKey: sessionCollection, manifest: m}
 				entrySession.entries = append(entrySession.entries, storedEntry)
 			} else {
-				storedEntry = nil
+				// The entry still knows its session's identity: a stored
+				// connector run that was never confirmed may have made it.
+				collection := sessionCollection
+				if collection == "" {
+					collection = defaultCollection
+				}
+				entrySession = &importApplyConnectorSession{cmd: cmd, flags: flags, collectionKey: collection, manifest: m}
+				entrySession.entries = append(entrySession.entries, storedEntry)
 			}
 			changes := []mutation.Change{{Field: "item", Add: entryTitle}}
 			// The command refuses --connector-target for a create that would
@@ -925,6 +932,11 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 					if itemType == "" {
 						return "failed", nil, fmt.Errorf("manifest entry %d item missing itemType", entryNumber)
 					}
+					if attachMode != "stored" && importIntentsExist() {
+						if err := entrySession.checkIntents(); err != nil {
+							return "failed", nil, err
+						}
+					}
 					// Stored creates use the selected route for the parent. The
 					// connector can save both objects in one desktop session; the
 					// Web route creates the parent, then delegates the child bytes
@@ -934,10 +946,8 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 						// session ran. Its file may be gone by now, which
 						// changes nothing that was committed, so the outcome is
 						// read before the file preflight the fallback needs.
-						if storedEntry != nil {
-							if status, detail, err, shared := entrySession.apply(storedEntry); shared {
-								return status, detail, err
-							}
+						if status, detail, err, shared := entrySession.apply(storedEntry); shared {
+							return status, detail, err
 						}
 						attachmentReq, err := prepareStoredCreate(entryNumber, entryPath)
 						if err != nil {
@@ -1122,7 +1132,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 					return "applied", detail, nil
 				},
 			})
-			if storedEntry != nil {
+			if attachMode == "stored" {
 				// The shared SaveItems carries this entry as soon as the first
 				// batch-mate applies, so a run canceled before this entry's own
 				// turn must still report what the session did with it.
@@ -1261,6 +1271,9 @@ func prepareStoredCreate(entryNumber int, entryPath string) (storedUploadRequest
 		return storedUploadRequest{}, fmt.Errorf("manifest entry %d attachment path is empty", entryNumber)
 	}
 	if err := validateImportStoredAttachment(entryPath); err != nil {
+		return storedUploadRequest{}, err
+	}
+	if err := refuseUnconfirmedPDFImport(entryPath); err != nil {
 		return storedUploadRequest{}, err
 	}
 	return newStoredUploadRequest("", entryPath, "")

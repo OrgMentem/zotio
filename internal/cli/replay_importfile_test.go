@@ -393,3 +393,49 @@ func TestImportFileWebRefusesAnUnconfirmedConnectorImport(t *testing.T) {
 		t.Fatalf("--reimport: err = %v after %d posts, want one post", err, posts.Load())
 	}
 }
+
+// The manifest entry of an unconfirmed stored connector run, and the PDF of an
+// unconfirmed import pdf, stop the create on every other route.
+func TestImportApplyRefusesAnUnconfirmedImportOnTheWebRoute(t *testing.T) {
+	importfileJournal(t)
+	pdf := writeUploadFixture(t, "sent.pdf", []byte(uploadFixturePDF))
+	record := func(identity []byte, format string) string {
+		path, sum, err := importFilePendingPath(identity, format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeImportFilePending(path, newImportFilePending("sess", sum, format, 1, "")); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	path := record([]byte(uploadFixturePDF), "pdf")
+	if _, err := prepareStoredCreate(1, pdf); err == nil || ExitCode(err) != 9 {
+		t.Fatalf("stored create of a PDF in flight: err = %v, want a refusal", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareStoredCreate(1, pdf); err != nil {
+		t.Fatalf("stored create without a pending import: %v", err)
+	}
+
+	m := importManifest{SchemaVersion: 1, Entries: []importManifestEntry{{Action: "create", Status: "resolved", Path: pdf, Item: map[string]any{"itemType": "book", "title": "Sent"}}}}
+	cmd := newImportApplyCmd(&rootFlags{})
+	cmd.SetContext(context.Background())
+	flags := &rootFlags{via: "web"}
+	session := &importApplyConnectorSession{cmd: cmd, flags: flags, collectionKey: "COLL2345", manifest: m, entries: []*importApplyStoredEntry{{number: 1}}}
+	if err := session.checkIntents(); err != nil {
+		t.Fatal(err)
+	}
+	entry := session.entries[0]
+	if err := writeImportFilePending(entry.intentPath, newImportFilePending("sess", entry.intentIdentity, "import.apply.stored.entry", 1, "")); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"stored", "none", "linked-file"} {
+		ops := importApplyOps(cmd, flags, nil, nil, m, mode, false, "COLL2345")
+		if status, _, err := ops[0].Apply(); status != "failed" || ExitCode(err) != 9 || !strings.Contains(err.Error(), "--reimport") {
+			t.Errorf("%s: %s, %v; want a refusal before any request", mode, status, err)
+		}
+	}
+}

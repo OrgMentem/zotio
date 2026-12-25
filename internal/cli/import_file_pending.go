@@ -92,3 +92,39 @@ func retireImportIntent(path string) error {
 	}
 	return syncDirectory(filepath.Dir(path))
 }
+
+// importIntentsExist reports whether any connector import is unconfirmed. It
+// keeps the guards of the other routes from hashing files for nothing.
+func importIntentsExist() bool {
+	dir, err := journalDir()
+	if err != nil {
+		return false
+	}
+	entries, err := os.ReadDir(dir + ".import-pending")
+	return err == nil && len(entries) > 0
+}
+
+// refuseUnconfirmedPDFImport refuses a stored create for a PDF that import pdf
+// sent to Zotero desktop without a confirmed outcome.
+func refuseUnconfirmedPDFImport(path string) error {
+	if !importIntentsExist() {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	pendingPath, _, err := importFilePendingPath(data, "pdf")
+	if err != nil {
+		return err
+	}
+	prior, err := readImportFilePending(pendingPath)
+	if err != nil || prior == nil {
+		return err
+	}
+	return unconfirmedPDFImportErr(prior, pendingPath)
+}
+
+func unconfirmedPDFImportErr(prior *importFilePending, path string) error {
+	return preconditionErr(fmt.Errorf("an earlier save of this exact PDF (session %s, started %s) may already have committed; check the library and reconcile that session before removing %s and retrying", prior.Session, prior.StartedAt, path))
+}
