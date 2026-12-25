@@ -20,6 +20,7 @@ import (
 
 	"zotio/internal/client"
 	"zotio/internal/cliutil"
+	"zotio/internal/config"
 	"zotio/internal/mutation"
 	"zotio/internal/store"
 
@@ -380,19 +381,11 @@ func (w *duplicateResolveWriter) checkpoint(p duplicateResolvePending, key, step
 	return nil
 }
 
-// A successful children read is not evidence of note access: Zotero can omit
-// unreadable notes. Check the key once before running any write operations.
-func (w *duplicateResolveWriter) prepare(ctx context.Context) error {
-	cfg, err := w.flags.loadConfig()
+// keyReadsNotes reports whether the configured API key can read notes in scope.
+func keyReadsNotes(ctx context.Context, cfg *config.Config, timeout time.Duration, scope duplicateResolveScope) (bool, error) {
+	raw, err := fetchCurrentKeyMetadata(ctx, cfg, timeout)
 	if err != nil {
-		return err
-	}
-	if cfg.AuthHeader() == "" {
-		return preconditionErr(errMissingWriteKey)
-	}
-	raw, err := fetchCurrentKeyMetadata(ctx, cfg, w.flags.timeout)
-	if err != nil {
-		return preconditionErr(fmt.Errorf("cannot verify note access before merging: %w", err))
+		return false, err
 	}
 	type access struct {
 		Library bool  `json:"library"`
@@ -406,21 +399,35 @@ func (w *duplicateResolveWriter) prepare(ctx context.Context) error {
 		} `json:"access"`
 	}
 	if err := json.Unmarshal(raw, &meta); err != nil {
-		return preconditionErr(fmt.Errorf("cannot read note permissions from keys/current: %w", err))
+		return false, fmt.Errorf("cannot read note permissions from keys/current: %w", err)
 	}
-	scope := duplicateResolveScopeFromBase(strings.TrimSuffix(w.uriPrefix, "/items/"))
-	var canReadNotes bool
 	if scope.kind == "users" {
 		user := meta.Access.User
-		canReadNotes = meta.UserID.String() == scope.id && user.Library && user.Notes != nil && *user.Notes
-	} else {
-		group, ok := meta.Access.Groups[scope.id]
-		if !ok {
-			group = meta.Access.Groups["all"]
-		}
-		// Group library access includes notes. Personal-library permissions
-		// have a separate notes setting.
-		canReadNotes = group.Library && (group.Notes == nil || *group.Notes)
+		return meta.UserID.String() == scope.id && user.Library && user.Notes != nil && *user.Notes, nil
+	}
+	group, ok := meta.Access.Groups[scope.id]
+	if !ok {
+		group = meta.Access.Groups["all"]
+	}
+	// Group library access includes notes. Personal-library permissions have a
+	// separate notes setting.
+	return group.Library && (group.Notes == nil || *group.Notes), nil
+}
+
+// A successful children read is not evidence of note access: Zotero can omit
+// unreadable notes. Check the key once before running any write operations.
+func (w *duplicateResolveWriter) prepare(ctx context.Context) error {
+	cfg, err := w.flags.loadConfig()
+	if err != nil {
+		return err
+	}
+	if cfg.AuthHeader() == "" {
+		return preconditionErr(errMissingWriteKey)
+	}
+	scope := duplicateResolveScopeFromBase(strings.TrimSuffix(w.uriPrefix, "/items/"))
+	canReadNotes, err := keyReadsNotes(ctx, cfg, w.flags.timeout, scope)
+	if err != nil {
+		return preconditionErr(fmt.Errorf("cannot verify note access before merging: %w", err))
 	}
 	if !canReadNotes {
 		return preconditionErr(fmt.Errorf("the Zotero API key cannot read notes in %s/%s; no merges were applied", scope.kind, scope.id))

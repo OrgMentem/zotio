@@ -7,9 +7,11 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -392,5 +394,35 @@ func TestImportAttachRefusesATrashedMatch(t *testing.T) {
 	}
 	if got := writes(); len(got) != 0 {
 		t.Errorf("writes = %+v, want none", got)
+	}
+}
+
+// The Web API leaves notes out for a key without notes access, so the plan of a
+// permanent delete would not mention the notes it destroys.
+func TestItemsDeletePermanentNeedsNoteAccess(t *testing.T) {
+	for _, notes := range []bool{true, false} {
+		t.Run(fmt.Sprintf("notes=%v", notes), func(t *testing.T) {
+			writes := semanticsServer(t, map[string]string{
+				"/items/REGLAB23": `{"key":"REGLAB23","version":7,"data":{"itemType":"book"},"meta":{"numChildren":0}}`,
+				"/keys/current":   fmt.Sprintf(`{"userID":0,"access":{"user":{"library":true,"write":true,"notes":%v}}}`, notes),
+			})
+			withBase(t, &zoteroWebAPIBase, strings.TrimSuffix(os.Getenv("ZOTERO_BASE_URL"), "/users/0"))
+			private := allowPrivateOutboundForTests.Load()
+			allowPrivateOutboundForTests.Store(true)
+			t.Cleanup(func() { allowPrivateOutboundForTests.Store(private) })
+			for _, yes := range []bool{false, true} {
+				flags := &rootFlags{asJSON: true, maxChanges: -1, allowDestructive: true, yes: yes}
+				_, err := runSemanticsCmd(newItemsDeleteCmd(flags), "", "REGLAB23", "--permanent")
+				if notes && err != nil {
+					t.Fatalf("yes=%v: %v", yes, err)
+				}
+				if !notes && (err == nil || ExitCode(err) != 9 || !strings.Contains(err.Error(), "cannot read notes")) {
+					t.Fatalf("yes=%v: %v, want a precondition refusal", yes, err)
+				}
+			}
+			if got := len(writes()); notes != (got == 1) || got > 1 {
+				t.Fatalf("writes = %d with notes=%v", got, notes)
+			}
+		})
 	}
 }
