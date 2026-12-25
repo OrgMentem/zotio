@@ -517,6 +517,11 @@ Providers, partial results and the lookup cache:
 			if sel.restricted() {
 				keyFilter = sel.Keys
 			}
+			// The default keeps a run over the whole library small. A cohort
+			// that the caller named is taken whole.
+			if !cmd.Flags().Changed("limit") && (keyFilter != nil || sel.restricted() || strings.TrimSpace(flagCollection) != "") {
+				flagLimit = 0
+			}
 
 			httpClient := &http.Client{Timeout: enrichTimeout(flags.timeout)}
 			useOpenAlex := !flagNoOpenAlex
@@ -702,7 +707,7 @@ Providers, partial results and the lookup cache:
 	cmd.Flags().BoolVar(&flagMissingMesh, "missing-mesh", false, "Propose PubMed MeSH descriptors as automatic mesh/<descriptor> tags for items with a PMID or DOI that carry no mesh/ tag yet")
 	cmd.Flags().StringVar(&flagAttachMode, "attach-mode", "linked-url", "PDF attachment handling: linked-url or linked-file; stored retro-attachment is handled by `zotio attachments add`")
 	cmd.Flags().StringVar(&flagPDFDir, "pdf-dir", "", "Directory for linked-file PDF downloads; responses must be PDF/octet-stream/unspecified Content-Type plus %PDF- magic")
-	cmd.Flags().IntVar(&flagLimit, "limit", 25, "Maximum items to process per category (0 = no limit)")
+	cmd.Flags().IntVar(&flagLimit, "limit", 25, "Maximum items to process per category (0 = no limit); the default applies only to the whole library, not to a cohort from --scope, --collection, --keys or --keys-from")
 	cmd.Flags().StringVar(&flagScope, "scope", scopeFlagDefaultUnset, scopeFlagUsageDefaultLibrary)
 	// --collection predates --scope and stays supported; it lowers to
 	// --scope collection:KEY (see reconcileScopeFlags).
