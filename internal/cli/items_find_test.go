@@ -1580,3 +1580,15 @@ func TestFindQueryRefusesMalformedISBN(t *testing.T) {
 		}
 	}
 }
+
+func TestFindMissHintKeepsTheGroup(t *testing.T) {
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetErr(&out)
+	if err := printNoNearTitleMatches(cmd, &rootFlags{group: "5"}, "T", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "zotio sync --group 5") {
+		t.Fatalf("hint = %q, want the group selector", out.String())
+	}
+}

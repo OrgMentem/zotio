@@ -319,7 +319,7 @@ func checkSyncedStorePrecondition(ctx context.Context, _ *rootFlags, cmd *cobra.
 func commandNeedsItemsMirror(cmd *cobra.Command) bool {
 	if cmd != nil {
 		switch commandRegistryPath(cmd) {
-		case "import scan", "import resolve", "import discover", "import monitor", "items duplicates resolve":
+		case "import scan", "import resolve", "import discover", "import monitor", "items find", "items duplicates resolve":
 			return true
 		}
 	}
