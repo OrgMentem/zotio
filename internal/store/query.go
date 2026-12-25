@@ -1054,61 +1054,30 @@ var itemSearchFields = []string{
 	"itemType", "annotationText", "annotationComment", "annotationLabel",
 }
 
+// namedSearchFields are the fields indexed for the resources a search finds by
+// name. Their raw JSON carries API links whose words match every row.
+var namedSearchFields = map[string][]string{
+	"collections": {"key", "name"},
+	"searches":    {"key", "name"},
+	"tags":        {"tag"},
+}
+
 // buildSearchDocument returns the text indexed into resources_fts for a record.
-// Items use a curated Zotero-aware document. Fulltext rows index only the PDF
-// body, never their JSON keys. Other resource types keep the raw JSON behavior.
+// Items use a curated Zotero-aware document, and collections, saved searches
+// and tags their names. Fulltext rows index only the PDF body, never their JSON
+// keys. Other resource types keep the raw JSON behavior.
 func buildSearchDocument(resourceType string, data json.RawMessage) string {
 	var obj map[string]any
-	if resourceType == "fulltext" {
-		if err := json.Unmarshal(data, &obj); err != nil {
-			return ""
-		}
-		return fulltextSearchContent(obj)
-	}
-	if resourceType != "items" {
+	if resourceType != "items" && resourceType != "fulltext" && namedSearchFields[resourceType] == nil {
 		return string(data)
 	}
 	if err := json.Unmarshal(data, &obj); err != nil {
+		if resourceType == "fulltext" {
+			return ""
+		}
 		return string(data)
 	}
-	fields := obj
-	if inner, ok := obj["data"].(map[string]any); ok {
-		fields = inner
-	}
-
-	var parts []string
-	add := func(v any) {
-		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-			parts = append(parts, s)
-		}
-	}
-
-	add(obj["key"])
-	for _, f := range itemSearchFields {
-		add(fields[f])
-	}
-	if creators, ok := fields["creators"].([]any); ok {
-		for _, c := range creators {
-			if cm, ok := c.(map[string]any); ok {
-				add(cm["firstName"])
-				add(cm["lastName"])
-				add(cm["name"])
-			}
-		}
-	}
-	if tags, ok := fields["tags"].([]any); ok {
-		for _, t := range tags {
-			if tm, ok := t.(map[string]any); ok {
-				add(tm["tag"])
-			}
-		}
-	}
-
-	doc := strings.Join(parts, " ")
-	if strings.TrimSpace(doc) == "" {
-		return string(data)
-	}
-	return doc
+	return buildSearchDocumentFromObj(resourceType, data, obj)
 }
 
 func fulltextSearchContent(obj map[string]any) string {

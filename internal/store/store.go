@@ -1787,12 +1787,22 @@ func buildSearchDocumentFromObj(resourceType string, data json.RawMessage, obj m
 	if resourceType == "fulltext" {
 		return fulltextSearchContent(obj)
 	}
-	if resourceType != "items" {
+	named := namedSearchFields[resourceType]
+	if resourceType != "items" && named == nil {
 		return string(data)
 	}
 	fields := obj
 	if inner, ok := obj["data"].(map[string]any); ok {
 		fields = inner
+	}
+	if named != nil {
+		values := make([]string, 0, len(named))
+		for _, f := range named {
+			if v, ok := fields[f].(string); ok {
+				values = append(values, v)
+			}
+		}
+		return strings.Join(values, " ")
 	}
 
 	var parts []string

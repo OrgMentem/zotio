@@ -215,7 +215,7 @@ func TestSearchMatchesTextNotTheResourceType(t *testing.T) {
 	defer s.Close()
 	for resource, row := range map[string]string{
 		"items":       `{"key":"PENG2345","data":{"key":"PENG2345","itemType":"book","title":"Penguin ecology"}}`,
-		"collections": `{"key":"BIRD2345","data":{"key":"BIRD2345","name":"Birds"}}`,
+		"collections": `{"key":"BIRD2345","links":{"self":{"href":"http://localhost:23119/api/users/0/collections/BIRD2345"}},"data":{"key":"BIRD2345","name":"Birds"}}`,
 	} {
 		if _, _, err := s.UpsertBatch(resource, []json.RawMessage{json.RawMessage(row)}); err != nil {
 			t.Fatal(err)
