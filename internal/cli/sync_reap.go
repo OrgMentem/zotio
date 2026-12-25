@@ -93,7 +93,7 @@ type incrementalReapOutcome struct {
 //
 // It never fails the sync. Every problem warns (stderr prose when
 // human-friendly, a sync_anomaly event otherwise) and keeps the mirror.
-func reconcileIncrementalSync(ctx context.Context, c syncHTTPClient, db *store.Store, resources []string, clean map[string]bool) incrementalReapOutcome {
+func reconcileIncrementalSync(ctx context.Context, c syncHTTPClient, db *store.Store, resources []string, clean map[string]bool, trashListed bool) incrementalReapOutcome {
 	var out incrementalReapOutcome
 	if ctx.Err() != nil {
 		return out
@@ -110,7 +110,7 @@ func reconcileIncrementalSync(ctx context.Context, c syncHTTPClient, db *store.S
 		return out
 	}
 	if inSet["items-trash"] && clean["items-trash"] {
-		sweepIncrementalTrash(ctx, c, db, &out)
+		sweepIncrementalTrash(ctx, c, db, trashListed, &out)
 	}
 	if len(plan.confirmed) == 0 {
 		return out
@@ -126,7 +126,7 @@ func reconcileIncrementalSync(ctx context.Context, c syncHTTPClient, db *store.S
 	// reaps it again.
 	if !inSet["items"] || !clean["items"] {
 		out.warn(ctx, "items",
-			"an erased collection was kept because items did not sync, so member links still name it; run `zotio sync` (which includes items) to repair them and drop it")
+			"an erased collection was kept because items did not sync, so member links still name it; run `"+syncCommandFor("zotio sync")+"` (which includes items) to repair them and drop it")
 		return out
 	}
 	if !refreshReapedCollectionMembers(ctx, c, db, plan.confirmed, plan.probes, &out) {
@@ -258,7 +258,7 @@ func storeUnmirroredTrash(ctx context.Context, c syncHTTPClient, db *store.Store
 //
 // Reads are settled batch by batch, so one that keeps failing does not hold the
 // rest back.
-func sweepIncrementalTrash(ctx context.Context, c syncHTTPClient, db *store.Store, out *incrementalReapOutcome) {
+func sweepIncrementalTrash(ctx context.Context, c syncHTTPClient, db *store.Store, passEnded bool, out *incrementalReapOutcome) {
 	const resource = "items-trash"
 	path, err := syncResourcePath(resource)
 	if err != nil {
@@ -271,7 +271,8 @@ func sweepIncrementalTrash(ctx context.Context, c syncHTTPClient, db *store.Stor
 		return
 	}
 	c = syncClientForResource(c, "items")
-	if isLocalZoteroAPI(c.Plane()) {
+	// A pass stopped by a page cap has not stored the rest of the trash yet.
+	if passEnded && isLocalZoteroAPI(c.Plane()) {
 		if err := storeUnmirroredTrash(ctx, c, db, path, seen); err != nil {
 			out.warn(ctx, resource, fmt.Sprintf("could not read trash items the mirror lacks: %v", err))
 		}
@@ -581,13 +582,13 @@ func reapConfirmedCollections(ctx context.Context, db *store.Store, plan collect
 func fetchPlaneKeySet(ctx context.Context, c syncHTTPClient, path, resource string, out *incrementalReapOutcome) (seen map[string]bool, complete bool) {
 	headerClient, ok := c.(syncHeaderHTTPClient)
 	if !ok {
-		out.warn(ctx, resource, fmt.Sprintf("could not list %s keys: header reads unsupported; kept mirror rows (run `zotio sync --full` to reap)", resource))
+		out.warn(ctx, resource, fmt.Sprintf("could not list %s keys: header reads unsupported; kept mirror rows (run `%s` to reap)", resource, syncCommandFor("zotio sync --full")))
 		return nil, false
 	}
 	out.requests++
 	seen, err := readPlaneKeySet(ctx, headerClient, path)
 	if err != nil {
-		out.warn(ctx, resource, fmt.Sprintf("could not list %s keys: %v; kept mirror rows (run `zotio sync --full` to reap)", resource, err))
+		out.warn(ctx, resource, fmt.Sprintf("could not list %s keys: %v; kept mirror rows (run `%s` to reap)", resource, err, syncCommandFor("zotio sync --full")))
 		return nil, false
 	}
 	return seen, true

@@ -88,7 +88,7 @@ func checkPendingWriteAges(ctx context.Context, c syncHTTPClient, db *store.Stor
 	}
 	stale, err := db.UnconfirmedDeletions(ctx, resource, cutoff)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not check unconfirmed deletions for %s: %v\n", resource, err)
+		fmt.Fprintf(os.Stderr, "warning: could not check unconfirmed deletions for %s: %s\n", resource, sanitizeErrorForTerminal(err.Error()))
 		return
 	}
 	for _, id := range stale {
@@ -110,7 +110,7 @@ func retireExpiredWrites(ctx context.Context, c syncHTTPClient, db *store.Store,
 		return
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not retire expired pending writes for %s: %v; kept them for the next sync\n", resource, err)
+		fmt.Fprintf(os.Stderr, "warning: could not retire expired pending writes for %s: %s; kept them for the next sync\n", resource, sanitizeErrorForTerminal(err.Error()))
 	}
 	for _, id := range expired {
 		fmt.Fprintf(os.Stderr,

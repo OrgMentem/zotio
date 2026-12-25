@@ -140,7 +140,7 @@ func TestIncrementalCollectionReapRepairsMembersOnTheDesktopPlane(t *testing.T) 
 	defer db.Close()
 
 	out := reconcileIncrementalSync(context.Background(), syncTestClient("http://localhost:23119/api/users/0"), db,
-		[]string{"collections", "items"}, recoveryClean)
+		[]string{"collections", "items"}, recoveryClean, true)
 
 	if out.incomplete || recoveryCollectionMirrored(t, db) {
 		t.Errorf("incomplete = %v, collection mirrored = %v; want the repair to finish", out.incomplete, recoveryCollectionMirrored(t, db))
@@ -195,7 +195,7 @@ func TestIncrementalCollectionReapRecoversInterruptedMemberRepair(t *testing.T) 
 		}
 		defer db.Close()
 
-		restart := reconcileIncrementalSync(ctx, c, db, []string{"collections", "items"}, recoveryClean)
+		restart := reconcileIncrementalSync(ctx, c, db, []string{"collections", "items"}, recoveryClean, true)
 		if restart.incomplete {
 			t.Errorf("restarted reconciliation incomplete: %+v", restart)
 		}
@@ -216,7 +216,7 @@ func TestIncrementalCollectionReapRecoversInterruptedMemberRepair(t *testing.T) 
 		defer db.Close()
 
 		failBatch.Store(true)
-		first := reconcileIncrementalSync(ctx, c, db, []string{"collections", "items"}, recoveryClean)
+		first := reconcileIncrementalSync(ctx, c, db, []string{"collections", "items"}, recoveryClean, true)
 		if !first.incomplete {
 			t.Error("a failed member refetch was not reported as an incomplete reconciliation")
 		}
@@ -228,7 +228,7 @@ func TestIncrementalCollectionReapRecoversInterruptedMemberRepair(t *testing.T) 
 		}
 
 		failBatch.Store(false)
-		second := reconcileIncrementalSync(ctx, c, db, []string{"collections", "items"}, recoveryClean)
+		second := reconcileIncrementalSync(ctx, c, db, []string{"collections", "items"}, recoveryClean, true)
 		if second.incomplete {
 			t.Errorf("retry reconciliation incomplete: %+v", second)
 		}
@@ -248,14 +248,14 @@ func TestIncrementalCollectionReapRecoversInterruptedMemberRepair(t *testing.T) 
 		db := recoverySeed(t, filepath.Join(t.TempDir(), "mirror.db"))
 		defer db.Close()
 
-		out := reconcileIncrementalSync(ctx, c, db, []string{"collections"}, map[string]bool{"collections": true})
+		out := reconcileIncrementalSync(ctx, c, db, []string{"collections"}, map[string]bool{"collections": true}, true)
 		if !out.incomplete {
 			t.Error("reaping an erased collection without syncing its members was not reported incomplete")
 		}
 		if !recoveryCollectionMirrored(t, db) {
 			t.Fatal("the collection row was removed although items did not sync; a later `zotio sync` could no longer repair the members")
 		}
-		full := reconcileIncrementalSync(ctx, c, db, []string{"collections", "items"}, recoveryClean)
+		full := reconcileIncrementalSync(ctx, c, db, []string{"collections", "items"}, recoveryClean, true)
 		if full.incomplete || recoveryCollectionMirrored(t, db) {
 			t.Errorf("a later sync with items did not finish the repair: incomplete=%v mirrored=%v", full.incomplete, recoveryCollectionMirrored(t, db))
 		}
@@ -304,12 +304,12 @@ func TestIncrementalCollectionReapRetriesFailedSharedProbe(t *testing.T) {
 	// A proves the first collection was erased. B is also the witness for
 	// the trashed collection, so the repair inherits B's failed probe.
 	failShared.Store(true)
-	reconcileIncrementalSync(ctx, c, db, resources, recoveryClean)
+	reconcileIncrementalSync(ctx, c, db, resources, recoveryClean, true)
 	if !recoveryCollectionMirrored(t, db) {
 		t.Error("reaped the erased collection while its shared member still needs repair")
 	}
 	failShared.Store(false)
-	reconcileIncrementalSync(ctx, c, db, resources, recoveryClean)
+	reconcileIncrementalSync(ctx, c, db, resources, recoveryClean, true)
 	if got := recoveryMemberCollections(t, db, recoveryMemberB); len(got) != 1 || got[0] != trashed {
 		t.Errorf("shared member collections after retry = %v, want [%s]", got, trashed)
 	}
@@ -334,14 +334,14 @@ func TestIncrementalCollectionReapRetriesUnreadableMarker(t *testing.T) {
 	c := recoveryPlane(t, &failBatch)
 	ctx := context.Background()
 	resources := []string{"collections", "items"}
-	first := reconcileIncrementalSync(ctx, c, db, resources, recoveryClean)
+	first := reconcileIncrementalSync(ctx, c, db, resources, recoveryClean, true)
 	if !first.incomplete || !recoveryCollectionMirrored(t, db) {
 		t.Error("an unreadable marker must report an incomplete pass and keep the collection")
 	}
 	if _, err := db.DB().Exec(`DELETE FROM pending_writes WHERE resource_type = 'items' AND id = ?`, recoveryMemberB); err != nil {
 		t.Fatal(err)
 	}
-	reconcileIncrementalSync(ctx, c, db, resources, recoveryClean)
+	reconcileIncrementalSync(ctx, c, db, resources, recoveryClean, true)
 	if got := recoveryMemberCollections(t, db, recoveryMemberB); len(got) != 0 || recoveryCollectionMirrored(t, db) {
 		t.Errorf("retry did not finish the repair: member collections = %v", got)
 	}
