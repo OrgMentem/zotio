@@ -129,8 +129,9 @@ func resolveExportVerifyCurrentItems(ctx context.Context, live *snapshotLiveSour
 func fetchExportVerifyRecordedItems(ctx context.Context, live *snapshotLiveSource, lf exportLockfile) ([]json.RawMessage, *string, error) {
 	var version *string
 	if lf.SchemaVersion >= 3 {
-		// Item detail 404 responses provide no version. Pin the listing
-		// before reading keys and check it again if any key is absent.
+		// A single item's Last-Modified-Version is its own version, not the
+		// library's, and a 404 has none. Pin the listing before reading the
+		// keys and check it again after.
 		library, pinned, err := live.probeLibrary(ctx, nil)
 		if err != nil {
 			return nil, nil, err
@@ -138,7 +139,6 @@ func fetchExportVerifyRecordedItems(ctx context.Context, live *snapshotLiveSourc
 		live.library = library
 		version = &pinned
 	}
-	missing := false
 	items := make([]json.RawMessage, 0, len(lf.Items))
 	for _, lockItem := range lf.Items {
 		if err := ctx.Err(); err != nil {
@@ -148,20 +148,21 @@ func fetchExportVerifyRecordedItems(ctx context.Context, live *snapshotLiveSourc
 			continue
 		}
 		path := "/items/" + url.PathEscape(lockItem.Key)
-		raw, got, err := live.client.GetWithHeaderContext(ctx, path, nil, "Last-Modified-Version")
+		raw, err := live.client.GetContext(ctx, path, nil)
 		if err != nil {
 			if apiStatus(err) == 404 && !isNoEndpointError(err) {
-				missing = true
 				continue
 			}
 			return nil, nil, fmt.Errorf("fetching item %s: %w", lockItem.Key, classifyAPIError(err, live.flags))
 		}
-		if err := requireSnapshotReadVersion(path, version, got); err != nil {
-			return nil, nil, err
+		// Unlike a listing, a single read still serves a trashed item.
+		// A malformed one is left for the report to refuse.
+		if json.Valid(raw) && itemIsTrashed(raw) {
+			continue
 		}
 		items = append(items, raw)
 	}
-	if version != nil && missing {
+	if version != nil {
 		library, _, err := live.probeLibrary(ctx, version)
 		if err != nil {
 			return nil, nil, err

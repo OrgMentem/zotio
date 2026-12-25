@@ -64,10 +64,25 @@ func TestExportSnapshotV3VerifyPinsResourcesAndRecordedKeys(t *testing.T) {
 	}
 	fixture.mu.Lock()
 	fixture.collectionPageVersion = "17"
-	fixture.recordedKeyVersion = "18"
 	fixture.mu.Unlock()
-	if _, _, err := runSnapshotV3(t, "live", "verify", snapshotManifestPath(capped), "--fail-on-drift"); err == nil || ExitCode(err) != 9 || !strings.Contains(err.Error(), "/items/ITEM2222 Last-Modified-Version") {
-		t.Fatalf("verified recorded items from a different version: %v", err)
+	if _, _, err := runSnapshotV3(t, "live", "verify", snapshotManifestPath(capped), "--fail-on-drift"); err != nil {
+		t.Fatalf("verify of an unchanged capped snapshot: %v", err)
+	}
+	fixture.mu.Lock()
+	fixture.keyRead = false
+	fixture.versionAfterKeyRead = "18"
+	fixture.mu.Unlock()
+	if _, _, err := runSnapshotV3(t, "live", "verify", snapshotManifestPath(capped), "--fail-on-drift"); err == nil || ExitCode(err) != 9 || !strings.Contains(err.Error(), "library identity probe Last-Modified-Version") {
+		t.Fatalf("verified recorded items across a library change: %v", err)
+	}
+	fixture.mu.Lock()
+	fixture.versionAfterKeyRead = ""
+	fixture.items[0].data = strings.Replace(fixture.items[0].data, "{", `{"deleted":true,`, 1)
+	fixture.mu.Unlock()
+	stdout, _, err := runSnapshotV3(t, "live", "verify", snapshotManifestPath(capped))
+	var report exportVerifyReport
+	if decodeErr := json.Unmarshal([]byte(stdout), &report); err != nil || decodeErr != nil || report.Summary.Removed != 1 || report.Summary.Changed != 0 {
+		t.Fatalf("verify with a trashed item = %v, decode %v, %s; want it removed", err, decodeErr, stdout)
 	}
 }
 
