@@ -184,13 +184,20 @@ func executeVaultPush(cmd *cobra.Command, flags *rootFlags, outDir string, previ
 
 	// Remote version map for all bound notes: detects remote-only changes
 	// (honest "unchanged" vs "remote_changed") and remote deletion.
-	boundKeys := make([]string, 0, len(notes))
+	// The parents of notes to create are read along: one that is listed is not
+	// in the trash, which spares planVaultPush a request for it.
+	readKeys := make([]string, 0, len(notes))
 	for _, n := range notes {
-		if n.state.NoteKey != "" && scope.refusal(n.id) == "" {
-			boundKeys = append(boundKeys, n.state.NoteKey)
+		if scope.refusal(n.id) != "" {
+			continue
+		}
+		if n.state.NoteKey != "" {
+			readKeys = append(readKeys, n.state.NoteKey)
+		} else if n.hasRegion && strings.TrimSpace(n.region) != "" && validateKeyArg("item", n.itemKey) == nil {
+			readKeys = append(readKeys, n.itemKey)
 		}
 	}
-	versions, err := fetchNoteVersions(c, boundKeys)
+	versions, err := fetchNoteVersions(c, readKeys)
 	if err != nil {
 		if ce := classifyAPIError(err, flags); ce != nil {
 			return ce
@@ -315,6 +322,19 @@ func planVaultPush(c *client.Client, targetLib string, n *pushNote, versions map
 			res.Note = "empty notes region; nothing to create"
 			return p
 		}
+		if _, live := versions[n.itemKey]; !live {
+			trashed, err := vaultItemTrashed(c, n.itemKey)
+			if err != nil {
+				res.Status = "failed"
+				res.Note = pushErr(err, flags)
+				return p
+			}
+			if trashed {
+				res.Status = "skipped"
+				res.Note = trashedParentErr(flags, n.itemKey).Error()
+				return p
+			}
+		}
 		p.desiredHTML = n.render()
 		res.Status = "would_create"
 		return p
@@ -369,6 +389,17 @@ func planVaultPush(c *client.Client, targetLib string, n *pushNote, versions map
 		res.Status = "would_update"
 	}
 	return p
+}
+
+// vaultItemTrashed reports whether the item of a note is in the trash, where a
+// new child note would be out of sight and erased with the item. An item that
+// the write plane does not show yet is left to the create itself.
+func vaultItemTrashed(c *client.Client, itemKey string) (bool, error) {
+	body, _, err := c.GetWithVersion("/items/"+url.PathEscape(itemKey), nil)
+	if isNotFoundOrLag(err) {
+		return false, nil
+	}
+	return err == nil && itemAlreadyTrashed(body), err
 }
 
 // apply executes an approved entry. The first PATCH guards the planning
@@ -936,6 +967,9 @@ against --max-changes.`,
 						if _, alive := versions[n.state.NoteKey]; alive {
 							return preconditionErr(fmt.Errorf("child note %s still exists; --recreate only re-creates a deleted note (use --keep-vault or --keep-remote with --allow-destructive)", n.state.NoteKey))
 						}
+					}
+					if terr := refuseTrashedParent(c, n.itemKey, flags); terr != nil {
+						return terr
 					}
 					if gateErr := gate(false); gateErr != nil {
 						return gateErr
