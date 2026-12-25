@@ -800,7 +800,7 @@ WHERE resources_fts MATCH ?
 	AND resources_fts.resource_type = 'fulltext'
 	AND COALESCE(parent.item_type, '') NOT IN ('attachment', 'note', 'annotation')
 	AND ` + ItemNotTrashedSQL("attachment"))
-	args = append(args, "content : ("+ftsMatchQuery(q.Query)+")")
+	args = append(args, ftsContentQuery(q.Query))
 	if q.ParentKeys != nil {
 		// One JSON-array parameter expanded by json_each keeps a large
 		// cohort under SQLite's bound-variable limit.
@@ -974,7 +974,7 @@ WHERE a.resource_type = 'items'
 	AND ` + ItemNotTrashedSQL("a"))
 	if query != "" {
 		sb.WriteString("\n\tAND resources_fts MATCH ?")
-		args = append(args, "content : ("+ftsMatchQuery(query)+")")
+		args = append(args, ftsContentQuery(query))
 	}
 	if len(q.Colors) > 0 {
 		sb.WriteString("\n\tAND lower(trim(COALESCE(a.annotation_color, ''))) IN (")
@@ -1118,6 +1118,17 @@ func fulltextSearchContent(obj map[string]any) string {
 	}
 	content, _ := fields["content"].(string)
 	return content
+}
+
+// ftsContentQuery is ftsMatchQuery limited to the document text. The index also
+// holds the row id and the resource type, so without it "item" matches every
+// item and "collection" every collection.
+func ftsContentQuery(query string) string {
+	expr := ftsMatchQuery(query)
+	if expr == "" {
+		return ""
+	}
+	return "content : (" + expr + ")"
 }
 
 // ftsMatchQuery turns a user quick-search string into a bounded FTS5 MATCH
@@ -1348,7 +1359,7 @@ func (s *Store) TitleCandidates(ctx context.Context, title string, limit int) ([
 		 AND `+ItemNotTrashedSQL("r")+`
 		 ORDER BY m.best_rank
 		 LIMIT ?`,
-		match, limit,
+		"content : ("+match+")", limit,
 	)
 	if err != nil {
 		return nil, err

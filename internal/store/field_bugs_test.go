@@ -203,3 +203,34 @@ func TestSearchNotWithoutLeftOperandIsALiteralWord(t *testing.T) {
 		}
 	}
 }
+
+// The index carries the row id and the resource type beside the text. A word
+// that only names a type is not a match, or a query: scope on "item" would
+// cover the whole library.
+func TestSearchMatchesTextNotTheResourceType(t *testing.T) {
+	s, err := OpenWithContext(context.Background(), filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for resource, row := range map[string]string{
+		"items":       `{"key":"PENG2345","data":{"key":"PENG2345","itemType":"book","title":"Penguin ecology"}}`,
+		"collections": `{"key":"BIRD2345","data":{"key":"BIRD2345","name":"Birds"}}`,
+	} {
+		if _, _, err := s.UpsertBatch(resource, []json.RawMessage{json.RawMessage(row)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for query, want := range map[string]int{"item": 0, "items": 0, "collection": 0, "penguin": 1, "PENG2345": 1, "birds": 1, "()": 0} {
+		got, err := s.Search(query, 10)
+		if err != nil || len(got) != want {
+			t.Errorf("Search(%q) = %d rows, %v; want %d", query, len(got), err, want)
+		}
+	}
+	for title, want := range map[string]int{"items": 0, "penguin ecology": 1} {
+		got, err := s.TitleCandidates(context.Background(), title, 10)
+		if err != nil || len(got) != want {
+			t.Errorf("TitleCandidates(%q) = %d rows, %v; want %d", title, len(got), err, want)
+		}
+	}
+}
