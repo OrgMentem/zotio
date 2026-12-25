@@ -161,7 +161,8 @@ func noteMetadataFromItem(raw json.RawMessage) (itemNoteMetadata, error) {
 	return meta, nil
 }
 
-// noteAuthors names up to three of the creators an item is cited by.
+// noteAuthors names the creators an item is cited by, up to maxNoteAuthors. A
+// longer list ends in noteAuthorsMore.
 func noteAuthors(raw any) []string {
 	var authors []string
 	for _, creator := range leadCreators(raw) {
@@ -172,7 +173,10 @@ func noteAuthors(raw any) []string {
 			authors = append(authors, displayName)
 		}
 	}
-	return authors[:min(len(authors), 3)]
+	if len(authors) > maxNoteAuthors {
+		authors = append(authors[:maxNoteAuthors], noteAuthorsMore)
+	}
+	return authors
 }
 
 func yearFromDate(date string) string {
@@ -274,7 +278,10 @@ func yamlStringArray(values []string) string {
 func wikilinkAuthors(authors []string) []string {
 	out := make([]string, 0, len(authors))
 	for _, author := range authors {
-		out = append(out, "[["+author+"]]")
+		if author != noteAuthorsMore {
+			author = "[[" + author + "]]"
+		}
+		out = append(out, author)
 	}
 	return out
 }

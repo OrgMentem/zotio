@@ -1428,8 +1428,8 @@ func obsidianAuthorsEntry(authors []string) []string {
 		return []string{"authors: []"}
 	}
 	lines := []string{"authors:"}
-	for _, a := range authors {
-		lines = append(lines, "  - "+strconv.Quote("[["+a+"]]"))
+	for _, a := range wikilinkAuthors(authors) {
+		lines = append(lines, "  - "+strconv.Quote(a))
 	}
 	return lines
 }
