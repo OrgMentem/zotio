@@ -20,6 +20,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -774,16 +776,17 @@ func unescapeMarkdownHTML(s string) string {
 	return mapOutsideMarkdownCode(s, markdownHTMLEntityUnescaper.Replace)
 }
 
-// listItemFence matches a fence that opens on a list marker line.
-var listItemFence = regexp.MustCompile("^(?:[ \t]*(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)+[ \t]*(?:```|~~~)")
+// fenceOpening matches an opening fence that certainly opens a code block: at
+// column 0, with at most a language word.
+var fenceOpening = regexp.MustCompile("^(```+|~~~+)[A-Za-z0-9_+.-]*[ \t]*$")
 
-// mapOutsideMarkdownCode applies f to s except to its fenced code blocks and
-// code spans, which Markdown shows literally. Text wrongly taken for code would
-// let remote HTML through, while text wrongly taken for prose only shows an
-// entity, so this is not a Markdown parser: it recognizes plain fences and
-// spans that open and close on one line, and treats every doubtful case as
-// prose. Its decisions must not depend on '&', '<' or '>', so that escape and
-// unescape select the same text.
+// mapOutsideMarkdownCode applies f to s except to code, which Markdown shows
+// literally. Text wrongly taken for code is live remote HTML, while text wrongly
+// taken for prose only shows an entity, so this is an allow list and not a
+// Markdown parser. It keeps a fence at column 0, and a one-line code span after
+// nothing but ordinary prose and kept spans in its paragraph. Its decisions must
+// not depend on what escape and unescape change, so that both directions select
+// the same text.
 func mapOutsideMarkdownCode(s string, f func(string) string) string {
 	var out strings.Builder
 	done := 0 // s[:done] is already written
@@ -792,81 +795,59 @@ func mapOutsideMarkdownCode(s string, f func(string) string) string {
 		out.WriteString(s[from:to])
 		done = to
 	}
-	// prose is set when a backtick later in this paragraph may not open a code
-	// span: an earlier run, link, or math can consume it.
-	prose := false
-lines:
+	plain := true // nothing in this paragraph can consume a later backtick
+	prev, line := "", ""
 	for start, next := 0, 0; start < len(s); start = next {
-		line, end := markdownLine(s, start)
+		var end int
+		prev = line
+		line, end = markdownLine(s, start)
 		next = end
-		trimmed := strings.TrimLeft(line, " \t")
-		indent := len(line) - len(trimmed)
-		fence := markdownRun(trimmed)
-		switch {
-		case strings.TrimSpace(line) == "":
-			prose = false
+		if strings.Trim(line, " \t") == "" {
+			plain = true
 			continue
-		case strings.Contains(strings.TrimSuffix(line, "\r"), "\r"),
-			strings.Count(line, "$$")%2 != 0,
-			strings.Count(line, "%%")%2 != 0,
-			listItemFence.MatchString(line):
-			// A hidden line break, a math or comment block, or a fence inside
-			// a list: the block structure from here on is unknown.
-			break lines
-		case fence >= 3 && (trimmed[0] == '~' || trimmed[0] == '`' && !strings.Contains(trimmed[fence:], "`")):
-			if indent > 3 || strings.Contains(line[:indent], "\t") {
-				break lines
-			}
-			closed := markdownFenceEnd(s, end, trimmed[:fence], indent)
-			if closed < 0 {
-				break lines
+		}
+		// A lone CR hides a line break; math and comment blocks hide the
+		// block structure that follows.
+		if strings.Contains(line, "\r") || strings.Contains(line, "$$") || strings.Contains(line, "%%") {
+			break
+		}
+		if m := fenceOpening.FindStringSubmatch(line); m != nil {
+			closed := markdownFenceEnd(s, end, m[1])
+			// Some renderers read a fence below "[label]:" as the link address.
+			if closed < 0 || strings.HasSuffix(strings.TrimRight(prev, " \t"), "]:") {
+				break
 			}
 			keep(start, closed)
-			next = closed
-			prose = false
+			next, plain = closed, true
 			continue
 		}
-		for i := 0; i < len(line); {
-			switch {
-			case line[i] == '\\' && i+1 < len(line) && (line[i+1] == '`' || line[i+1] == '\\'):
-				i += 2
-			case line[i] == '`':
-				n := markdownRun(line[i:])
-				closer := -1
-				for j := i + n; j < len(line); {
-					if line[j] != '`' {
-						j++
-						continue
-					}
-					m := markdownRun(line[j:])
-					if m == n {
-						closer = j
-						break
-					}
-					j += m
-				}
-				if closer < 0 {
-					prose = true
-					i += n
-					continue
-				}
-				before := line[:i]
-				if strings.Contains(before, "$") || strings.Contains(before, "%%") || strings.Contains(before, "](") ||
-					strings.LastIndex(before, "[[") > strings.LastIndex(before, "]]") ||
-					strings.Contains(line[i+n:closer], "|") { // a table row splits at '|' first
-					prose = true
-				}
-				if !prose {
-					keep(start+i, start+closer+n)
-				}
-				i = closer + n
-			default:
-				i++
-			}
+		// Any other line that may open a fence, indented or inside a list or
+		// quote, leaves the pairing of later fences unknown.
+		opener := strings.TrimLeftFunc(line, func(r rune) bool {
+			return unicode.IsSpace(r) || strings.ContainsRune(">-+*.)0123456789", r)
+		})
+		if strings.HasPrefix(opener, "```") || strings.HasPrefix(opener, "~~~") {
+			break
 		}
-		// A link destination or math can run into the following lines.
-		if strings.Contains(line, "](") || strings.Count(line, "$")%2 != 0 {
-			prose = true
+		for i := 0; plain && i < len(line); {
+			if line[i] == '`' {
+				n := markdownCodeSpanLen(line[i:])
+				// A table row splits at '|' before it pairs backticks.
+				if n == 0 || strings.Contains(line[i:i+n], "|") {
+					plain = false
+					break
+				}
+				keep(start+i, start+i+n)
+				i += n
+				continue
+			}
+			r, size := utf8.DecodeRuneInString(line[i:])
+			plain = unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune(" .,;:!?'\"()-_*", r)
+			// A bare "www." link swallows the backticks that follow it.
+			if i >= 3 && strings.EqualFold(line[i-3:i+size], "www.") {
+				plain = false
+			}
+			i += size
 		}
 	}
 	if done == 0 {
@@ -876,55 +857,52 @@ lines:
 	return out.String()
 }
 
-// markdownLine returns the line of s that begins at start, without its newline,
-// and the offset of the next line.
+// markdownLine returns the line of s that begins at start, without its line
+// ending, and the offset of the next line.
 func markdownLine(s string, start int) (string, int) {
-	if i := strings.IndexByte(s[start:], '\n'); i >= 0 {
-		return s[start : start+i], start + i + 1
+	line, next := s[start:], len(s)
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line, next = line[:i], start+i+1
 	}
-	return s[start:], len(s)
+	return strings.TrimSuffix(line, "\r"), next
 }
 
-// markdownRun is the length of the run of one byte that s begins with, for a
-// backtick or tilde; 0 for any other s.
-func markdownRun(s string) int {
-	if s == "" || s[0] != '`' && s[0] != '~' {
-		return 0
+// markdownCodeSpanLen is the length of the code span at the start of s, which
+// begins with a backtick, or 0 when no run of the same length closes it.
+func markdownCodeSpanLen(s string) int {
+	n := len(s) - len(strings.TrimLeft(s, "`"))
+	for i := n; i < len(s); {
+		j := strings.IndexByte(s[i:], '`')
+		if j < 0 {
+			break
+		}
+		i += j
+		m := len(s[i:]) - len(strings.TrimLeft(s[i:], "`"))
+		if m == n {
+			return i + n
+		}
+		i += m
 	}
-	n := 1
-	for n < len(s) && s[n] == s[0] {
-		n++
-	}
-	return n
+	return 0
 }
 
 // markdownFenceEnd returns the offset after the line that closes the fence
-// opened by marker at indent, searching from start. It returns -1 when no line
-// certainly does: the fence is unclosed, or it is indented and may belong to a
-// list item that a shallower line ends.
-func markdownFenceEnd(s string, start int, marker string, indent int) int {
-	for next := start; start < len(s); start = next {
-		var line string
-		line, next = markdownLine(s, start)
-		if strings.Contains(strings.TrimSuffix(line, "\r"), "\r") {
-			return -1
+// opened by marker, searching from start. It returns -1 when no line certainly
+// does: the fence is unclosed, or a line that only some renderers may take for
+// the closing fence, such as an indented one, comes first.
+func markdownFenceEnd(s string, start int, marker string) int {
+	for start < len(s) {
+		line, next := markdownLine(s, start)
+		start = next
+		if strings.Contains(line, "\r") {
+			break
 		}
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		trimmed := strings.TrimLeft(line, " ")
-		depth := len(line) - len(trimmed)
-		if depth < indent {
-			return -1
-		}
-		run := markdownRun(trimmed)
-		if run >= len(marker) && trimmed[0] == marker[0] && strings.TrimSpace(trimmed[run:]) == "" {
-			if depth <= 3 {
-				return next
+		run := strings.TrimSpace(line)
+		if len(run) >= len(marker) && strings.Trim(run, marker[:1]) == "" {
+			if strings.TrimRight(line, " \t") != run {
+				break
 			}
-			if indent > 0 {
-				return -1
-			}
+			return next
 		}
 	}
 	return -1
