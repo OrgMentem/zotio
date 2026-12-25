@@ -98,8 +98,8 @@ func connectorDropsCollections(flags *rootFlags, item map[string]any) bool {
 }
 
 func resolveConnectorTargetForItem(ctx context.Context, flags *rootFlags, conn *connector.Client, item map[string]any, collectionRequested bool) (string, error) {
-	if strings.TrimSpace(flags.connectorTarget) != "" {
-		return strings.TrimSpace(flags.connectorTarget), nil
+	if target := strings.TrimSpace(flags.connectorTarget); target != "" {
+		return target, refuseUnlistedConnectorTarget(ctx, conn, target)
 	}
 	if !collectionRequested {
 		return connectorUnfiledTarget(ctx, flags, conn)
@@ -221,7 +221,24 @@ func refuseMoveBetweenLibraries(ctx context.Context, conn *connector.Client, tar
 		}
 		return nil
 	}
+	return unlistedConnectorTargetErr(target)
+}
+
+func unlistedConnectorTargetErr(target string) error {
 	return usageErr(fmt.Errorf("Zotero desktop lists no save target %q; run 'zotio import targets' for the valid ones", target))
+}
+
+// refuseUnlistedConnectorTarget refuses a target that desktop does not list.
+// Zotero reports that only when it files the items, after it has created them.
+func refuseUnlistedConnectorTarget(ctx context.Context, conn *connector.Client, target string) error {
+	selected, err := conn.SelectedCollection(ctx)
+	if err != nil {
+		return fmt.Errorf("reading Zotero desktop's save targets: %w", err)
+	}
+	if !slices.ContainsFunc(selected.Targets, func(row connector.SelectedTarget) bool { return row.ID == target }) {
+		return unlistedConnectorTargetErr(target)
+	}
+	return nil
 }
 
 func resolveConnectorTarget(ctx context.Context, flags *rootFlags, conn *connector.Client, collectionKey string) (string, error) {

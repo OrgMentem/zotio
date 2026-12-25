@@ -351,7 +351,7 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 			target, err = resolveConnectorTargetForItem(ctx, flags, conn, item, collectionRequested)
 		}
 		if err != nil {
-			if flags.via == "connector" {
+			if flags.via == "connector" || strings.TrimSpace(flags.connectorTarget) != "" {
 				return itemCreateResult{}, err
 			}
 			if webClient == nil {

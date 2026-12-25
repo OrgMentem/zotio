@@ -1457,7 +1457,12 @@ func (s *importApplyConnectorSession) run() {
 		failAll(err)
 		return
 	}
-	if target == "" && s.collectionKey != "" {
+	if target != "" {
+		if err := refuseUnlistedConnectorTarget(ctx, conn, target); err != nil {
+			failAll(err)
+			return
+		}
+	} else if s.collectionKey != "" {
 		// Resolved before SaveItems so an unmappable destination fails the
 		// batch cleanly instead of leaving committed items unfiled.
 		target, err = resolveConnectorTarget(ctx, flags, conn, s.collectionKey)
