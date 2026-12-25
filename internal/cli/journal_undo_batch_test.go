@@ -28,6 +28,7 @@ type undoBatchPlane struct {
 	posts    [][]map[string]any
 	patches  int
 	lists    int
+	failFrom int // POSTs that succeed before one is forbidden; 0 never fails
 }
 
 const undoBatchPrefix = "/users/111/items"
@@ -72,6 +73,10 @@ func (p *undoBatchPlane) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(p.row(key))
 	case r.Method == http.MethodPost && rest == "":
+		if p.failFrom > 0 && len(p.posts) >= p.failFrom {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		var objects []map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&objects); err != nil || len(objects) > zoteroBatchWriteMax {
 			p.t.Errorf("batch write: %d object(s), decode error %v", len(objects), err)
@@ -500,5 +505,24 @@ func TestJournalUndoOfTagsPassesAnErasedItem(t *testing.T) {
 	}
 	if len(patched) != 2 {
 		t.Fatalf("patched %v, want both remaining items", patched)
+	}
+}
+
+func TestJournalUndoBatchPartlyAppliedExits13(t *testing.T) {
+	setMutationCLIEndpoint(t, "")
+	installJournalIdentityRecorders(t)
+	plane := &undoBatchPlane{t: t, items: map[string]map[string]any{}, children: map[string][]map[string]any{}, failFrom: 1}
+	server := httptest.NewServer(http.HandlerFunc(plane.serve))
+	defer server.Close()
+	entry := mutation.JournalEntry{RunID: "create51", Library: "user", Timestamp: time.Now()}
+	for i := range zoteroBatchWriteMax + 1 {
+		key := batchTestKey(i)
+		plane.items[key] = map[string]any{"version": float64(40), "itemType": "note", "deleted": float64(0)}
+		entry.Ops = append(entry.Ops, mutation.JournalOp{ID: key, Key: key, Kind: "item_create", Status: "applied", Reason: map[string]any{"via": "web", "key": key}, Changes: []mutation.Change{{Field: "item", Add: "created"}}})
+	}
+	writeUndoBatchEntry(t, entry)
+	out, _, err := runJournalIdentityCommand(t, "--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", "create51", "--yes", "--batch", "--json")
+	if err == nil || ExitCode(err) != 13 || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("undo = %v (exit %d), want exit 13 that names HTTP 403; out=%s", err, ExitCode(err), out)
 	}
 }
