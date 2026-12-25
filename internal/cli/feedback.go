@@ -260,7 +260,7 @@ maintainer sees it.`,
 			}
 
 			if flags.asJSON {
-				if err := printJSONFiltered(cmd.OutOrStdout(), map[string]any{
+				if err := printChangeResult(cmd.OutOrStdout(), map[string]any{
 					"recorded":  true,
 					"truncated": truncated,
 					"upstream":  upstreamResult,

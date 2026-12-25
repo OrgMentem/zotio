@@ -796,3 +796,18 @@ func TestAnalyticsCommandMetaGroupByPresentAndAbsent(t *testing.T) {
 		}
 	})
 }
+
+func TestAnalyticsCountsAnItemOncePerCreator(t *testing.T) {
+	db := openAnalyticsTestStore(t)
+	item := json.RawMessage(`{"key":"ABCD2345","data":{"key":"ABCD2345","itemType":"bookSection","creators":[{"creatorType":"author","firstName":"Jane","lastName":"Smith"},{"creatorType":"editor","firstName":"Jane","lastName":"Smith"}]}}`)
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{item}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := analyticsGroupRows(db, "items", "", "creator", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0]["count"] != 1 {
+		t.Fatalf("rows = %v, want one item for Jane Smith", rows)
+	}
+}

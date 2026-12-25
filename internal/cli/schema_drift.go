@@ -606,6 +606,9 @@ func renderSchemaDrift(cmd *cobra.Command, flags *rootFlags, captured, updated b
 		if flags.dryRun {
 			payload["dry_run"] = true
 		}
+		if (captured || updated) && !flags.dryRun {
+			return printChangeResult(cmd.OutOrStdout(), payload, flags)
+		}
 		return printJSONFiltered(cmd.OutOrStdout(), payload, flags)
 	}
 

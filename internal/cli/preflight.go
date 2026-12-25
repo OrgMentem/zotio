@@ -374,7 +374,7 @@ func checkLiveLocalAPIPrecondition(_ context.Context, flags *rootFlags, _ *cobra
 		return false, "", err
 	}
 	if !liveLocalAPIProbe(c) {
-		return false, "Zotero desktop local API is not reachable", nil
+		return false, `Zotero desktop local API is not reachable; open Zotero and enable Settings → Advanced → "Allow other applications on this computer to communicate with Zotero"`, nil
 	}
 	return true, "", nil
 }

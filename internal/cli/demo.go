@@ -120,7 +120,7 @@ No Zotero desktop and no API key are required for local demo reads.`,
 					return err
 				}
 				if flags.asJSON || flags.agent {
-					return printJSONFiltered(cmd.OutOrStdout(), report, flags)
+					return printChangeResult(cmd.OutOrStdout(), report, flags)
 				}
 				printDemoDryRun(cmd, report)
 				return nil
@@ -155,7 +155,7 @@ No Zotero desktop and no API key are required for local demo reads.`,
 				Commands: demoTourCommands(),
 			}
 			if flags.asJSON || flags.agent {
-				return printJSONFiltered(cmd.OutOrStdout(), report, flags)
+				return printChangeResult(cmd.OutOrStdout(), report, flags)
 			}
 			printDemoTour(cmd, report)
 			return nil

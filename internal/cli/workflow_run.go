@@ -215,7 +215,7 @@ sidecar; continue it with --yes --resume, which skips the completed steps.`,
 				VarOverrides:     varOverrides,
 			})
 			if len(report.Steps) > 0 {
-				if renderErr := renderWorkflowRunReport(cmd, flags, report); renderErr != nil {
+				if renderErr := renderWorkflowRunReport(cmd, flags, report); renderErr != nil && err == nil {
 					return renderErr
 				}
 			} else {
@@ -2690,11 +2690,7 @@ func capWorkflowRunOutput(output string) string {
 
 func renderWorkflowRunReport(cmd *cobra.Command, flags *rootFlags, report workflowRunReport) error {
 	if flags.asJSON || flags.compact || flags.selectFields != "" || flags.csv {
-		data, err := json.Marshal(report)
-		if err != nil {
-			return err
-		}
-		return printOutputWithFlags(cmd.OutOrStdout(), json.RawMessage(data), flags)
+		return printChangeResult(cmd.OutOrStdout(), report, flags)
 	}
 
 	out := cmd.OutOrStdout()

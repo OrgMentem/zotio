@@ -427,8 +427,14 @@ func TestDoctorCacheIgnoresTailCursorAndRejectsNewerSchema(t *testing.T) {
 	if err := db.SaveLibraryVersion("tail:items", "https://api.zotero.org/users/1", 6); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.SaveSyncState("fulltext", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB().Exec(`UPDATE sync_state SET last_synced_at = ? WHERE resource_type = 'fulltext'`, time.Now().Add(-48*time.Hour).UTC()); err != nil {
+		t.Fatal(err)
+	}
 	if rep := collectCacheReport(context.Background(), "1h"); rep["status"] != "fresh" {
-		t.Fatalf("cache = %v, want fresh: no sync refreshes the tail cursor", rep)
+		t.Fatalf("cache = %v, want fresh: no plain sync refreshes the tail cursor or the full text", rep)
 	}
 	if _, err := db.DB().Exec(fmt.Sprintf("PRAGMA user_version = %d", store.StoreSchemaVersion+1)); err != nil {
 		t.Fatal(err)

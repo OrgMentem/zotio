@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"time"
 
 	"zotio/internal/client"
@@ -84,7 +85,13 @@ func localAPIReachableContext(ctx context.Context, c *client.Client) bool {
 		return true
 	}
 	var apiErr *client.APIError
-	return errors.As(err, &apiErr)
+	return errors.As(err, &apiErr) && !localAPIDisabled(apiErr.Body)
+}
+
+// localAPIDisabled recognizes the answer Zotero gives to every request while
+// "Allow other applications" is off: it runs, but serves nothing.
+func localAPIDisabled(message string) bool {
+	return strings.Contains(message, "Local API is not enabled")
 }
 
 // printEnsureLiveReachable reports the reachable verdict. Under --json the
@@ -127,6 +134,9 @@ func ensureLive(cmd *cobra.Command, flags *rootFlags, launch bool) error {
 	c, err := flags.newClient()
 	if err != nil {
 		return err
+	}
+	if strings.HasPrefix(strings.ToLower(c.BaseURL), "https://") {
+		return preconditionErr(fmt.Errorf("the configured base URL %s is the Zotero Web API, not the Zotero desktop local API; unset ZOTERO_BASE_URL and base_url to use the desktop", cliutil.RedactURL(c.BaseURL)))
 	}
 	if localAPIReachable(c) {
 		return printEnsureLiveReachable(cmd, flags)

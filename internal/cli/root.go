@@ -364,8 +364,10 @@ func deliverCapturedOutput(commandErr error, ctx context.Context, flags *rootFla
 		// An export publishes what --output would: nothing when it stopped
 		// halfway, and an empty file for an empty result, which would otherwise
 		// keep rows that no longer exist. --quiet hides which one it was, so the
-		// file stays.
-		if flags.deliverExport && commandErr != nil {
+		// file stays. A --group all run that some libraries failed is complete:
+		// its report names them.
+		completeFanout := flags.groupFanout && ExitCode(commandErr) == 13
+		if flags.deliverExport && commandErr != nil && !completeFanout {
 			return nil
 		}
 	}
@@ -648,7 +650,9 @@ See README.md or the bundled SKILL.md for recipes.`,
 				_, stored := flags.profileValues[name]
 				return cmd.Flags().Changed(name) || (stored && !cmd.Flags().Changed("agent"))
 			}
-			if !chosen("json") {
+			// A stored --agent does not override a format from the command line.
+			otherFormat := !cmd.Flags().Changed("agent") && explicitOutputFormat(cmd)
+			if !chosen("json") && !otherFormat {
 				flags.asJSON = true
 			}
 			if !chosen("compact") {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -314,8 +315,11 @@ func analyticsGroupRows(db *store.Store, kind, itemType, field string, limit int
 			continue
 		}
 		values := analyticsGroupValues(obj, field)
-		for _, value := range values {
-			counts[value]++
+		for i, value := range values {
+			// One item counts once, also when a person is its author and editor.
+			if !slices.Contains(values[:i], value) {
+				counts[value]++
+			}
 		}
 	}
 
