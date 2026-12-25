@@ -77,7 +77,8 @@ func applyMirrorWriteThrough(env *mutation.Envelope) {
 		// Deliberately not fixed by creating the store here: a command that
 		// removes something must not have "and now you have a local mirror" as a
 		// side effect (ADR-0007).
-		if envHasAppliedPermanentDelete(env) {
+		// The desktop itself erased a local-route delete, so no sync lists it.
+		if !env.LocalPlane && envHasAppliedPermanentDelete(env) {
 			fmt.Fprintln(os.Stderr, "notice: this machine has no local mirror yet, so the permanent delete could not be recorded locally; the first `zotio sync` may still list the deleted item(s), and `zotio sync --full` clears them")
 		}
 		return // not synced yet — nothing to update; next sync establishes the mirror
@@ -136,7 +137,11 @@ func applyMirrorWriteThrough(env *mutation.Envelope) {
 			}
 			continue
 		case "item_delete":
-			reapMirroredItem(db, it.Key)
+			if env.LocalPlane {
+				reapErasedItem(db, it.Key)
+			} else {
+				reapMirroredItem(db, it.Key)
+			}
 			continue
 		case "item_trash":
 			mirrorTrashedItem(db, qs, it.Key)
@@ -419,17 +424,30 @@ func reapMirroredItem(db *store.Store, key string) {
 	}
 }
 
+// reapErasedItem is reapMirroredItem for a delete that the desktop sync reads
+// has applied. A deletion marker there would only hide an item that a later
+// sync conflict restores, or one that had moved away in Zotero (ADR-0015).
+func reapErasedItem(db *store.Store, key string) {
+	if err := db.ReapErasedItem(key); err != nil {
+		warnMirrorUpdateFailed(key, err)
+	}
+}
+
 // reapPermanentDeleteNow is the per-op half of the permanent-delete write-through:
-// it reaps the item and writes the deletion marker the moment the delete landed,
-// so a kill before the run ends cannot leave the purged item listed by offline
-// reads. It is silent about a missing mirror and about failures: the final
-// write-through repeats the reap and is the one that reports them once.
-func reapPermanentDeleteNow(key string) {
+// it reaps the item the moment the delete landed, so a kill before the run ends
+// cannot leave the purged item listed by offline reads. It is silent about a
+// missing mirror and about failures: the final write-through repeats the reap
+// and is the one that reports them once.
+func reapPermanentDeleteNow(key string, localPlane bool) {
 	db, err := openExistingStoreForWrite(context.Background(), "zotio")
 	if err != nil || db == nil {
 		return
 	}
 	defer db.Close()
+	if localPlane {
+		_ = db.ReapErasedItem(key)
+		return
+	}
 	_ = db.ReapMirroredItem(key)
 }
 

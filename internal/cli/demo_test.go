@@ -16,9 +16,11 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"zotio/internal/mutation"
 	"zotio/internal/store"
 )
 
@@ -228,6 +230,32 @@ func TestDemoSeedCreatesSandboxWithFixtureCountsAndIsIdempotent(t *testing.T) {
 	// Seeding the sandbox must never create/touch the real store.
 	if _, err := os.Stat(dataDB); !os.IsNotExist(err) {
 		t.Errorf("seeding the sandbox created or touched the real store %q (stat err = %v)", dataDB, err)
+	}
+}
+
+// The sample database sits beside the real one, so the journal needs its own
+// place or demo mode would print the user's real runs.
+func TestDemoModeDoesNotShowTheRealJournal(t *testing.T) {
+	isolateDemoEnv(t, "")
+	dir, err := journalDirFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mutation.WriteEntry(dir, mutation.JournalEntry{RunID: "real-run", Library: "user", Timestamp: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(demoEnvVar, "1")
+
+	root := RootCmd()
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs([]string{"journal", "list", "--json"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("journal list: %v\n%s", err, out.String())
+	}
+	if strings.Contains(out.String(), "real-run") {
+		t.Fatalf("demo mode listed a real run:\n%s", out.String())
 	}
 }
 

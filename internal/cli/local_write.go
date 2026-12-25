@@ -74,6 +74,11 @@ func supportsLocalWrite(path string) bool {
 
 // selectLocalWriteRoute turns on the local route for a command that supports
 // it and refuses every other library write. A read ignores a profile's value.
+//
+// A workflow step takes neither --profile nor --via from its runner, so the
+// steps under a typed --profile that stores via=local would write to
+// zotero.org. ZOTERO_PROFILE reaches the steps and stays allowed. A typed --via
+// is refused before this.
 func (f *rootFlags) selectLocalWriteRoute(cmd *cobra.Command) error {
 	// The MCP server reuses one flag set, so no run may see an earlier route.
 	f.localWrites, f.localWriteTarget = false, nil
@@ -81,9 +86,12 @@ func (f *rootFlags) selectLocalWriteRoute(cmd *cobra.Command) error {
 		return nil
 	}
 	path := commandRegistryPath(cmd)
+	runsSteps := path == "workflow run" || (path == "watch" || path == "tail") && cmd.Flags().Changed("workflow")
+	if runsSteps && cmd.Flags().Changed("profile") {
+		return usageErr(fmt.Errorf("profile %q stores via=local, which workflow steps do not receive from --profile: set ZOTERO_PROFILE=%s instead, or drop --profile and put --via local in the args of each step that writes", f.profileName, f.profileName))
+	}
 	if !supportsLocalWrite(path) {
-		entry := capabilityOverrides[path]
-		if entry.Operation != "write" || entry.WriteTarget == localStateWriteTarget {
+		if capabilityOverrides[path].Operation != "write" || !writesLibrary(path) {
 			return nil
 		}
 		return usageErr(fmt.Errorf("%s does not support --via local, and zotio does not send the edit to zotero.org instead; choose another --via value", path))

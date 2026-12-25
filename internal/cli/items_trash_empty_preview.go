@@ -14,8 +14,9 @@ import (
 // describeTrashDeletes adds title, item_type, date_modified and children to each
 // planned delete, so the plan names what it destroys. children counts every
 // descendant, as items delete --permanent does. unlisted is how many descendants
-// have no delete of their own in ops; no gate sees them.
-func describeTrashDeletes(c *client.Client, ops []mutation.Op, entries []json.RawMessage) (unlisted int, err error) {
+// have no delete of their own in ops; no gate sees them. attachments is set when
+// one of the items read is an attachment.
+func describeTrashDeletes(c *client.Client, ops []mutation.Op, entries []json.RawMessage) (unlisted int, attachments bool, err error) {
 	rows := make(map[string]json.RawMessage, len(entries))
 	hasTrashedChild := make(map[string]bool)
 	for _, entry := range entries {
@@ -34,16 +35,16 @@ func describeTrashDeletes(c *client.Client, ops []mutation.Op, entries []json.Ra
 		row := rows[key]
 		var state undoItemState
 		if err := json.Unmarshal(row, &state); err != nil {
-			return 0, apiErr(fmt.Errorf("decoding trashed item %s: %w", key, err))
+			return 0, false, apiErr(fmt.Errorf("decoding trashed item %s: %w", key, err))
 		}
 		if hasTrashedChild[key] {
 			// The listing itself disproves a zero count, so make the walk look.
 			state.Meta.NumChildren = nil
 		}
 		below := map[string]bool{key: true}
-		destroyed, err := countDescendants(c, key, state, below, new(bool))
+		destroyed, err := countDescendants(c, key, state, below, &attachments)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		for child := range below {
 			if !selected[child] {
@@ -56,7 +57,7 @@ func describeTrashDeletes(c *client.Client, ops []mutation.Op, entries []json.Ra
 			mutation.Change{Field: "date_modified", Remove: jsonStringField(row, "dateModified")},
 			mutation.Change{Field: "children", Remove: destroyed})
 	}
-	return len(extra), nil
+	return len(extra), attachments, nil
 }
 
 // printTrashDeletePreview writes one line per planned delete for a terminal,

@@ -373,7 +373,9 @@ func classifyAPIError(err error, flags *rootFlags) error {
 	// A write that was sent but never answered may have committed. isNetworkError
 	// unwraps it to the transport cause, so it must be recognised first: telling
 	// the operator to "retry" would repeat a write that may already have landed.
-	if client.IsAmbiguousWriteError(err) && !isLocalZoteroTransportError(err) {
+	// Without --via local the desktop takes no write, so a lost answer from it
+	// is a failed precondition like any other.
+	if client.IsAmbiguousWriteError(err) && (flags != nil && flags.localWrites || !isLocalZoteroTransportError(err)) {
 		return apiErr(redactedAPIError(err, msg, secrets, "\nhint: the request was sent but no response arrived, so Zotero may have applied it."+
 			"\n      Check the library before re-running this command; a blind retry can duplicate or repeat the write."))
 	}

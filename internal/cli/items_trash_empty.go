@@ -58,8 +58,8 @@ items, not these children.
 The notes under a trashed item go with it. A Zotero API key without notes access
 cannot see them, so the command refuses such a key (exit 9).
 
-Each permanent delete leaves a deletion marker in the local mirror, as
-'items delete --permanent' does.`,
+Each permanent delete updates the local mirror as 'items delete --permanent'
+does.`,
 		Example: "  zotio items trash empty --older-than 30d\n  zotio items trash empty --older-than 30d --yes --allow-destructive",
 		Args:    cobra.NoArgs,
 		Annotations: map[string]string{
@@ -112,11 +112,19 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 				links[jsonStringField(entry, "key")] = parseItemLink(entry)
 			}
 
+			// The desktop's trash listing also names the unflagged children of
+			// trashed items (ADR 0007). They are not in the trash.
+			desktop := isLocalZoteroAPI(c.BaseURL)
 			ops := make([]mutation.Op, 0, len(entries))
 			for _, entry := range sortTrashItems(entries) {
 				key := jsonStringField(entry, "key")
 				if key == "" {
 					continue
+				}
+				if desktop {
+					if trashed, readable := itemTrashState(entry); readable && !trashed {
+						continue
+					}
 				}
 				if wanted != nil {
 					if !wanted[key] {
@@ -169,7 +177,7 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 				}
 				break
 			}
-			unlisted, describeErr := describeTrashDeletes(c, ops, entries)
+			unlisted, attachments, describeErr := describeTrashDeletes(c, ops, entries)
 			if describeErr != nil {
 				return classifyAPIError(describeErr, flags)
 			}
@@ -191,6 +199,9 @@ Each permanent delete leaves a deletion marker in the local mirror, as
 				}
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "items.trash.empty", ops)
+			if attachments && desktop {
+				env.Warnings = append(env.Warnings, uncountedAnnotationsWarning)
+			}
 			if env.Mode == "preview" && wantsHumanTable(cmd.OutOrStdout(), flags) {
 				printTrashDeletePreview(cmd.OutOrStdout(), ops)
 			}

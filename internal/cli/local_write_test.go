@@ -7,22 +7,28 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"zotio/internal/cliutil"
+	"zotio/internal/mutation"
 	"zotio/internal/store"
 )
 
-// zotero10Fake answers like the Zotero 10.0.10 local API, including its two
+// zotero10Fake answers like the Zotero 10.0.10 local API, including its
 // deviations from the Web API: a keyed list leaves out trashed items and adds
-// the children of the named ones.
+// the children of the named ones, the trash lists everything under a trashed
+// item, /children lists no annotations, and numChildren counts only the live
+// children of a regular item.
 type zotero10Fake struct {
 	mu        sync.Mutex
 	serverID  string // empty: Zotero 9, which sends no server ID
@@ -33,6 +39,11 @@ type zotero10Fake struct {
 	versions  map[string]int
 	writes    []string
 	leaked    bool
+	// dropWrites applies a PATCH and then answers nothing, as a desktop that
+	// quits does. dropped is set once it has.
+	dropWrites, dropped bool
+	// unlisted names an item that no list holds.
+	unlisted string
 }
 
 const localTestServerID = "SrvIDtest001"
@@ -80,9 +91,53 @@ func (f *zotero10Fake) grant(t *testing.T) {
 	}
 }
 
+// hidden reports whether key or one of its parents is in the trash.
+func (f *zotero10Fake) hidden(key string) bool {
+	for item := f.items[key]; item != nil; {
+		if item["deleted"] != nil {
+			return true
+		}
+		parent, _ := item["parentItem"].(string)
+		item = f.items[parent]
+	}
+	return false
+}
+
+func (f *zotero10Fake) render(key string) map[string]any {
+	children := 0
+	if kind := f.items[key]["itemType"]; kind != "note" && kind != "attachment" && kind != "annotation" {
+		for _, child := range f.items {
+			if child["parentItem"] == key && child["deleted"] == nil {
+				children++
+			}
+		}
+	}
+	return map[string]any{"key": key, "version": f.versions[key], "data": f.items[key], "meta": map[string]any{"numChildren": children}}
+}
+
+// list answers a list request with the items that match, in key order.
+func (f *zotero10Fake) list(w http.ResponseWriter, r *http.Request, match func(key string) bool) {
+	rows := []map[string]any{}
+	for _, key := range slices.Sorted(maps.Keys(f.items)) {
+		if key != f.unlisted && match(key) {
+			rows = append(rows, f.render(key))
+		}
+	}
+	w.Header().Set("Total-Results", strconv.Itoa(len(rows)))
+	start, _ := strconv.Atoi(r.URL.Query().Get("start"))
+	rows = rows[min(start, len(rows)):]
+	if limit, _ := strconv.Atoi(r.URL.Query().Get("limit")); limit > 0 && len(rows) > limit {
+		rows = rows[:limit]
+	}
+	_ = json.NewEncoder(w).Encode(rows)
+}
+
 func (f *zotero10Fake) handle(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.dropped {
+		panic(http.ErrAbortHandler)
+	}
 	if f.serverID != "" {
 		w.Header().Set("Zotero-Server-ID", f.serverID)
 	}
@@ -111,33 +166,61 @@ func (f *zotero10Fake) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, path, _ = strings.Cut(strings.TrimPrefix(path, "/"), "/0")
-	render := func(key string) map[string]any {
-		return map[string]any{"key": key, "version": f.versions[key], "data": f.items[key]}
-	}
 	key := strings.TrimPrefix(path, "/items/")
 	w.Header().Set("Last-Modified-Version", strconv.Itoa(f.versions[key]))
-	switch {
+	switch parent, isChildren := strings.CutSuffix(key, "/children"); {
 	case path == "/items" && r.Method == http.MethodGet:
-		var rows []map[string]any
-		for _, named := range strings.Split(r.URL.Query().Get("itemKey"), ",") {
-			for _, k := range []string{"CHLD2222", "LIVE2222", "TRSH2222"} {
-				if item := f.items[k]; item != nil && item["deleted"] == nil && (k == named || item["parentItem"] == named) {
-					rows = append(rows, render(k))
+		named := strings.Split(r.URL.Query().Get("itemKey"), ",")
+		f.list(w, r, func(k string) bool {
+			under, _ := f.items[k]["parentItem"].(string)
+			return !f.hidden(k) && (slices.Contains(named, k) || slices.Contains(named, under))
+		})
+	case path == "/items/trash":
+		f.list(w, r, f.hidden)
+	case isChildren:
+		f.list(w, r, func(k string) bool {
+			child := f.items[k]
+			return child["parentItem"] == parent && child["itemType"] != "annotation" &&
+				(r.URL.Query().Get("includeTrashed") == "1" || child["deleted"] == nil)
+		})
+	case path == "/items" && r.Method == http.MethodPost:
+		var objects []map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&objects)
+		if len(objects) == 0 || objects[0]["key"] == nil {
+			f.writes = append(f.writes, "POST /items")
+			_, _ = io.WriteString(w, `{"successful":{"0":{"key":"NEWW2222"}},"success":{"0":"NEWW2222"},"unchanged":{},"failed":{}}`)
+			return
+		}
+		// A batch update: every object carries the key and version it read.
+		success := map[string]string{}
+		for i, object := range objects {
+			updated, _ := object["key"].(string)
+			for field, value := range object {
+				if field != "key" && field != "version" {
+					f.items[updated][field] = value
 				}
 			}
+			f.writes = append(f.writes, "PATCH "+updated)
+			success[strconv.Itoa(i)] = updated
 		}
-		w.Header().Set("Total-Results", strconv.Itoa(len(rows)))
-		if limit, _ := strconv.Atoi(r.URL.Query().Get("limit")); limit > 0 && len(rows) > limit {
-			rows = rows[:limit]
-		}
-		_ = json.NewEncoder(w).Encode(rows)
-	case path == "/items" && r.Method == http.MethodPost:
-		f.writes = append(f.writes, "POST /items")
-		_, _ = io.WriteString(w, `{"successful":{"0":{"key":"NEWW2222"}},"success":{"0":"NEWW2222"},"unchanged":{},"failed":{}}`)
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": success, "unchanged": map[string]any{}, "failed": map[string]any{}})
 	case f.items[key] == nil:
 		refuse(http.StatusNotFound, "Not found")
 	case r.Method == http.MethodGet:
-		_ = json.NewEncoder(w).Encode(render(key))
+		_ = json.NewEncoder(w).Encode(f.render(key))
+	case r.Method == http.MethodDelete:
+		var erase func(string)
+		erase = func(gone string) {
+			delete(f.items, gone)
+			for k, item := range f.items {
+				if item["parentItem"] == gone {
+					erase(k)
+				}
+			}
+		}
+		erase(key)
+		f.writes = append(f.writes, "DELETE "+key)
+		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPatch:
 		if r.Header.Get("If-Unmodified-Since-Version") != strconv.Itoa(f.versions[key]) {
 			refuse(http.StatusPreconditionFailed, "item has been modified since specified version")
@@ -150,6 +233,10 @@ func (f *zotero10Fake) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		f.versions[key] += 10
 		f.writes = append(f.writes, "PATCH "+key)
+		if f.dropWrites {
+			f.dropped = true
+			panic(http.ErrAbortHandler)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		refuse(http.StatusNotImplemented, "unexpected")
@@ -323,6 +410,320 @@ func TestLocalWriteLeavesNoPendingMarkerButUpdatesAnOldOne(t *testing.T) {
 	row, err := db.Get("items", "LIVE2222")
 	if err != nil || !strings.Contains(string(row), "Local") {
 		t.Errorf("mirror row = %s, %v", row, err)
+	}
+}
+
+// trashedBookWithPDF puts an old attachment and its annotation under a book that
+// was just trashed. Only the book is in the trash.
+func trashedBookWithPDF(f *zotero10Fake) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	f.items = map[string]map[string]any{
+		"TRSH2222": {"key": "TRSH2222", "itemType": "book", "title": "Trashed", "deleted": true, "dateModified": now},
+		"ATTA2222": {"key": "ATTA2222", "itemType": "attachment", "linkMode": "imported_file", "contentType": "application/pdf", "parentItem": "TRSH2222", "dateModified": "2020-01-01T00:00:00Z"},
+		"ANNO2222": {"key": "ANNO2222", "itemType": "annotation", "parentItem": "ATTA2222", "dateModified": "2020-01-01T00:00:00Z"},
+	}
+	f.versions = map[string]int{"TRSH2222": 11, "ATTA2222": 12, "ANNO2222": 13}
+}
+
+func decodeEnvelope(t *testing.T, out map[string]any) mutation.Envelope {
+	t.Helper()
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env mutation.Envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
+func TestLocalTrashEmptyLeavesChildrenThatAreNotInTheTrash(t *testing.T) {
+	f := startZotero10Fake(t)
+	f.grant(t)
+	trashedBookWithPDF(f)
+
+	apply := []string{"items", "trash", "empty", "--via", "local", "--yes", "--allow-destructive"}
+	if _, text, err := runLocalWrite(t, append(apply, "--older-than", "30d")...); err != nil || len(f.writes) != 0 {
+		t.Fatalf("an age filter that keeps the book: writes = %v, err = %v\n%s", f.writes, err, text)
+	}
+	keys := filepath.Join(t.TempDir(), "keys")
+	if err := os.WriteFile(keys, []byte("ATTA2222\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, text, err := runLocalWrite(t, append(apply, "--keys-from", keys)...); ExitCode(err) != 2 || len(f.writes) != 0 {
+		t.Fatalf("a child outside the trash: writes = %v, err = %v\n%s", f.writes, err, text)
+	}
+	if _, text, err := runLocalWrite(t, append(apply, "--max-changes", "1")...); err != nil || strings.Join(f.writes, ",") != "DELETE TRSH2222" {
+		t.Fatalf("writes = %v, err = %v\n%s", f.writes, err, text)
+	}
+}
+
+func TestLocalTrashEmptyWarnsThatAnnotationsAreNotCounted(t *testing.T) {
+	f := startZotero10Fake(t)
+	f.grant(t)
+	trashedBookWithPDF(f)
+
+	out, text, err := runLocalWrite(t, "items", "trash", "empty", "--via", "local", "--allow-destructive")
+	if err != nil {
+		t.Fatalf("preview: %v\n%s", err, text)
+	}
+	if env := decodeEnvelope(t, out); !slices.Contains(env.Warnings, uncountedAnnotationsWarning) {
+		t.Fatalf("warnings = %q\n%s", env.Warnings, text)
+	}
+}
+
+// numChildren of the desktop leaves out a trashed note, which the delete
+// destroys all the same.
+func TestLocalPermanentDeleteCountsTrashedChildren(t *testing.T) {
+	f := startZotero10Fake(t)
+	f.grant(t)
+	f.items["CHLD2222"]["deleted"] = true
+
+	out, text, err := runLocalWrite(t, "items", "delete", "LIVE2222", "--permanent", "--via", "local", "--allow-destructive")
+	if err != nil {
+		t.Fatalf("preview: %v\n%s", err, text)
+	}
+	if got := planRemoves(decodeEnvelope(t, out).Plan.Operations[0])["children"]; got != float64(1) {
+		t.Fatalf("children = %v, want 1\n%s", got, text)
+	}
+}
+
+// undoRun is a journaled run of the local route that created keys, in order.
+func undoRun(t *testing.T, f *zotero10Fake, keys ...string) {
+	t.Helper()
+	dir, err := journalDirFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := mutation.JournalEntry{
+		RunID: "created", Library: "user", LibraryIdentity: localIdentityPrefix + localTestServerID + "/users/0", Timestamp: time.Now(),
+	}
+	f.versions = map[string]int{}
+	for _, key := range slices.Sorted(maps.Keys(f.items)) {
+		f.versions[key] = 10
+	}
+	for _, key := range keys {
+		entry.Ops = append(entry.Ops, mutation.JournalOp{ID: key, Key: key, Kind: "item_create", Status: "applied",
+			Changes: []mutation.Change{{Field: "item", Add: "created"}}})
+	}
+	if err := mutation.WriteEntry(dir, entry); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// bookWithPDF holds a run's book, its PDF, and a second book on each side.
+func bookWithPDF() map[string]map[string]any {
+	return map[string]map[string]any{
+		"RRRR2222": {"key": "RRRR2222", "itemType": "book"},
+		"BOOK2222": {"key": "BOOK2222", "itemType": "book"},
+		"ATTA2222": {"key": "ATTA2222", "itemType": "attachment", "linkMode": "imported_file", "contentType": "application/pdf", "parentItem": "BOOK2222"},
+		"QQQQ2222": {"key": "QQQQ2222", "itemType": "book"},
+	}
+}
+
+// Trashing the book hides its PDF from the desktop's keyed list, which must not
+// stop the rest of the undo.
+func TestLocalUndoTrashesACreatedBookAndItsPDF(t *testing.T) {
+	for name, tc := range map[string]struct {
+		parentTrashed bool
+		args          []string
+	}{
+		"parent first":            {},
+		"parent first, batch":     {args: []string{"--batch"}},
+		"parent already trashed":  {parentTrashed: true},
+		"trashed parent, batched": {parentTrashed: true, args: []string{"--batch"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := startZotero10Fake(t)
+			f.grant(t)
+			f.items = bookWithPDF()
+			if tc.parentTrashed {
+				f.items["BOOK2222"]["deleted"] = true
+			}
+			undoRun(t, f, "RRRR2222", "BOOK2222", "ATTA2222", "QQQQ2222")
+
+			_, text, err := runLocalWrite(t, append([]string{"journal", "undo", "created", "--via", "local", "--yes"}, tc.args...)...)
+			if err != nil {
+				t.Fatalf("undo: %v\n%s", err, text)
+			}
+			for key, item := range f.items {
+				if item["deleted"] == nil {
+					t.Errorf("%s stayed live\n%s", key, text)
+				}
+			}
+		})
+	}
+}
+
+// Whatever the order and the route of the writes, what the user added must not
+// go to the trash, on its own or with a parent.
+func TestLocalUndoNeverTrashesWhatTheUserAdded(t *testing.T) {
+	added := map[string]map[string]any{
+		"highlight": {"key": "USER2222", "itemType": "annotation", "parentItem": "ATTA2222"},
+		"note":      {"key": "USER2222", "itemType": "note", "parentItem": "BOOK2222"},
+	}
+	for what, item := range added {
+		for _, order := range [][]string{{"BOOK2222", "ATTA2222"}, {"ATTA2222", "BOOK2222"}} {
+			for _, args := range [][]string{{"--continue-on-error"}, {"--batch"}} {
+				for _, parentTrashed := range []bool{false, true} {
+					name := fmt.Sprintf("%s %s %s parentTrashed=%t", what, order[0], args[0], parentTrashed)
+					t.Run(name, func(t *testing.T) {
+						f := startZotero10Fake(t)
+						f.grant(t)
+						f.items = bookWithPDF()
+						f.items["USER2222"] = maps.Clone(item)
+						if parentTrashed {
+							f.items["BOOK2222"]["deleted"] = true
+						}
+						undoRun(t, f, order...)
+
+						_, text, _ := runLocalWrite(t, append([]string{"journal", "undo", "created", "--via", "local", "--yes"}, args...)...)
+						if f.items["USER2222"]["deleted"] != nil {
+							t.Fatalf("the user's %s was trashed\n%s", what, text)
+						}
+						// A user who had trashed the book hid the note; only
+						// the run's own PDF is left to trash.
+						if parentTrashed && what == "note" {
+							return
+						}
+						if !parentTrashed && f.hidden("USER2222") {
+							t.Fatalf("the user's %s went to the trash with its parent; writes = %v\n%s", what, f.writes, text)
+						}
+						if what == "highlight" && (f.items["ATTA2222"]["deleted"] != nil || !strings.Contains(text, "foreign_children")) {
+							t.Fatalf("writes = %v, want the PDF kept for its highlight\n%s", f.writes, text)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// An attachment that no list names proves nothing about its annotations.
+func TestLocalUndoKeepsAnAttachmentItCannotList(t *testing.T) {
+	f := startZotero10Fake(t)
+	f.grant(t)
+	f.items = bookWithPDF()
+	f.unlisted = "ATTA2222"
+	undoRun(t, f, "ATTA2222")
+
+	_, text, _ := runLocalWrite(t, "journal", "undo", "created", "--via", "local", "--yes")
+	if !strings.Contains(text, "children_incomplete") || len(f.writes) != 0 {
+		t.Fatalf("writes = %v, want children_incomplete\n%s", f.writes, text)
+	}
+}
+
+// Steps do not receive the runner's --profile, so a stored via=local would be
+// lost and their edits would go to zotero.org.
+func TestWorkflowRunRefusesATypedProfileThatStoresViaLocal(t *testing.T) {
+	f := startZotero10Fake(t)
+	f.grant(t)
+	if err := saveProfileStore(&profileStore{Profiles: map[string]Profile{"lab": {Name: "lab", Values: map[string]string{"via": "local"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	spec := filepath.Join(t.TempDir(), "w.json")
+	if err := os.WriteFile(spec, []byte(`{"steps":[{"args":["items","update","LIVE2222","--title","New"]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, text, err := runLocalWrite(t, "workflow", "run", spec, "--profile", "lab", "--yes")
+	if ExitCode(err) != 2 || !strings.Contains(err.Error(), "ZOTERO_PROFILE=lab") || len(f.writes) != 0 {
+		t.Fatalf("writes = %v, err = %v\n%s", f.writes, err, text)
+	}
+	for _, args := range [][]string{{"watch"}, {"tail"}} {
+		cmd, _, err := RootCmd().Find(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.ParseFlags([]string{"--profile", "lab", "--workflow", spec}); err != nil {
+			t.Fatal(err)
+		}
+		flags := &rootFlags{via: localWriteVia, profileName: "lab"}
+		if err := flags.selectLocalWriteRoute(cmd); ExitCode(err) != 2 {
+			t.Errorf("%s --workflow: err = %v, want a usage error", args[0], err)
+		}
+	}
+	t.Setenv("ZOTERO_PROFILE", "lab")
+	if _, text, err := runLocalWrite(t, "workflow", "run", spec, "--yes"); err != nil || strings.Join(f.writes, ",") != "PATCH LIVE2222" {
+		t.Fatalf("writes = %v, err = %v\n%s", f.writes, err, text)
+	}
+}
+
+// The desktop erased the item, so no sync can bring it back, and a marker would
+// only hide it if a later sync conflict restores it. What the mirror held below
+// it is only owed a read, which is no evidence of a deletion.
+func TestLocalPermanentDeleteLeavesNoDeletionMarker(t *testing.T) {
+	f := startZotero10Fake(t)
+	f.grant(t)
+	path, err := defaultDBPath("zotio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := openTestStoreAt(t, path)
+	for key, row := range map[string]string{
+		"LIVE2222": `{"key":"LIVE2222","version":10,"data":{"key":"LIVE2222","itemType":"book"}}`,
+		"CHLD2222": `{"key":"CHLD2222","version":12,"data":{"key":"CHLD2222","itemType":"note","parentItem":"LIVE2222"}}`,
+	} {
+		if _, err := db.UpsertKeyed("items", []string{key}, []json.RawMessage{json.RawMessage(row)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = db.Close()
+
+	if _, text, err := runLocalWrite(t, "items", "delete", "LIVE2222", "--permanent", "--via", "local", "--yes", "--allow-destructive"); err != nil {
+		t.Fatalf("delete: %v\n%s", err, text)
+	}
+	db = openTestStoreAt(t, path)
+	defer db.Close()
+	pending, err := db.PendingWrites("items")
+	if _, marked := pending["LIVE2222"]; err != nil || marked {
+		t.Fatalf("pending = %v, %v, want no marker for the deleted key", pending, err)
+	}
+	for _, key := range []string{"LIVE2222", "CHLD2222"} {
+		if deleted, err := db.PendingDeletion("items", key); err != nil || deleted {
+			t.Errorf("%s reads as a pending deletion: %v, %v", key, deleted, err)
+		}
+		if row, err := db.Get("items", key); err == nil {
+			t.Errorf("%s is still mirrored: %s", key, row)
+		}
+	}
+}
+
+func TestLocalWriteWithALostAnswerSaysCheckTheLibrary(t *testing.T) {
+	f := startZotero10Fake(t)
+	f.grant(t)
+	f.dropWrites = true
+
+	_, text, err := runLocalWrite(t, "items", "tags", "add", "LIVE2222", "--tag", "x", "--via", "local", "--yes")
+	if ExitCode(err) != 5 || !strings.Contains(err.Error(), "Check the library before re-running") {
+		t.Fatalf("exit = %d, err = %v\n%s", ExitCode(err), err, text)
+	}
+}
+
+// A profile can store via=local. Only a command that writes to the library may
+// be stopped by it.
+func TestLocalRouteIgnoresCommandsThatDoNotWriteTheLibrary(t *testing.T) {
+	for _, args := range [][]string{{"vault", "sync"}, {"vault", "pull"}, {"workflow", "run"}} {
+		cmd, _, err := RootCmd().Find(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		flags := &rootFlags{via: localWriteVia}
+		if err := flags.selectLocalWriteRoute(cmd); err != nil || flags.localWrites {
+			t.Errorf("%s: localWrites = %t, err = %v", strings.Join(args, " "), flags.localWrites, err)
+		}
+	}
+}
+
+func TestDoctorWithoutACloudKeyNamesTheLocalRoute(t *testing.T) {
+	startZotero10Fake(t)
+	t.Setenv("ZOTERO_API_KEY", "")
+	t.Setenv("ZOTIO_NO_UPDATE_CHECK", "1")
+
+	out, text, _ := runLocalWrite(t, "doctor")
+	if writes, _ := out["writes"].(string); !strings.Contains(writes, "--via local") {
+		t.Fatalf("writes = %q\n%s", writes, text)
 	}
 }
 

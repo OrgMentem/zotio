@@ -49,7 +49,27 @@ storage.
 - A local write leaves no field marker in `pending_writes`: sync reads the plane
   that was written, so a marker could only overrule a later edit in Zotero. If an
   earlier Web API write left a marker on the item, the local change is added to
-  it. Permanent deletes keep their marker (ADR 0007).
+  it.
+- A local permanent delete reaps the mirrored rows and leaves no deletion marker
+  for the deleted key. The desktop has erased the item when it answers, so no
+  later listing that sync reads can name it. The marker of ADR 0007 would only
+  hide an item that the user keeps in a later sync conflict. A repeat of the
+  delete reports "not found", not "already deleted". The reap follows mirrored
+  parent links, which a move in Zotero since the last sync leaves stale. Each
+  item below the deleted one therefore gets a cascade marker that says the
+  desktop applied the delete. It is no evidence of a deletion. The next sync
+  reads those keys: it stores an item that exists and drops the marker of one
+  that is gone.
+- The desktop's reads prove less than the Web API's. Its trash listing names the
+  unflagged children of trashed items, so `items trash empty` plans only rows
+  that carry the trash flag. Its `meta.numChildren` leaves out trashed children
+  and is 0 for every attachment, so no child check trusts a zero. An
+  attachment's annotations appear in the keyed list, not under `/children`. The
+  keyed list leaves out an attachment under a trashed item, so undo then reads
+  it and its annotations from the trash listing.
+- A typed `--profile` that stores `via=local` is refused for `workflow run` and
+  for `watch` or `tail` with `--workflow`: steps inherit neither `--profile` nor
+  `--via`, and would write to zotero.org. `ZOTERO_PROFILE` reaches the steps.
 
 ## Consequences
 

@@ -85,6 +85,26 @@ func TestLocalWriteErrors(t *testing.T) {
 	}
 }
 
+// Every Zotero profile has the same local URL, and the local route sends no
+// cloud key. The record of a spent write token must still hold to one database.
+func TestLocalWriteTokenScopeFollowsTheDatabase(t *testing.T) {
+	scope := func(serverID, key string) string {
+		c := New(&config.Config{BaseURL: "http://localhost:23119/api/users/0", ZoteroApiKey: "cloud-key"}, time.Second, 0)
+		c.LocalWrite = &LocalWrite{ServerID: serverID, Key: key}
+		got, err := c.WriteTokenScope()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if scope("profileA", "key") == scope("profileB", "key") {
+		t.Error("two Zotero databases share one scope")
+	}
+	if scope("profileA", "old") != scope("profileA", "new") {
+		t.Error("a new local key lost the scope of the database")
+	}
+}
+
 func TestLocalWriteCompletesKeyedItems(t *testing.T) {
 	c := newLocalWriteTestClient(t, "k", func(w http.ResponseWriter, r *http.Request) {
 		switch strings.TrimPrefix(r.URL.Path, "/api/users/0") {

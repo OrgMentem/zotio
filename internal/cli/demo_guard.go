@@ -51,7 +51,7 @@ func applyDemoMode(cmd *cobra.Command, flags *rootFlags) error {
 	switch {
 	case op == "sync", path == "tail":
 		return demoRefusal(path + " cannot read Zotero")
-	case op == "write" && flags.zoteroApply() && demoWritesLibrary(path):
+	case op == "write" && flags.zoteroApply() && writesLibrary(path):
 		return demoRefusal(path + " cannot write to Zotero")
 	case flags.dataSource == "live":
 		return demoRefusal("--data-source live is not available")
@@ -64,10 +64,10 @@ func applyDemoMode(cmd *cobra.Command, flags *rootFlags) error {
 	return nil
 }
 
-// demoWritesLibrary reports whether a write command changes the Zotero library
+// writesLibrary reports whether a write command changes the Zotero library
 // rather than local state or vault files. `workflow run` declares no target:
-// each of its steps is a command that passes this same guard.
-func demoWritesLibrary(path string) bool {
+// each of its steps is a command that passes the same checks.
+func writesLibrary(path string) bool {
 	switch capabilityOverrides[path].WriteTarget {
 	case localStateWriteTarget, localFileWriteTarget, "local_vault":
 		return false

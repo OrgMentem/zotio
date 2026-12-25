@@ -37,10 +37,12 @@ var mutationJournalRecorder func(env *mutation.Envelope) error
 var mutationOutcomeRecorder func(runID, operation, mode string, op mutation.Op, item mutation.ResultItem) error
 
 // mirrorPermanentDelete, when non-nil, reaps a just-purged item from the local
-// mirror and writes its ADR-0007 deletion marker. runMutation calls it per op
-// so the marker exists as soon as the delete landed; the final write-through
-// repeats the (idempotent) reap and reports any failure.
-var mirrorPermanentDelete func(key string)
+// mirror and, for a delete that sync's read plane has not seen yet, writes its
+// ADR-0007 deletion marker. localPlane marks a delete the read plane applied.
+// runMutation calls it per op so the marker exists as soon as the delete
+// landed; the final write-through repeats the (idempotent) reap and reports any
+// failure.
+var mirrorPermanentDelete func(key string, localPlane bool)
 
 // The clients use the flags key while a request is in flight. Recorder hooks
 // use the run ID, including after the engine has returned.
@@ -257,7 +259,12 @@ func journalDir() (string, error) {
 
 func journalDirFor(gid string) (string, error) {
 	name := "journal"
-	if gid != "" {
+	switch {
+	case demoActive():
+		// The sample library's database sits beside the real one, so the
+		// journal needs its own name to keep the real runs out of demo mode.
+		name = "journal-demo"
+	case gid != "":
 		name = "journal-group-" + gid
 	}
 	dbPath, err := defaultDBPathFor(gid, "zotio")
@@ -265,14 +272,6 @@ func journalDirFor(gid string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(filepath.Dir(dbPath), name), nil
-}
-
-func personalJournalDir() (string, error) {
-	dbPath, err := defaultDBPath("zotio")
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(dbPath), "journal"), nil
 }
 
 func currentJournalLibrary() string {
@@ -358,7 +357,7 @@ func readJournalEntryForUndo(runID string) (mutation.JournalEntry, string, error
 	if activeGroupIDLocked() == "" {
 		return mutation.JournalEntry{}, "", groupErr
 	}
-	legacyDir, err := personalJournalDir()
+	legacyDir, err := journalDirFor("")
 	if err != nil {
 		return mutation.JournalEntry{}, "", err
 	}
@@ -1239,7 +1238,8 @@ func inspectUndoTrash(c *client.Client, path, key string, owned *journalChildOwn
 // run did create is scanned the same way, because annotations made on it would
 // go to the trash with the parent. A note or annotation, an attachment that
 // cannot carry annotations, or an item that reports no children, needs no
-// children read.
+// children read. The desktop reports no children for any attachment, so its
+// count proves nothing. An attachment that no list names proves nothing either.
 func undoForeignChildren(c *client.Client, path, key string, parent undoItemState, owned *journalChildOwnership) ([]string, error) {
 	itemType := parent.Data.ItemType
 	if itemType == "" {
@@ -1251,17 +1251,28 @@ func undoForeignChildren(c *client.Client, path, key string, parent undoItemStat
 	if owned.notesErr != nil && itemType != "attachment" {
 		return nil, fmt.Errorf("%w for %s: %w", errUndoChildCoverage, key, owned.notesErr)
 	}
-	if parent.childless() {
+	desktop := isLocalZoteroAPI(c.BaseURL)
+	if parent.childless() && !desktop {
 		return nil, nil
 	}
 	var blocking []string
 	const pageSize = 100
 	params := map[string]string{"limit": strconv.Itoa(pageSize)}
+	listing := path + "/children"
+	// The desktop lists no annotations under an attachment's /children. Its
+	// keyed list names the attachment together with them, but leaves out an
+	// attachment under a trashed item, which this undo may just have trashed.
+	// The trash listing names that one together with its annotations.
+	keyed := desktop && itemType == "attachment"
+	listed, inTrash := false, false
+	if keyed {
+		listing, params["itemKey"] = "/items", key
+	}
 	var seen map[string]struct{}
 	expected := -1
-	for start := 0; ; start += pageSize {
+	for start := 0; ; {
 		params["start"] = strconv.Itoa(start)
-		body, _, totalHeader, err := c.GetFromWriteBaseWithVersionAndHeader(path+"/children", params, "Total-Results")
+		body, _, totalHeader, err := c.GetFromWriteBaseWithVersionAndHeader(listing, params, "Total-Results")
 		if err != nil {
 			return nil, fmt.Errorf("%w for %s: %w", errUndoChildUnavailable, key, err)
 		}
@@ -1293,6 +1304,16 @@ func undoForeignChildren(c *client.Client, path, key string, parent undoItemStat
 				return nil, fmt.Errorf("%w for %s: repeated child %s", errUndoChildCoverage, key, childKey)
 			}
 			seen[childKey] = struct{}{}
+			if keyed && childKey == key {
+				listed = true
+				continue
+			}
+			if inTrash {
+				// The listing holds the whole trash.
+				if parent, _ := child.Data.ParentItem.(string); parent != key {
+					continue
+				}
+			}
 			if deletedFlagTruthy(child.Data.Deleted) || deletedFlagTruthy(child.Deleted) {
 				continue
 			}
@@ -1313,9 +1334,19 @@ func undoForeignChildren(c *client.Client, path, key string, parent undoItemStat
 			}
 			blocking = append(blocking, below...)
 		}
-		if end == expected {
+		if end < expected {
+			start += pageSize
+			continue
+		}
+		if !keyed || listed {
 			return blocking, nil
 		}
+		if inTrash {
+			return nil, fmt.Errorf("%w for %s: its annotations cannot be listed", errUndoChildCoverage, key)
+		}
+		listing, inTrash = "/items/trash", true
+		start, expected, seen = 0, -1, nil
+		delete(params, "itemKey")
 	}
 }
 

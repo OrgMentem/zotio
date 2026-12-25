@@ -2903,8 +2903,8 @@ items, not these children.
 The notes under a trashed item go with it. A Zotero API key without notes access
 cannot see them, so the command refuses such a key (exit 9).
 
-Each permanent delete leaves a deletion marker in the local mirror, as
-'items delete --permanent' does.
+Each permanent delete updates the local mirror as 'items delete --permanent'
+does.
 
 ```
 zotio items trash empty [--older-than DUR] [--keys-from <file|->] [flags]
