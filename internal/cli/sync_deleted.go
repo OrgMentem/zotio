@@ -147,6 +147,65 @@ type syncFullObservationContextKey struct{}
 type syncFullObservation struct {
 	mu   sync.Mutex
 	seen map[string]map[string]bool
+	// heldCollections are absent from the complete collection listing, but
+	// mirrored items named them when that pass ended.
+	heldCollections []string
+}
+
+// holdCollectionsWithMembers adds the mirrored collections that listed lacks to
+// it if mirrored items still name them. The items pass of the same --full run
+// refreshes those items; until it has, the row is what makes a later sync repair
+// them. reapHeldCollections removes the row then.
+func holdCollectionsWithMembers(ctx context.Context, db *store.Store, listed map[string]bool) error {
+	obs, _ := ctx.Value(syncFullObservationContextKey{}).(*syncFullObservation)
+	if obs == nil {
+		return nil
+	}
+	mirrored, err := db.ResourceIDs("collections")
+	if err != nil {
+		return err
+	}
+	var held []string
+	for key := range mirrored {
+		if listed[key] {
+			continue
+		}
+		members, err := db.KeysWithCollections(ctx, "items", []string{key})
+		if err != nil {
+			return err
+		}
+		if len(members) > 0 {
+			held = append(held, key)
+		}
+	}
+	for _, key := range held {
+		listed[key] = true
+	}
+	obs.mu.Lock()
+	defer obs.mu.Unlock()
+	obs.heldCollections = held
+	return nil
+}
+
+// reapHeldCollections removes the held collections once every item was read, and
+// reports whether it kept them instead.
+func reapHeldCollections(ctx context.Context, db *store.Store, held []string, itemsListed bool) (kept bool, err error) {
+	if !itemsListed {
+		var out incrementalReapOutcome
+		out.warn(ctx, "items", "a deleted collection was kept because items did not sync completely, so member links still name it; run `"+syncCommandFor("zotio sync")+"` (which includes items) to repair them and drop it")
+		return true, nil
+	}
+	reaped := 0
+	for _, key := range held {
+		if err = db.ReapResource("collections", key); err != nil {
+			err = fmt.Errorf("collections: reaping deleted rows: %w", err)
+			break
+		}
+		reaped++
+	}
+	syncChangeTrackerFrom(ctx).addDeleted(reaped)
+	recordSyncReaped(ctx, "collections", "full_pass", reaped)
+	return err != nil, err
 }
 
 // recordSyncFullObservation keeps the key set of a swept item listing. Only

@@ -346,3 +346,77 @@ func TestIncrementalCollectionReapRetriesUnreadableMarker(t *testing.T) {
 		t.Errorf("retry did not finish the repair: member collections = %v", got)
 	}
 }
+
+// A one-page listing proves the erasure at once, but the collection row must
+// outlast an items pass that failed: it is what repairs the members later.
+func TestSyncFullKeepsErasedCollectionUntilItemsSync(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	fake := newDeletedFeedFake("/users/0")
+	fake.set("collections")
+	fake.set("items", deletedFeedObject{key: recoveryMemberA, version: 5, raw: string(recoveryMember(recoveryMemberA))},
+		deletedFeedObject{key: recoveryMemberB, version: 5, raw: string(recoveryMember(recoveryMemberB))})
+	fake.set("items/trash")
+	var failItems atomic.Bool
+	failItems.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failItems.Load() && r.URL.Path == "/users/0/items" {
+			http.Error(w, "refused", http.StatusBadRequest)
+			return
+		}
+		fake.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	recoverySeed(t, dbPath).Close()
+
+	sync := func() error {
+		_, err := runDeletedFeedSync(t, srv.URL+"/users/0", dbPath, "--full", "--resources", "collections,items,items-trash")
+		return err
+	}
+	mirrored := func() (bool, int) {
+		db := erasedTestOpen(t, dbPath)
+		defer db.Close()
+		return recoveryCollectionMirrored(t, db), len(recoveryMemberCollections(t, db, recoveryMemberA))
+	}
+	if err := sync(); err == nil {
+		t.Fatal("sync --full = nil with a failed items pass")
+	}
+	if kept, links := mirrored(); !kept || links != 1 {
+		t.Errorf("after the failed pass: collection kept = %v, links = %d; want both", kept, links)
+	}
+	failItems.Store(false)
+	if err := sync(); err != nil {
+		t.Fatal(err)
+	}
+	if kept, links := mirrored(); kept || links != 0 {
+		t.Errorf("after the clean pass: collection kept = %v, links = %d; want neither", kept, links)
+	}
+}
+
+// The desktop leaves a trashed collection out of its listing while the members
+// still name it. A full pass with clean items removes the row all the same.
+func TestSyncFullRemovesTrashedCollection(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	fake := newDeletedFeedFake("/users/0")
+	fake.set("collections")
+	fake.set("items", deletedFeedObject{key: recoveryMemberA, version: 5, raw: string(recoveryMember(recoveryMemberA, recoveryCollKey))})
+	fake.set("items/trash")
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	recoverySeed(t, dbPath).Close()
+	if _, err := runDeletedFeedSync(t, srv.URL+"/users/0", dbPath, "--full", "--resources", "collections,items,items-trash"); err != nil {
+		t.Fatal(err)
+	}
+	db := erasedTestOpen(t, dbPath)
+	if recoveryCollectionMirrored(t, db) || len(recoveryMemberCollections(t, db, recoveryMemberA)) != 1 {
+		t.Error("want the collection row removed and the member link kept")
+	}
+}
+
+func TestSyncRefusesFullWithLatestOnly(t *testing.T) {
+	_, err := runDeletedFeedSync(t, "http://127.0.0.1:0/users/0", filepath.Join(t.TempDir(), "sync.db"), "--full", "--latest-only")
+	if ExitCode(err) != 2 {
+		t.Errorf("sync --full --latest-only: exit %d (%v), want 2", ExitCode(err), err)
+	}
+}
