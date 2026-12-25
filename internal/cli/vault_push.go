@@ -23,6 +23,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -946,6 +947,7 @@ against --max-changes.`,
 					if preview {
 						return emit("would_resolve", fmt.Sprintf("Would resolve %s: child note would be (re)created under item %s", n.citekey, n.itemKey))
 					}
+					replaced := n.state.NoteKey
 					created, cerr := createManagedNote(c, n, srcHash, desiredHTML)
 					if cerr != nil {
 						return classifyAPIError(cerr, flags)
@@ -962,13 +964,13 @@ against --max-changes.`,
 							}
 							return vaultReportExit("resolve", map[string]int{"conflict": 1}, 0)
 						}
-						kept = removeConflictArtifacts(outDir, n)
+						kept = removeConflictArtifacts(outDir, n, replaced)
 						return emit("reconciled", fmt.Sprintf("Bound existing child note %s for %s; local notes remain unchanged; run vault push --yes to send local edits", created.Key, n.citekey))
 					}
 					if ferr := finalizeState(n, created.Key, srcHash, c); ferr != nil {
 						return ferr
 					}
-					kept = removeConflictArtifacts(outDir, n)
+					kept = removeConflictArtifacts(outDir, n, replaced)
 					verb, status := "Recreated", "recreated"
 					if created.Reconciled {
 						verb, status = "Reconciled", "reconciled"
@@ -1325,10 +1327,14 @@ const vaultConflictNameMax = 120
 // shortened to fit, leaving room for any version number, so the note key and
 // library always survive: cleanup matches them.
 func vaultConflictRecordPrefix(citekey, noteKey, library string) string {
-	suffix := "--" + sanitizeVaultFilename(noteKey) + "--" + vaultConflictLibraryTag(library) + "--remote-v"
+	suffix := vaultConflictRecordSuffix(noteKey, library)
 	const versionDigits = 20
 	budget := max(vaultConflictNameMax-len(suffix)-versionDigits, 1)
 	return truncateVaultFilename(sanitizeVaultFilename(citekey), budget) + suffix
+}
+
+func vaultConflictRecordSuffix(noteKey, library string) string {
+	return "--" + sanitizeVaultFilename(noteKey) + "--" + vaultConflictLibraryTag(library) + "--remote-v"
 }
 
 // vaultResolveCommand is the resolve command for note n in the run's library:
@@ -1368,26 +1374,33 @@ func clearSolvedConflicts(outDir string, n *pushNote, res pushResult) pushResult
 	return res
 }
 
-// removeConflictArtifacts removes the conflict records of note n in the run's
-// library. A record named for another library is left alone, and so is one that
+// removeConflictArtifacts removes the conflict records of note n, and of the
+// child notes it was bound to before (replaced), in the run's library. A record
+// named for another library is left alone, and so is one that
 // names another file while a copy of n is in the vault. A record written
 // before records were named for a library is removed when its own content
 // shows it is n's; one whose library is unclear is left in place, and the
 // returned messages say how to remove it.
-func removeConflictArtifacts(outDir string, n *pushNote) []string {
+func removeConflictArtifacts(outDir string, n *pushNote, replaced ...string) []string {
 	dir := filepath.Join(outDir, vaultConflictsDir)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
 	}
-	own := vaultConflictRecordPrefix(n.citekey, n.state.NoteKey, n.runLibrary)
+	// The citation key in a record's name can be an older one.
+	var own []string
+	for _, key := range append(replaced, n.state.NoteKey) {
+		if key != "" {
+			own = append(own, vaultConflictRecordSuffix(key, n.runLibrary))
+		}
+	}
 	legacy := sanitizeVaultFilename(n.citekey+"--"+n.state.NoteKey) + "--remote-v"
 	var kept []string
 	for _, e := range entries {
 		name := e.Name()
 		path := filepath.Join(dir, name)
 		switch {
-		case strings.HasPrefix(name, own):
+		case slices.ContainsFunc(own, func(suffix string) bool { return strings.Contains(name, suffix) }):
 			if n.sharedItemKey {
 				if _, file := conflictRecordSubject(path); file != "" && file != conflictRecordFile(n) {
 					continue

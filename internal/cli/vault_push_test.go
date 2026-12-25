@@ -1621,3 +1621,29 @@ func TestConflictCleanupKeepsTheRecordOfACopiedNote(t *testing.T) {
 		t.Fatalf("a.md's own cleanup left its record: %v", err)
 	}
 }
+
+// A record stays findable after the note got a new citation key or, through
+// --recreate, a new child note.
+func TestConflictCleanupFollowsRenamedAndRecreatedNotes(t *testing.T) {
+	outDir := t.TempDir()
+	n := &pushNote{path: filepath.Join(outDir, "a.md"), citekey: "old2024", itemKey: "ITEMAAAA", runLibrary: "users/42"}
+	n.state.NoteKey = "NTKEYAAA"
+	other := *n
+	other.state.NoteKey = "NTKEYBBB"
+	var paths []string
+	for _, note := range []*pushNote{n, &other} {
+		path, err := writeConflictArtifact(outDir, note, 7, "<p>remote</p>")
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	n.citekey, n.state.NoteKey = "new2024", "NTKEYCCC"
+	removeConflictArtifacts(outDir, n, "NTKEYAAA")
+	if _, err := os.Stat(paths[0]); !os.IsNotExist(err) {
+		t.Errorf("record of the replaced child note stayed: %v", err)
+	}
+	if _, err := os.Stat(paths[1]); err != nil {
+		t.Errorf("record of another child note removed: %v", err)
+	}
+}
