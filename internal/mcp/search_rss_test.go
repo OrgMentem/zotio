@@ -93,3 +93,12 @@ func TestRssSearchScopeRequiresFulltext(t *testing.T) {
 		t.Fatalf("refusal = %q, want fulltext requirement", text)
 	}
 }
+
+func TestSearchRefusesANonBooleanFulltext(t *testing.T) {
+	req := mcplib.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"query": "calibration", "fulltext": "true"}
+	result, err := mustLibrary(t).handleSearch(t.Context(), req)
+	if err != nil || result == nil || !result.IsError || !strings.Contains(toolResultText(t, result), "fulltext must be a boolean") {
+		t.Fatalf("search result = %+v, error = %v; want a refusal, not a metadata search", result, err)
+	}
+}

@@ -100,7 +100,10 @@ func (l nativeLibrary) handleSearch(ctx context.Context, req mcplib.CallToolRequ
 		limit = int(v)
 	}
 
-	fulltext, _ := args["fulltext"].(bool)
+	fulltext, ok := args["fulltext"].(bool)
+	if !ok && args["fulltext"] != nil {
+		return mcplib.NewToolResultError("fulltext must be a boolean"), nil
+	}
 	var scope string
 	if rawScope, exists := args["scope"]; exists {
 		var ok bool

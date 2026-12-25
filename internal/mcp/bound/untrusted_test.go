@@ -382,3 +382,26 @@ func TestLibraryJSONOversizedObjectFallsBackToPreviewEnvelope(t *testing.T) {
 		t.Fatal("degraded envelope carries _zotio_truncated from the truncating path")
 	}
 }
+
+// A sql result says "truncated": false for its row limit; cutting its rows to
+// fit the byte limit must not leave that claim standing.
+func TestLibraryJSONCorrectsTheTruncatedFlagItInvalidates(t *testing.T) {
+	rows := make([]map[string]string, 2000)
+	for i := range rows {
+		rows[i] = map[string]string{"title": strings.Repeat("x", 60)}
+	}
+	got, err := LibraryJSON(map[string]any{"rows": rows, "truncated": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		Rows      []any `json:"rows"`
+		Truncated bool  `json:"truncated"`
+	}
+	if err := json.Unmarshal([]byte(got), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Rows) >= len(rows) || !payload.Truncated {
+		t.Fatalf("rows = %d of %d, truncated = %v; want fewer rows marked truncated", len(payload.Rows), len(rows), payload.Truncated)
+	}
+}

@@ -216,6 +216,10 @@ func boundedLibraryObject(object map[string]any, original []byte) (string, error
 			}
 			candidate["_zotio_provenance"] = json.RawMessage(libraryJSONProvenance)
 			candidate["_zotio_truncated"] = true
+			if _, ok := candidate["truncated"].(bool); ok {
+				// The payload's own completeness flag, as in a sql result.
+				candidate["truncated"] = true
+			}
 			candidate["_zotio_original_bytes"] = len(original)
 			candidate["_zotio_max_bytes"] = MaxBytes
 			encoded, marshalErr := json.Marshal(candidate)
