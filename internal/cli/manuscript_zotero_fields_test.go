@@ -443,11 +443,27 @@ func TestZoteroFieldOccurrencesCanonicalGroupAndStrictKeys(t *testing.T) {
 	}
 }
 
+// Word writes a text box twice, for new and for old readers.
+func TestZoteroFieldsDocxCountsATextBoxOnce(t *testing.T) {
+	box := `<w:txbxContent><w:p>` + zfDocxField(zfCode(zfUser("AAAA1111")), 1) + `</w:p></w:txbxContent>`
+	path := zfDocx(t, t.TempDir(), "box.docx",
+		`<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps">`+box+`</mc:Choice><mc:Fallback>`+box+`</mc:Fallback></mc:AlternateContent></w:r>`,
+		zfDocxField(zfCode(zfUser("BBBB2222")), 1))
+	got, _, err := parseManuscriptCitationOccurrences(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys := citeKeysFromOccurrences(got); !reflect.DeepEqual(keys, []string{"zotero:AAAA1111", "zotero:BBBB2222"}) || got[1].Line != 3 {
+		t.Fatalf("occurrences = %+v, want each citation once, the second at paragraph 3", got)
+	}
+}
+
 func TestZoteroFieldsOdtIgnoresTrackedDeletions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "paper.odt")
 	deleted := `<text:tracked-changes><text:changed-region text:id="c1"><text:deletion><text:p>` + zfOdtMark(zfCode(zfUser("BBBB2222"))) + `</text:p></text:deletion></text:changed-region></text:tracked-changes>`
+	comment := `<office:annotation><text:p>one</text:p><text:p>two</text:p></office:annotation>`
 	zfWriteZip(t, path, map[string]string{
-		"content.xml": `<?xml version="1.0" encoding="UTF-8"?><office:document-content ` + zfNSOffice + ` ` + zfNSText + `><office:body><office:text>` + deleted + `<text:p>live ` + zfOdtMark(zfCode(zfUser("AAAA1111"))) + `</text:p></office:text></office:body></office:document-content>`,
+		"content.xml": `<?xml version="1.0" encoding="UTF-8"?><office:document-content ` + zfNSOffice + ` ` + zfNSText + `><office:body><office:text>` + deleted + `<text:p>` + comment + `live ` + zfOdtMark(zfCode(zfUser("AAAA1111"))) + `</text:p></office:text></office:body></office:document-content>`,
 	})
 	got, _, err := parseManuscriptCitationOccurrences(path)
 	if err != nil {
