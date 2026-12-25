@@ -143,6 +143,7 @@ type workflowRunStepReport struct {
 	Output      string        `json:"output"`
 	Destructive bool          `json:"destructive,omitempty"`
 	Plan        []mutation.Op `json:"plan,omitempty"`
+	ops         []mutation.Op // every planned operation, for the preview line of watch and tail
 }
 
 func newWorkflowRunCmd(flags *rootFlags) *cobra.Command {
@@ -1747,6 +1748,7 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 		// ran; a step that changes them does not relabel its own writes.
 		stepReport.Output = capWorkflowRunOutput(output)
 		stepReport.Plan = evidence.destructivePlan()
+		stepReport.ops = evidence.plannedOps()
 		stepReport.Destructive = stepReport.Destructive || len(stepReport.Plan) > 0
 		if stepReport.Destructive {
 			label := step.Name
@@ -1820,6 +1822,7 @@ type workflowRunCreateEvidence struct {
 	plan    []mutation.Op
 
 	maxChanges *int
+	ops        []mutation.Op // every planned operation of the step
 }
 
 // workflowRunStepFrom returns the enclosing workflow step's collector, or nil
@@ -1841,6 +1844,13 @@ func (e *workflowRunCreateEvidence) capMaxChanges(own int) int {
 	return *e.maxChanges
 }
 
+// plannedOps returns the operations every mutation of the step planned.
+func (e *workflowRunCreateEvidence) plannedOps() []mutation.Op {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.ops
+}
+
 // withWorkflowRunStep returns a context that makes runMutation report each
 // run's applied count to the returned collector, and that carries the run's
 // --max-changes cap to the step's root pre-run.
@@ -1860,6 +1870,7 @@ func recordWorkflowRunMutation(ctx context.Context, env *mutation.Envelope) {
 		return
 	}
 	evidence.mu.Lock()
+	evidence.ops = append(evidence.ops, env.Plan.Operations...)
 	if env.Plan.Summary.Destructive > 0 {
 		evidence.plan = append(evidence.plan, env.Plan.Operations...)
 	}
