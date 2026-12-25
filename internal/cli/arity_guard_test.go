@@ -5,70 +5,66 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 )
 
-// Surplus positionals must fail before a read or a mutation can reach Zotero.
-// Checking Cobra's actual error also catches commands that happen to fail later
-// for an unrelated reason (such as a missing file or a required flag).
-func TestArityGuardsRefuseSurplusBeforeRequests(t *testing.T) {
-	tests := []struct {
-		name string
-		new  func(*rootFlags) *cobra.Command
-		one  bool
-	}{
-		{"collections export", newCollectionsExportCmd, true},
-		{"collections gaps", newCollectionsGapsCmd, true},
-		{"collections items", newCollectionsItemsCmd, true},
-		{"collections stats", newCollectionsStatsCmd, true},
-		{"collections subcollections", newCollectionsSubcollectionsCmd, true},
-		{"collections tags", newCollectionsTagsCmd, true},
-		{"import arxiv", newImportArxivCmd, true},
-		{"import doi", newImportDoiCmd, true},
-		{"import file", newImportFileCmd, true},
-		{"import isbn", newImportIsbnCmd, true},
-		{"import pmid", newImportPmidCmd, true},
-		{"import url", newImportUrlCmd, true},
-		{"items annotations", newItemsAnnotationsCmd, true},
-		{"items children", newItemsChildrenCmd, true},
-		{"items cite", newItemsCiteCmd, true},
-		{"items collections-of", newItemsCollectionsOfCmd, true},
-		{"items file", newItemsFileCmd, true},
-		{"items fulltext", newItemsFulltextCmd, true},
-		{"items note-template", newItemsNoteTemplateCmd, true},
-		{"items summarize", newItemsSummarizeCmd, true},
-		{"searches materialize", newSearchesMaterializeCmd, true},
-		{"searches run", newSearchesRunCmd, true},
-		{"vault resolve", newVaultResolveCmd, true},
-		{"creators rename", newCreatorsRenameCmd, false},
-		{"items new", newItemsNewCmd, false},
-		{"tags rename", newTagsRenameCmd, false},
-		{"vault conflicts", newVaultConflictsCmd, false},
-		{"vault pull", newVaultPullCmd, false},
-		{"vault push", newVaultPushCmd, false},
-		{"vault sync", newVaultSyncCmd, false},
-	}
+// joinsPositionals are the commands that join every word into one value
+// although Use names a single positional. Variadic commands say so with "..."
+// in Use and need no entry.
+var joinsPositionals = map[string]string{
+	"search":             "joins the words into one query",
+	"annotations search": "joins the words into one query",
+	"which":              "joins the words into one capability query",
+	"feedback":           "joins the words into one feedback text",
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctr := newReadSingleKeyCounter(t)
-			args := []string{"stray"}
-			want := "unknown command \"stray\""
-			if tt.one {
-				args = []string{"K1", "K2"}
-				want = "1 arg(s), received 2"
+// Surplus positionals must fail before a read or a mutation can reach Zotero.
+// Cobra runs Args before every hook and RunE, so a command that takes none or a
+// fixed number must refuse one more there.
+func TestArityGuardsRefuseSurplusBeforeRunE(t *testing.T) {
+	root := RootCmd()
+	checked, claimed := 0, map[string]bool{}
+	var walk func(*cobra.Command)
+	walk = func(parent *cobra.Command) {
+		for _, cmd := range parent.Commands() {
+			path := strings.TrimPrefix(cmd.CommandPath(), root.Name()+" ")
+			if path == "help" || path == "completion" {
+				continue
 			}
-			out, err := executeReadSingleKeyCmd(t, ctr, tt.new(&rootFlags{asJSON: true, dataSource: "live", noCache: true}), args...)
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("%s with surplus args: error = %v, output = %q; want %q", tt.name, err, out, want)
+			walk(cmd)
+			if !cmd.Runnable() || strings.Contains(useFlagGroupRE.ReplaceAllString(cmd.Use, " "), "...") {
+				continue
 			}
-			if ctr.requests != 0 {
-				t.Errorf("%s with surplus args sent %d requests, want 0", tt.name, ctr.requests)
+			// A valid Zotero key, so that only the count can be at fault.
+			args := slices.Repeat([]string{"ABCD2345"}, len(positionalSpecs(cmd))+1)
+			if _, ok := joinsPositionals[path]; ok {
+				claimed[path] = true
+				if err := cmd.ValidateArgs(args); err != nil {
+					t.Errorf("%s is listed in joinsPositionals but refuses %d words: %v", path, len(args), err)
+				}
+				continue
 			}
-		})
+			checked++
+			if err := cmd.ValidateArgs(args[1:]); err != nil {
+				t.Errorf("%s (Use %q) refuses the %d positional(s) its Use names: %v", path, cmd.Use, len(args)-1, err)
+			}
+			if cmd.ValidateArgs(args) == nil {
+				t.Errorf("%s (Use %q) accepts a surplus positional; declare an Args validator", path, cmd.Use)
+			}
+		}
+	}
+	walk(root)
+	if checked < 100 {
+		t.Fatalf("checked only %d commands; the walk is broken", checked)
+	}
+	for path := range joinsPositionals {
+		if !claimed[path] {
+			t.Errorf("joinsPositionals names %q, which is not a runnable non-variadic command", path)
+		}
 	}
 }
 

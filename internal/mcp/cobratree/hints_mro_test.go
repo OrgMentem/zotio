@@ -134,9 +134,9 @@ func mroBoolPtr(p *bool) any {
 	return *p
 }
 
-// The mirror hints follow the capability registry: only commands whose change
-// `journal undo` cannot reverse are destructive, additive writes are not, and a
-// command that reads only the local mirror is closed-world.
+// The mirror hints follow the capability registry: only registry-destructive
+// commands and local file writers are destructive, additive writes are not, and
+// a command that reads only the local mirror is closed-world.
 func TestMirrorHintsFollowTheRegistry(t *testing.T) {
 	s := server.NewMCPServer("test", "0.0.0")
 	RegisterAll(s, cli.RootCmd)

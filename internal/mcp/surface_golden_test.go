@@ -25,6 +25,7 @@ type goldenSurfaceTool struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	InputSchema any    `json:"inputSchema"`
+	Annotations any    `json:"annotations,omitempty"`
 }
 
 func TestMCPSurfaceGolden(t *testing.T) {
@@ -182,6 +183,7 @@ func collectSurfaceTools(t *testing.T, s *server.MCPServer) []goldenSurfaceTool 
 				Name:        name,
 				Description: description,
 				InputSchema: schema,
+				Annotations: tool["annotations"],
 			})
 		}
 

@@ -62,9 +62,9 @@ func RegisterAll(s *server.MCPServer, rootFactory func() *cobra.Command) {
 //   - readOnlyHint=true is reserved for commands that change nothing at all: a
 //     read-only command that writes local files (WritesFilesAnnotation) is
 //     advertised as a possibly destructive tool.
-//   - destructiveHint=true marks registry-destructive commands (changes
-//     `journal undo` cannot reverse) and local file writers, which can replace
-//     or delete an existing file. Additive writes advertise
+//   - destructiveHint=true marks registry-destructive commands (they remove
+//     or overwrite data zotio cannot restore) and local file writers, which can
+//     replace or delete an existing file. Additive writes advertise
 //     destructiveHint=false.
 //   - openWorldHint=false marks commands the registry says read only the
 //     local mirror; every other command may reach Zotero or the network.
