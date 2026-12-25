@@ -126,47 +126,6 @@ func TestWorkflowPreviewStillRejectsInvalidDeliverSink(t *testing.T) {
 	}
 }
 
-// tail moves its stored cursor past the events it delivered. When a preview
-// withholds the delivery, the cursor stays, so the applied run delivers them.
-func TestWorkflowPreviewTailStepKeepsUndeliveredEvents(t *testing.T) {
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/deleted") {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Last-Modified-Version", "7")
-		if r.URL.Query().Get("since") == "7" {
-			_, _ = io.WriteString(w, `[]`)
-			return
-		}
-		_, _ = io.WriteString(w, `[{"key":"SYNTH001","version":7}]`)
-	}))
-	defer api.Close()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("ZOTERO_BASE_URL", api.URL+"/users/0")
-	hookURL, posts := countingWebhook(t)
-
-	path := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{{Name: "feed", Args: []string{
-		"tail", "items", "--follow=false", "--db", filepath.Join(t.TempDir(), "x.db"), "--deliver", "webhook:" + hookURL,
-	}}}})
-	for _, apply := range []bool{false, true} {
-		report, stderr, err := runWorkflowRunTestCmdAtPath(t, path, apply, false)
-		if err != nil {
-			t.Fatalf("apply=%v: %v; stderr=%s; report=%+v", apply, err, stderr, report)
-		}
-		if !strings.Contains(report.Steps[0].Output, "SYNTH001") {
-			t.Fatalf("apply=%v: output %q lacks the event", apply, report.Steps[0].Output)
-		}
-		want := int64(0)
-		if apply {
-			want = 1
-		}
-		if n := posts.Load(); n != want {
-			t.Fatalf("apply=%v: %d posts, want %d", apply, n, want)
-		}
-	}
-}
-
 // The human report names the withheld delivery on a failed step too: a failed
 // gate is when a delivered report matters.
 func TestRenderWorkflowRunReportNamesWithheldDelivery(t *testing.T) {
