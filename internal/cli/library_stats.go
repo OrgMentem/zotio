@@ -285,19 +285,20 @@ ORDER BY count DESC, venue LIMIT ?`, sqliteLimit(top))
 	return out, nil
 }
 
-func queryLibraryPDFCoverage(db localQueryStore) (libraryPDFCoverage, error) {
-	// Count distinct parent items with at least one PDF, not distinct
-	// attachments. LEFT JOIN + CASE guard ensures items with zero PDFs
-	// are excluded from the numerator (see library_wrapped.go:313).
-	rows, err := db.QueryRaw(`
+// libraryPDFCoverageSQL counts distinct parent items with at least one PDF, not distinct
+// attachments. LEFT JOIN + CASE guard ensures items with zero PDFs
+// are excluded from the numerator (see library_wrapped.go:313).
+// The unary plus keeps SQLite on idx_resources_parent_key: without
+// statistics it picks the item type and reads every attachment per item.
+var libraryPDFCoverageSQL = `
 SELECT
 	COUNT(DISTINCT i.id) AS total_items,
 	COUNT(DISTINCT CASE WHEN a.id IS NOT NULL THEN i.id END) AS items_with_pdf
 FROM resources i
 LEFT JOIN resources a ON
-	a.resource_type='items'
+	+a.resource_type='items'
 	AND a.parent_key=i.id
-	AND a.item_type='attachment'
+	AND +a.item_type='attachment'
 	AND json_extract(a.data,'$.data.contentType')='application/pdf'
 	AND ` + store.ItemNotTrashedSQL("a") + `
 WHERE i.resource_type='items'
@@ -305,7 +306,10 @@ WHERE i.resource_type='items'
 	AND ` + store.ItemNotTrashedSQL("i") + `
 	AND json_extract(i.data,'$.data.itemType') IN (
 		'journalArticle','book','bookSection','conferencePaper','report','thesis','preprint','manuscript','document'
-	)`)
+	)`
+
+func queryLibraryPDFCoverage(db localQueryStore) (libraryPDFCoverage, error) {
+	rows, err := db.QueryRaw(libraryPDFCoverageSQL)
 	if err != nil {
 		return libraryPDFCoverage{}, err
 	}
