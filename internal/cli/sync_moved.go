@@ -3,12 +3,16 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 
+	"zotio/internal/client"
 	"zotio/internal/store"
 )
 
@@ -67,6 +71,23 @@ func unseenKeys(listed, seen map[string]bool) []string {
 	return unseen
 }
 
+// endsKeyedReads reports whether err would meet the next keyed read too, as
+// opposed to belonging to the object that was asked for.
+func endsKeyedReads(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || isNetworkError(err) {
+		return true
+	}
+	var apiErr *client.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch apiErr.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		return true
+	}
+	return false
+}
+
 // storeUnseenKeys fetches by key the listed objects the walk did not see and
 // stores them as pages. A key the plane no longer holds, or an item that left
 // this listing for the trash or came back from it, moved after the listing: its
@@ -75,6 +96,10 @@ func unseenKeys(listed, seen map[string]bool) []string {
 // The desktop's trash listing is the exception: it also names the unflagged
 // children of trashed items, so there the listing, not the object's flag, says
 // what is in the trash.
+//
+// An object the API cannot serve does not hold the others back: its batch is
+// read key by key, and the first error is returned. An API that does not answer,
+// or refuses every request, ends the reads.
 func storeUnseenKeys(ctx context.Context, c syncHTTPClient, db *store.Store, resource, path string, unseen []string) (int, error) {
 	storeResource := canonicalStoreResource(resource)
 	items := storeResource == "items" || storeResource == "items-trash"
@@ -85,10 +110,22 @@ func storeUnseenKeys(ctx context.Context, c syncHTTPClient, db *store.Store, res
 	}
 	flagDecides := items && (storeResource != "items-trash" || !isLocalZoteroAPI(c.Plane()))
 	total := 0
+	reader := &keyReader{c: c}
+	var firstErr error
 	for chunk := range slices.Chunk(unseen, keyedReadBatchSize) {
-		found, err := readByKey(ctx, c, path, listingKeyParam(resource), extra, chunk, 0)
+		found, err := reader.read(ctx, path, listingKeyParam(resource), extra, chunk, 0)
 		if err != nil {
-			return total, err
+			firstErr = cmp.Or(firstErr, err)
+			found = map[string]json.RawMessage{}
+			for _, key := range chunk {
+				if err != nil && endsKeyedReads(ctx, err) {
+					return total, firstErr
+				}
+				var one map[string]json.RawMessage
+				if one, err = reader.read(ctx, path, listingKeyParam(resource), extra, []string{key}, 0); err == nil {
+					maps.Copy(found, one)
+				}
+			}
 		}
 		rows := make([]json.RawMessage, 0, len(found))
 		for _, key := range chunk {
@@ -104,8 +141,8 @@ func storeUnseenKeys(ctx context.Context, c syncHTTPClient, db *store.Store, res
 		stored, _, err := upsertResourceBatch(ctx, db, resource, rows)
 		total += stored
 		if err != nil {
-			return total, err
+			return total, cmp.Or(firstErr, err)
 		}
 	}
-	return total, nil
+	return total, firstErr
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -390,7 +391,7 @@ func TestSyncDesktopRestoreKeepsLeafNote(t *testing.T) {
 // a plain sync must notice that the mirror lacks a listed trash key.
 func TestSyncDesktopStoresTrashChildTheMirrorLacks(t *testing.T) {
 	syncTestWithHumanFriendly(t, false)
-	const note = "NOTE2345"
+	const note = "NNTE2345"
 	fake := newDeletedFeedFake("/api/users/0")
 	seedDeletedFeedFake(fake)
 	fake.set("items")
@@ -411,6 +412,52 @@ func TestSyncDesktopStoresTrashChildTheMirrorLacks(t *testing.T) {
 
 	if !erasedTestHas(t, db, "items-trash", note) {
 		t.Error("the listed note is still missing from the mirrored trash")
+	}
+}
+
+// One object the API cannot serve must not keep its batch, or a later one, out.
+func TestStoreUnseenKeysKeepsWhatSurroundsAnUnreadableObject(t *testing.T) {
+	const bad = "BADK2345"
+	keys := []string{bad}
+	for i := range keyedReadBatchSize + 5 {
+		keys = append(keys, fmt.Sprintf("GDDK%c%c22", 'A'+i%8, 'A'+i/8))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked := strings.Split(r.URL.Query().Get("itemKey"), ",")
+		if slices.Contains(asked, bad) {
+			http.Error(w, "cannot serialize", http.StatusBadRequest)
+			return
+		}
+		rows := make([]string, 0, len(asked))
+		for _, key := range asked {
+			rows = append(rows, deletedFeedItem(key, 3, `"itemType":"book"`).raw)
+		}
+		w.Header().Set("Last-Modified-Version", "9")
+		_, _ = io.WriteString(w, "["+strings.Join(rows, ",")+"]")
+	}))
+	defer srv.Close()
+	db := erasedTestOpen(t, filepath.Join(t.TempDir(), "sync.db"))
+	stored, err := storeUnseenKeys(context.Background(), syncTestClient(srv.URL+"/users/0"), db, "items", "/items", keys)
+	if err == nil || stored != len(keys)-1 {
+		t.Errorf("stored %d of %d, err %v; want all but the unreadable one and its error", stored, len(keys), err)
+	}
+}
+
+// A trash pass cut short by --latest-only has not stored the rest of the trash
+// yet: reading that rest by key would cost more than the listing it skipped.
+func TestSyncDesktopLatestOnlyDoesNotReadTheRestOfTheTrash(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	fake := newDeletedFeedFake("/api/users/0")
+	seedDeletedFeedFake(fake)
+	trash := make([]deletedFeedObject, 150)
+	for i := range trash {
+		trash[i] = deletedFeedItem(fmt.Sprintf("TRSH%c%c%c2", 'A'+i%8, 'A'+i/8%8, 'A'+i/64), 9, `"itemType":"book","deleted":1`)
+	}
+	fake.set("items/trash", trash...)
+	routeLocalAPIToHandler(t, fake)
+	erasedTestSync(t, "http://localhost:23119/api/users/0", filepath.Join(t.TempDir(), "sync.db"), "--latest-only")
+	if len(fake.keyedReads) != 0 {
+		t.Errorf("keyed reads = %d, want none", len(fake.keyedReads))
 	}
 }
 

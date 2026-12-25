@@ -602,6 +602,7 @@ Exit codes & warnings:
 			// access warning. The incremental reconciliation below only acts for
 			// those: it needs a successfully observed pass to build on.
 			cleanSync := map[string]bool{}
+			trashListed := false
 			var failedResources []string
 			var criticalFailed []string
 			var warnedResources []string
@@ -610,6 +611,9 @@ Exit codes & warnings:
 			deferred := map[string]syncDeferredCheckpoint{}
 			for res := range results {
 				cleanSync[res.Resource] = res.Err == nil && res.Warn == nil
+				if res.Resource == "items-trash" {
+					trashListed = cleanSync[res.Resource] && res.Incomplete == ""
+				}
 				if cleanSync[res.Resource] && res.Deferred != nil {
 					deferred[res.Resource] = *res.Deferred
 				}
@@ -653,7 +657,7 @@ Exit codes & warnings:
 						detail := fmt.Sprintf("%s: %s", res.Resource, res.Incomplete)
 						incompleteResources = append(incompleteResources, detail)
 						if humanFriendly {
-							fmt.Fprintf(os.Stderr, "  %s: incomplete: %s\n", res.Resource, res.Incomplete)
+							fmt.Fprintf(os.Stderr, "  %s: incomplete: %s\n", res.Resource, sanitizeErrorForTerminal(res.Incomplete))
 						}
 					}
 				}
@@ -668,7 +672,7 @@ Exit codes & warnings:
 			reconciliationIncomplete := false
 			var purgedWrites []store.UpstreamDeletedWrite
 			if !full {
-				reaped := reconcileIncrementalSync(ctx, c, db, resources, cleanSync)
+				reaped := reconcileIncrementalSync(ctx, c, db, resources, cleanSync, trashListed)
 				purgedWrites = reaped.deletedUpstream
 				tracker.addDeleted(reaped.collectionsReaped + reaped.trashReaped + reaped.itemsReaped)
 				recordSyncReaped(ctx, "items", "key_listing", reaped.itemsReaped)
@@ -701,14 +705,14 @@ Exit codes & warnings:
 				dropped, dropErr := dropUnlistedPendingWrites(ctx, db, fullObservation)
 				if dropErr != nil {
 					reconciliationIncomplete = true
-					fmt.Fprintf(os.Stderr, "warning: could not drop pending writes for objects no longer listed: %v\n", dropErr)
+					fmt.Fprintf(os.Stderr, "warning: could not drop pending writes for objects no longer listed: %s\n", sanitizeErrorForTerminal(dropErr.Error()))
 				}
 				deletedUpstream = append(deletedUpstream, dropped...)
 				if cleanSync["items"] || cleanSync["items-trash"] {
 					erased, textErr := reapErasedFulltext(ctx, c, db)
 					if textErr != nil {
 						reconciliationIncomplete = true
-						fmt.Fprintf(os.Stderr, "warning: could not remove the full text of erased attachments: %v\n", textErr)
+						fmt.Fprintf(os.Stderr, "warning: could not remove the full text of erased attachments: %s\n", sanitizeErrorForTerminal(textErr.Error()))
 					}
 					tracker.addDeleted(erased)
 				}
@@ -2298,7 +2302,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			// walk can be verified and holding the checkpoint would hold it
 			// for good.
 			moved = false
-			message := "the API reports neither Total-Results nor a library version, so objects that moved between pages cannot be detected; rerun `zotio sync --full` if objects are missing"
+			message := "the API reports neither Total-Results nor a library version, so objects that moved between pages cannot be detected; rerun `" + syncCommandFor("zotio sync --full") + "` if objects are missing"
 			if humanFriendly {
 				fmt.Fprintf(os.Stderr, "warning: %s: %s\n", resource, message)
 			} else {
@@ -2425,8 +2429,8 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			// a third path that an --agent run would never see.
 			if humanFriendly {
 				fmt.Fprintf(os.Stderr,
-					"warning: skipped reaping deleted %s rows because this pass was filtered (--since-version narrows the response, so absent objects are unchanged, not deleted); run `zotio sync --full` without --since-version to reap\n",
-					canonicalStoreResource(resource))
+					"warning: skipped reaping deleted %s rows because this pass was filtered (--since-version narrows the response, so absent objects are unchanged, not deleted); run `%s` without --since-version to reap\n",
+					canonicalStoreResource(resource), syncCommandFor("zotio sync --full"))
 			} else {
 				emitSyncEvent(ctx, struct {
 					Event    string `json:"event"`
@@ -2446,8 +2450,8 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			// confirmed. Skip the sweep and say so, like the filtered case.
 			if humanFriendly {
 				fmt.Fprintf(os.Stderr,
-					"warning: skipped reaping deleted %s rows because the API did not report Total-Results on every page, so the listing cannot be confirmed complete; rerun `zotio sync --full` against an API that does\n",
-					canonicalStoreResource(resource))
+					"warning: skipped reaping deleted %s rows because the API did not report Total-Results on every page, so the listing cannot be confirmed complete; rerun `%s` against an API that does\n",
+					canonicalStoreResource(resource), syncCommandFor("zotio sync --full"))
 			} else {
 				emitSyncEvent(ctx, struct {
 					Event    string `json:"event"`
@@ -2483,7 +2487,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 				message += fmt.Sprintf(" (%v)", keyListingErr)
 			}
 			if humanFriendly {
-				fmt.Fprintf(os.Stderr, "warning: skipped reaping deleted %s rows: %s; rerun `zotio sync --full` against an API that reports a stable library version across pages\n", resource, message)
+				fmt.Fprintf(os.Stderr, "warning: skipped reaping deleted %s rows: %s; rerun `%s` against an API that reports a stable library version across pages\n", resource, message, syncCommandFor("zotio sync --full"))
 			} else {
 				emitSyncEvent(ctx, struct {
 					Event    string `json:"event"`
