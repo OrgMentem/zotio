@@ -184,7 +184,8 @@ func readCollection(c *client.Client, flags *rootFlags, key string) (json.RawMes
 
 // checkCollectionParent reads parent and its ancestors on the write plane and
 // refuses a move of moved under itself or a descendant: the server answers the
-// latter by silently moving the descendant to the top level.
+// latter by silently moving the descendant to the top level. A trashed
+// collection anywhere on the way up is refused too. A create passes no moved.
 func checkCollectionParent(c *client.Client, flags *rootFlags, moved, parent string) error {
 	// A cached chain could predate the move that would close the cycle.
 	c.NoCache = true
@@ -197,6 +198,9 @@ func checkCollectionParent(c *client.Client, flags *rootFlags, moved, parent str
 		data, _, err := readCollection(c, flags, key)
 		if err != nil {
 			return err
+		}
+		if itemAlreadyTrashed(data) {
+			return usageErr(fmt.Errorf("collection %s is in the trash, so a collection under %s would be out of sight and go with it; restore it in Zotero first or name another parent", key, parent))
 		}
 		key = jsonStringField(data, "parentCollection")
 	}
