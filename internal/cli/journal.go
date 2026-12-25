@@ -756,6 +756,7 @@ Undo leaves a created item live if it has children that do not belong to the run
 
 What it reverses:
   - tag and collection additions and removals: each one is inverted
+  - tag renames: each item gets back the tags the rename changed
   - field changes whose previous value the run captured while it wrote (an
     enrichment's DOI or abstract, a line it appended to Extra): the field is
     restored, and a field you edited since is left as it is
@@ -766,8 +767,7 @@ What it reverses:
     items (items restore) are trashed again
 
 What it refuses, and reports in "refused": field overwrites with no captured
-previous value, merges, permanent deletes, renames that replace one tag or collection
-with another, and creates whose Zotero key was not recorded. A refusal changes
+previous value, merges, permanent deletes, creator renames, and creates whose Zotero key was not recorded. A refusal changes
 nothing, so review the entry with "journal show <run-id>" before you rely on a
 full reversal.
 
