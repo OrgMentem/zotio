@@ -157,25 +157,12 @@ wins over --yes.`,
 					{Field: "item", Add: item},
 				},
 				Apply: func() (string, any, error) {
-					var (
-						via string
-						err error
-					)
-					if flagFetchPDF {
-						via, err = flags.resolveCreateVia(cmd.Context(), cmd.Flags().Changed("to"))
-						if err != nil {
-							return "failed", nil, err
-						}
-						if via != "connector" {
-							return "failed", nil, preconditionErr(fmt.Errorf("--fetch-pdf requires the desktop connector; use --via connector"))
-						}
-					}
 					c, err := flags.newClient()
 					if err != nil {
 						return "failed", nil, err
 					}
 					if flagFetchPDF {
-						res, err = routeCreateItemVia(cmd.Context(), flags, via, c, item, itemCreateSourceURI(item), cmd.Flags().Changed("to"))
+						res, err = routeResolverPDFCreate(cmd.Context(), flags, c, item, cmd.Flags().Changed("to"))
 					} else {
 						res, err = routeCreateItem(cmd.Context(), flags, c, item, itemCreateSourceURI(item), cmd.Flags().Changed("to"))
 					}
