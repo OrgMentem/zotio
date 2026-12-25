@@ -244,6 +244,40 @@ func seedStore(t *testing.T) {
 	}
 }
 
+// Rows without a completed items pass, for example from one cached live read,
+// must not be counted as if they were the library.
+func TestMCPResourcesRefuseCountsOverAnUnfinishedMirror(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	seedStore(t)
+	db, err := store.OpenWithContext(context.Background(), mustDBPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB().Exec(`DELETE FROM sync_state`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	native := mustLibrary(t)
+	manifest, manifestErr := native.collectionManifest(context.Background(), "COL1")
+	bundle, bundleErr := native.itemBundle(context.Background(), "TOP1")
+	status, statusErr := native.archiveStatus(context.Background())
+	if err := errors.Join(manifestErr, bundleErr, statusErr); err != nil {
+		t.Fatal(err)
+	}
+	for name, payload := range map[string]map[string]any{"manifest": manifest, "bundle": bundle, "status": status} {
+		_, items := payload["item_count"]
+		_, annotations := payload["annotation_count"]
+		if payload["synced"] != false || items || annotations {
+			t.Errorf("%s = %v, want synced false and no counts", name, payload)
+		}
+	}
+	if bundle["item"] == nil {
+		t.Error("bundle dropped the item that the mirror holds")
+	}
+}
+
 func TestMCPLibraryResourcesFrameLibraryData(t *testing.T) {
 	s := qfuqServer(t)
 	seedStore(t)
@@ -410,8 +444,8 @@ func TestArchiveStatusSurfacesReadErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("archiveStatus: %v", err)
 	}
-	if status["synced"] != true {
-		t.Fatalf("synced = %v, want true (resources still counted)", status["synced"])
+	if status["synced"] != false {
+		t.Fatalf("synced = %v, want false without a readable checkpoint", status["synced"])
 	}
 	resources, ok := status["resources"].(map[string]any)
 	if !ok {
@@ -512,6 +546,9 @@ func TestDiagnosticResourcesReadPartialSchemaButStrictReadsDoNot(t *testing.T) {
 	}
 	if err := db.Upsert("items", "TOP1", json.RawMessage(`{"key":"TOP1","version":1,"data":{"key":"TOP1","itemType":"book","title":"X"}}`)); err != nil {
 		t.Fatalf("seed item: %v", err)
+	}
+	if err := db.SaveSyncState("items", "", 1); err != nil {
+		t.Fatalf("save sync state: %v", err)
 	}
 	if _, err := db.DB().Exec(`DROP TABLE resources_fts`); err != nil {
 		t.Fatalf("drop FTS table: %v", err)
