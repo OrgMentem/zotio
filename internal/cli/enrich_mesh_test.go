@@ -578,3 +578,22 @@ func TestPubMedEFetchMustMatchTheRequestedPMID(t *testing.T) {
 		t.Fatalf("EFetch requests = %v, want one: the second lookup reads the negative cache entry", ids)
 	}
 }
+
+// A queue that --limit cut short is named, so a short run does not read as a
+// complete one.
+func TestItemsEnrichNamesWhatTheLimitLeftOut(t *testing.T) {
+	stub := newPubMedStub(t)
+	stub.efetch["111"] = meshArticleXML("111", "", "Humans")
+	seedMeshStore(t,
+		`{"key":"K1","version":4,"data":{"key":"K1","itemType":"journalArticle","title":"T","PMID":"111","tags":[]}}`,
+		`{"key":"K2","version":4,"data":{"key":"K2","itemType":"journalArticle","title":"U","PMID":"111","tags":[]}}`)
+	for limit, want := range map[string]bool{"1": true, "2": false, "0": false} {
+		env, err := runMeshEnrich(t, &rootFlags{asJSON: true, maxChanges: -1}, "--missing-mesh", "--limit", limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(strings.Join(env.Warnings, "\n"), "left out items of: missing_mesh"); got != want {
+			t.Errorf("--limit %s: warnings = %v, want the limit named: %v", limit, env.Warnings, want)
+		}
+	}
+}
