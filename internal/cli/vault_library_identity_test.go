@@ -563,22 +563,22 @@ func TestVaultConflictRecordsAreScopedToTheirLibrary(t *testing.T) {
 // shows, so running them reaches the group, not the personal library.
 func TestVaultConflictRecordResolveCommandsCarryTheGroup(t *testing.T) {
 	outDir := t.TempDir()
-	n := &pushNote{path: filepath.Join(outDir, "cite1.md"), citekey: "cite1", region: "mine", state: pushState{NoteKey: "NTKEYAB2"}, runLibrary: "groups/77"}
+	n := &pushNote{path: filepath.Join(outDir, "cite1.md"), citekey: "cite1", itemKey: "ITEMKEY1", region: "mine", state: pushState{NoteKey: "NTKEYAB2"}, runLibrary: "groups/77"}
 	path, err := writeConflictArtifact(outDir, n, 5, "<p>remote</p>")
 	if err != nil {
 		t.Fatalf("write record: %v", err)
 	}
 	body := readNote(t, path)
 	for _, want := range []string{
-		"zotio vault resolve 'cite1' --keep-vault --allow-destructive --group 77\n",
-		"zotio vault resolve 'cite1' --keep-remote --allow-destructive --group 77\n",
+		"zotio vault resolve 'ITEMKEY1' --keep-vault --allow-destructive --group 77\n",
+		"zotio vault resolve 'ITEMKEY1' --keep-remote --allow-destructive --group 77\n",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("record lacks %q:\n%s", want, body)
 		}
 	}
 	n.runLibrary = "users/42"
-	if cmd := vaultResolveCommand(n, "--recreate"); cmd != "zotio vault resolve 'cite1' --recreate" {
+	if cmd := vaultResolveCommand(n, "--recreate"); cmd != "zotio vault resolve 'ITEMKEY1' --recreate" {
 		t.Fatalf("personal resolve command = %q", cmd)
 	}
 }
