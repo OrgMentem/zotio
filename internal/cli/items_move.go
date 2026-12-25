@@ -57,7 +57,7 @@ func runItemsMoveMutation(cmd *cobra.Command, flags *rootFlags, fromCol, toCol, 
 	if fromCol == "" && toCol == "" {
 		return usageErr(fmt.Errorf("at least one of --to or --from is required"))
 	}
-	keys, err := resolveKeys(args, keysFrom, cmd.InOrStdin())
+	keys, err := resolveKeys(commandContext(cmd), args, keysFrom, cmd.InOrStdin())
 	if err != nil {
 		return usageErr(err)
 	}

@@ -150,7 +150,7 @@ func newTagsAuditFixCmd(flags *rootFlags) *cobra.Command {
 					// whole library.
 					return usageErr(fmt.Errorf("--keys-from needs a file or '-' for stdin; got an empty value"))
 				}
-				keys, err := resolveKeys(nil, keysFrom, cmd.InOrStdin())
+				keys, err := resolveKeys(commandContext(cmd), nil, keysFrom, cmd.InOrStdin())
 				if err != nil {
 					return err
 				}

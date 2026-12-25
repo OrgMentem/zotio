@@ -24,7 +24,7 @@ func newItemsRestoreCmd(flags *rootFlags) *cobra.Command {
 		// silently do less than it was asked.
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			keys, keysErr := resolveTrashKeys(args, keysFrom, cmd.InOrStdin())
+			keys, keysErr := resolveTrashKeys(commandContext(cmd), args, keysFrom, cmd.InOrStdin())
 			if keysErr != nil {
 				return keysErr
 			}

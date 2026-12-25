@@ -43,7 +43,7 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 		// item separately.
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			keys, keysErr := resolveTrashKeys(args, keysFrom, cmd.InOrStdin())
+			keys, keysErr := resolveTrashKeys(commandContext(cmd), args, keysFrom, cmd.InOrStdin())
 			if keysErr != nil {
 				return keysErr
 			}

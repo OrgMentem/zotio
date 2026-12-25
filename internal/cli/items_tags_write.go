@@ -81,7 +81,7 @@ func runItemsTagsMutation(cmd *cobra.Command, flags *rootFlags, operation, kind 
 	if err != nil {
 		return err
 	}
-	keys, err := resolveKeys(args, keysFrom, cmd.InOrStdin())
+	keys, err := resolveKeys(commandContext(cmd), args, keysFrom, cmd.InOrStdin())
 	if err != nil {
 		return usageErr(err)
 	}

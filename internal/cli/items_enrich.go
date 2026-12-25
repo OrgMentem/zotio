@@ -492,20 +492,23 @@ Providers, partial results and the lookup cache:
 			if flagRepairPDF && keys == "" && keysFrom != "" {
 				// The repair queue takes any item it is given, so a health
 				// report must name only the ones to repair.
-				data, err := readKeysInput(keysFrom, keysInput)
+				data, err := readKeysInput(commandContext(cmd), keysFrom, keysInput)
 				if err != nil {
+					if commandContext(cmd).Err() != nil {
+						return err
+					}
 					return usageErr(err)
 				}
 				repairs, err := repairPDFFindings(data)
 				if err != nil {
 					return err
 				}
-				if repairFilter, err = enrichKeyFilter("", "-", bytes.NewReader(repairs)); err != nil {
+				if repairFilter, err = enrichKeyFilter(commandContext(cmd), "", "-", bytes.NewReader(repairs)); err != nil {
 					return err
 				}
 				keysFrom, keysInput = "-", bytes.NewReader(data)
 			}
-			keyFilter, err := enrichKeyFilter(keys, keysFrom, keysInput)
+			keyFilter, err := enrichKeyFilter(commandContext(cmd), keys, keysFrom, keysInput)
 			if err != nil {
 				return err
 			}
@@ -875,7 +878,7 @@ func repairPDFFindings(data []byte) ([]byte, error) {
 
 // enrichKeyFilter parses direct or file-provided keys into an allow-set for
 // exact remediation without widening back to the whole missing-* work queue.
-func enrichKeyFilter(keys, keysFrom string, stdin io.Reader) (map[string]bool, error) {
+func enrichKeyFilter(ctx context.Context, keys, keysFrom string, stdin io.Reader) (map[string]bool, error) {
 	var (
 		selected []string
 		err      error
@@ -883,7 +886,7 @@ func enrichKeyFilter(keys, keysFrom string, stdin io.Reader) (map[string]bool, e
 	if strings.TrimSpace(keys) != "" {
 		selected, err = parseMissingPDFKeys(keys)
 	} else if keysFrom != "" {
-		selected, err = resolveKeys(nil, keysFrom, stdin)
+		selected, err = resolveKeys(ctx, nil, keysFrom, stdin)
 	}
 	if err != nil {
 		return nil, err
