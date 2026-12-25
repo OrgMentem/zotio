@@ -353,7 +353,7 @@ prerequisite is stale.
 Exit codes & warnings:
   Resources the API denies access to (HTTP 403, or HTTP 400 with an
   access-policy body) are reported as warnings rather than failing the
-  run. In --json mode each is emitted as a {"event":"sync_warning",...}
+  run, except items and items-trash: the run then exits 4. In --json mode each is emitted as a {"event":"sync_warning",...}
   line carrying status, reason, and message fields, and a final
   {"event":"sync_summary",...} aggregates the run.
 
@@ -612,6 +612,7 @@ Exit codes & warnings:
 			var failedResources []string
 			var criticalFailed []string
 			var warnedResources []string
+			var refusedItems []string
 			var successCount int
 			var degradedResources []string
 			deferred := map[string]syncDeferredCheckpoint{}
@@ -641,6 +642,9 @@ Exit codes & warnings:
 				} else if res.Warn != nil {
 					detail := fmt.Sprintf("%s: %v", res.Resource, res.Warn)
 					warnedResources = append(warnedResources, detail)
+					if isCriticalSyncResource(canonicalStoreResource(res.Resource)) {
+						refusedItems = append(refusedItems, detail)
+					}
 					if humanFriendly {
 						fmt.Fprintf(os.Stderr, "  %s: warning: %s\n", res.Resource, sanitizeErrorForTerminal(res.Warn.Error()))
 					}
@@ -759,6 +763,9 @@ Exit codes & warnings:
 				} else if errCount > 0 {
 					fmt.Fprintf(os.Stderr, "Sync incomplete: %d records across %d resources (%d resource(s) failed, %.1fs)\n",
 						totalSynced, totalResources, errCount, elapsed.Seconds())
+				} else if len(refusedItems) > 0 || (successCount == 0 && warnCount > 0) {
+					fmt.Fprintf(os.Stderr, "Sync incomplete: access refused for %d of %d resources (%.1fs)\n",
+						warnCount, totalResources, elapsed.Seconds())
 				} else if warnCount > 0 {
 					fmt.Fprintf(os.Stderr, "Sync complete: %d records across %d resources (%d warned, %.1fs)\n",
 						totalSynced, totalResources, warnCount, elapsed.Seconds())
@@ -805,8 +812,18 @@ Exit codes & warnings:
 			//      incremental pass stopped early  -> exit 13
 			//   3. --strict + any error             -> non-zero
 			//   4. any critical (items/items-trash) failure -> exit 13 regardless of --strict
-			//   5. nothing synced                   -> non-zero (preserves all-failed exits)
+			//      items or items-trash refused    -> exit 4
+			//   5. nothing synced                   -> non-zero (preserves all-failed exits), 4 if all were refused
 			//   6. otherwise                        -> exit 0
+			if len(criticalFailed) == 0 && (len(refusedItems) > 0 || (successCount == 0 && warnCount > 0 && errCount == 0)) {
+				// The schema resources answer everybody, so without this a key
+				// that lost its access would refresh nothing and exit 0.
+				remedy := "check that the API key may read this library (zotio doctor)"
+				if isLocalZoteroAPI(c.Plane()) {
+					remedy = initLocalAPIRemediation
+				}
+				return authErr(fmt.Errorf("%d resource(s) skipped due to insufficient access: %s; %s", warnCount, strings.Join(warnedResources, "; "), remedy))
+			}
 			if fulltextErr != nil {
 				return degradedErr(fmt.Errorf("fulltext sync incomplete: %w", fulltextErr))
 			}
@@ -842,9 +859,6 @@ Exit codes & warnings:
 				return fmt.Errorf("%d resource(s) failed to sync: %s", errCount, strings.Join(failedResources, "; "))
 			}
 			if successCount == 0 {
-				if warnCount > 0 && errCount == 0 {
-					return fmt.Errorf("%d resource(s) skipped due to insufficient access: %s", warnCount, strings.Join(warnedResources, "; "))
-				}
 				if errCount > 0 {
 					return fmt.Errorf("%d resource(s) failed to sync: %s", errCount, strings.Join(failedResources, "; "))
 				}
