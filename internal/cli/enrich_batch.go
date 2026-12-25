@@ -93,7 +93,7 @@ func enrichBatchOps(c *client.Client, proposals []enrichProposal, ops []mutation
 			}
 			continue
 		}
-		if conflict := enrichIdentityConflict(&p, liveData); conflict != nil {
+		if conflict := enrichIdentityConflict(flags, &p, liveData); conflict != nil {
 			ops[i].Apply = func() (string, any, error) { return "conflict", conflict, nil }
 			continue
 		}

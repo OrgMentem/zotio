@@ -134,6 +134,9 @@ check the library and explicitly pass --reimport.`,
 				// rejected elements; that stays exit 13, not a hard failure.
 				// The journal barrier keeps its exit 9.
 				runErr = degradedErr(runErr)
+				if env.Result.Summary.Applied > 0 {
+					env.Warnings = append(env.Warnings, fmt.Sprintf("%d record(s) were created; import a file with only the corrected records next, because importing this one again after an edit creates them a second time", env.Result.Summary.Applied))
+				}
 			}
 			return renderMutationResult(cmd, flags, env, runErr, nil)
 		},
