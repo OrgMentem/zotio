@@ -1531,3 +1531,24 @@ func syncTestItemsJSON(prefix string, n int) string {
 	}
 	return string(b)
 }
+
+// The schema endpoints answer every key. Without its items a run refreshed
+// nothing, and exit 0 would let a nightly job work on the old mirror for good.
+func TestSyncRefusedItemsFailTheRun(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/users/0/") {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"itemType":"book","field":"title","localized":"Book"}]`))
+	}))
+	defer srv.Close()
+	setMutationCLIEndpoint(t, srv.URL+"/users/0")
+	for _, args := range [][]string{{"items,schema"}, {"items,schema", "--fulltext"}, {"collections"}, {"collections", "--full"}} {
+		out, err := runWebTagCLI(t, append([]string{"sync", "--resources"}, args...)...)
+		if ExitCode(err) != 4 {
+			t.Errorf("sync %v: %v (exit %d), want exit 4\n%s", args, err, ExitCode(err), out)
+		}
+	}
+}
