@@ -93,7 +93,7 @@ func newItemsPreprintCheckFixCmd(flags *rootFlags) *cobra.Command {
 
 // buildPreprintCheckFixOps reuses the detection flow and converts published matches into mutation ops.
 func buildPreprintCheckFixOps(cmd *cobra.Command, flags *rootFlags, readClient zoteroGetter, writeClient func() apiMutator, limit int) ([]mutation.Op, []preprintCheckFixSkip, error) {
-	candidates, err := fetchPreprintCheckFixCandidates(readClient, limit)
+	candidates, err := firstPreprintCandidates(cmd, flags, fetchPreprintCheckFixCandidates, readClient, limit)
 	if err != nil {
 		return nil, nil, classifyAPIError(err, flags)
 	}
