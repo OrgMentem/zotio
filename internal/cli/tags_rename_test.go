@@ -518,7 +518,7 @@ func TestTagsRenameEmptyMatchStillReportsEmptySelection(t *testing.T) {
 	if total := totalTagRenamePatchCount(srv); total != 0 {
 		t.Fatalf("PATCH count = %d, want 0", total)
 	}
-	reason := emptyTagRenameReason(false, "foo", "bar", 0)
+	reason := emptyTagRenameReason(false, "foo", 0)
 	if reason["code"] != "tag_not_found" {
 		t.Fatalf("reason = %+v, want code tag_not_found", reason)
 	}

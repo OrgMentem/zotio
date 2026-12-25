@@ -231,7 +231,7 @@ func runTagsMutationForKeys(cmd *cobra.Command, flags *rootFlags, operation, kin
 			}
 		}
 	}
-	return renderMutationResult(cmd, flags, env, runErr, itemTagsSingleLine(add, tagNames))
+	return renderMutationResult(cmd, flags, env, runErr, itemTagsSingleLine(add, automatic, tagNames))
 }
 
 // trimTagName trims a new tag name the way the Zotero server does (PHP trim).
@@ -532,7 +532,11 @@ func copyItemTag(tagObj map[string]any) map[string]any {
 	return copyObj
 }
 
-func itemTagsSingleLine(add bool, tagNames []string) func(mutation.Envelope) string {
+func itemTagsSingleLine(add, automatic bool, tagNames []string) func(mutation.Envelope) string {
+	absent := "already absent"
+	if automatic {
+		absent = "no automatic tag"
+	}
 	return func(env mutation.Envelope) string {
 		var status string
 		if add {
@@ -552,7 +556,7 @@ func itemTagsSingleLine(add bool, tagNames []string) func(mutation.Envelope) str
 					if add {
 						status = "already present"
 					} else {
-						status = "already absent"
+						status = absent
 					}
 				case "conflict", "failed", "not_attempted", "skipped":
 					status = env.Result.Items[0].Status
@@ -562,7 +566,7 @@ func itemTagsSingleLine(add bool, tagNames []string) func(mutation.Envelope) str
 			if add {
 				status = "already present"
 			} else {
-				status = "already absent"
+				status = absent
 			}
 		}
 		key := "item"

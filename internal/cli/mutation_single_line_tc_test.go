@@ -18,8 +18,8 @@ func TestMutationSingleLineReportsTheActualOutcome(t *testing.T) {
 		preview string
 		applied string
 	}{
-		{"tags add", itemTagsSingleLine(true, []string{"to-read"}), "would add", "added"},
-		{"tags remove", itemTagsSingleLine(false, []string{"to-read"}), "would remove", "removed"},
+		{"tags add", itemTagsSingleLine(true, false, []string{"to-read"}), "would add", "added"},
+		{"tags remove", itemTagsSingleLine(false, false, []string{"to-read"}), "would remove", "removed"},
 		{"move between collections", itemMoveSingleLine("COLA", "COLB"), "would move", "moved"},
 		{"move out of collection", itemMoveSingleLine("COLA", ""), "would remove", "removed"},
 		{"move into collection", itemMoveSingleLine("", "COLB"), "would move", "moved"},
