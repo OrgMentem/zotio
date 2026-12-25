@@ -270,7 +270,7 @@ maintainer sees it.`,
 				}
 				return upstreamErr
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "feedback recorded locally (%d chars%s)\n", len(text), func() string {
+			fmt.Fprintf(cmd.OutOrStdout(), "feedback recorded locally (%d chars%s)\n", utf8.RuneCountInString(text), func() string {
 				if truncated {
 					return ", truncated"
 				}

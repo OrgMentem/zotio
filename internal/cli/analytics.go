@@ -163,7 +163,7 @@ tag. --limit caps the groups shown (0 = no limit).`,
 					fmt.Fprintf(w, "%s\tCount\n", groupBy)
 					fmt.Fprintln(w, "---\t-----")
 					for _, row := range rows {
-						fmt.Fprintf(w, "%s\t%d\n", row["value"], row["count"])
+						fmt.Fprintf(w, "%s\t%d\n", sanitizeForTerminal(fmt.Sprint(row["value"])), row["count"])
 					}
 				case "status":
 					fmt.Fprintln(w, "Resource Type\tCount")
