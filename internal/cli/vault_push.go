@@ -11,6 +11,7 @@
 package cli
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -770,6 +771,10 @@ against --max-changes.`,
 			if !flagKeepVault && !flagKeepRemote && !flagRecreate {
 				return usageErr(fmt.Errorf("refusing to resolve without a direction: pass --keep-vault, --keep-remote (or --recreate)"))
 			}
+			// An empty target would match every note without a citation key.
+			if strings.TrimSpace(args[0]) == "" {
+				return usageErr(fmt.Errorf("refusing to resolve an empty target: pass the item key, note key, or citation key of one note"))
+			}
 			outDir, err := resolveVaultOutDir(flags, flagOut)
 			if err != nil {
 				return err
@@ -812,20 +817,32 @@ against --max-changes.`,
 				// same citekey or key, before or after this one.
 				activeLib := vaultPushTargetLibrary(c)
 				scope := set.scope(activeLib)
-				var n *pushNote
+				var owned []*pushNote
 				var refused []string
 				for _, cand := range matches {
 					if why := scope.refusal(cand.id); why != "" {
 						refused = append(refused, filepath.Base(cand.path)+": "+why)
 						continue
 					}
-					n = cand
-					break
+					owned = append(owned, cand)
 				}
-				if n == nil {
+				if len(owned) == 0 {
 					return preconditionErr(fmt.Errorf("no vault note for %q belongs to %s (%s); refusing to resolve against a different library",
 						target, vaultLibraryLabel(activeLib), strings.Join(refused, "; ")))
 				}
+				if len(owned) > 1 {
+					// A shared citation key must never pick a note by path order.
+					names := make([]string, len(owned))
+					for i, cand := range owned {
+						names[i] = fmt.Sprintf("%s: item %s", filepath.Base(cand.path), cand.itemKey)
+						if cand.state.NoteKey != "" {
+							names[i] += ", note " + cand.state.NoteKey
+						}
+					}
+					return usageErr(fmt.Errorf("%q matches %d vault notes (%s); pass an item key or note key that names only one of them",
+						target, len(owned), strings.Join(names, "; ")))
+				}
+				n := owned[0]
 				if !n.hasRegion {
 					return fmt.Errorf("note %s has no notes region", filepath.Base(n.path))
 				}
@@ -1221,7 +1238,7 @@ func writeConflictArtifact(outDir string, n *pushNote, liveVer int, liveHTML str
 	path := filepath.Join(dir, name)
 
 	var b strings.Builder
-	b.WriteString("# Conflict: " + markdownInlineText(n.citekey) + "\n\n")
+	b.WriteString("# Conflict: " + markdownInlineText(cmp.Or(n.citekey, n.itemKey)) + "\n\n")
 	b.WriteString("The Zotero child note changed remotely and the vault Notes region also changed.\n")
 	b.WriteString("Neither side was overwritten. Review, then resolve.\n\n")
 	b.WriteString("- Vault note: [[" + markdownInlineText(strings.TrimSuffix(filepath.Base(n.path), ".md")) + "]]\n")
@@ -1229,7 +1246,7 @@ func writeConflictArtifact(outDir string, n *pushNote, liveVer int, liveHTML str
 	b.WriteString("- Zotero note: " + markdownInlineText(zoteroSelectLinkIn(n.runLibrary, n.state.NoteKey)) + "\n")
 	b.WriteString("- Baseline version: " + strconv.Itoa(n.state.NoteVersion) + " · live version: " + strconv.Itoa(liveVer) + "\n\n")
 	// Quote the displayed command argument and use variable-length fences so
-	// citekeys cannot break the sh block.
+	// keys read from the note cannot break the sh block.
 	b.WriteString("Resolve — keep the vault copy (writes to Zotero):\n\n")
 	b.WriteString(markdownFence("sh", vaultResolveCommand(n, "--keep-vault --allow-destructive")+"\n") + "\n\n")
 	b.WriteString("…or keep the remote copy (overwrites the vault Notes region):\n\n")
@@ -1262,7 +1279,7 @@ func markdownInlineText(s string) string {
 }
 
 // shellSingleQuote formats displayed shell commands with single-quote semantics
-// so citekeys cannot add flags or commands.
+// so values read from a note cannot add flags or commands.
 func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
@@ -1292,13 +1309,14 @@ func vaultConflictRecordPrefix(citekey, noteKey, library string) string {
 }
 
 // vaultResolveCommand is the resolve command for note n in the run's library:
-// a group record carries --group, so the command reaches that group.
+// a group record carries --group, so the command reaches that group. It names
+// the item key: a citation key can be absent or shared by several items.
 func vaultResolveCommand(n *pushNote, args string) string {
 	group := ""
 	if id, ok := strings.CutPrefix(canonicalVaultLibrary(n.runLibrary), "groups/"); ok {
 		group = id
 	}
-	return renderFollowUpCommand(group, shellSingleQuote, commandText("vault resolve"), commandValue(n.citekey), commandText(args))
+	return renderFollowUpCommand(group, shellSingleQuote, commandText("vault resolve"), commandValue(n.itemKey), commandText(args))
 }
 
 // zoteroSelectLinkIn is the zotero://select link of key in library.

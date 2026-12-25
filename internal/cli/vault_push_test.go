@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -684,6 +685,109 @@ func TestVaultPushFailedPlanDoesNotWriteWithZeroCap(t *testing.T) {
 // the apply branch would PATCH). The fixture note key must be exactly 8
 // uppercase-alphanumeric characters — validateKeyArg rejects anything
 // shorter before the gate is ever reached. --yes must still apply.
+// resolveFixture writes two conflicting notes, a.md and b.md, that share
+// citekey, and serves each child note as remoteText. It returns the vault
+// directory and the note bytes by file name.
+func resolveFixture(t *testing.T, citekey string) (string, map[string]string) {
+	t.Helper()
+	items := map[string]string{"NTKEYAAA": "ITEMAAAA", "NTKEYBBB": "ITEMBBBB"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		if r.Method != http.MethodGet || items[key] == "" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Last-Modified-Version", "7")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"version": 7,
+			"data":    map[string]string{"itemType": "note", "parentItem": items[key], "note": markdownToNoteHTML(citekey, "remote text")},
+		})
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+
+	outDir := t.TempDir()
+	files := map[string]string{}
+	for name, noteKey := range map[string]string{"a.md": "NTKEYAAA", "b.md": "NTKEYBBB"} {
+		body := "---\nzotero_key: " + items[noteKey] + "\ncitekey: \"" + citekey + "\"\n---\n\n## Notes\n" +
+			vaultNotesBegin + "\nlocal text\n" + vaultNotesEnd + "\n" +
+			stateComment(pushState{Schema: noteStateSchema, NoteKey: noteKey, NoteVersion: 5, SourceHash: sha256hex("base"), Renderer: vaultRenderer}) + "\n"
+		writeFile(t, filepath.Join(outDir, name), body)
+		files[name] = body
+	}
+	return outDir, files
+}
+
+func runKeepRemote(t *testing.T, outDir, target string) error {
+	t.Helper()
+	cmd := newVaultResolveCmd(&rootFlags{yes: true, allowDestructive: true, maxChanges: -1})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{target, "--keep-remote", "--vault", outDir})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	return cmd.Execute()
+}
+
+// The command printed in a conflict record must act on the note the record is
+// about, also when the citation key is absent or shared.
+func TestVaultResolveCommandSelectsReportedNote(t *testing.T) {
+	for _, citekey := range []string{"", "smith2024"} {
+		t.Run("citekey="+citekey, func(t *testing.T) {
+			outDir, files := resolveFixture(t, citekey)
+			set, err := loadVaultNoteSet(outDir)
+			notes := set.notes
+			if err != nil || len(notes) != 2 {
+				t.Fatalf("load notes = %d, %v", len(notes), err)
+			}
+			record, err := writeConflictArtifact(outDir, notes[1], 7, "<p>remote</p>")
+			if err != nil {
+				t.Fatalf("write conflict record: %v", err)
+			}
+			data, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatalf("read conflict record: %v", err)
+			}
+			m := regexp.MustCompile(`vault resolve '([^']*)' --keep-remote`).FindStringSubmatch(string(data))
+			if m == nil {
+				t.Fatalf("no resolve command in record:\n%s", data)
+			}
+			if err := runKeepRemote(t, outDir, m[1]); err != nil {
+				t.Fatalf("printed command: %v", err)
+			}
+			a, _ := os.ReadFile(filepath.Join(outDir, "a.md"))
+			b, _ := os.ReadFile(filepath.Join(outDir, "b.md"))
+			if string(a) != files["a.md"] {
+				t.Fatalf("the command for b.md rewrote a.md:\n%s", a)
+			}
+			if !strings.Contains(string(b), "remote text") {
+				t.Fatalf("b.md was not resolved:\n%s", b)
+			}
+		})
+	}
+}
+
+func TestVaultResolveRefusesEmptyOrSharedTarget(t *testing.T) {
+	for _, tc := range []struct{ name, citekey, target, want string }{
+		{"empty", "", "", "empty target"},
+		{"shared citekey", "smith2024", "smith2024", "ITEMBBBB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outDir, files := resolveFixture(t, tc.citekey)
+			err := runKeepRemote(t, outDir, tc.target)
+			if err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("resolve %q = %v, want a usage error naming %q", tc.target, err, tc.want)
+			}
+			for name, want := range files {
+				if got, _ := os.ReadFile(filepath.Join(outDir, name)); string(got) != want {
+					t.Fatalf("refused resolve rewrote %s:\n%s", name, got)
+				}
+			}
+		})
+	}
+}
+
 func TestVaultResolvePreviewsWithoutWriting(t *testing.T) {
 	const citekey = "cite1"
 	const noteKey = "NTKEYAB2" // validateKeyArg: exactly 8 uppercase-alnum chars
