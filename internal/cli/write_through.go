@@ -108,7 +108,7 @@ func applyMirrorWriteThrough(env *mutation.Envelope) {
 		// Undoing a trash is a restore and undoing a restore is a trash, so the
 		// undo kinds replay through the same mirror cases.
 		switch undoKindToMirrorKind(kindByOp[it.OpID]) {
-		case "item_create":
+		case "item_create", "import_create":
 			// A create has no cached row to replay onto, so the generic path
 			// below bails out and the item stayed invisible to
 			// `--data-source local` until the next sync (dev/roadmap.md Phase 8).
