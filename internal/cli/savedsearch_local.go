@@ -234,6 +234,7 @@ type savedSearchItem struct {
 	dateAdded    time.Time
 	dateModified time.Time
 	raw          json.RawMessage
+	deleted      bool // data.deleted: trashed, whatever the mirrored trash says
 }
 
 // isChild reports whether the item hangs under a parent.
@@ -292,6 +293,10 @@ func loadSavedSearchEnv(ctx context.Context, db *store.Store) (*savedSearchEnv, 
 		}
 		all[it.key] = it
 		order = append(order, it)
+		if it.deleted {
+			// A live read can cache a trashed item before the trash is synced.
+			trashed[it.key] = true
+		}
 	}
 
 	env := &savedSearchEnv{
@@ -321,13 +326,17 @@ func loadSavedSearchEnv(ctx context.Context, db *store.Store) (*savedSearchEnv, 
 		}
 		parent, _ := row.Data.ParentCollection.(string)
 		env.collectionParent[row.Key] = parent
-		switch row.Data.Deleted {
-		case nil, false, 0.0:
-		default:
+		if savedSearchDeletedFlag(row.Data.Deleted) {
 			env.collectionTrashed[row.Key] = true
 		}
 	}
 	return env, nil
+}
+
+// savedSearchDeletedFlag reads data.deleted, which is absent, a number or a
+// boolean.
+func savedSearchDeletedFlag(value any) bool {
+	return value != nil && value != false && value != 0.0
 }
 
 // savedSearchTrashed reports whether the item, or any ancestor, is in the
@@ -368,6 +377,7 @@ func decodeSavedSearchItem(raw json.RawMessage) (*savedSearchItem, bool) {
 	}
 	it.itemType = it.fields["itemType"]
 	it.parent = it.fields["parentItem"]
+	it.deleted = savedSearchDeletedFlag(row.Data["deleted"])
 	if list, ok := row.Data["creators"].([]any); ok {
 		for _, entry := range list {
 			m, ok := entry.(map[string]any)

@@ -976,3 +976,19 @@ func TestSavedSearchLocalRecursiveSkipsTrashedSubcollections(t *testing.T) {
 		t.Errorf("direct C1a = %s, want A5", got)
 	}
 }
+
+// A live read of a trashed item caches it among the live rows, flagged, before
+// a sync has read the trash.
+func TestSavedSearchLocalSkipsItemsFlaggedDeleted(t *testing.T) {
+	db := seedSavedSearchStore(t, map[string]string{"FLAG": ssConds([3]string{"title", "contains", "flagged"})})
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{
+		ssItem("F1", "book", map[string]any{"title": "Flagged one", "deleted": 1}),
+		ssItem("F2", "attachment", map[string]any{"title": "Flagged child", "parentItem": "F1"}),
+		ssItem("F3", "book", map[string]any{"title": "Flagged by name only"}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(evalSavedSearchKeys(t, db, "FLAG"), ","); got != "F3" {
+		t.Errorf("matches = %s, want F3 only", got)
+	}
+}
