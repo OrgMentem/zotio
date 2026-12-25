@@ -1285,7 +1285,7 @@ func renderAnnotationLine(library string, a annotationSummary) string {
 func managedObsidianFrontmatter(meta vaultMeta) []fmEntry {
 	// Quote every scalar Zotero metadata value rendered into YAML frontmatter.
 	entries := []fmEntry{
-		{"title", []string{"title: " + yamlScalar(meta.Title)}},
+		{"title", []string{"title: " + yamlStrictScalar(meta.Title)}},
 		{"authors", obsidianAuthorsEntry(meta.Authors)},
 		{"year", []string{"year: " + yamlScalar(meta.Year)}},
 		{"itemType", []string{"itemType: " + yamlScalar(meta.ItemType)}},
@@ -1295,7 +1295,7 @@ func managedObsidianFrontmatter(meta vaultMeta) []fmEntry {
 		{"zotero_key", []string{"zotero_key: " + yamlScalar(meta.Key)}},
 		{"zotero", []string{"zotero: " + yamlScalar(zoteroSelectLinkIn(meta.Library, meta.Key))}},
 		{"collections", obsidianListEntry("collections", meta.Collections)},
-		{"collection_names", obsidianListEntry("collection_names", meta.CollectionNames)},
+		{"collection_names", obsidianStrictListEntry("collection_names", meta.CollectionNames)},
 		{"zotero_tags", obsidianStrictListEntry("zotero_tags", meta.Tags)},
 		{"venue", obsidianVenueLines(meta.Venue)},
 		{"related", obsidianListEntry("related", meta.Related)},

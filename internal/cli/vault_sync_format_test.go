@@ -281,6 +281,16 @@ func readNote(t *testing.T, path string) string {
 	return string(b)
 }
 
+// Free text that looks like a number, boolean, or null stays a YAML string.
+func TestRenderVaultNoteQuotesRetypableTitleAndCollectionNames(t *testing.T) {
+	got := renderVaultNote(vaultMeta{Key: "K1", Title: "1984", CollectionNames: []string{"2020", "true", "null"}}, "", "obsidian")
+	for _, want := range []string{"\ntitle: \"1984\"\n", "\n  - \"2020\"\n", "\n  - \"true\"\n", "\n  - \"null\"\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("note lacks %q:\n%s", want, got)
+		}
+	}
+}
+
 // A lone CR is a line break in Markdown, so it must not leave the abstract
 // callout or start a block inside an annotation bullet.
 func TestVaultBlocksTreatLoneCRAsLineBreak(t *testing.T) {
