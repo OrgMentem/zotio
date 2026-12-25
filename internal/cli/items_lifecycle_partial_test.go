@@ -28,7 +28,7 @@ func TestItemLifecyclePartialRunExitsPartial(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/items/trash"):
-					_, _ = w.Write([]byte(`[{"key":"ITEMKEY2","version":1},{"key":"ITEMKEY3","version":1}]`))
+					_, _ = w.Write([]byte(`[{"key":"ITEMKEY2","version":1,"meta":{"numChildren":0}},{"key":"ITEMKEY3","version":1,"meta":{"numChildren":0}}]`))
 				case r.Method == http.MethodGet:
 					w.Header().Set("Last-Modified-Version", "1")
 					_, _ = w.Write([]byte(`{"version":1,"data":{"deleted":` + deleted + `}}`))

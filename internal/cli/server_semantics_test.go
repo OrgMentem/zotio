@@ -473,7 +473,7 @@ func TestTagsAndTrashEmptyUnderAKeyWithoutNoteAccess(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/notes=%v", name, notes), func(t *testing.T) {
 				writes := semanticsServer(t, map[string]string{
 					"/users/1/items":       `[{"key":"REGLAB23","version":7,"data":{"version":7,"itemType":"book","tags":[{"tag":"x"}]}}]`,
-					"/users/1/items/trash": `[{"key":"REGLAB23","version":7,"data":{"version":7,"itemType":"book","deleted":1}}]`,
+					"/users/1/items/trash": `[{"key":"REGLAB23","version":7,"meta":{"numChildren":0},"data":{"version":7,"itemType":"book","deleted":1}}]`,
 					"/keys/current":        fmt.Sprintf(`{"userID":1,"access":{"user":{"library":true,"write":true,"notes":%v}}}`, notes),
 				})
 				useSemanticsWebAPI(t)

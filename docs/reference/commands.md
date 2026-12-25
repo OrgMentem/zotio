@@ -2870,6 +2870,11 @@ The command pages the whole live trash and plans one permanent delete per item.
 is not in the trash is a usage error. Without a filter the whole trash is
 selected, so read the count in the preview first.
 
+The plan shows each item's title, type, dateModified and number of child items.
+Deleting an item also destroys its child notes, attachments and annotations,
+even those that are not in the trash. --max-changes counts only the selected
+items, not these children.
+
 The notes under a trashed item go with it. A Zotero API key without notes access
 cannot see them, so the command refuses such a key (exit 9).
 
