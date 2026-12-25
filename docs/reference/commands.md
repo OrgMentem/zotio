@@ -4005,6 +4005,9 @@ Resolve a conflict (or a remotely-deleted note) by choosing a direction:
 the live remote version as the precondition. --recreate re-creates a child note
 that was deleted in Zotero.
 
+The target is a citation key, item key, note key, or note file name (with or
+without .md) that names one note.
+
 --keep-remote does the reverse: it pulls the live Zotero note body over the
 vault Notes region, discarding local edits (a forced 'vault pull'). Only notes
 in the shape this CLI writes are pulled.
