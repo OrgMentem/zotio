@@ -5,6 +5,7 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -185,7 +186,7 @@ backwards-compatible resource exports.`,
 					return writeExport(writer, format, data, limit)
 				}
 				items := make([]json.RawMessage, 0)
-				fetched, fetchErr := resumablePaginatedFetch(cmd.Context(), c, path, nil, 100, limit, "", flags.profileName, func(page []json.RawMessage) error {
+				emitPage := func(page []json.RawMessage) error {
 					if format != "jsonl" {
 						items = append(items, page...)
 						return nil
@@ -196,7 +197,16 @@ backwards-compatible resource exports.`,
 						}
 					}
 					return nil
-				}, "jsonl", nil)
+				}
+				var fetched int
+				var fetchErr error
+				if isTagListing(path) && !isLocalZoteroAPI(c.Plane()) {
+					// Web tag listings report Total-Results 0, so they end at a
+					// confirmed empty page, not at the total (ADR 0010).
+					fetched, fetchErr = exportWebTags(cmd.Context(), c, flags, path, limit, emitPage)
+				} else {
+					fetched, fetchErr = resumablePaginatedFetch(cmd.Context(), c, path, nil, 100, limit, "", flags.profileName, emitPage, "jsonl", nil)
+				}
 				if fetchErr != nil {
 					return fetched, fetchErr
 				}
@@ -297,4 +307,16 @@ backwards-compatible resource exports.`,
 	cmd.AddCommand(newExportSnapshotCmd(flags))
 
 	return cmd
+}
+
+func exportWebTags(ctx context.Context, c *client.Client, flags *rootFlags, path string, limit int, emit func([]json.RawMessage) error) (int, error) {
+	data, err := walkLiveListPages(ctx, c, path, nil, 0, limit, nil)
+	if err != nil {
+		return 0, classifyAPIError(err, flags)
+	}
+	var tags []json.RawMessage
+	if err := json.Unmarshal(data, &tags); err != nil {
+		return 0, fmt.Errorf("decoding %s: %w", path, err)
+	}
+	return len(tags), emit(tags)
 }
