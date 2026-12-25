@@ -124,21 +124,22 @@ func RemoveCredentials() error {
 	if err != nil {
 		return err
 	}
-	// Removing only a symlink would leave the key in the file it names.
-	target, targetErr := filepath.EvalSymlinks(path)
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("removing credentials: %w", err)
+	// Removing only a symlink would leave the key in the file it names. That file
+	// goes first, so that a failure keeps the link for a retry.
+	files := []string{path}
+	if target := ResolveFileLink(path); target != path {
+		files = []string{target, path}
 	}
-	if targetErr == nil && target != path {
-		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("removing the credentials file that %s linked to: %w", path, err)
+	for _, file := range files {
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("removing credentials: %w", err)
 		}
-	}
-	if err := RemoveAtomicTemps(path); err != nil {
-		return err
-	}
-	if err := syncDir(filepath.Dir(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("syncing credentials directory after removal: %w", err)
+		if err := RemoveAtomicTemps(file); err != nil {
+			return err
+		}
+		if err := syncDir(filepath.Dir(file)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("syncing credentials directory after removal: %w", err)
+		}
 	}
 	return nil
 }
