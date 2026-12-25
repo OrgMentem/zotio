@@ -1080,3 +1080,19 @@ func TestPromptsExplainCommandToolsOnTheMirrorSurface(t *testing.T) {
 		}
 	}
 }
+
+func TestSummarizeItemsTitlesAndOrder(t *testing.T) {
+	got := summarizeItems([]json.RawMessage{
+		json.RawMessage(`{"key":"A","data":{"itemType":"book","title":"Zebra"}}`),
+		json.RawMessage(`{"key":"B","data":{"itemType":"case","caseName":"Mabo v Queensland"}}`),
+		json.RawMessage(`{"key":"C","data":{"itemType":"statute","nameOfAct":"Privacy Act"}}`),
+		json.RawMessage(`{"key":"D","data":{"itemType":"email","subject":"Re: draft"}}`),
+		json.RawMessage(`{"key":"E","data":{"itemType":"note","note":"<p>First line</p><p>Second</p>"}}`),
+	})
+	want := []string{"Zebra", "Mabo v Queensland", "Privacy Act", "Re: draft", "First line"}
+	for i, title := range want {
+		if got[i]["title"] != title {
+			t.Errorf("item %d = %v, want title %q in the given order", i, got[i], title)
+		}
+	}
+}
