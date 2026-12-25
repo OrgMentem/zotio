@@ -1713,12 +1713,15 @@ func duplicateResolveUnionStrings(base, add []string) ([]string, []string) {
 	}
 	return out, missing
 }
+
+// duplicateResolveUnionTags adds the tags base lacks. A tag that is manual on
+// either side ends up manual, as in tags rename: an automatic one can be pruned.
 func duplicateResolveUnionTags(base, add []map[string]any) ([]map[string]any, []map[string]any) {
-	seen := make(map[string]struct{}, len(base)+len(add))
+	seen := make(map[string]int, len(base)+len(add)) // name to index in out
 	out := copyItemTags(base)
-	for _, tagObj := range base {
+	for i, tagObj := range out {
 		if tagName, ok := tagObj["tag"].(string); ok && tagName != "" {
-			seen[tagName] = struct{}{}
+			seen[tagName] = i
 		}
 	}
 	missing := []map[string]any{}
@@ -1727,10 +1730,14 @@ func duplicateResolveUnionTags(base, add []map[string]any) ([]map[string]any, []
 		if !ok || tagName == "" {
 			continue
 		}
-		if _, ok := seen[tagName]; ok {
+		if i, ok := seen[tagName]; ok {
+			if itemTagType(out[i]) != 0 && itemTagType(tagObj) == 0 {
+				delete(out[i], "type")
+				missing = append(missing, out[i])
+			}
 			continue
 		}
-		seen[tagName] = struct{}{}
+		seen[tagName] = len(out)
 		copyObj := copyItemTag(tagObj)
 		out = append(out, copyObj)
 		missing = append(missing, copyObj)
