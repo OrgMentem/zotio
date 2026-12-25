@@ -92,7 +92,7 @@ type workflowRunReport struct {
 	RunID            string   `json:"run_id,omitempty"`
 	DestructiveSteps []string `json:"destructive_steps,omitempty"`
 	// Warnings name checkpoint libraries the run could not confirm and so
-	// used as recorded.
+	// used as recorded, and spec keys a resumed run ignores.
 	Warnings []string                `json:"warnings,omitempty"`
 	Steps    []workflowRunStepReport `json:"steps"`
 }
@@ -189,7 +189,10 @@ Each mutation gets its own journal run_id. All mutations share a workflow_run_id
 Steps apply in order. There is no rollback: if a step fails, earlier writes stay
 applied. The run stops at the first failed step unless the spec sets
 "continue_on_error". A failed or interrupted applied run keeps its checkpoint
-sidecar; continue it with --yes --resume, which skips the completed steps.`,
+sidecar; continue it with --yes --resume, which skips the completed steps.
+
+A key the runner does not know is refused with exit 2 before any step runs.
+"description", "$comment", and "$schema" are accepted anywhere and ignored.`,
 		Example: `  zotio workflow run workflow.json
   zotio workflow run workflow.json --var PROJECT=demo
   zotio workflow run workflow.json --yes
@@ -249,7 +252,7 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 		}
 		configPath = absolute
 	}
-	spec, rawSpec, err := readWorkflowRunSpecFile(specPath)
+	spec, rawSpec, keyWarning, err := loadWorkflowRunSpecFile(specPath, inv.Resume)
 	if err != nil {
 		return workflowRunReport{}, err
 	}
@@ -271,8 +274,9 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 		}
 	}
 
-	// libraryWarnings name checkpoint libraries this run could not confirm.
-	var libraryWarnings []string
+	// libraryWarnings name checkpoint libraries this run could not confirm,
+	// after any unknown spec keys that a resume tolerates.
+	libraryWarnings := []string{keyWarning}
 	execution := workflowRunExecution{
 		Mode:             workflowRunModePreview,
 		Vars:             resolvedVars,
@@ -486,25 +490,45 @@ func readWorkflowRunSpec(path string) (workflowRunSpec, error) {
 }
 
 func readWorkflowRunSpecFile(path string) (workflowRunSpec, []byte, error) {
+	spec, data, _, err := loadWorkflowRunSpecFile(path, false)
+	return spec, data, err
+}
+
+// loadWorkflowRunSpecFile refuses a key the runner does not know: dropping a
+// misspelled "when" would apply its step unconditionally. A resume returns a
+// warning instead. Its checkpoint is bound to the file's exact bytes, so a run
+// approved by a version that ignored the key could otherwise never finish.
+func loadWorkflowRunSpecFile(path string, resume bool) (workflowRunSpec, []byte, string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return workflowRunSpec{}, nil, fmt.Errorf("workflow spec file %q does not exist", path)
+			return workflowRunSpec{}, nil, "", fmt.Errorf("workflow spec file %q does not exist", path)
 		}
-		return workflowRunSpec{}, nil, fmt.Errorf("read workflow spec %q: %w", path, err)
+		return workflowRunSpec{}, nil, "", fmt.Errorf("read workflow spec %q: %w", path, err)
 	}
 
 	var spec workflowRunSpec
 	if err := json.Unmarshal(data, &spec); err != nil {
-		return workflowRunSpec{}, nil, fmt.Errorf("parse workflow spec %q: %w", path, err)
+		return workflowRunSpec{}, nil, "", fmt.Errorf("parse workflow spec %q: %w", path, err)
+	}
+	unknown, err := workflowRunUnknownKeys(data)
+	if err != nil {
+		return workflowRunSpec{}, nil, "", fmt.Errorf("parse workflow spec %q: %w", path, err)
+	}
+	var warning string
+	if unknown != "" {
+		if !resume {
+			return workflowRunSpec{}, nil, "", usageErr(fmt.Errorf("workflow spec %q: %s", path, unknown))
+		}
+		warning = fmt.Sprintf("workflow spec %q: %s; ignored to finish the approved run, but a new run refuses it", path, unknown)
 	}
 	if len(spec.Steps) == 0 {
-		return workflowRunSpec{}, nil, fmt.Errorf("workflow spec %q must contain at least one step", path)
+		return workflowRunSpec{}, nil, "", fmt.Errorf("workflow spec %q must contain at least one step", path)
 	}
 	if err := validateWorkflowRunSpec(spec); err != nil {
-		return workflowRunSpec{}, nil, err
+		return workflowRunSpec{}, nil, "", err
 	}
-	return spec, data, nil
+	return spec, data, warning, nil
 }
 
 var workflowRunVariableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
