@@ -32,6 +32,9 @@ type collectionGapRow struct {
 }
 
 type collectionGapsSummary struct {
+	// ItemsTotal counts the DOI-bearing items the collection holds. --limit left
+	// unscanned the ones counted in neither ItemsScanned nor ItemsFailed.
+	ItemsTotal int `json:"items_total"`
 	// ItemsScanned counts the source items whose references were read. An item
 	// whose providers all failed is counted in ItemsFailed instead, so a partial
 	// provider outage cannot read as a complete scan.
@@ -50,15 +53,16 @@ type collectionGapsReport struct {
 	CollectionKey string                `json:"collection_key"`
 	Summary       collectionGapsSummary `json:"summary"`
 	// Incomplete is true when any source item failed or was truncated: the gap
-	// counts are then a lower bound, not the collection's coverage.
+	// counts are then a lower bound, not the collection's coverage. Items that
+	// --limit left out do not set it; compare Summary.ItemsTotal for those.
 	Incomplete bool `json:"incomplete"`
 	// Sources carries each source item's outcome, with the provider error that
 	// failed it, keyed by item key.
 	Sources []referenceSourceSummary `json:"sources"`
 	Rows    []collectionGapRow       `json:"results"`
-	// unscanned of the doiItems DOI-bearing collection items were left out by
-	// --limit; the command reports them on stderr.
-	unscanned, doiItems int
+	// unscanned of the Summary.ItemsTotal items were left out by --limit; the
+	// command reports them on stderr.
+	unscanned int
 }
 
 func newCollectionsGapsCmd(flags *rootFlags) *cobra.Command {
@@ -116,7 +120,7 @@ func newCollectionsGapsCmd(flags *rootFlags) *cobra.Command {
 			}
 			if report.unscanned > 0 {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: --limit %d left %d of %d DOI-bearing collection items unscanned; gap counts are a lower bound (--limit 0 scans all)\n",
-					flagLimit, report.unscanned, report.doiItems)
+					flagLimit, report.unscanned, report.Summary.ItemsTotal)
 			}
 			if report.Incomplete {
 				// The report above already carries sources[] and the counts, so
@@ -187,6 +191,7 @@ func buildCollectionGapsReportWithCache(ctx context.Context, db localQueryStore,
 	return collectionGapsReport{
 		CollectionKey: collectionKey,
 		Summary: collectionGapsSummary{
+			ItemsTotal:       doiItems,
 			ItemsScanned:     len(items) - failed,
 			ItemsFailed:      failed,
 			ReferencesSeen:   agg.ReferencesSeen,
@@ -199,7 +204,6 @@ func buildCollectionGapsReportWithCache(ctx context.Context, db localQueryStore,
 		Sources:    agg.Sources,
 		Rows:       rows,
 		unscanned:  doiItems - len(items),
-		doiItems:   doiItems,
 	}, nil
 }
 
