@@ -37,7 +37,7 @@
   },
   {
     "name": "annotations_export",
-    "description": "Export annotations grouped by the top-level item that owns them. --limit caps\nthe number of annotations exported, not the number of items scanned.\n--collection and --tag are shorthand for --scope collection:KEY and\n--scope tag:NAME; together they intersect.\n\nWith --data-source auto (the default) the command reads live and serves the\nlocal mirror when Zotero is unreachable. --format json returns the\n{meta, results} envelope; under --json or --agent, --format markdown returns\n{\"format\", \"content\"}. With --output the result goes to the file and stdout\nreports what was written; under --dry-run nothing is written.",
+    "description": "Export annotations grouped by the top-level item that owns them. --limit caps\nthe number of annotations exported, not the number of items scanned.\nThe annotations of each item are in reading order (their position in the\ndocument); use annotations timeline for order by date. When --limit cuts the\nexport, a note on stderr says so, and the JSON meta always carries truncated,\nand total when the source reports it.\n--collection and --tag are shorthand for --scope collection:KEY and\n--scope tag:NAME; together they intersect.\n\nWith --data-source auto (the default) the command reads live and serves the\nlocal mirror when Zotero is unreachable. --format json returns the\n{meta, results} envelope; under --json or --agent, --format markdown returns\n{\"format\", \"content\"}. With --output the result goes to the file and stdout\nreports what was written; under --dry-run nothing is written.",
     "inputSchema": {
       "properties": {
         "collection": {

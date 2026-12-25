@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/url"
 	"slices"
 	"strconv"
@@ -75,6 +76,8 @@ type annotationReadQuery struct {
 	Since       time.Time
 	HasSince    bool
 	NewestFirst bool
+	// WantExtent asks whether Limit cut the answer, and out of how many.
+	WantExtent bool
 }
 
 // annotationRow is one annotation with the top-level item that owns it. Owner
@@ -87,6 +90,8 @@ type annotationRow struct {
 type annotationReadResult struct {
 	Rows []annotationRow
 	Prov DataProvenance
+	// Extent is set only when the query asked for it (WantExtent).
+	Extent annotationExtent
 }
 
 type annotationCohortItem struct {
@@ -251,6 +256,15 @@ func (r *annotationReader) collect(ctx context.Context, q annotationReadQuery) (
 	if q.NewestFirst {
 		rows = sortByAnnotationInstantDesc(rows, func(row annotationRow) annotationSummary { return row.Summary })
 	}
+	var extent annotationExtent
+	if q.WantExtent {
+		found := len(rows)
+		extent = annotationExtent{Truncated: q.Limit > 0 && found > q.Limit, Total: &found}
+		if extent.Truncated && !restricted && !q.HasSince {
+			// libraryRows stopped one row past the limit.
+			extent.Total = r.libraryTotal(ctx, q.Limit)
+		}
+	}
 	if q.Limit > 0 && len(rows) > q.Limit {
 		rows = rows[:q.Limit]
 	}
@@ -260,7 +274,7 @@ func (r *annotationReader) collect(ctx context.Context, q annotationReadQuery) (
 			return annotationReadResult{}, err
 		}
 	}
-	return annotationReadResult{Rows: rows, Prov: r.provenance()}, nil
+	return annotationReadResult{Rows: rows, Prov: r.provenance(), Extent: extent}, nil
 }
 
 func (r *annotationReader) libraryRows(ctx context.Context, q annotationReadQuery) ([]annotationRow, error) {
@@ -270,6 +284,9 @@ func (r *annotationReader) libraryRows(ctx context.Context, q annotationReadQuer
 	maxItems := q.Limit
 	if q.HasSince {
 		maxItems = 0
+	}
+	if q.WantExtent && maxItems > 0 && maxItems < math.MaxInt {
+		maxItems++ // one more row tells a cut list from a complete one
 	}
 	items, err := r.fetchAll(ctx, "/items", map[string]string{
 		"itemType":  "annotation",
