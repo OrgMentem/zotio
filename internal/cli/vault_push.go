@@ -1747,16 +1747,17 @@ func markdownToNoteHTML(citekey, md string) string {
 	}
 	b.WriteString("<h1>Obsidian notes — " + html.EscapeString(title) + "</h1>")
 	b.WriteString("<p><em>" + vaultNoteOwnerLine + "</em></p>")
-	for _, block := range splitParagraphs(md) {
+	// Pull preserves characters that can form Markdown HTML/entities as
+	// entities, outside code. Decode that transport form before the single
+	// canonical HTML escape so repeated pull/push cycles cannot compound
+	// escapes.
+	for _, block := range splitParagraphs(unescapeMarkdownHTML(md)) {
 		b.WriteString("<p>")
 		for i, ln := range strings.Split(block, "\n") {
 			if i > 0 {
 				b.WriteString("<br>")
 			}
-			// Pull preserves characters that can form Markdown HTML/entities as
-			// entities. Decode that transport form before the single canonical
-			// HTML escape so repeated pull/push cycles cannot compound escapes.
-			b.WriteString(html.EscapeString(encodeNoteSpaces(unescapeMarkdownHTML(ln))))
+			b.WriteString(html.EscapeString(encodeNoteSpaces(ln)))
 		}
 		b.WriteString("</p>")
 	}

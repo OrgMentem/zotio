@@ -4,6 +4,7 @@ package cli
 
 import (
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -73,6 +74,61 @@ func TestHTMLNoteToMarkdownEscapesDecodedRemoteMarkup(t *testing.T) {
 	}
 	if strings.Contains(got, "<") {
 		t.Fatalf("htmlNoteToMarkdown emitted raw markup: %q", got)
+	}
+}
+
+// Markdown does not decode entities in code, so code must survive push and pull
+// as typed, and Zotero must show it as typed.
+func TestPushPullKeepsCodeAsTyped(t *testing.T) {
+	for _, md := range []string{
+		"use `vector<int>` and ``a ` <b>`` here",
+		"```cpp\nif (a <b && c) x = \"&copy;\";\n\ny <z\n```\n\nprose &lt;i>",
+		"~~~\n<p>\n~~~",
+		"- item\n\n  ```\n  a <b\n  ```",
+		"typed `&lt;` and\n\n```\n&amp;lt;\n```",
+	} {
+		got, err := htmlNoteToMarkdown(markdownToNoteHTML("k", md))
+		if err != nil || got != md {
+			t.Errorf("round trip:\n in  %q\n got %q (%v)", md, got, err)
+		}
+	}
+	if pushed := markdownToNoteHTML("k", "`&lt;`"); !strings.Contains(pushed, "`&amp;lt;`") {
+		t.Errorf("a typed entity in code must reach Zotero as typed: %q", pushed)
+	}
+	// Code the Zotero editor formatted.
+	got, err := htmlNoteToMarkdown("<h1>Obsidian notes — k</h1><p><code>vector&lt;int&gt;</code></p><pre>x &lt;y\n</pre>")
+	if want := "`vector<int>`\n\n```\nx <y\n```"; err != nil || got != want {
+		t.Errorf("editor code = %q (%v), want %q", got, err, want)
+	}
+}
+
+// No arrangement of backticks or fences may leave remote markup outside code.
+func TestHTMLNoteToMarkdownNeverExposesMarkupOutsideCode(t *testing.T) {
+	for _, md := range []string{
+		"a ` <img>",
+		"a ` b\nc `<img>` d",
+		"\\`<img>`",
+		"```\n<img>",
+		"````\n```\n<img>",
+		"- a\n\n  ```\n  x\n\n```\n<img>\n```",
+		"  ```\nx\n```\n<img>\n```",
+		"- ```\n```\n<img>\n```",
+		"- a\n\n    ```\n  ```\n<img>\n```",
+		"- a\n\n  ```\n    ```\n<img>\n```",
+		"$$\n```\n$$\n<img>\n```",
+		"x\r```\r<img>",
+		"$`$ <img> `",
+		"%%`%% <img> `",
+		"[a](`) <img> `",
+		"[a](\n`) <img> `",
+		"[[a`]] <img> `",
+		"| a ` | ` <img> ` |",
+	} {
+		escaped := html.EscapeString(md)
+		got, err := htmlNoteToMarkdown("<h1>Obsidian notes — k</h1><p>" + escaped + "</p>")
+		if err != nil || strings.Contains(got, "<img") {
+			t.Errorf("live markup from %q: %q (%v)", md, got, err)
+		}
 	}
 }
 

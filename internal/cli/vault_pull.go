@@ -443,7 +443,8 @@ func parseNoteHTML(body string) (*noteNode, error) {
 // verbatim paragraphs push renders, plus the formatting the Zotero editor adds.
 // It drops only the managed title and ownership lines, and refuses content that
 // Markdown cannot carry. Text that could start HTML or an entity is escaped:
-// remote note content is never trusted to supply executable Markdown HTML.
+// remote note content is never trusted to supply executable Markdown HTML. Code
+// is not escaped, because Markdown shows it literally.
 func htmlNoteToMarkdown(noteHTML string) (string, error) {
 	root, err := parseNoteHTML(noteBody(noteHTML))
 	if err != nil {
@@ -751,13 +752,16 @@ var markdownHTMLStart = regexp.MustCompile(`<[A-Za-z/!?]|&(?:#[0-9]+|#[xX][0-9A-
 
 // escapeMarkdownHTML prevents text decoded from remote HTML from becoming an
 // HTML tag or entity when Obsidian parses the resulting Markdown. Everything
-// else stays as typed, so quotes, callouts and "R&D" keep working.
+// else stays as typed, so quotes, callouts and "R&D" keep working, and so does
+// code, which Markdown shows literally.
 func escapeMarkdownHTML(s string) string {
-	return markdownHTMLStart.ReplaceAllStringFunc(s, func(m string) string {
-		if m[0] == '<' {
-			return "&lt;" + m[1:]
-		}
-		return "&amp;" + m[1:]
+	return mapOutsideMarkdownCode(s, func(prose string) string {
+		return markdownHTMLStart.ReplaceAllStringFunc(prose, func(m string) string {
+			if m[0] == '<' {
+				return "&lt;" + m[1:]
+			}
+			return "&amp;" + m[1:]
+		})
 	})
 }
 
@@ -767,5 +771,161 @@ var markdownHTMLEntityUnescaper = strings.NewReplacer("&amp;", "&", "&lt;", "<",
 // escapeMarkdownHTML. It intentionally leaves other named entities untouched:
 // a vault author who wrote "&copy;" means those literal characters.
 func unescapeMarkdownHTML(s string) string {
-	return markdownHTMLEntityUnescaper.Replace(s)
+	return mapOutsideMarkdownCode(s, markdownHTMLEntityUnescaper.Replace)
+}
+
+// listItemFence matches a fence that opens on a list marker line.
+var listItemFence = regexp.MustCompile("^(?:[ \t]*(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)+[ \t]*(?:```|~~~)")
+
+// mapOutsideMarkdownCode applies f to s except to its fenced code blocks and
+// code spans, which Markdown shows literally. Text wrongly taken for code would
+// let remote HTML through, while text wrongly taken for prose only shows an
+// entity, so this is not a Markdown parser: it recognizes plain fences and
+// spans that open and close on one line, and treats every doubtful case as
+// prose. Its decisions must not depend on '&', '<' or '>', so that escape and
+// unescape select the same text.
+func mapOutsideMarkdownCode(s string, f func(string) string) string {
+	var out strings.Builder
+	done := 0 // s[:done] is already written
+	keep := func(from, to int) {
+		out.WriteString(f(s[done:from]))
+		out.WriteString(s[from:to])
+		done = to
+	}
+	// prose is set when a backtick later in this paragraph may not open a code
+	// span: an earlier run, link, or math can consume it.
+	prose := false
+lines:
+	for start, next := 0, 0; start < len(s); start = next {
+		line, end := markdownLine(s, start)
+		next = end
+		trimmed := strings.TrimLeft(line, " \t")
+		indent := len(line) - len(trimmed)
+		fence := markdownRun(trimmed)
+		switch {
+		case strings.TrimSpace(line) == "":
+			prose = false
+			continue
+		case strings.Contains(strings.TrimSuffix(line, "\r"), "\r"),
+			strings.Count(line, "$$")%2 != 0,
+			strings.Count(line, "%%")%2 != 0,
+			listItemFence.MatchString(line):
+			// A hidden line break, a math or comment block, or a fence inside
+			// a list: the block structure from here on is unknown.
+			break lines
+		case fence >= 3 && (trimmed[0] == '~' || trimmed[0] == '`' && !strings.Contains(trimmed[fence:], "`")):
+			if indent > 3 || strings.Contains(line[:indent], "\t") {
+				break lines
+			}
+			closed := markdownFenceEnd(s, end, trimmed[:fence], indent)
+			if closed < 0 {
+				break lines
+			}
+			keep(start, closed)
+			next = closed
+			prose = false
+			continue
+		}
+		for i := 0; i < len(line); {
+			switch {
+			case line[i] == '\\' && i+1 < len(line) && (line[i+1] == '`' || line[i+1] == '\\'):
+				i += 2
+			case line[i] == '`':
+				n := markdownRun(line[i:])
+				closer := -1
+				for j := i + n; j < len(line); {
+					if line[j] != '`' {
+						j++
+						continue
+					}
+					m := markdownRun(line[j:])
+					if m == n {
+						closer = j
+						break
+					}
+					j += m
+				}
+				if closer < 0 {
+					prose = true
+					i += n
+					continue
+				}
+				before := line[:i]
+				if strings.Contains(before, "$") || strings.Contains(before, "%%") || strings.Contains(before, "](") ||
+					strings.LastIndex(before, "[[") > strings.LastIndex(before, "]]") ||
+					strings.Contains(line[i+n:closer], "|") { // a table row splits at '|' first
+					prose = true
+				}
+				if !prose {
+					keep(start+i, start+closer+n)
+				}
+				i = closer + n
+			default:
+				i++
+			}
+		}
+		// A link destination or math can run into the following lines.
+		if strings.Contains(line, "](") || strings.Count(line, "$")%2 != 0 {
+			prose = true
+		}
+	}
+	if done == 0 {
+		return f(s)
+	}
+	out.WriteString(f(s[done:]))
+	return out.String()
+}
+
+// markdownLine returns the line of s that begins at start, without its newline,
+// and the offset of the next line.
+func markdownLine(s string, start int) (string, int) {
+	if i := strings.IndexByte(s[start:], '\n'); i >= 0 {
+		return s[start : start+i], start + i + 1
+	}
+	return s[start:], len(s)
+}
+
+// markdownRun is the length of the run of one byte that s begins with, for a
+// backtick or tilde; 0 for any other s.
+func markdownRun(s string) int {
+	if s == "" || s[0] != '`' && s[0] != '~' {
+		return 0
+	}
+	n := 1
+	for n < len(s) && s[n] == s[0] {
+		n++
+	}
+	return n
+}
+
+// markdownFenceEnd returns the offset after the line that closes the fence
+// opened by marker at indent, searching from start. It returns -1 when no line
+// certainly does: the fence is unclosed, or it is indented and may belong to a
+// list item that a shallower line ends.
+func markdownFenceEnd(s string, start int, marker string, indent int) int {
+	for next := start; start < len(s); start = next {
+		var line string
+		line, next = markdownLine(s, start)
+		if strings.Contains(strings.TrimSuffix(line, "\r"), "\r") {
+			return -1
+		}
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		trimmed := strings.TrimLeft(line, " ")
+		depth := len(line) - len(trimmed)
+		if depth < indent {
+			return -1
+		}
+		run := markdownRun(trimmed)
+		if run >= len(marker) && trimmed[0] == marker[0] && strings.TrimSpace(trimmed[run:]) == "" {
+			if depth <= 3 {
+				return next
+			}
+			if indent > 0 {
+				return -1
+			}
+		}
+	}
+	return -1
 }
