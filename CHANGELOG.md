@@ -4,7 +4,102 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Added
+
+- **`--via local` edits the library through Zotero 10**, without a zotero.org key and
+  also offline. Run `zotio auth local` once and choose "Always Allow" in Zotero. It
+  covers `items create|update|move|add-to-collection|delete|restore`, `items trash
+  empty`, `items tags`, `collections create|update|move|delete`, `tags`, `creators`,
+  `reading-list` and `journal undo`. Every other library write refuses the flag, and
+  nothing falls back to zotero.org. `journal undo` needs the route of the run it undoes.
+
+- **`tail items` reports an item that moves to the trash** as a `trash` event. Before,
+  it stayed live for a consumer until the trash was emptied. A workflow that `tail`
+  starts gets the key in `trash_keys`. Zotero desktop does not list such items; use
+  the Web API for these events.
+
+- **`watch --workflow-on-change` also runs for changes that another zotio process
+  synced** between two cycles: a manual `zotio sync`, an MCP client or `workflow archive`.
+
+- **`library health --fail-on-new` notices a known group that grows.** A duplicate or
+  tag-drift group that gains a member, such as a third copy of a paper, is new again.
+  `watch --health` does the same. A baseline file from an older version keeps the old
+  rule until `--write-baseline` rewrites it, so review the findings before that.
+
+- **`schema drift --fail-on-drift`** exits 11 when the schema drifted, and 9 when drift
+  cannot be ruled out: no baseline, or a changed or unknown schema version without
+  `--deep`. The JSON has `baseline_schema_version` and `compared` (`global` or `deep`).
+
+- **`items trash empty` names what it destroys.** The plan gives each item's title, type,
+  modification date and number of child items, and counts children outside the selection.
+
+- **`items duplicates resolve` names what a merge leaves behind**: the duplicate's title,
+  short title, abstract and Extra lines where the kept item has a different value.
+
+- **`vault audit` reports notes with damaged annotation markers**, which `vault sync`
+  skips, as `damaged_annotations`, with the repair step.
+
+- **Totals beside limited results.** `reading-list` has `total` beside `count`, and its
+  table says "20 of 200 items". `collections gaps` has `summary.items_total`.
+  `annotations export` has `truncated` and `total` in `meta`, and says on stderr when
+  `--limit` cut the result.
+
+### Changed — breaking
+
+- **One exit code for Ctrl-C, a missing input file and an unreachable provider.** A run
+  that Ctrl-C, SIGTERM or SIGHUP stops exits 130 with the JSON kind `interrupted`; it
+  was 0, 1, 5, 9 or 11. A write that landed in part still exits 13. A missing input file
+  or vault directory exits 2; it was 1 in `items bibcheck`, `export snapshot verify`,
+  `workflow run` and most `vault` commands. `import doi|pmid|arxiv|isbn` exit 5 when the
+  provider cannot answer; it was 1.
+
+- **Every refused write exits with its HTTP class.** When nothing applied and every
+  failure has the same class, the write commands exit 2 (rejected value), 3, 4, 5 or 7
+  and print the refusal with its hint. `items move`, `items tags`, `tags delete`, `tags
+  rename` and others exited 1 with "mutation incomplete". A version conflict exits 1 in
+  every command; it was 5 in `items delete|restore|add-to-collection`, `items trash
+  empty` and `collections delete|move|update`. `import file` exits 13 only when some
+  records were created.
+
+- **Demo mode stays inside the sample library.** With `ZOTIO_DEMO` set, `--data-source
+  auto` means local, so an open Zotero no longer answers. `--data-source live`, `sync`,
+  `watch`, `tail` and applied library writes exit 9 and name `ZOTIO_DEMO`.
+
+- **`sync` refuses to mix two libraries in one mirror** (exit 9). When Zotero desktop is
+  open with another account or profile, or one `--db` file serves two libraries, `sync`
+  names both and changes nothing. Use `--db` for a second mirror, or `zotio sync --full
+  --max-pages 0` to replace this one. A mirror that already mixes them keeps syncing,
+  with a warning.
+
+- **`workflow run` refuses unknown keys in a workflow file.** With a misspelled key, such
+  as `if` instead of `when`, the step ran unconditionally. `description`, `$comment` and
+  `$schema` are accepted as notes. `--resume` of an approved run only warns. `watch
+  --workflow` and `tail --workflow` do the same.
+
+- **`workflow run` refuses global flags that its steps do not get**, such as
+  `--data-source` and `--via` (exit 2); it ignored them. Put the flag in the `args` of
+  the step. `watch --workflow` and `tail --workflow` do the same, but accept `--timeout`
+  and `--rate-limit` for their own requests.
+
+- **A `workflow run` preview does not deliver step output.** A step's `--deliver` file or
+  webhook runs only with `--yes`, and the step report says so. A scheduled `watch
+  --workflow` or `tail --workflow` that posts reports needs `--yes`.
+
 ### Changed
+
+- **Highlights are in reading order.** `annotations export` lists each paper's highlights
+  by position and not by date added. `vault sync`, `items note-template`, `items
+  summarize` and `collections bundle` use the same order, so roman page numbers sort
+  correctly. Use `annotations timeline` for order by date.
+
+- **Vault notes list all authors.** The `authors` property of `vault sync` and `items
+  note-template` stopped at three names. It lists up to 50, and a longer list ends in
+  `et al.`. This and the reading order change existing notes once, at the next `vault
+  sync`; `--max-changes` counts them.
+
+- **`library wrapped` counts in your time zone.** Years, months, weekdays and streaks
+  followed UTC. `annotations timeline --since` also reads a bare date as local midnight.
+  Set `TZ=UTC` for the old, fixed result (not on Windows, which ignores `TZ`).
 
 - **A `--batch` run that applied in part exits 13**, as documented, and not with the
   class of the failed request (`items tags`, `tags delete`, `tags prune`,
@@ -41,7 +136,34 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 - **`tail` refuses a second resource** (exit 2); it was ignored.
 
+### Deprecated
+
+- **`--idempotent` has no effect** and prints a warning on stderr. It is hidden from help
+  and `agent-context`. Remove it from scripts: a later release will reject it.
+
 ### Fixed
+
+- **`sync` and `tail` see local changes that Zotero 7 to 9 have not uploaded.** Those
+  versions leave such changes out of an incremental listing, so `sync` reads all items,
+  trash, collections and saved searches from them on every run, about one local request
+  per 100 objects. Zotero 10 and the Web API still answer incrementally.
+
+- **`sync --full` removes deleted collections and saved searches** from libraries with
+  100 or more of them.
+
+- **A create that Zotero refused in full can be repeated at once**, for example after the
+  missing collection reached zotero.org. zotio refused the repeat for up to 12 hours as
+  possibly committed. This covers `items create`, `items new` and the imports that create
+  items through the Web API.
+
+- **`annotations search` and `items annotations` refuse an unknown `--color`** (exit 2)
+  and list the colors, instead of an empty result.
+
+- **zotio warns when it ignores the key in a `--config` file.** An `api_key` there loses
+  to `credentials.toml`, and the next config save removes it.
+
+- **`items bibliography` names the way around its size limit**: export with `--format
+  csljson` and render with Pandoc. The CI guide shows the commands.
 
 - **Withdrawn and removed papers count as retracted.** CrossRef withdrawal and
   removal notices were read as corrections, so `items bibcheck` and `library
