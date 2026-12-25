@@ -438,6 +438,11 @@ func runInitialSync(cmd *cobra.Command, flags *rootFlags) ([]initSyncResourceRep
 		case res.Warn != nil:
 			r.Status = "warning"
 			r.Error = res.Warn.Error()
+			// A refused items read is no finished setup: the desktop answers
+			// 403 to everything while its local API is turned off.
+			if resource == "items" {
+				failures = append(failures, fmt.Sprintf("%s: %v", resource, res.Warn))
+			}
 		}
 		reports = append(reports, r)
 		fmt.Fprintf(cmd.ErrOrStderr(), "  %s: %d synced (%s)\n", resource, res.Count, r.Status)
@@ -505,7 +510,7 @@ func initHealthVerdict(report healthReport) string {
 // Render either a machine step report or the guided human checklist.
 func renderInitReport(cmd *cobra.Command, flags *rootFlags, report initReport) error {
 	if flags.asJSON || flags.agent {
-		return printJSONFiltered(cmd.OutOrStdout(), report, flags)
+		return printChangeResult(cmd.OutOrStdout(), report, flags)
 	}
 	out := cmd.OutOrStdout()
 	for _, step := range report.Steps {

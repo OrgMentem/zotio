@@ -223,7 +223,7 @@ func renderImportSnapshot(cmd *cobra.Command, flags *rootFlags, env mutation.Env
 			mutation.Envelope
 			Snapshot snapshotImportSummary `json:"snapshot"`
 		}{env, summary}
-		if err := printJSONFiltered(out, output, flags); err != nil {
+		if err := printChangeResult(out, output, flags); err != nil && runErr == nil {
 			return err
 		}
 		if runErr != nil {

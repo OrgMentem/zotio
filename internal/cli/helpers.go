@@ -429,7 +429,7 @@ func classifyAPIError(err error, flags *rootFlags) error {
 	case cliutil.HTTPErrForbidden:
 		return authErr(redactedAPIError(err, msg, secrets, authHint(msg, len(secrets) > 0, true)))
 	case cliutil.HTTPErrNotFound:
-		return notFoundErr(redactedAPIError(err, msg, secrets, notFoundHint(msg)))
+		return notFoundErr(redactedAPIError(err, msg, secrets, notFoundHint(msg, flags)))
 	case cliutil.HTTPErrRateLimited:
 		return rateLimitErr(redactedAPIError(err, msg, secrets, ""))
 	default:
@@ -547,6 +547,23 @@ func printJSONFiltered(w io.Writer, v any, flags *rootFlags) error {
 		return err
 	}
 	return printOutputWithFlags(w, json.RawMessage(raw), flags)
+}
+
+// printChangeResult prints the result of a change that is already made. A
+// --select that matches nothing in it, for example one stored in a profile for
+// item lists, prints the whole result: a usage error here would report the
+// change as refused and invite a second one.
+func printChangeResult(w io.Writer, v any, flags *rootFlags) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if flags.selectFields != "" && checkSelectFields(raw, flags.selectFields) != nil {
+		whole := *flags
+		whole.selectFields = ""
+		flags = &whole
+	}
+	return printOutputWithFlags(w, raw, flags)
 }
 
 // filterFields keeps only the specified fields (comma-separated) from JSON objects/arrays.
@@ -1959,6 +1976,8 @@ func isAllDigits(s string) bool {
 func authHint(msg string, haveKey, forbidden bool) string {
 	const doctor = "\n      Run 'zotio doctor' to check auth status."
 	switch {
+	case localAPIDisabled(msg):
+		return "\nhint: Zotero runs, but its local API is turned off. Enable Settings -> Advanced -> 'Allow other applications to communicate with Zotero'; no API key is needed for local reads"
 	case !haveKey:
 		return "\nhint: no API key is configured; check your API key setup. Set ZOTERO_API_KEY or run zotio auth set-token --stdin" + doctor
 	case strings.Contains(strings.ToLower(msg), "invalid key"):
@@ -1974,7 +1993,7 @@ var apiRequestPathPattern = regexp.MustCompile(`\b(?:GET|HEAD|POST|PUT|PATCH|DEL
 
 // notFoundHint names the missing noun and a real command that lists the
 // valid values, derived from the failing request path.
-func notFoundHint(msg string) string {
+func notFoundHint(msg string, flags *rootFlags) string {
 	m := apiRequestPathPattern.FindStringSubmatch(msg)
 	if m == nil {
 		return "\nhint: not found. Check the key or name and try again."
@@ -1985,6 +2004,10 @@ func notFoundHint(msg string) string {
 	}
 	if len(segs) == 0 {
 		return "\nhint: not found. Check the key or name and try again."
+	}
+	if len(segs) == 1 {
+		// A list was refused, so the library is missing, not an entry in it.
+		return "\nhint: this library was not found. Check --group and the base URL; to see your groups, run: zotio groups list"
 	}
 	var noun, list string
 	switch segs[0] {
@@ -2001,7 +2024,7 @@ func notFoundHint(msg string) string {
 	default:
 		return "\nhint: not found. Check the key or name and try again."
 	}
-	return fmt.Sprintf("\nhint: that %s does not exist. To see valid ones, run: %s", noun, list)
+	return fmt.Sprintf("\nhint: that %s does not exist. To see valid ones, run: %s", noun, libraryScopedCommand(flags, list))
 }
 
 // renderedError marks an error whose JSON has already been printed.

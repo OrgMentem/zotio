@@ -287,7 +287,7 @@ wins over --yes. Every record that would be sent counts against --max-changes.`,
 					Failures  []importFailure `json:"failures"`
 				}{env, succeeded, failed, skipped, failures}
 				if !flags.quiet {
-					if err := printJSONFiltered(cmd.OutOrStdout(), output, flags); err != nil {
+					if err := printChangeResult(cmd.OutOrStdout(), output, flags); err != nil && runErr == nil {
 						return err
 					}
 				}

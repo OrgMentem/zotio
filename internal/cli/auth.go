@@ -197,7 +197,7 @@ func newAuthSetTokenCmd(flags *rootFlags) *cobra.Command {
 				if separate {
 					out["credentials_path"] = destination
 				}
-				return printJSONFiltered(cmd.OutOrStdout(), out, flags)
+				return printChangeResult(cmd.OutOrStdout(), out, flags)
 			}
 			if !flags.quiet {
 				fmt.Fprintf(cmd.OutOrStdout(), "Token saved to %s\n", describeCredentialDestination(destination, cfg.Path, separate))
@@ -332,7 +332,7 @@ func newAuthLogoutCmd(flags *rootFlags) *cobra.Command {
 			// reporting it lets the JSON envelope and the human prose both
 			// explain why `auth status` may still look authenticated.
 			envStillSet := ""
-			if os.Getenv("ZOTERO_API_KEY") != "" {
+			if strings.TrimSpace(os.Getenv("ZOTERO_API_KEY")) != "" {
 				envStillSet = "ZOTERO_API_KEY"
 			}
 
@@ -342,7 +342,7 @@ func newAuthLogoutCmd(flags *rootFlags) *cobra.Command {
 				if envStillSet != "" {
 					out["note"] = envStillSet + " env var is still set"
 				}
-				return printJSONFiltered(cmd.OutOrStdout(), out, flags)
+				return printChangeResult(cmd.OutOrStdout(), out, flags)
 			}
 
 			if envStillSet != "" {

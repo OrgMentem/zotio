@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -189,7 +190,7 @@ releases feed at most once a day.`,
 			authEnvSet := []string{}
 			authEnvRequiredMissing := []string{}
 			authEnvInfo := []string{}
-			if os.Getenv("ZOTERO_API_KEY") != "" {
+			if strings.TrimSpace(os.Getenv("ZOTERO_API_KEY")) != "" {
 				authEnvSet = append(authEnvSet, "ZOTERO_API_KEY")
 			} else if authConfigured {
 				authSource, _ := report["auth_source"].(string)
@@ -702,6 +703,9 @@ func collectCacheReport(ctx context.Context, staleAfterSpec string) map[string]a
 	}
 	defer rows.Close()
 
+	// Only what a plain sync refreshes decides the verdict: its hint could not
+	// clear an old `sync --fulltext` row.
+	judged := defaultSyncResources()
 	var resources []map[string]any
 	fresh := true
 	haveAny := false
@@ -735,25 +739,23 @@ func collectCacheReport(ctx context.Context, staleAfterSpec string) map[string]a
 			// Polls have run but never returned a record.
 			r["data_age"] = "never"
 		}
+		judge := slices.Contains(judged, rtype)
 		if lastSynced.Valid {
 			haveAny = true
 			r["last_synced_at"] = lastSynced.Time.UTC().Format(time.RFC3339)
 			age := time.Since(lastSynced.Time)
 			r["staleness"] = age.Round(time.Minute).String()
-			if age < -futureSyncClockTolerance {
-				fresh = false
+			switch {
+			case age < -futureSyncClockTolerance:
+				fresh = fresh && !judge
 				r["note"] = "last sync time is in the future; the clock changed"
-			} else {
-				if age > staleAfter {
-					fresh = false
-				}
-				if age > oldest {
-					oldest = age
-				}
+			case judge:
+				fresh = fresh && age <= staleAfter
+				oldest = max(oldest, age)
 			}
 		} else {
 			r["staleness"] = "never"
-			fresh = false
+			fresh = fresh && !judge
 		}
 		resources = append(resources, r)
 	}

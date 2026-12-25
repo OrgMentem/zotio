@@ -92,7 +92,7 @@ func saveProfileStore(s *profileStore) error {
 	if err != nil {
 		return fmt.Errorf("marshaling profiles: %w", err)
 	}
-	if err := cliutil.AtomicWriteDurableFile(p, data, 0o600, 0o700); err != nil {
+	if err := cliutil.AtomicWritePrivateFile(p, data, 0o600, 0o700); err != nil {
 		return fmt.Errorf("writing profiles: %w", err)
 	}
 	return nil
@@ -205,6 +205,9 @@ func ApplyProfileToFlags(cmd *cobra.Command, profile *Profile) error {
 			maxChanges, hasMaxChanges = value, true
 			continue
 		}
+		if (name == "json" || name == "csv" || name == "plain") && explicitOutputFormat(cmd) {
+			continue
+		}
 		flag := lookupProfileFlag(cmd, name)
 		if flag == nil {
 			continue
@@ -232,7 +235,24 @@ func ApplyProfileToFlags(cmd *cobra.Command, profile *Profile) error {
 	return nil
 }
 
+// explicitOutputFormat reports whether the command line names an output format.
+// The formats exclude each other, so a stored one must not compete with it.
+func explicitOutputFormat(cmd *cobra.Command) bool {
+	for _, name := range []string{"json", "csv", "plain", "agent"} {
+		if flag := lookupProfileFlag(cmd, name); flag != nil && flag.Changed {
+			return true
+		}
+	}
+	return false
+}
+
+// lookupProfileFlag prefers the global flag: a profile stores global flags, and
+// a command's own flag of the same name, such as `desktop wait --timeout`, means
+// something else.
 func lookupProfileFlag(cmd *cobra.Command, name string) *pflag.Flag {
+	if flag := cmd.Root().PersistentFlags().Lookup(name); flag != nil {
+		return flag
+	}
 	if flag := cmd.Flags().Lookup(name); flag != nil {
 		return flag
 	}
@@ -377,7 +397,7 @@ present (other than --profile and --config).`,
 				}
 			}
 			if flags.asJSON {
-				return printJSONFiltered(cmd.OutOrStdout(), result, flags)
+				return printChangeResult(cmd.OutOrStdout(), result, flags)
 			}
 			out := cmd.OutOrStdout()
 			switch {
@@ -556,7 +576,7 @@ nothing. Pass --yes to remove it.`,
 			}
 			// JSON envelope: {deleted: name}.
 			if flags.asJSON {
-				return printJSONFiltered(cmd.OutOrStdout(), map[string]any{
+				return printChangeResult(cmd.OutOrStdout(), map[string]any{
 					"deleted": name,
 				}, flags)
 			}
