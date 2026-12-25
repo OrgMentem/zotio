@@ -55,7 +55,7 @@ Use Zotero's key settings to revoke a key.
 
 The `doctor` report uses these `writes:` values:
 
-- `available (auto-routed to Web API; reads stay local)`
+- `available (auto-routed to Web API; reads stay local; the key itself is not checked here)`
 - `unavailable (zotio writes through the Web API, not the local API; set ZOTERO_API_KEY)`
 - `available (Web API)`
 - `needs ZOTERO_API_KEY (Web API)`
