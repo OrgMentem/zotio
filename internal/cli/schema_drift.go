@@ -51,6 +51,7 @@ type schemaDelta struct {
 func newSchemaDriftCmd(flags *rootFlags) *cobra.Command {
 	var deep bool
 	var update bool
+	var failOnDrift bool
 	var baselinePath string
 	var dbFlag string
 
@@ -70,7 +71,16 @@ snapshot must be complete and match Zotero's live schema version. Refresh it in
 two steps: 'zotio sync --resources schema', then 'zotio sync --resources
 schema-item-type-fields,schema-item-type-creator-types'. The baseline is stored
 as schema-baseline.json in the zotio data directory (override with --baseline) and is
-shared across libraries because the schema is global to the Zotero install.`,
+shared across libraries because the schema is global to the Zotero install.
+
+In JSON, "compared" says what was compared: "global" (the item-type, field and
+creator-field lists) or "deep" (also the per-type lists). It is null on a first
+capture, which compares nothing.
+
+--fail-on-drift exits 11 when drift is reported. It exits 9 when drift cannot be
+ruled out: there is no baseline yet, or the run was not --deep and the schema
+version changed or is unknown. In both cases the baseline is not written, even
+with --update. For a scheduled check, capture the baseline with --deep first.`,
 		Example: `  # Capture a baseline on the current Zotero version
   zotio schema drift
 
@@ -82,6 +92,9 @@ shared across libraries because the schema is global to the Zotero install.`,
 
   # Use an explicitly synced deep snapshot instead
   zotio schema drift --deep --db ./data.db
+
+  # Fail a scheduled job on drift (exit 11)
+  zotio schema drift --deep --fail-on-drift
 
   # Re-baseline to the current schema
   zotio schema drift --update`,
@@ -114,6 +127,11 @@ shared across libraries because the schema is global to the Zotero install.`,
 					return err
 				}
 			}
+			if failOnDrift {
+				if err := requireSchemaDriftBaseline(path); err != nil {
+					return err
+				}
+			}
 			// Only baseline writers take the output lock; pure comparisons
 			// stay lock-free. A writer is an --update run or a first capture
 			// (no baseline file yet). The existence probe here decides lock
@@ -136,6 +154,19 @@ shared across libraries because the schema is global to the Zotero install.`,
 				}
 				return saveSchemaBaseline(baselineFile, snap)
 			}
+			gate := func(deltas []schemaDelta, live schemaSnapshot, baseVersion string, deep bool) error {
+				if !failOnDrift {
+					return nil
+				}
+				return schemaDriftGate(deltas, baseVersion, live.SchemaVersion, deep)
+			}
+			// report renders a comparison, then applies --fail-on-drift to it.
+			report := func(updated bool, deltas []schemaDelta, live schemaSnapshot, baseVersion string, deep bool) error {
+				if err := renderSchemaDrift(cmd, flags, false, updated, deltas, path, live, baseVersion, deep); err != nil {
+					return err
+				}
+				return gate(deltas, live, baseVersion, deep)
+			}
 			run := func() error {
 				itemTypes, schemaVersion, err := probeSchemaVersion(cmd.Context(), c)
 				if err != nil {
@@ -148,8 +179,9 @@ shared across libraries because the schema is global to the Zotero install.`,
 				}
 
 				// A baseline removed after the existence probe must not turn a
-				// lock-free comparison into an uncoordinated first capture.
-				if !ok && !wantsWrite {
+				// lock-free comparison into an uncoordinated first capture, or a gated
+				// run into a capture that passes.
+				if !ok && (!wantsWrite || failOnDrift) {
 					return preconditionErr(fmt.Errorf("schema baseline %q disappeared during comparison; retry to capture it under the output lock", path))
 				}
 				// First run: capture a full baseline.
@@ -181,7 +213,7 @@ shared across libraries because the schema is global to the Zotero install.`,
 							if liveErr != nil {
 								return classifySchemaSnapshotError(cmd, flags, liveErr)
 							}
-							return renderSchemaDrift(cmd, flags, false, false, diffSnapshots(base, live), path, live, base.SchemaVersion, true)
+							return report(false, diffSnapshots(base, live), live, base.SchemaVersion, true)
 						}
 						// The matching live version makes the baseline's global lists
 						// reusable, but --db selects the per-type snapshot for this run.
@@ -192,9 +224,9 @@ shared across libraries because the schema is global to the Zotero install.`,
 						live.ItemTypes = itemTypes
 						live.TypeFields = fields
 						live.TypeCreators = creators
-						return renderSchemaDrift(cmd, flags, false, false, diffSnapshots(base, live), path, live, base.SchemaVersion, true)
+						return report(false, diffSnapshots(base, live), live, base.SchemaVersion, true)
 					}
-					return renderSchemaDrift(cmd, flags, false, false, nil, path, base, base.SchemaVersion, deep)
+					return report(false, nil, base, base.SchemaVersion, deep)
 				}
 
 				// A shallow --update of a deep baseline would drop its per-type
@@ -205,12 +237,14 @@ shared across libraries because the schema is global to the Zotero install.`,
 					return classifySchemaSnapshotError(cmd, flags, err)
 				}
 				deltas := diffSnapshots(base, live)
-				if update {
+				// A gated run that does not pass keeps the baseline it failed against.
+				adopt := update && gate(deltas, live, base.SchemaVersion, compareDeep) == nil
+				if adopt {
 					if err := publish(live); err != nil {
 						return err
 					}
 				}
-				return renderSchemaDrift(cmd, flags, false, update && !flags.dryRun, deltas, path, live, base.SchemaVersion, compareDeep)
+				return report(adopt && !flags.dryRun, deltas, live, base.SchemaVersion, compareDeep)
 			}
 			// A dry run publishes nothing, so it stays lock-free like a pure
 			// comparison: the lock is itself a file beside the baseline.
@@ -231,6 +265,7 @@ shared across libraries because the schema is global to the Zotero install.`,
 	}
 	cmd.Flags().BoolVar(&deep, "deep", false, "Also diff per-item-type field and creator-type validity (live by default; use --db for an explicit cache)")
 	cmd.Flags().BoolVar(&update, "update", false, "Adopt the current live schema as the new baseline after reporting")
+	cmd.Flags().BoolVar(&failOnDrift, "fail-on-drift", false, "Exit 11 for drift, or 9 when drift cannot be ruled out (no baseline, or a changed or unknown schema version without --deep); the baseline is then not written")
 	cmd.Flags().StringVar(&baselinePath, "baseline", "", "Baseline file path (default: schema-baseline.json in the zotio data directory)")
 	cmd.Flags().StringVar(&dbFlag, "db", "", "Read the deep schema from this explicitly synced database instead of Zotero")
 	return cmd
@@ -602,6 +637,13 @@ func renderSchemaDrift(cmd *cobra.Command, flags *rootFlags, captured, updated b
 			"item_types":            len(live.ItemTypes),
 			"item_fields":           len(live.ItemFields),
 			"creator_fields":        len(live.CreatorFields),
+			// null on a first capture: there was no baseline to compare.
+			"baseline_schema_version": nil,
+			"compared":                nil,
+		}
+		if !captured {
+			payload["baseline_schema_version"] = baseVersion
+			payload["compared"] = schemaDriftCompared(deep)
 		}
 		if flags.dryRun {
 			payload["dry_run"] = true

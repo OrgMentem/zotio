@@ -3350,6 +3350,15 @@ schema-item-type-fields,schema-item-type-creator-types'. The baseline is stored
 as schema-baseline.json in the zotio data directory (override with --baseline) and is
 shared across libraries because the schema is global to the Zotero install.
 
+In JSON, "compared" says what was compared: "global" (the item-type, field and
+creator-field lists) or "deep" (also the per-type lists). It is null on a first
+capture, which compares nothing.
+
+--fail-on-drift exits 11 when drift is reported. It exits 9 when drift cannot be
+ruled out: there is no baseline yet, or the run was not --deep and the schema
+version changed or is unknown. In both cases the baseline is not written, even
+with --update. For a scheduled check, capture the baseline with --deep first.
+
 ```
 zotio schema drift [flags]
 ```
@@ -3369,6 +3378,9 @@ Examples:
   # Use an explicitly synced deep snapshot instead
   zotio schema drift --deep --db ./data.db
 
+  # Fail a scheduled job on drift (exit 11)
+  zotio schema drift --deep --fail-on-drift
+
   # Re-baseline to the current schema
   zotio schema drift --update
 ```
@@ -3378,6 +3390,7 @@ Examples:
 | `--baseline` | `string` |  | Baseline file path (default: schema-baseline.json in the zotio data directory) |
 | `--db` | `string` |  | Read the deep schema from this explicitly synced database instead of Zotero |
 | `--deep` | `bool` | `false` | Also diff per-item-type field and creator-type validity (live by default; use --db for an explicit cache) |
+| `--fail-on-drift` | `bool` | `false` | Exit 11 for drift, or 9 when drift cannot be ruled out (no baseline, or a changed or unknown schema version without --deep); the baseline is then not written |
 | `--update` | `bool` | `false` | Adopt the current live schema as the new baseline after reporting |
 
 ### `zotio schema item-fields`
