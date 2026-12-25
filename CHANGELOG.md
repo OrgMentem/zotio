@@ -727,6 +727,34 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   a tag" with `items delete`. Ctrl-C ends a `--stdin` read. The desktop preview of a
   permanent delete says that it does not count annotations.
 
+- **`vault sync` refuses a blank selector** (exit 2). A blank `--collection`, `--tag`,
+  `--item-type` or `--scope` synced the whole library.
+
+- **`vault sync` and `collections bundle` refuse an unfinished mirror** (exit 9) instead
+  of writing notes or a package with items missing.
+
+- **A finished export or vault write is reported as finished**, also when `--select`
+  matches nothing in the report. It exited 2 before.
+
+- **Manuscript checks follow merged items.** `items bibcheck` and
+  `items bibliography --manuscript` find the item that replaced a merged one in Word and
+  LibreOffice files, and count a citation in a Word text box once.
+
+- **Full-text search finds a PDF without a parent item**, in `search --fulltext`, the MCP
+  search and `items summarize --focus`.
+
+- **Cases, statutes, emails and patents show their title and year** in vault notes,
+  citations, annotation exports, the reading list, snapshot reports and
+  `library wrapped`.
+
+- **Vault notes and citations name authors only.** Without an author they name the main
+  role of the item, then the editors, but never the recipient of a letter or an
+  interviewer. The next `vault sync` updates the metadata lines of existing notes.
+
+- **Smaller export fixes.** `collections bundle` lists only works in
+  `bibliography.json`. The `library wrapped` card keeps long names clear of the coverage
+  bar. Advice to run `zotio sync` names the selected group.
+
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
   "database is locked". It now waits for the other writer.
