@@ -29,7 +29,11 @@ func newItemsNewCmd(flags *rootFlags) *cobra.Command {
 
 Fields are checked against the item type's template before anything is sent.
 The item previews by default and is created only under --yes; --dry-run always
-wins over --yes.`,
+wins over --yes.
+
+Zotero stores the tags of an item saved through the desktop connector as
+automatic tags, and drops them when it is set not to tag items automatically.
+Use --via web to keep manual tags.`,
 		Annotations: map[string]string{"zotio:method": "POST", "zotio:path": "/items"},
 		Args:        cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
