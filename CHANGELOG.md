@@ -629,6 +629,12 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   together with a scope, and `items summarize` and `vault sync` refuse an unknown
   `--collection` key.
 
+- **`items similar` and `items summarize` exit 9 on an unfinished mirror**, instead of
+  answering from a part of the library.
+
+- **`library stats` counts PDF coverage in a fraction of a second** on a large library.
+  It read every attachment once per item.
+
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
   "database is locked". It now waits for the other writer.
