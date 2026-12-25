@@ -585,9 +585,13 @@ func (l nativeLibrary) archiveStatus(ctx context.Context) (map[string]any, error
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	ready, readyErr := cli.ItemsMirrorReady(ctx, db)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	status := map[string]any{
 		"db_path":        path,
-		"synced":         qerr == nil && len(counts) > 0,
+		"synced":         qerr == nil && readyErr == nil && ready,
 		"schema_version": schemaVer,
 		"resources":      resources,
 	}
@@ -623,6 +627,9 @@ func (l nativeLibrary) localSchemaDDL(ctx context.Context) (string, error) {
 	return strings.Join(stmts, "\n\n"), rows.Err()
 }
 
+// unfinishedMirrorNote replaces counts that a partial mirror cannot give.
+const unfinishedMirrorNote = "the items mirror has no completed sync pass, so counts would cover only part of the library; run sync"
+
 // collectionManifest builds a collection's metadata plus a compact list of its
 // member items (key, title, itemType) from the local store.
 func (l nativeLibrary) collectionManifest(ctx context.Context, key string) (map[string]any, error) {
@@ -644,6 +651,15 @@ func (l nativeLibrary) collectionManifest(ctx context.Context, key string) (map[
 	}
 	if col != nil {
 		manifest["collection"] = json.RawMessage(col)
+	}
+	ready, err := cli.ItemsMirrorReady(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if !ready {
+		manifest["synced"] = false
+		manifest["note"] = unfinishedMirrorNote
+		return manifest, nil
 	}
 	items, qerr := db.QueryItemsContext(ctx, store.ItemQuery{Collection: key, Sort: "title", Direction: "asc"})
 	if qerr != nil {
@@ -674,6 +690,15 @@ func (l nativeLibrary) itemBundle(ctx context.Context, key string) (map[string]a
 		return nil, fmt.Errorf("reading item %s: %w", key, gerr)
 	}
 	bundle["item"] = json.RawMessage(item)
+	ready, err := cli.ItemsMirrorReady(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if !ready {
+		bundle["synced"] = false
+		bundle["note"] = unfinishedMirrorNote
+		return bundle, nil
+	}
 	annotations, aerr := db.AnnotationsForItemContext(ctx, key)
 	if aerr != nil {
 		return nil, aerr

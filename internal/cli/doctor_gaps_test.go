@@ -409,3 +409,31 @@ func doctorTestAssertResource(t *testing.T, resources map[string]map[string]any,
 		t.Fatalf("%s staleness never=%t, got %v", rtype, never, got)
 	}
 }
+
+func TestDoctorCacheIgnoresTailCursorAndRejectsNewerSchema(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path, err := defaultDBPath("zotio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenWithContext(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.SaveSyncState("items", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveLibraryVersion("tail:items", "https://api.zotero.org/users/1", 6); err != nil {
+		t.Fatal(err)
+	}
+	if rep := collectCacheReport(context.Background(), "1h"); rep["status"] != "fresh" {
+		t.Fatalf("cache = %v, want fresh: no sync refreshes the tail cursor", rep)
+	}
+	if _, err := db.DB().Exec(fmt.Sprintf("PRAGMA user_version = %d", store.StoreSchemaVersion+1)); err != nil {
+		t.Fatal(err)
+	}
+	if rep := collectCacheReport(context.Background(), "1h"); rep["status"] != "error" {
+		t.Fatalf("cache = %v, want error for a schema this binary refuses", rep)
+	}
+}

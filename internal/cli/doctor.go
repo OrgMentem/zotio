@@ -622,6 +622,13 @@ func collectCacheReport(ctx context.Context, staleAfterSpec string) map[string]a
 	var warnings []string
 	if v, verr := s.SchemaVersion(); verr == nil {
 		report["schema_version"] = v
+		if v > store.StoreSchemaVersion {
+			// Every other command refuses this mirror, however fresh it is.
+			report["status"] = "error"
+			report["error"] = fmt.Sprintf("database schema version %d is newer than supported version %d", v, store.StoreSchemaVersion)
+			report["hint"] = "Upgrade zotio, or point ZOTERO_DATA_DIR at another store."
+			return report
+		}
 	} else {
 		warnings = append(warnings, fmt.Sprintf("reading schema version: %v", verr))
 	}
@@ -708,7 +715,8 @@ func collectCacheReport(ctx context.Context, staleAfterSpec string) map[string]a
 			warnings = append(warnings, fmt.Sprintf("reading sync_state row: %v", err))
 			continue
 		}
-		if store.IsInternalResourceType(rtype) {
+		// A "tail:" row is the cursor of `tail`, which no sync refreshes.
+		if store.IsInternalResourceType(rtype) || strings.HasPrefix(rtype, "tail:") {
 			continue
 		}
 		r := map[string]any{"type": rtype, "rows": storeRows[rtype], "last_delta": count}

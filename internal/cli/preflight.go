@@ -497,3 +497,11 @@ func commandRequestsStoredUpload(cmd *cobra.Command) bool {
 	}
 	return true
 }
+
+// ItemsMirrorReady reports whether the store holds the result of a completed
+// items sync. A cached live read also creates rows, and counts over those
+// describe only a part of the library.
+func ItemsMirrorReady(ctx context.Context, db *store.Store) (bool, error) {
+	ready, _, err := importItemsMirrorReady(ctx, db)
+	return ready, err
+}
