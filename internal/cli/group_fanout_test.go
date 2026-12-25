@@ -423,6 +423,27 @@ func TestGroupFanoutRunsPreconditionsPerLibrary(t *testing.T) {
 	}
 }
 
+// The findings of a library that trips a --fail-on gate are the ones the caller
+// asked about, so they must reach the top level like any other library's.
+func TestGroupFanoutAggregatesTheFindingsThatTrippedTheGate(t *testing.T) {
+	fx := newFanoutFixture(t, "")
+	dataDir := isolateFanoutEnv(t, fx.server.URL+"/users/0")
+	seedFanoutLibraryStore(t, dataDir, "data-group-99.db", time.Now().Add(-time.Hour).Truncate(time.Second),
+		[]json.RawMessage{json.RawMessage(`{"key":"LABITEM","version":1,"data":{"key":"LABITEM","itemType":"journalArticle","title":"Lab Paper"}}`)})
+	out, _, err := runFanoutCmd(t, "library", "health", "--group", "all", "--json", "--fail-on", "any")
+	if err == nil {
+		t.Fatalf("library health --fail-on any passed: %s", out)
+	}
+	report := decodeFanoutReport(t, out)
+	block := fanoutBlock(t, report, "99")
+	if block.ExitCode != 11 || block.Status != "failed" {
+		t.Fatalf("group 99 block = status %q exit %d, want the gate's exit 11", block.Status, block.ExitCode)
+	}
+	if len(report.Findings) == 0 || block.FindingCount != len(report.Findings) {
+		t.Errorf("top-level findings = %d, group 99 counts %d; want its findings at the top level", len(report.Findings), block.FindingCount)
+	}
+}
+
 // Under --json the aggregate stays JSON when every library failed without a
 // payload of its own.
 func TestGroupFanoutKeepsJSONWhenEveryLibraryFails(t *testing.T) {
