@@ -1208,13 +1208,10 @@ func requireWorkflowRunStepProfileGroup(path string, step workflowRunCheckpointS
 		return nil
 	}
 	ran, name := canonicalGroupID(inherited), ""
-	switch {
-	case step.Target == nil:
-		if workflowRunStepFlagValue(args, "--group") == "" {
-			name = workflowRunStepFlagValue(args, "--profile")
-		}
-	default:
+	if step.Target != nil {
 		ran, name = step.Target.Group, step.Target.Profile
+	} else if workflowRunStepFlagValue(args, "--group") == "" {
+		name = workflowRunStepFlagValue(args, "--profile")
 	}
 	if name == "" {
 		return nil

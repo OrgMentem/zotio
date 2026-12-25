@@ -6,6 +6,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -213,10 +214,10 @@ func promptInitYesNo(cmd *cobra.Command, in *bufio.Reader, question string) (boo
 	for {
 		fmt.Fprint(cmd.OutOrStdout(), question)
 		answer, err := readPrompt(commandContext(cmd), func() (string, error) { return in.ReadString('\n') })
-		if err != nil && err != io.EOF {
+		if err != nil && !errors.Is(err, io.EOF) {
 			return false, false, err
 		}
-		if err == io.EOF && answer == "" {
+		if errors.Is(err, io.EOF) && answer == "" {
 			return false, false, nil
 		}
 		switch strings.ToLower(strings.TrimSpace(answer)) {
@@ -335,7 +336,7 @@ func readInitSecret(cmd *cobra.Command, in *bufio.Reader) (string, error) {
 		return secret, err
 	}
 	line, err := readPrompt(commandContext(cmd), func() (string, error) { return in.ReadString('\n') })
-	if err == io.EOF {
+	if errors.Is(err, io.EOF) {
 		err = nil
 	}
 	return line, err
