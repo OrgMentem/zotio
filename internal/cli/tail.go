@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
@@ -83,8 +84,11 @@ events.
 
 Each page must report a positive Last-Modified-Version. An endpoint without this
 header cannot supply this feed. The Zotero desktop reports it, except for a
-library that never synced or has not changed since an upgrade to Zotero 10; on
-Zotero 7 and 9 it covers a local change only after Zotero has synced it.
+library that never synced or has not changed since an upgrade to Zotero 10.
+
+Zotero 7 to 9 leave changes they have not uploaded to zotero.org out of a
+filtered listing. Against such a desktop, each poll reads the whole listing and
+compares it with the last one, recorded next to the local database.
 ` + tailWebSetup + `
 
 Tail reports deletions only if the configured API serves /deleted. If the API
@@ -772,13 +776,31 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 	// The whole change window is read before anything is emitted or the
 	// cursor moves: the version saved below is the library version of the
 	// WHOLE window, so it is only valid once every page of it was seen.
-	items, newVer, err := fetchTailWindow(ctx, c, resource, path, cursor)
+	//
+	// An old desktop leaves local changes out of a filtered window, so there
+	// every poll reads the whole listing and compares it with the last one.
+	since := cursor
+	readAll := desktopSinceMissesLocalChanges(ctx, c, resource)
+	var seenPath string
+	var lastSeen, nowSeen tailLocalSeen
+	if readAll {
+		if seenPath, err = tailLocalSeenPath(ctx, db, resource, c.BaseURL); err != nil {
+			return 0, fmt.Errorf("tail %s: %w", resource, err)
+		}
+		if cursor > 0 {
+			if lastSeen, err = loadTailLocalSeen(seenPath); err != nil {
+				return 0, fmt.Errorf("tail %s: %w", resource, err)
+			}
+		}
+		since, nowSeen = 0, tailLocalSeen{}
+	}
+	items, newVer, err := fetchTailWindow(ctx, c, resource, path, since)
 	if err != nil {
 		return 0, err
 	}
 	if newVer < cursor {
 		// One stale answer must not replay the library: ask again first.
-		if items, newVer, err = fetchTailWindow(ctx, c, resource, path, cursor); err != nil {
+		if items, newVer, err = fetchTailWindow(ctx, c, resource, path, since); err != nil {
 			return 0, err
 		}
 	}
@@ -828,6 +850,16 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 		if resource == "tags" {
 			// /deleted identifies tags by name, not the mirror's name/type ID.
 			key = fmt.Sprintf("%v", store.LookupFieldValue(obj, "tag"))
+		}
+		if readAll {
+			fingerprint := tailFingerprint(item)
+			if _, repeated := nowSeen[key]; repeated {
+				continue
+			}
+			nowSeen[key] = fingerprint
+			if cursor > 0 && !lastSeen.changed(key, fingerprint, obj, cursor) {
+				continue
+			}
 		}
 		eventType := "upsert"
 		if resource == "items" && cursor > 0 && planeItemTrashed(item) {
@@ -978,6 +1010,15 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 	// A workflow preview that withheld this step's --deliver sink holds the
 	// cursor too, or the applied run would never deliver these events.
 	holdCursor := deletionsIncomplete || workflowRunStepFrom(ctx).deliveryWithheld()
+
+	// Saved before the cursor: a crash in between repeats nothing, because the
+	// next poll compares with this listing whatever the cursor says.
+	if readAll && !holdCursor && (lastSeen == nil || !maps.Equal(lastSeen, nowSeen)) {
+		if err := saveTailLocalSeen(seenPath, nowSeen); err != nil {
+			return emitted, fmt.Errorf("tail %s: recording the listing: %w", resource, err)
+		}
+	}
+
 	if newVer > cursor && !holdCursor {
 		if err := db.SaveLibraryVersion(cursorKey, c.BaseURL, newVer); err != nil {
 			return emitted, fmt.Errorf("tail %s: saving cursor: %w", resource, err)

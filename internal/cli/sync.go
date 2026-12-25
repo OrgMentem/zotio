@@ -324,9 +324,7 @@ direction only: it pulls into the mirror and never writes to Zotero.
 
 The read API is normally the Zotero desktop local API (http://localhost:23119),
 NOT api.zotero.org — so this mirrors what the desktop app currently holds, which
-lags your cloud library until Zotero itself syncs. With Zotero 7 and 9, an
-incremental sync sees local changes only after Zotero has synced them; 'zotio
-sync --full' reads them earlier. 'zotio doctor' names the plane
+lags your cloud library until Zotero itself syncs. 'zotio doctor' names the plane
 each cursor came from under cache.resources[].cursor_source. Version numbers are
 per-plane, so changing the configured base URL discards the cursor and resyncs.
 
@@ -351,6 +349,12 @@ collections, trash rows and tags on any sync).
 API; without one, sync exits 9 before any request and asks for a plain
 'zotio sync' first. A --since-version above the stored version stores the rows
 but keeps the stored version, so the next plain sync reads the changes between.
+Zotero 7 to 9 leave changes they have not uploaded to zotero.org out of an
+incremental listing. Against such a desktop, sync reads all items, trash,
+collections and saved searches on every run, about one local request per 100
+objects. --since-version and --latest-only keep the filter and can miss those
+changes. Zotero 10 and later list them, so sync asks only for changes there.
+
 --max-pages and --latest-only cap a pass: a capped first pass keeps its resume
 point and does not count as a completed sync.
 
@@ -1732,6 +1736,13 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			effectiveSince = v
 		}
 	}
+	// readAll drops the stored filter where it would hide local changes. An
+	// explicit --since-version and a --latest-only head keep theirs.
+	readAll := !full && sinceVersion == 0 && !headRefresh && storedVersion > 0 &&
+		desktopSinceMissesLocalChanges(ctx, requestClient, resource)
+	if readAll {
+		effectiveSince = 0
+	}
 	tagHeaderClient, canReadTagHeaders := requestClient.(syncVersionHeaderHTTPClient)
 	tagListing := resource == "tags"
 	if tagListing && canReadTagHeaders {
@@ -1906,7 +1917,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 	// Item edits change dateModified/version but not dateAdded. Both Zotero
 	// planes support this ordering; other resources need a one-page snapshot
 	// before their walk can justify a sweep.
-	stableOrder := full && itemResource
+	stableOrder := (full || readAll) && itemResource
 	stableOrderSupported := true
 	failPass := func(err error) syncResult {
 		// Any rejected listing leaves an unfinished pass. Discard the offset
@@ -2081,7 +2092,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 		if terr := totals.observe(totalHeader, pageStart, len(items)); terr != nil {
 			return failPass(fmt.Errorf("fetching %s: %w", resource, terr))
 		}
-		checkRegression := !full && sinceVersion == 0 && effectiveSince > 0 && pagesFetched == 0
+		checkRegression := !full && sinceVersion == 0 && storedVersion > 0 && pagesFetched == 0
 		pageVersion := respVersion
 		if pageVersion == 0 && ((!versionFixed && libraryVersion == 0) || checkRegression) {
 			// The desktop reports no usable version for a library that never synced.
@@ -2089,8 +2100,10 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 		}
 		comparisonVersion := pageVersion
 		versionKnown := pageVersion > 0
-		if checkRegression && !versionKnown && len(items) == 0 && totals.verified() && totals.total == 0 {
-			// An empty desktop response has no version to compare with since.
+		if checkRegression && (readAll && respVersion <= 0 ||
+			!versionKnown && len(items) == 0 && totals.verified() && totals.total == 0) {
+			// An empty desktop response has no version to compare with since,
+			// and the first page of a whole listing need not hold the newest.
 			// Its unfiltered versions snapshot distinguishes a quiet library
 			// from a restored library whose changes all fall below our cursor.
 			var versionErr error
@@ -2100,9 +2113,9 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			}
 			versionKnown = true
 		}
-		if checkRegression && versionKnown && comparisonVersion < effectiveSince {
+		if checkRegression && versionKnown && comparisonVersion < storedVersion {
 			if humanFriendly {
-				fmt.Fprintf(os.Stderr, "warning: %s library version went backwards from %d to %d; restarting a full pass\n", resource, effectiveSince, comparisonVersion)
+				fmt.Fprintf(os.Stderr, "warning: %s library version went backwards from %d to %d; restarting a full pass\n", resource, storedVersion, comparisonVersion)
 			} else {
 				emitSyncEvent(ctx, struct {
 					Event    string `json:"event"`
