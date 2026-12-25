@@ -682,6 +682,10 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **Smaller command fixes.** A 404 hint names the group's own list command. Cache
   invalidation waits up to 2 seconds for a slow disk.
 
+- **`items enrich` takes a named cohort whole.** The default limit of 25 items per
+  category applies only to a run over the whole library, as documented; it also cut
+  `--scope`, `--collection`, `--keys` and `--keys-from`.
+
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
   "database is locked". It now waits for the other writer.
