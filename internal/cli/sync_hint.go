@@ -29,7 +29,9 @@ func readSyncHintStateContext(ctx context.Context, db *store.Store, resourceType
 	} else {
 		query += ` WHERE last_synced_at IS NOT NULL`
 	}
-	query += ` ORDER BY last_synced_at ASC LIMIT 1`
+	// A plain sync does not refresh these, so their age says nothing about the
+	// rest of the mirror.
+	query += ` ORDER BY resource_type IN ('fulltext', 'schema-item-type-fields', 'schema-item-type-creator-types'), last_synced_at ASC LIMIT 1`
 
 	var lastSynced sql.NullTime
 	err := db.QueryRowContext(ctx, query, args...).Scan(&lastSynced)
