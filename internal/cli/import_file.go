@@ -139,10 +139,11 @@ check the library and explicitly pass --reimport.`,
 			env, runErr := runMutation(cmd.Context(), flags, "import.file", ops, func(o *mutation.Options) {
 				o.ContinueOnError = true
 			})
-			if runErr != nil && env.Result != nil && env.Result.Summary.Failed > 0 && !isJournalBarrier(runErr) {
+			if runErr != nil && env.Result != nil && env.Result.Summary.Failed > 0 && !isJournalBarrier(runErr) && !errors.Is(runErr, errMissingWriteKey) {
 				// Zotero answers a batched write with HTTP 200 even when it
 				// rejected elements; that stays exit 13, not a hard failure.
-				// The journal barrier keeps its exit 9.
+				// The journal barrier and a missing API key keep their exit 9:
+				// neither run sent a record.
 				runErr = degradedErr(runErr)
 				if env.Result.Summary.Applied > 0 {
 					env.Warnings = append(env.Warnings, fmt.Sprintf("%d record(s) were created; import a file with only the corrected records next, because importing this one again after an edit creates them a second time", env.Result.Summary.Applied))

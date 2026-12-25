@@ -432,3 +432,20 @@ func TestKeylessCollectionsCreateNeverPostsAuthConfig(t *testing.T) {
 		t.Fatalf("local server received %d mutations", got)
 	}
 }
+
+// No record is sent without a key, so the exit is the missing key's own 9 and
+// not the 13 of a partly imported file.
+func TestKeylessImportFileExitsPreconditionAuthConfig(t *testing.T) {
+	isolateAuthHome(t)
+	oldTransport := http.DefaultTransport
+	http.DefaultTransport = authConfigRoundTripper(func(r *http.Request) (*http.Response, error) {
+		t.Errorf("keyless import dispatched %s %s", r.Method, r.URL)
+		return nil, errors.New("no request expected")
+	})
+	t.Cleanup(func() { http.DefaultTransport = oldTransport })
+	path := writeImportFixture(t, "@book{a, title = {T}}")
+	_, _, err := runImportFile(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1, configPath: testConfigFile(t, "http://localhost:23119/api/users/0")}, path)
+	if ExitCode(err) != 9 || !errors.Is(err, errMissingWriteKey) {
+		t.Fatalf("exit = %d, err = %v; want 9 for the missing key", ExitCode(err), err)
+	}
+}
