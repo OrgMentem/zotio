@@ -187,7 +187,7 @@ func runCollectionsBundle(cmd *cobra.Command, flags *rootFlags, collectionKey, o
 	}
 	manifest.Out = displayDir
 	if !wantsHumanTable(cmd.OutOrStdout(), flags) {
-		return printJSONFiltered(cmd.OutOrStdout(), manifest, flags)
+		return printRunReport(cmd.OutOrStdout(), manifest, flags, !flags.dryRun)
 	}
 	out := cmd.OutOrStdout()
 	verb, replacedNote := "Wrote", "replaced the existing file"

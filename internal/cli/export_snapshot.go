@@ -337,15 +337,14 @@ func finishSnapshotRecovery(cmd *cobra.Command, flags *rootFlags, displayOutput,
 			return fmt.Errorf("removing completed snapshot sidecar %s: %w", sidecar, err)
 		}
 	}
-	report, _ := json.Marshal(map[string]any{
+	return printChangeResult(cmd.OutOrStdout(), map[string]any{
 		"scope":          lf.Scope,
 		"output":         displayOutput,
 		"manifest":       snapshotManifestPath(displayOutput),
 		"count":          lf.Count,
 		"content_sha256": lf.ContentSHA256,
 		"recovered":      true,
-	})
-	return printOutputWithFlags(cmd.OutOrStdout(), json.RawMessage(report), flags)
+	}, flags)
 }
 
 func exportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, displayOutput, path string, params map[string]string, scopeLabel string, pageSize, limit int, resume bool, format string) error {
@@ -428,7 +427,7 @@ func exportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, displayOut
 	}
 	_ = os.Remove(checkpointFile)
 
-	report, _ := json.Marshal(map[string]any{
+	return printChangeResult(cmd.OutOrStdout(), map[string]any{
 		"scope":          scopeLabel,
 		"output":         displayOutput,
 		"manifest":       snapshotManifestPath(displayOutput),
@@ -436,8 +435,7 @@ func exportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, displayOut
 		"count":          lf.Count,
 		"content_sha256": lf.ContentSHA256,
 		"replaced":       replaced,
-	})
-	return printOutputWithFlags(cmd.OutOrStdout(), json.RawMessage(report), flags)
+	}, flags)
 }
 
 // previewExportSnapshot reports the output paths without editing the files.

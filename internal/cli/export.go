@@ -285,7 +285,7 @@ backwards-compatible resource exports.`,
 			}
 			result := exportFileResult{Output: outputFile, Format: format, Records: count, Replaced: replaced, DryRun: flags.dryRun}
 			if flags.asJSON {
-				return printCommandJSON(cmd.OutOrStdout(), result, flags)
+				return printRunReport(cmd.OutOrStdout(), result, commandJSONFlags(flags), !flags.dryRun)
 			}
 			if !flags.quiet {
 				fmt.Fprintln(cmd.ErrOrStderr(), result.message())

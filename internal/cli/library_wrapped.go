@@ -125,7 +125,7 @@ func newLibraryWrappedCmd(flags *rootFlags) *cobra.Command {
 					return nil
 				}
 				if !wantsHumanTable(cmd.OutOrStdout(), flags) {
-					return printCommandJSON(cmd.OutOrStdout(), report, flags)
+					return printRunReport(cmd.OutOrStdout(), report, commandJSONFlags(flags), flagCard != "" && !flags.dryRun)
 				}
 				return printLibraryWrapped(cmd, report)
 			}
