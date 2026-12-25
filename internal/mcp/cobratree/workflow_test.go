@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	mcplib "github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
 	"github.com/spf13/cobra"
 )
 
@@ -390,4 +391,34 @@ func sameWorkflowSubmitTempFiles(left, right map[string]struct{}) bool {
 		}
 	}
 	return true
+}
+
+// An ignored name runs something else than asked: a preview request applied, a
+// cap vanished, a scope widened to the library.
+func TestToolsRefuseArgumentsTheyDoNotRead(t *testing.T) {
+	var called bool
+	rootFactory := func() *cobra.Command { return nonStringArgsEchoRoot(&called) }
+	step := map[string]any{"command": "echo"}
+	for name, tc := range map[string]struct {
+		handler server.ToolHandlerFunc
+		args    map[string]any
+	}{
+		"misplaced dry-run": {workflowSubmitHandler(rootFactory), map[string]any{"yes": true, "dry-run": true, "steps": []any{step}}},
+		"misplaced cap":     {workflowSubmitHandler(rootFactory), map[string]any{"max-changes": float64(5), "steps": []any{step}}},
+		"step":              {workflowSubmitHandler(rootFactory), map[string]any{"steps": []any{map[string]any{"command": "echo", "yes": true}}}},
+		"misplaced scope":   {commandRunHandler(rootFactory), map[string]any{"name": "echo", "collection": "ABCD2345"}},
+	} {
+		req := mcplib.CallToolRequest{}
+		req.Params.Arguments = tc.args
+		result, err := tc.handler(context.Background(), req)
+		if err != nil || result == nil || !strings.Contains(fmt.Sprintf("%+v", result.Content), "does not take") || called {
+			t.Errorf("%s: result = %+v, error = %v, ran = %v; want a refusal", name, result, err, called)
+		}
+		called = false
+	}
+	req := mcplib.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"name": "echo", "collection": nil}
+	if result, err := commandRunHandler(rootFactory)(context.Background(), req); err != nil || result.IsError {
+		t.Errorf("null optional value = %+v, %v; want it to mean absent", result, err)
+	}
 }

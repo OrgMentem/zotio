@@ -276,6 +276,11 @@ func TestMCPResourcesRefuseCountsOverAnUnfinishedMirror(t *testing.T) {
 	if bundle["item"] == nil {
 		t.Error("bundle dropped the item that the mirror holds")
 	}
+	req := mcplib.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"query": "absentword"}
+	if result, err := native.handleSearch(context.Background(), req); err != nil || !result.IsError {
+		t.Errorf("search = %+v, %v; want a refusal instead of zero matches", result, err)
+	}
 }
 
 func TestMCPLibraryResourcesFrameLibraryData(t *testing.T) {
