@@ -159,6 +159,12 @@ structured bundle; otherwise a readable Markdown brief you can paste into any LL
 					return err
 				}
 			}
+			if len(args) == 1 && (strings.TrimSpace(flagCollection) != "" || strings.TrimSpace(flagScope) != "") {
+				return usageErr(fmt.Errorf("item key %s cannot be combined with --collection or --scope: pass an item key or a cohort, not both", args[0]))
+			}
+			if err := requireMirrorOnlySource(flags, cmd.CommandPath()); err != nil {
+				return err
+			}
 			if cmd.Flags().Changed("focus") && strings.TrimSpace(flagFocus) == "" {
 				return usageErr(errors.New("--focus needs search terms"))
 			}
