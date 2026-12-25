@@ -650,10 +650,7 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 			// invite a duplicating re-create, so reconcile each item against
 			// the library first: recovered keys stay applied, the rest report
 			// an unknown outcome the operator must inspect before retrying.
-			keys = make([]string, len(items))
-			for i, item := range items {
-				keys[i], _, _ = mark.confirm(ctx, flags, item)
-			}
+			keys = mark.confirmAll(ctx, flags, items)
 			saveCause = err
 			if !itemsCreateAllRecovered(keys) {
 				b.err = connectorSaveAmbiguityError(sessionID, keys, err)
@@ -678,10 +675,7 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 		// nothing to the API, so without this the journal records nothing
 		// actionable, `journal undo` has no item to trash, and write-through has
 		// no key to mirror the row under.
-		keys = make([]string, len(items))
-		for i, item := range items {
-			keys[i], _, _ = mark.confirm(ctx, flags, item)
-		}
+		keys = mark.confirmAll(ctx, flags, items)
 		if filingErr != nil {
 			b.err = connectorFilingError(len(items), sessionID, target, keys, filingErr)
 		}
