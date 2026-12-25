@@ -1044,7 +1044,7 @@ func pendingChangesWithWas(db *store.Store, key string, changes []mutation.Chang
 		if _, ok := isMirrorScalarChange(c); ok {
 			entries[i].Was = []string{stringFromMap(item.Data, c.Field)}
 		} else if list := pendingListOf(c.Field); list != "" {
-			entries[i].Was = pendingListWas(db, key, c.Field, item.Data[list])
+			entries[i].Was = pendingListWas(db, key, c, item.Data[list])
 		}
 	}
 	return entries
@@ -1062,10 +1062,11 @@ func pendingListOf(field string) string {
 }
 
 // pendingListWas returns the states of a list the read plane could still show
-// while it lags a replacement: the mirrored one and those behind an earlier
-// replacement that is still pending. An earlier change to single members has no
+// while it lags a replacement: the mirrored one, the live one the write replaced
+// (c.Remove, which a stale mirror lacks) and those behind an earlier replacement that is still pending. An earlier change to single members has no
 // recorded state, so then there is no list and the replacement always replays.
-func pendingListWas(db *store.Store, key, field string, mirrored any) []string {
+func pendingListWas(db *store.Store, key string, c mutation.Change, mirrored any) []string {
+	field := c.Field
 	state, ok := pendingListState(field, mirrored)
 	if !ok {
 		return nil
@@ -1075,6 +1076,13 @@ func pendingListWas(db *store.Store, key, field string, mirrored any) []string {
 		return nil
 	}
 	was := []string{state}
+	if c.Remove != nil {
+		replaced, ok := pendingListState(field, c.Remove)
+		if !ok {
+			return nil
+		}
+		was = append(was, replaced)
+	}
 	if mark, ok := pending[key]; ok && !mark.Deleted {
 		var earlier []pendingChange
 		if json.Unmarshal(mark.Changes, &earlier) != nil {
@@ -1108,6 +1116,9 @@ func pendingListState(field string, value any) (string, bool) {
 	if field == "collections_set" {
 		if json.Unmarshal(raw, &members) != nil {
 			return "", false
+		}
+		if members == nil {
+			members = []string{} // a child item has no collections key
 		}
 	} else {
 		var tags []map[string]any

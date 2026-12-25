@@ -502,6 +502,8 @@ func TestReconcilePendingWritesDoesNotReplayAListTheReadPlaneMovedOn(t *testing.
 		}
 		return mutation.Change{Field: "tags_set", Add: list}
 	}
+	first := set("first")
+	first.Remove = set("old", "live").Add
 	for _, tc := range []struct {
 		name    string
 		page    json.RawMessage
@@ -511,6 +513,7 @@ func TestReconcilePendingWritesDoesNotReplayAListTheReadPlaneMovedOn(t *testing.
 		{"before both writes", row("old"), "x y", 1},
 		{"between the writes", row("first"), "x y", 1},
 		{"written, other order", row("y", "x"), "y x", 0},
+		{"the live list a stale mirror lacked", row("old", "live"), "x y", 1},
 		{"edited since", row("x", "y", "z"), "x y z", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -519,7 +522,7 @@ func TestReconcilePendingWritesDoesNotReplayAListTheReadPlaneMovedOn(t *testing.
 			if _, err := db.UpsertKeyed("items", []string{key}, []json.RawMessage{row("old")}); err != nil {
 				t.Fatal(err)
 			}
-			if err := recordMirroredWrite(db, key, row("first"), []mutation.Change{set("first")}, false); err != nil {
+			if err := recordMirroredWrite(db, key, row("first"), []mutation.Change{first}, false); err != nil {
 				t.Fatal(err)
 			}
 			if err := recordMirroredWrite(db, key, row("x", "y"), []mutation.Change{set("x", "y")}, false); err != nil {
