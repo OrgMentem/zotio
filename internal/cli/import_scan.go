@@ -192,7 +192,7 @@ func listPDFsLimited(dir string, limit int) (pdfs []string, truncated bool, err 
 		return nil, false, usageErr(fmt.Errorf("reading %s: %w", dir, err))
 	}
 	if info.Mode().IsRegular() {
-		return nil, false, usageErr(fmt.Errorf("import scan expects a directory; for a single file use `zotio import pdf %s`", dir))
+		return nil, false, usageErr(fmt.Errorf("import scan expects a directory; for a single file use: %s", renderFollowUpCommand("", shellQuotePath, commandText("import pdf"), commandValue(dir))))
 	}
 
 	entries, err := os.ReadDir(dir)

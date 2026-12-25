@@ -91,6 +91,11 @@ check the library and explicitly pass --reimport.`,
 				}
 			}
 
+			// Zotero desktop and a JSON encoder both turn other bytes into
+			// replacement characters without a word.
+			if !utf8.Valid(content) {
+				return usageErr(fmt.Errorf("%s is not valid UTF-8; convert it to UTF-8 and import it again", filePath))
+			}
 			if flags.via == "connector" {
 				return importFileViaConnector(cmd, flags, filePath, content, format, flagCollection, flagReimport)
 			}
