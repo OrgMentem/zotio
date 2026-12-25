@@ -278,6 +278,13 @@ func executeVaultSync(cmd *cobra.Command, flags *rootFlags, outDir, format, coll
 	if err != nil {
 		return fmt.Errorf("querying items: %w", err)
 	}
+	if collection != "" && len(items) == 0 {
+		// As --scope collection:KEY does: an empty collection is an empty
+		// cohort, a mistyped key is an error.
+		if err := verifyMirrorCollectionExists(cmd.Context(), rawDB, collection); err != nil {
+			return err
+		}
+	}
 	if sel.restricted() {
 		scoped := make([]json.RawMessage, 0, len(items))
 		for _, raw := range items {

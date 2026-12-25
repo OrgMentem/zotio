@@ -1159,3 +1159,20 @@ func TestVaultSyncKeepsByteOrderMarkAndCRLF(t *testing.T) {
 		})
 	}
 }
+
+func TestVaultSyncUnknownCollectionMatchesScope(t *testing.T) {
+	seedVaultScopeStore(t)
+	run := func(args ...string) error {
+		cmd := newVaultSyncCmd(&rootFlags{asJSON: true, maxChanges: -1})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs(append([]string{"--vault", t.TempDir()}, args...))
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		return cmd.Execute()
+	}
+	scopeErr := run("--scope", "collection:ZZZZ2345")
+	err := run("--collection", "ZZZZ2345")
+	if scopeErr == nil || err == nil || ExitCode(err) != ExitCode(scopeErr) {
+		t.Fatalf("--collection: error = %v; --scope: error = %v; want the same refusal", err, scopeErr)
+	}
+}

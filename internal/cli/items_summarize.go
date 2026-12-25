@@ -267,6 +267,13 @@ func runSummarizeCollection(ctx context.Context, cmd *cobra.Command, db *store.S
 	if err != nil {
 		return fmt.Errorf("querying collection items: %w", err)
 	}
+	if len(items) == 0 {
+		// As --scope collection:KEY does: an empty collection is an empty
+		// cohort, a mistyped key is an error.
+		if err := verifyMirrorCollectionExists(ctx, db, collKey); err != nil {
+			return err
+		}
+	}
 	return summarizeCohort(ctx, cmd, db, scopeSelection{Expr: "collection:" + collKey, Type: "collection", Value: collKey}, items, opts, flags)
 }
 
