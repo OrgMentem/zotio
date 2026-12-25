@@ -73,14 +73,15 @@ func newItemsFulltextCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			if _, err := c.Get(replacePathParam("/items/{itemKey}", "itemKey", itemKey), nil); err != nil {
+			item, err := c.Get(replacePathParam("/items/{itemKey}", "itemKey", itemKey), nil)
+			if err != nil {
 				return classifyAPIError(err, flags)
 			}
 			// As on the local path, a PDF without indexed text does not hide
 			// a later PDF that has it.
 			var data json.RawMessage
 			var unindexed []string
-			err = eachParentPDFAttachment(c, itemKey, func(pdfKey string) (bool, error) {
+			read := func(pdfKey string) (bool, error) {
 				got, err := c.Get(replacePathParam("/items/{pdfKey}/fulltext", "pdfKey", pdfKey), nil)
 				if apiStatus(err) == http.StatusNotFound {
 					unindexed = append(unindexed, pdfKey)
@@ -91,7 +92,12 @@ func newItemsFulltextCmd(flags *rootFlags) *cobra.Command {
 				}
 				data = got
 				return true, nil
-			})
+			}
+			if jsonStringField(item, "itemType") == "attachment" {
+				_, err = read(itemKey)
+			} else {
+				err = eachParentPDFAttachment(c, itemKey, read)
+			}
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}
@@ -101,8 +107,12 @@ func newItemsFulltextCmd(flags *rootFlags) *cobra.Command {
 				}
 				// The item and its PDFs were just read, so each 404 means
 				// Zotero holds no indexed text, not a missing key.
-				return notFoundErr(fmt.Errorf("item %s has a PDF attachment (%s) but Zotero has no indexed full text for it"+
-					"\nhint: open the PDF in Zotero desktop, or right-click the attachment and choose Reindex Item; Zotero indexes only PDF and EPUB files that carry a text layer, so a scanned PDF needs OCR first", itemKey, strings.Join(unindexed, ", ")))
+				subject := fmt.Sprintf("item %s has a PDF attachment (%s) but", itemKey, strings.Join(unindexed, ", "))
+				if unindexed[0] == itemKey {
+					subject = "attachment " + itemKey + " was found but"
+				}
+				return notFoundErr(fmt.Errorf("%s Zotero has no indexed full text for it"+
+					"\nhint: open the PDF in Zotero desktop, or right-click the attachment and choose Reindex Item; Zotero indexes only PDF and EPUB files that carry a text layer, so a scanned PDF needs OCR first", subject))
 			}
 			if flagSearch != "" {
 				data, err = filterFulltextLines(data, flagSearch)
