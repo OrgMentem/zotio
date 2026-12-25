@@ -10,6 +10,7 @@
 package cli
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -483,7 +484,25 @@ Providers, partial results and the lookup cache:
 			if err != nil {
 				return err
 			}
-			keyFilter, err := enrichKeyFilter(keys, keysFrom, cmd.InOrStdin())
+			keysInput := cmd.InOrStdin()
+			var repairFilter map[string]bool
+			if flagRepairPDF && keys == "" && keysFrom != "" {
+				// The repair queue takes any item it is given, so a health
+				// report must name only the ones to repair.
+				data, err := readKeysInput(keysFrom, keysInput)
+				if err != nil {
+					return usageErr(err)
+				}
+				repairs, err := repairPDFFindings(data)
+				if err != nil {
+					return err
+				}
+				if repairFilter, err = enrichKeyFilter("", "-", bytes.NewReader(repairs)); err != nil {
+					return err
+				}
+				keysFrom, keysInput = "-", bytes.NewReader(data)
+			}
+			keyFilter, err := enrichKeyFilter(keys, keysFrom, keysInput)
 			if err != nil {
 				return err
 			}
@@ -571,7 +590,11 @@ Providers, partial results and the lookup cache:
 				if !category.selected {
 					continue
 				}
-				p, s, buildErr := buildEnrichProposals(cmd.Context(), db, run, category.name, flagLimit, flagCollection, keyFilter, flagEmail, useOpenAlex, useSemanticScholar, category.attachMode, category.pdfDir)
+				queueKeys := keyFilter
+				if category.name == "repair_pdf" && repairFilter != nil {
+					queueKeys = repairFilter
+				}
+				p, s, buildErr := buildEnrichProposals(cmd.Context(), db, run, category.name, flagLimit, flagCollection, queueKeys, flagEmail, useOpenAlex, useSemanticScholar, category.attachMode, category.pdfDir)
 				proposals, skipped = append(proposals, p...), append(skipped, s...)
 				if buildErr != nil {
 					proposalErrs = append(proposalErrs, buildErr)
@@ -824,6 +847,29 @@ func enrichTimeout(t time.Duration) time.Duration {
 		return 30 * time.Second
 	}
 	return t
+}
+
+// repairPDFFindings reduces a library health report to the findings that
+// --repair-pdf is the fix for. A citekey conflict names an item whose PDF is
+// fine, and a file that vanished is recovered from storage, not replaced by
+// another copy. Any other key list is returned as it is.
+func repairPDFFindings(data []byte) ([]byte, error) {
+	var report struct {
+		Findings []Finding `json:"findings"`
+	}
+	if !keysInputIsJSON(data) || json.Unmarshal(data, &report) != nil || len(report.Findings) == 0 {
+		return data, nil
+	}
+	repairs := slices.DeleteFunc(report.Findings, func(f Finding) bool {
+		if f.RecommendedAction != nil {
+			return !strings.Contains(f.RecommendedAction.Command, "--repair-pdf")
+		}
+		return f.Kind != "" && f.Kind != "broken_attachment_file"
+	})
+	if len(repairs) == 0 {
+		return nil, usageErr(errors.New("the findings name no attachment that --repair-pdf can fix; it repairs the broken_attachment_file findings of 'zotio library health --verify-files --json' that recommend it"))
+	}
+	return json.Marshal(map[string]any{"findings": repairs})
 }
 
 // enrichKeyFilter parses direct or file-provided keys into an allow-set for

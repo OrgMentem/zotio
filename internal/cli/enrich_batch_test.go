@@ -288,3 +288,28 @@ func TestItemsEnrichRefusesEmptySelectors(t *testing.T) {
 		}
 	}
 }
+
+// A health report also names items whose PDF is fine or must be recovered from
+// storage; --repair-pdf must not attach another copy to those.
+func TestRepairPDFFindingsKeepsOnlyRepairs(t *testing.T) {
+	const report = `{"findings":[
+		{"kind":"citekey_conflict","item_key":"AAAAAAAA"},
+		{"kind":"broken_attachment_file","item_key":"BBBBBBBB","recommended_action":{"text":"re-download it from your storage"}},
+		{"kind":"broken_attachment_file","item_key":"CCCCCCCC","recommended_action":{"command":"zotio items enrich --repair-pdf --keys-from -"}}]}`
+	data, err := repairPDFFindings([]byte(report))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := resolveKeys(nil, "-", bytes.NewReader(data))
+	if err != nil || !slices.Equal(keys, []string{"CCCCCCCC"}) {
+		t.Fatalf("keys = %v, err = %v; want only the repairable item", keys, err)
+	}
+	if _, err := repairPDFFindings([]byte(`{"findings":[{"kind":"citekey_conflict","item_key":"AAAAAAAA"}]}`)); ExitCode(err) != 2 {
+		t.Errorf("a report without a repair: err = %v, want a usage error", err)
+	}
+	for _, plain := range []string{"AAAAAAAA\nBBBBBBBB\n", `["AAAAAAAA"]`, `{"findings":[]}`} {
+		if data, err := repairPDFFindings([]byte(plain)); err != nil || string(data) != plain {
+			t.Errorf("%q became %q, %v; want it unchanged", plain, data, err)
+		}
+	}
+}
