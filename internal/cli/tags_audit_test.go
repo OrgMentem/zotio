@@ -712,11 +712,14 @@ func TestTagAuditTotalItemsCountsDistinctItems(t *testing.T) {
 
 func TestCopyableCommandRefusesControlCharacters(t *testing.T) {
 	const plain = "zotio tags rename --from 'a' --to 'A'"
-	if got := copyableCommand(plain, "zotio tags audit fix"); got != plain {
+	if got := copyableCommand(plain, "a", "A"); got != plain {
 		t.Errorf("plain = %q, want it unchanged", got)
 	}
-	got := copyableCommand("zotio tags rename --from 'a\x1b]52;c;eA==\a' --to 'A'", "zotio tags audit fix")
-	if !strings.HasPrefix(got, "# ") || strings.ContainsAny(got, "\x1b\a") {
-		t.Errorf("hostile = %q, want a comment without control characters", got)
+	// The quoter turns a newline into two characters, so the name decides.
+	for _, name := range []string{"a\x1b]52;c;eA==\a", "a\nb"} {
+		got := copyableCommand("zotio tags rename --from "+quoteTagAuditCommandArg(name)+" --to 'A'", name, "A")
+		if !strings.HasPrefix(got, "# ") || strings.ContainsAny(got, "\x1b\a\n") {
+			t.Errorf("%q = %q, want a comment without control characters", name, got)
+		}
 	}
 }
