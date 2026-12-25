@@ -6,6 +6,16 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ### Changed
 
+- **MCP tools refuse argument names they do not read.** `command_run`,
+  `workflow_submit` and `search` ignored them: a misplaced `dry-run` applied the
+  workflow, and a misplaced scope widened a command to the library.
+
+- **`zotio-mcp` refuses a surplus argument** (exit 2). `--allow-unauthenticated false`
+  turned authentication off.
+
+- **`doctor` refuses `--fail-on` with `--ensure-live` or `--launch`** (exit 2), which
+  skipped the gate without a message.
+
 - **Mutation and workflow JSON prints the outcome first.** `error`, `warnings`,
   `journal` and `result` come before `plan`, and a workflow report prints its
   outcome before the steps. Names and values are unchanged.
@@ -642,6 +652,35 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 - **`vault conflicts` drops the record of a settled note** also when you re-created the
   note or its citation key changed.
+
+- **A change that was made is reported as made.** `workflow run --yes`, `profile save`,
+  `auth`, `feedback`, `import` and `import snapshot` exited 2 after the change when
+  `--select` matched nothing in the result. They now print the whole result.
+
+- **The command line beats a profile.** `--json`, `--csv`, `--plain` or `--agent` wins
+  over a stored format, and a stored `--timeout` no longer limits `desktop wait`. A
+  symlinked `profiles.json` keeps its link.
+
+- **Zotero's switched-off local API is named as such** instead of asking for an API key.
+  `doctor --ensure-live` exits 9 for it and for a Web API base URL, and `init` fails
+  when Zotero refuses the items read. `init --json` asks its questions on stderr.
+
+- **`doctor` judges the cache age only by what a plain `zotio sync` refreshes.**
+
+- **Configuration values survive a missing shell.** `ZOTERO_CONFIG` and
+  `--deliver file:` expand `~`. The Zotero environment variables and MCP tokens lose
+  stray whitespace, and token input a byte order mark.
+
+- **`groups list`, `import targets` and `profile list` print real CSV and plain rows.**
+  Terminal cards show the fields of each item, also below a note.
+
+- **`analytics` counts an item once per creator** and leaves out just-trashed items.
+
+- **MCP `search` reports an unfinished mirror** instead of zero matches, and one long
+  row no longer empties a result list.
+
+- **Smaller command fixes.** A 404 hint names the group's own list command. Cache
+  invalidation waits up to 2 seconds for a slow disk.
 
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
