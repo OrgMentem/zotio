@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +26,7 @@ type crossRefWorkResponse struct {
 
 type crossRefWork struct {
 	Title          []string            `json:"title"`
+	Subtitle       []string            `json:"subtitle"`
 	Author         []crossRefAuthor    `json:"author"`
 	Editor         []crossRefAuthor    `json:"editor"`
 	Published      crossRefDate        `json:"published"`
@@ -43,6 +46,28 @@ type crossRefWork struct {
 	Page   string `json:"page"`
 	// CrossRef abstract (JATS XML) for enrichment.
 	Abstract string `json:"abstract"`
+}
+
+// fullTitle is the title with its subtitle, which CrossRef keeps apart.
+func (w crossRefWork) fullTitle() string {
+	return joinSubtitle(firstCrossRefString(w.Title, ""), firstCrossRefString(w.Subtitle, ""))
+}
+
+// titles are the forms an item may hold: each title (CrossRef lists
+// translations beside the original) and the first one with its subtitle.
+func (w crossRefWork) titles() []string {
+	return append(slices.Clone(w.Title), w.fullTitle())
+}
+
+func joinSubtitle(title, subtitle string) string {
+	title, subtitle = strings.TrimSpace(title), strings.TrimSpace(subtitle)
+	if title == "" || subtitle == "" || strings.Contains(normalizeTitleForMatch(title), normalizeTitleForMatch(subtitle)) {
+		return title
+	}
+	if strings.HasSuffix(title, "?") || strings.HasSuffix(title, "!") || strings.HasSuffix(title, ":") {
+		return title + " " + subtitle
+	}
+	return title + ": " + subtitle
 }
 
 type crossRefReference struct {
@@ -285,7 +310,7 @@ func fetchCrossRefReferenceDOIs(ctx context.Context, httpClient *http.Client, do
 func crossRefItemFromWork(work crossRefWork, fallbackDOI string) map[string]any {
 	item := map[string]any{
 		"itemType": crossRefItemType(work.Type),
-		"title":    firstCrossRefString(work.Title, fallbackDOI),
+		"title":    cmp.Or(work.fullTitle(), fallbackDOI),
 	}
 	creators := crossRefCreators(work.Author)
 	switch item["itemType"] {

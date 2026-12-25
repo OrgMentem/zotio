@@ -462,3 +462,69 @@ func TestOpenAlexFilterWireForm(t *testing.T) {
 		}
 	}
 }
+
+func TestEnrichMatchReadsSubtitlesAndTranslations(t *testing.T) {
+	works := []crossRefWork{{DOI: "10.1/a", Title: []string{"Deep Learning", "Apprentissage profond"}, Subtitle: []string{"Foundations and Applications"}}}
+	for title, want := range map[string]bool{
+		"Deep Learning: Foundations and Applications": true,
+		"Deep Learning":         true,
+		"Apprentissage profond": true,
+		"Deep Learning Basics":  false,
+	} {
+		got := matchEnrichCandidates(map[string]any{"itemType": "book", "title": title}, "CrossRef", crossRefCandidates(works), enrichMatchTitle)
+		if (got.DOI != "") != want {
+			t.Errorf("%q = %+v, want match %v", title, got, want)
+		}
+	}
+	if item := crossRefItemFromWork(works[0], "10.1/a"); item["title"] != "Deep Learning: Foundations and Applications" {
+		t.Errorf("imported title = %q, want it with its subtitle", item["title"])
+	}
+	if got := joinSubtitle("Deep Learning: Foundations", "Foundations"); got != "Deep Learning: Foundations" {
+		t.Errorf("repeated subtitle = %q", got)
+	}
+}
+
+func TestEnrichFamiliesAgreeOnSuffixes(t *testing.T) {
+	for _, tc := range []struct {
+		item, cand   enrichPerson
+		known, agree bool
+	}{
+		{enrichPerson{family: "Smith, Jr."}, enrichPerson{family: "Smith"}, true, true},
+		{enrichPerson{family: "Smith"}, enrichPerson{display: "John Smith Jr."}, true, true},
+		{enrichPerson{family: "Jones, Jr."}, enrichPerson{family: "Smith"}, true, false},
+		{enrichPerson{family: "Smith"}, enrichPerson{display: "John Smith, Jr."}, true, true},
+		{enrichPerson{display: "John Smith, Jr."}, enrichPerson{display: "John Smith"}, true, true},
+		{enrichPerson{display: "Smith, Jr."}, enrichPerson{family: "Smith"}, true, true},
+	} {
+		if known, agree := enrichFamiliesAgree(tc.item, tc.cand); known != tc.known || agree != tc.agree {
+			t.Errorf("%+v and %+v = %v, %v; want %v, %v", tc.item, tc.cand, known, agree, tc.known, tc.agree)
+		}
+	}
+}
+
+func TestEnrichSearchTextAvoidsQuerySyntax(t *testing.T) {
+	if got := semanticScholarQuery("BERT: Pre-training – a study"); got != "BERT: Pre training   a study" {
+		t.Errorf("Semantic Scholar query = %q", got)
+	}
+	if got := openAlexTitleFilter("WHY PATIENTS DO NOT TAKE A|B NOTES"); got != "title.search:WHY PATIENTS DO not TAKE A B NOTES" {
+		t.Errorf("OpenAlex filter = %q", got)
+	}
+	if normalizeTitleForMatch("The &lt;i&gt;Drosophila&lt;/i&gt; genome") != normalizeTitleForMatch("The Drosophila genome") {
+		t.Error("escaped markup hides a title match")
+	}
+	if !enrichIsPreprintDOI("10.64898/2025.12.01.123456") {
+		t.Error("10.64898 is not taken for a preprint DOI")
+	}
+}
+
+// OpenAlex answers a slow search with HTTP 200 and part of the results.
+func TestResolveDOIViaOpenAlexReportsATimedOutSearch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"meta":{"timed_out":true},"results":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	withBase(t, &enrichOpenAlexBase, srv.URL)
+	if _, err := resolveDOIViaOpenAlex(context.Background(), testEnrichSession(srv.Client()), map[string]any{"title": "Slow"}, ""); err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("err = %v, want an incomplete answer", err)
+	}
+}

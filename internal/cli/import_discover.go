@@ -743,11 +743,12 @@ const (
 )
 
 type openAlexWorksPageResponse struct {
-	Meta struct {
-		NextCursor string `json:"next_cursor"`
-	} `json:"meta"`
+	Meta    openAlexMeta   `json:"meta"`
 	Results []openAlexWork `json:"results"`
 }
+
+// incomplete keeps a search that OpenAlex ended early out of the cache.
+func (p *openAlexWorksPageResponse) incomplete() bool { return p.Meta.TimedOut }
 
 func fetchOpenAlexCitationDOIs(ctx context.Context, httpClient *http.Client, doi string, providerCache *providerJSONCache) ([]string, bool, error) {
 	workID, err := fetchOpenAlexWorkIDForDOI(ctx, httpClient, doi, providerCache)
@@ -773,7 +774,7 @@ func fetchOpenAlexCitingWorkDOIs(ctx context.Context, httpClient *http.Client, w
 	dois := make([]string, 0, openAlexForwardPageSize)
 	cursor := "*"
 	worksSeen := 0
-	truncated := false
+	truncated, timedOut := false, false
 	for {
 		var page openAlexWorksPageResponse
 		v := url.Values{
@@ -798,6 +799,7 @@ func fetchOpenAlexCitingWorkDOIs(ctx context.Context, httpClient *http.Client, w
 				dois = append(dois, doi)
 			}
 		}
+		timedOut = timedOut || page.Meta.TimedOut
 		nextCursor := strings.TrimSpace(page.Meta.NextCursor)
 		if worksSeen >= openAlexForwardCap && nextCursor != "" {
 			truncated = true
@@ -807,7 +809,7 @@ func fetchOpenAlexCitingWorkDOIs(ctx context.Context, httpClient *http.Client, w
 		}
 		cursor = nextCursor
 	}
-	return dois, truncated, nil
+	return dois, truncated || timedOut, nil
 }
 
 func sortedStringSet(values map[string]bool) []string {

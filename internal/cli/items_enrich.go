@@ -1251,7 +1251,7 @@ func validateEnrichItems(ctx context.Context, db localQueryStore, s *enrichSessi
 			var crossRefFound bool
 			var crossRefErr error
 			if s.uses(providerCrossRef) {
-				work, crossRefFound, crossRefErr = lookupCrossRefWork(ctx, s, doi, "validate", nil)
+				work, crossRefFound, crossRefErr = lookupCrossRefWork(ctx, s, doi, "validate-titles", nil)
 				if crossRefErr != nil {
 					result.incomplete = append(result.incomplete, enrichValidationIncomplete{Key: key, DOI: doi, Provider: "crossref", Error: crossRefErr.Error()})
 					result.failures = append(result.failures, &enrichProviderError{err: crossRefErr})
@@ -1263,11 +1263,10 @@ func validateEnrichItems(ctx context.Context, db localQueryStore, s *enrichSessi
 			// compare, but it is an answer, not an outage.
 			if crossRefFound {
 				storedTitle := strings.TrimSpace(stringFromMap(data, "title"))
-				providerTitle := ""
-				if len(work.Title) > 0 {
-					providerTitle = strings.TrimSpace(work.Title[0])
-				}
-				if providerTitle != "" && normalizeTitleForMatch(storedTitle) != normalizeTitleForMatch(providerTitle) {
+				providerTitle := work.fullTitle()
+				if providerTitle != "" && !slices.ContainsFunc(work.titles(), func(title string) bool {
+					return normalizeTitleForMatch(storedTitle) == normalizeTitleForMatch(title)
+				}) {
 					result.findings = append(result.findings, enrichValidationFinding(key, storedTitle, "title", storedTitle, providerTitle, "crossref"))
 				}
 				storedYear := firstFourDigitYear(stringFromMap(data, "date"))
@@ -2778,7 +2777,7 @@ func resolveDOIViaCrossRef(ctx context.Context, s *enrichSession, data map[strin
 	}
 	query := url.Values{"query.bibliographic": {q}, "rows": {"5"}}
 	rawURL := enrichCrossRefBase + "/works?" + query.Encode()
-	key := enrichQueryKey(providerCrossRef, "doi-search", rawURL)
+	key := enrichQueryKey(providerCrossRef, "doi-search-titles", rawURL)
 	var candidates []enrichCandidate
 	if _, hit := s.cached(providerCrossRef, key, &candidates); !hit {
 		if s.email != "" {
@@ -2805,7 +2804,7 @@ func crossRefCandidates(works []crossRefWork) []enrichCandidate {
 			continue
 		}
 		doi := normalizeDOI(w.DOI)
-		c := enrichCandidate{DOI: doi, Title: w.Title[0], RawType: w.Type}
+		c := enrichCandidate{DOI: doi, Title: w.Title[0], AltTitles: w.titles()[1:], RawType: w.Type}
 		c.WorkType = enrichDOIWorkType(doi, crossRefWorkType(w.Type))
 		if len(w.Author) > 0 {
 			c.Family, c.AuthorName = w.Author[0].Family, w.Author[0].Name
@@ -2939,7 +2938,7 @@ func resolveDOIViaSemanticScholar(ctx context.Context, s *enrichSession, data ma
 	if title == "" {
 		return enrichDOIMatch{Outcome: enrichOutcomeNotFound, Provider: "Semantic Scholar"}, nil
 	}
-	u := enrichSemanticScholarBase + "/paper/search?fields=title,externalIds,year,authors,publicationTypes&limit=5&query=" + url.QueryEscape(title)
+	u := enrichSemanticScholarBase + "/paper/search?fields=title,externalIds,year,authors,publicationTypes&limit=5&query=" + url.QueryEscape(semanticScholarQuery(title))
 	key := enrichQueryKey(providerSemanticScholar, "doi-search", u)
 	var candidates []enrichCandidate
 	if _, hit := s.cached(providerSemanticScholar, key, &candidates); !hit {
@@ -2954,6 +2953,17 @@ func resolveDOIViaSemanticScholar(ctx context.Context, s *enrichSession, data ma
 		s.remember(key, true, enrichHasTitleMatch(data, candidates), candidates)
 	}
 	return matchEnrichCandidates(data, "Semantic Scholar", candidates, s.match), nil
+}
+
+// semanticScholarQuery replaces dashes by spaces: the API documents that a
+// hyphenated term matches nothing.
+func semanticScholarQuery(title string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Pd, r) {
+			return ' '
+		}
+		return r
+	}, title)
 }
 
 func semanticScholarCandidates(papers []semanticScholarPaper) []enrichCandidate {
@@ -3063,7 +3073,15 @@ type openAlexAuthor struct {
 }
 
 type openAlexSearchResponse struct {
+	Meta    openAlexMeta   `json:"meta"`
 	Results []openAlexWork `json:"results"`
+}
+
+// openAlexMeta is the envelope of a /works answer. TimedOut marks a slow
+// search that OpenAlex ended early: HTTP 200 with incomplete results.
+type openAlexMeta struct {
+	NextCursor string `json:"next_cursor"`
+	TimedOut   bool   `json:"timed_out"`
 }
 
 func openAlexWorksURL(filter, email string) string {
@@ -3078,12 +3096,16 @@ func openAlexWorksURL(filter, email string) string {
 // of another filter (",type:") inside a search value.
 var openAlexNextFilterRE = regexp.MustCompile(`,([A-Za-z_][A-Za-z0-9_.]*:)`)
 
+var openAlexOperatorRE = regexp.MustCompile(`\b(?:AND|OR|NOT)\b`)
+
 // openAlexTitleFilter and openAlexDOIFilter build one filter value as
 // https://help.openalex.org/api/filtering/ documents it ("Commas inside a
 // value"). The URL encoding is openAlexWorksURL's alone. A search filter keeps
 // a comma as text unless a filter name follows it at once, so that one gets a
 // space; any other value holding a comma goes in double quotes.
 func openAlexTitleFilter(title string) string {
+	// "|" separates alternatives and capital AND, OR and NOT are operators.
+	title = openAlexOperatorRE.ReplaceAllStringFunc(strings.ReplaceAll(title, "|", " "), strings.ToLower)
 	return "title.search:" + openAlexNextFilterRE.ReplaceAllString(title, ", $1")
 }
 
@@ -3113,6 +3135,9 @@ func resolveDOIViaOpenAlex(ctx context.Context, s *enrichSession, data map[strin
 		}
 		if status >= 200 && status < 300 {
 			candidates = openAlexCandidates(resp.Results)
+		}
+		if resp.Meta.TimedOut && !enrichHasTitleMatch(data, candidates) {
+			return enrichDOIMatch{}, s.provider(providerOpenAlex).lookupErr(0, errors.New("DOI search: OpenAlex ended the search early, so its answer is incomplete"))
 		}
 		s.remember(key, true, enrichHasTitleMatch(data, candidates), candidates)
 	}

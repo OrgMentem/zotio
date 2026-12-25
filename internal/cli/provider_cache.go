@@ -130,6 +130,9 @@ func getCappedProviderJSON(ctx context.Context, httpClient *http.Client, provide
 	if err != nil {
 		return err
 	}
-	pc.set(provider, rawURL, json.RawMessage(body))
-	return json.Unmarshal(body, out)
+	err = json.Unmarshal(body, out)
+	if partial, ok := out.(interface{ incomplete() bool }); !ok || !partial.incomplete() {
+		pc.set(provider, rawURL, json.RawMessage(body))
+	}
+	return err
 }

@@ -55,9 +55,7 @@ type monitorWork struct {
 }
 
 type monitorWorksPage struct {
-	Meta struct {
-		NextCursor string `json:"next_cursor"`
-	} `json:"meta"`
+	Meta    openAlexMeta  `json:"meta"`
 	Results []monitorWork `json:"results"`
 }
 
@@ -279,6 +277,7 @@ func buildImportMonitorManifest(ctx context.Context, flags *rootFlags, authors [
 	}
 	candidates := map[string]*monitorCandidate{}
 	pageCapReached := false
+	timedOut := false
 	for _, author := range authors {
 		cursor := "*"
 		for pageNum := range importMonitorMaxPages {
@@ -328,6 +327,7 @@ func buildImportMonitorManifest(ctx context.Context, flags *rootFlags, authors [
 					candidate.authors = append(candidate.authors, author.input)
 				}
 			}
+			timedOut = timedOut || response.Meta.TimedOut
 			next := strings.TrimSpace(response.Meta.NextCursor)
 			if next == "" {
 				break
@@ -399,6 +399,10 @@ func buildImportMonitorManifest(ctx context.Context, flags *rootFlags, authors [
 			report.Emitted++
 		}
 		manifest.Entries = append(manifest.Entries, entry)
+	}
+	if timedOut {
+		report.Truncated = true
+		report.TruncationReason = strings.TrimPrefix(report.TruncationReason+"; OpenAlex ended a slow search early; more works may be available", "; ")
 	}
 	if pageCapReached {
 		if report.Truncated {
