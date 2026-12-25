@@ -134,9 +134,16 @@ func (s *profileStore) sortedNames() []string {
 type profileNotFoundError struct {
 	Name      string
 	Available []string
+	// Ambient: ZOTERO_PROFILE named the profile, not the command line.
+	Ambient bool
 }
 
 func (e *profileNotFoundError) Error() string {
+	if e.Ambient {
+		explicit := *e
+		explicit.Ambient = false
+		return "ZOTERO_PROFILE: " + explicit.Error()
+	}
 	if len(e.Available) == 0 {
 		return fmt.Sprintf("profile %q not found (no profiles saved yet; run 'zotio profile save <name> --<flag> <value>')", e.Name)
 	}

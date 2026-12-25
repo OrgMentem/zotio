@@ -355,22 +355,25 @@ func (t deliverTee) Write(p []byte) (int, error) {
 // error when delivery fails: a busy file lock is 9, a webhook failure is 5.
 func deliverCapturedOutput(commandErr error, ctx context.Context, flags *rootFlags) error {
 	sink, spool := flags.deliverSink, flags.deliverSpool
-	if sink.Scheme == "file" {
-		// A refusal to start has no result.
-		var refusal *cliError
-		if errors.As(commandErr, &refusal) && refusal.kind == preconditionUnmetKind {
-			return nil
-		}
-		// An export publishes what --output would: nothing when it stopped
-		// halfway, and an empty file for an empty result, which would otherwise
-		// keep rows that no longer exist. --quiet hides which one it was, so the
-		// file stays. A --group all run that some libraries failed is complete:
-		// its report names them.
-		completeFanout := flags.groupFanout && ExitCode(commandErr) == 13
-		if flags.deliverExport && commandErr != nil && !completeFanout {
-			return nil
-		}
+	var cause *cliError
+	refused := errors.As(commandErr, &cause) && cause.kind == preconditionUnmetKind
+	if refused && sink.Scheme == "file" {
+		// A refusal to start has no result for the file; a webhook receiver still
+		// hears about it.
+		return nil
 	}
+	// An export publishes what --output would: nothing when it stopped halfway,
+	// because no receiver can tell a part from the whole. A --group all run that
+	// some libraries failed is complete: its report names them.
+	completeFanout := flags.groupFanout && ExitCode(commandErr) == 13
+	// A text export can also refuse after its first page; only --json refuses
+	// with nothing printed before.
+	refusedFirst := refused && flags.asJSON
+	if flags.deliverExport && commandErr != nil && !refusedFirst && !completeFanout {
+		return nil
+	}
+	// An empty export writes an empty file, which would otherwise keep rows that
+	// no longer exist. --quiet hides which one it was, so the file stays.
 	emptyExport := sink.Scheme == "file" && flags.deliverExport && commandErr == nil && !flags.quiet
 	if !emptyExport && !shouldDeliverCapturedOutput(commandErr, spool) {
 		return nil
@@ -458,7 +461,22 @@ func applySelectedProfile(cmd *cobra.Command, flags *rootFlags) error {
 		return err
 	}
 	if profile == nil {
-		return profileNotFound(cmd, flags, flags.profileName, ListProfileNames())
+		err := profileNotFound(cmd, flags, flags.profileName, ListProfileNames())
+		if cmd.Flags().Changed("profile") {
+			return err
+		}
+		if strings.HasPrefix(commandRegistryPath(cmd), "profile ") {
+			// `profile save` is the remedy for a ZOTERO_PROFILE that is not saved
+			// yet, and must not fail for that reason.
+			flags.profileName = ""
+			flags.profileApplied = true
+			return nil
+		}
+		var missing *profileNotFoundError
+		if errors.As(err, &missing) {
+			missing.Ambient = true
+		}
+		return err
 	}
 	// The outer run already delivers for the ambient profile and holds its file
 	// lock; a step that took the same sink would refuse itself.
