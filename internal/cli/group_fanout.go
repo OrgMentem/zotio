@@ -729,7 +729,13 @@ func runGroupFanout(cmd *cobra.Command, args []string, flags *rootFlags, run fun
 			// one needs no field of its own — it forces the text render, which
 			// prints block.printed verbatim under this library's heading.
 			if valid {
-				block.Detail = json.RawMessage(payload)
+				if block.ExitCode == ExitCode(gateErr(nil)) {
+					// A tripped --fail-on gate printed its whole report: the
+					// findings that tripped it belong in the aggregate.
+					mergeFanoutPayload(&report, &block, json.RawMessage(payload), lib)
+				} else {
+					block.Detail = json.RawMessage(payload)
+				}
 			}
 			failures = append(failures, outcome.err)
 			report.Libraries = append(report.Libraries, block)
