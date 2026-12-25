@@ -77,7 +77,7 @@ func newItemsPreprintCheckCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			candidates, err := fetchArxivPreprintCandidates(c, flagLimit)
+			candidates, err := firstPreprintCandidates(cmd, flags, fetchArxivPreprintCandidates, c, flagLimit)
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}
@@ -176,6 +176,33 @@ func preprintCheckFindings(results []preprintCheckResult) []Finding {
 		})
 	}
 	return findings
+}
+
+// firstPreprintCandidates fetches up to limit candidates and says on stderr when
+// more were left out: a run always checks the same first ones, so an empty
+// result would otherwise read as "none published".
+func firstPreprintCandidates(cmd *cobra.Command, flags *rootFlags, fetch func(zoteroGetter, int) ([]map[string]any, error), c zoteroGetter, limit int) ([]map[string]any, error) {
+	if limit <= 0 {
+		return fetch(c, limit)
+	}
+	candidates, err := fetch(c, limit+1)
+	if err != nil {
+		return nil, err
+	}
+	checkable := 0
+	for _, item := range candidates {
+		if extractArxivID(item) != "" {
+			checkable++
+		}
+	}
+	if checkable > limit {
+		// The fetch stops at the candidate that exceeds the limit.
+		candidates = candidates[:len(candidates)-1]
+		if !flags.quiet {
+			fmt.Fprintf(cmd.ErrOrStderr(), "note: only the first %d arXiv preprints are checked; use --limit N for more (0 = all)\n", limit)
+		}
+	}
+	return candidates, nil
 }
 
 // fetchArxivPreprintCandidates preserves arXiv-ID filtering for detection.

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
 )
 
 // preprintDetectStubGetter is a fake zoteroGetter serving one canned page per
@@ -371,6 +373,28 @@ func TestFetchPreprintCheckFixCandidatesLimitCountsArxivItems(t *testing.T) {
 	}
 	if n := len(candidates); n != 3 || zoteroString(candidates[n-1], "key") != "ARX1" {
 		t.Fatalf("candidates = %v, want both unchecked preprints and ARX1", candidates)
+	}
+}
+
+func TestFirstPreprintCandidatesSaysWhenTheLimitCuts(t *testing.T) {
+	library := preprintSearchStub{
+		{"key": "ARX1", "itemType": "preprint", "title": "a", "url": "https://arxiv.org/abs/2101.00001"},
+		{"key": "ARX2", "itemType": "preprint", "title": "b", "url": "https://arxiv.org/abs/2101.00002"},
+	}
+	for limit, want := range map[int]struct {
+		n    int
+		note bool
+	}{0: {2, false}, 1: {1, true}, 2: {2, false}} {
+		cmd := &cobra.Command{}
+		var stderr bytes.Buffer
+		cmd.SetErr(&stderr)
+		got, err := firstPreprintCandidates(cmd, &rootFlags{}, fetchArxivPreprintCandidates, library, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != want.n || strings.Contains(stderr.String(), "--limit") != want.note {
+			t.Errorf("limit %d: %d candidates, stderr %q; want %d, note=%v", limit, len(got), stderr.String(), want.n, want.note)
+		}
 	}
 }
 
