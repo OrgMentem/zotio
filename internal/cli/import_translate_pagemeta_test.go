@@ -754,13 +754,29 @@ func TestImportCreatorsWithOneName(t *testing.T) {
 	want := map[string]any{"creatorType": "author", "name": "Plato"}
 	for name, got := range map[string][]map[string]any{
 		"crossref": crossRefCreators([]crossRefAuthor{{Family: "Plato"}}),
-		"datacite": dataCiteCreators([]dataCiteCreator{{FamilyName: "Plato"}}),
+		"datacite": dataCiteCreators([]dataCiteCreator{{FamilyName: "Plato"}}, "book"),
 		"json-ld":  jsonldAuthors(map[string]any{"@type": "Person", "familyName": "Plato"}),
 		"arxiv":    arxivCreators([]arxivAuthor{{Name: "Plato"}}),
 		"meta":     {parseCreatorName("Plato,")},
 	} {
 		if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 			t.Errorf("%s creators = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestParseCreatorNameKeepsTheSuffixWithTheLastName(t *testing.T) {
+	for name, want := range map[string][2]string{
+		"Kurt Vonnegut, Jr.": {"Kurt", "Vonnegut, Jr."},
+		"John Smith Jr.":     {"John", "Smith, Jr."},
+		"Smith, John, III":   {"John", "Smith, III"},
+		"Smith, John":        {"John", "Smith"},
+		"Vonnegut, Kurt":     {"Kurt", "Vonnegut"},
+		"Martin Luther King": {"Martin Luther", "King"},
+	} {
+		got := parseCreatorName(name)
+		if got["firstName"] != want[0] || got["lastName"] != want[1] {
+			t.Errorf("%q = %v, want first %q, last %q", name, got, want[0], want[1])
 		}
 	}
 }

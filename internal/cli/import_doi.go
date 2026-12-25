@@ -474,12 +474,17 @@ func crossRefYear(published crossRefDate) string {
 	return fmt.Sprintf("%d", published.DateParts[0][0])
 }
 
+// crossRefForeignMarkupRE matches the MathML, JATS and small-caps tags of a
+// CrossRef title. Zotero shows <i>, <b>, <sub> and <sup>, so those stay.
+var crossRefForeignMarkupRE = regexp.MustCompile(`(?i)</?(?:(?:mml|jats):[a-z-]+|math|scp)(?:\s[^<>]*)?/?>`)
+
 // firstCrossRefString returns the first non-empty value as plain text: CrossRef
 // serves deposited XML entities ("Astronomy &amp; Astrophysics") and line
 // breaks unchanged.
 func firstCrossRefString(values []string, fallback string) string {
 	for _, value := range values {
-		if value = strings.Join(strings.Fields(html.UnescapeString(value)), " "); value != "" {
+		value = crossRefForeignMarkupRE.ReplaceAllString(html.UnescapeString(value), "")
+		if value = strings.Join(strings.Fields(value), " "); value != "" {
 			return value
 		}
 	}

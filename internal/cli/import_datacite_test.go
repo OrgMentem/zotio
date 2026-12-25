@@ -283,7 +283,7 @@ func TestDataCiteCreatorsHandleOrganisationsAndUnsplitNames(t *testing.T) {
 		{Name: "Prince"},
 		{Name: "ignored", NameType: "Organizational", GivenName: "x"},
 		{},
-	})
+	}, "dataset")
 	if len(creators) != 4 {
 		t.Fatalf("creators = %#v, want 4", creators)
 	}
@@ -344,5 +344,21 @@ func TestImportURLAsksDataCiteForItsDOIs(t *testing.T) {
 		if err != nil || item["itemType"] != "preprint" || !strings.HasPrefix(source, "DataCite") {
 			t.Errorf("%s: item = %v, source = %q, err = %v; want the DataCite preprint", path, item, source, err)
 		}
+	}
+}
+
+// Zotero refuses an author on software, and Zenodo writes its descriptions in
+// HTML.
+func TestDataCiteSoftwareCreatorsAndHTMLAbstract(t *testing.T) {
+	creators := dataCiteCreators([]dataCiteCreator{{GivenName: "Ada", FamilyName: "Lovelace"}, {Name: "Team", NameType: "Organizational"}}, "computerProgram")
+	if len(creators) != 2 || creators[0]["creatorType"] != "programmer" || creators[1]["creatorType"] != "programmer" {
+		t.Errorf("creators = %v, want programmers", creators)
+	}
+	if got := dataCiteAbstractText([]dataCiteAbstract{{DescriptionType: "Abstract", Description: "<p>We present <em>X</em> &amp; Y.</p>"}}); got != "We present X & Y." {
+		t.Errorf("abstract = %q, want plain text", got)
+	}
+	const plain = "We found p < 0.05 and r > 0.9."
+	if got := dataCiteAbstractText([]dataCiteAbstract{{DescriptionType: "Abstract", Description: plain}}); got != plain {
+		t.Errorf("abstract = %q, want %q", got, plain)
 	}
 }
