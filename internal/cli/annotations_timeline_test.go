@@ -77,9 +77,9 @@ func TestParseAnnotationSinceValidation(t *testing.T) {
 
 	got, ok, err := parseAnnotationSince("2026-01-02")
 	if err != nil || !ok {
-		t.Fatalf("date-only since = (%v, %v, %v), want (midnight UTC, true, nil)", got, ok, err)
+		t.Fatalf("date-only since = (%v, %v, %v), want (local midnight, true, nil)", got, ok, err)
 	}
-	if want := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
+	if want := time.Date(2026, 1, 2, 0, 0, 0, 0, time.Local); !got.Equal(want) {
 		t.Fatalf("date-only since = %v, want %v", got, want)
 	}
 

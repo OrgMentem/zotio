@@ -261,7 +261,7 @@ zotio annotations timeline --limit 50
 | `--limit` | `int` | `50` | Maximum number of annotations to return (0 = no limit) |
 | `--refresh` | `bool` | `false` | Read live only, with no local mirror fallback (same as --data-source live) |
 | `--scope` | `string` |  | Item cohort: library \| collection:KEY \| tag:NAME \| item:KEY \| query:TEXT \| saved-search:KEY; combine arms with AND to intersect, e.g. collection:KEY AND tag:NAME (default: the whole library) |
-| `--since` | `string` |  | ISO date string; include annotations after this date |
+| `--since` | `string` |  | Include annotations after this ISO date (midnight in this machine's time zone) or RFC3339 timestamp |
 
 ## `zotio attachments`
 
@@ -3135,6 +3135,12 @@ zotio library stats [flags]
 ### `zotio library wrapped`
 
 Show a local year-in-review for your Zotero library
+
+Show a local year-in-review for your Zotero library.
+
+The year, months, weekdays and streaks follow this machine's time zone, so the
+same library can give different results on machines in different zones. Set
+TZ=UTC for a fixed result; Windows ignores TZ and uses the system time zone.
 
 ```
 zotio library wrapped [flags]

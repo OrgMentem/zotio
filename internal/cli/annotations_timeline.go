@@ -84,7 +84,7 @@ local mirror when Zotero is unreachable.`,
 		},
 	}
 	cmd.Flags().IntVar(&flagLimit, "limit", 50, "Maximum number of annotations to return (0 = no limit)")
-	cmd.Flags().StringVar(&flagSince, "since", "", "ISO date string; include annotations after this date")
+	cmd.Flags().StringVar(&flagSince, "since", "", "Include annotations after this ISO date (midnight in this machine's time zone) or RFC3339 timestamp")
 	cmd.Flags().StringVar(&flagItem, "item", "", "Only annotations of this top-level item key (same as --scope item:KEY)")
 	cmd.Flags().StringVar(&flagCollection, "collection", "", "Only annotations of items in this collection key (same as --scope collection:KEY)")
 	cmd.Flags().StringVar(&flagScope, "scope", scopeFlagDefaultUnset, scopeFlagUsageDefaultLibrary)
@@ -97,6 +97,9 @@ func parseAnnotationSince(value string) (time.Time, bool, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return time.Time{}, false, nil
+	}
+	if day, err := time.Parse("2006-01-02", value); err == nil {
+		return startOfLocalDay(day.Date()), true, nil
 	}
 	parsed, err := parseZoteroTime(value)
 	if err != nil {

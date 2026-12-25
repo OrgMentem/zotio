@@ -64,8 +64,13 @@ func newLibraryWrappedCmd(flags *rootFlags) *cobra.Command {
 	var flagCardStyle string
 
 	cmd := &cobra.Command{
-		Use:         "wrapped",
-		Short:       "Show a local year-in-review for your Zotero library",
+		Use:   "wrapped",
+		Short: "Show a local year-in-review for your Zotero library",
+		Long: `Show a local year-in-review for your Zotero library.
+
+The year, months, weekdays and streaks follow this machine's time zone, so the
+same library can give different results on machines in different zones. Set
+TZ=UTC for a fixed result; Windows ignores TZ and uses the system time zone.`,
 		Annotations: map[string]string{"mcp:read-only": "true", "mcp:writes-files": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := requireMirrorOnlySource(flags, cmd.CommandPath()); err != nil {
@@ -215,14 +220,12 @@ var wrappedNotTrashed = store.ItemNotTrashedSQL("resources")
 
 func queryLibraryWrappedItems(db localQueryStore, year int) (libraryWrappedItemSummary, error) {
 	monthRows, err := db.QueryRaw(`
-SELECT CAST(SUBSTR(json_extract(data,'$.data.dateAdded'), 6, 2) AS INTEGER) AS month, COUNT(*) AS count
+SELECT `+wrappedAddedColumns(wrappedDateAdded)+`
 FROM resources
 WHERE resource_type='items'
 	AND `+wrappedNotTrashed+`
 	AND COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), '') NOT IN ('attachment','note','annotation')
-	AND SUBSTR(COALESCE(json_extract(data,'$.data.dateAdded'),''), 1, 4) = ?
-GROUP BY month
-ORDER BY month`, fmt.Sprintf("%04d", year))
+	AND `+wrappedInYearSQL(wrappedDateAdded), wrappedYearArgs(year)...)
 	if err != nil {
 		return libraryWrappedItemSummary{}, err
 	}
@@ -232,13 +235,8 @@ ORDER BY month`, fmt.Sprintf("%04d", year))
 	for i := range byMonth {
 		byMonth[i] = libraryWrappedMonthCount{Month: i + 1, Name: shortMonthName(i + 1)}
 	}
-	for _, row := range monthRows {
-		month := sqlIntValue(row["month"])
-		if month < 1 || month > 12 {
-			continue
-		}
-		count := sqlIntValue(row["count"])
-		byMonth[month-1].Count = count
+	for i, count := range wrappedCountMonths(monthRows) {
+		byMonth[i].Count = count
 		total += count
 	}
 
@@ -248,9 +246,9 @@ FROM resources
 WHERE resource_type='items'
 	AND `+wrappedNotTrashed+`
 	AND COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), '') NOT IN ('attachment','note','annotation')
-	AND SUBSTR(COALESCE(json_extract(data,'$.data.dateAdded'),''), 1, 4) = ?
+	AND `+wrappedInYearSQL(wrappedDateAdded)+`
 GROUP BY name
-ORDER BY count DESC, name ASC`, fmt.Sprintf("%04d", year))
+ORDER BY count DESC, name ASC`, wrappedYearArgs(year)...)
 	if err != nil {
 		return libraryWrappedItemSummary{}, err
 	}
@@ -269,11 +267,11 @@ FROM resources
 WHERE resource_type='items'
 	AND `+wrappedNotTrashed+`
 	AND COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), '') NOT IN ('attachment','note','annotation')
-	AND SUBSTR(COALESCE(json_extract(data,'$.data.dateAdded'),''), 1, 4) = ?
+	AND `+wrappedInYearSQL(wrappedDateAdded)+`
 	AND name IS NOT NULL
 GROUP BY name
 ORDER BY count DESC, name ASC
-LIMIT ?`, fmt.Sprintf("%04d", year), limit)
+LIMIT ?`, append(wrappedYearArgs(year), limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -292,11 +290,11 @@ FROM resources
 WHERE resource_type='items'
 	AND `+wrappedNotTrashed+`
 	AND COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), '') NOT IN ('attachment','note','annotation')
-	AND SUBSTR(COALESCE(json_extract(data,'$.data.dateAdded'),''), 1, 4) = ?
+	AND `+wrappedInYearSQL(wrappedDateAdded)+`
 	AND name IS NOT NULL
 GROUP BY name
 ORDER BY count DESC, name ASC
-LIMIT ?`, fmt.Sprintf("%04d", year), limit)
+LIMIT ?`, append(wrappedYearArgs(year), limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -318,28 +316,24 @@ WHERE resource_type='items'
 	}
 
 	rows, err := db.QueryRaw(`
-SELECT CAST(SUBSTR(json_extract(data,'$.data.dateAdded'), 6, 2) AS INTEGER) AS month, COUNT(*) AS count
+SELECT `+wrappedAddedColumns(wrappedDateAdded)+`
 FROM resources
 WHERE resource_type='items'
 	AND `+wrappedNotTrashed+`
 	AND COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), '') = 'annotation'
-	AND SUBSTR(COALESCE(json_extract(data,'$.data.dateAdded'),''), 1, 4) = ?
-GROUP BY month
-ORDER BY count DESC, month ASC`, fmt.Sprintf("%04d", year))
+	AND `+wrappedInYearSQL(wrappedDateAdded), wrappedYearArgs(year)...)
 	if err != nil {
 		return nil, err
 	}
 
 	out := &libraryWrappedAnnotations{}
-	for _, row := range rows {
-		month := sqlIntValue(row["month"])
-		if month < 1 || month > 12 {
+	for i, count := range wrappedCountMonths(rows) {
+		if count == 0 {
 			continue
 		}
-		count := sqlIntValue(row["count"])
 		out.Count += count
 		if out.BusiestMonth == nil || count > out.BusiestMonth.Count {
-			out.BusiestMonth = &libraryWrappedMonthCount{Month: month, Name: shortMonthName(month), Count: count}
+			out.BusiestMonth = &libraryWrappedMonthCount{Month: i + 1, Name: shortMonthName(i + 1), Count: count}
 		}
 	}
 	return out, nil
@@ -360,7 +354,7 @@ LEFT JOIN resources a ON
 WHERE i.resource_type='items'
 	AND `+store.ItemNotTrashedSQL("i")+`
 	AND COALESCE(NULLIF(i.item_type,''), json_extract(i.data,'$.data.itemType'), '') NOT IN ('attachment','note','annotation')
-	AND SUBSTR(COALESCE(json_extract(i.data,'$.data.dateAdded'),''), 1, 4) = ?`, fmt.Sprintf("%04d", year))
+	AND `+wrappedInYearSQL(`json_extract(i.data,'$.data.dateAdded')`), wrappedYearArgs(year)...)
 	if err != nil {
 		return libraryWrappedPDFCoverage{}, err
 	}

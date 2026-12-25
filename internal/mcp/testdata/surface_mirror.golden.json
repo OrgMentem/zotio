@@ -145,7 +145,7 @@
           "type": "string"
         },
         "since": {
-          "description": "ISO date string; include annotations after this date",
+          "description": "Include annotations after this ISO date (midnight in this machine's time zone) or RFC3339 timestamp",
           "type": "string"
         }
       },
@@ -4050,7 +4050,7 @@
   },
   {
     "name": "library_wrapped",
-    "description": "Show a local year-in-review for your Zotero library",
+    "description": "Show a local year-in-review for your Zotero library.\n\nThe year, months, weekdays and streaks follow this machine's time zone, so the\nsame library can give different results on machines in different zones. Set\nTZ=UTC for a fixed result; Windows ignores TZ and uses the system time zone.",
     "inputSchema": {
       "properties": {
         "card": {
