@@ -501,16 +501,20 @@ func buildCreatorVariantGroups(occurrences []*creatorOccurrence) []creatorVarian
 // single-field name only guesses at the last space.
 func creatorKnownSplits(occurrences []*creatorOccurrence) map[string]*creatorOccurrence {
 	type split struct{ full, last string }
+	// A record with only one of the two names does not store a split.
+	stored := func(occ *creatorOccurrence) bool {
+		return !occ.SingleField && occ.FirstName != "" && occ.NormLast != ""
+	}
 	counts := make(map[split]int)
 	for _, occ := range occurrences {
-		if !occ.SingleField && occ.FirstName != "" {
+		if stored(occ) {
 			counts[split{occ.NormFull, occ.NormLast}]++
 		}
 	}
 	known := make(map[string]*creatorOccurrence)
 	for _, occ := range occurrences {
 		n := counts[split{occ.NormFull, occ.NormLast}]
-		if occ.SingleField || occ.FirstName == "" {
+		if !stored(occ) {
 			continue
 		}
 		best := known[occ.NormFull]
@@ -543,7 +547,7 @@ func aggregateCreatorVariants(occurrences []*creatorOccurrence) []*creatorNameVa
 				SingleField: true,
 				itemKeys:    make(map[string]bool),
 			}
-			// Which record comes first must not decide the surname.
+			// A stored split decides the surname, not the record that comes first.
 			if split := known[occ.NormFull]; split != nil {
 				variant.NormLast, variant.FirstTokens = split.NormLast, split.FirstTokens
 			}
