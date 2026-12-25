@@ -119,7 +119,7 @@ func newItemsSimilarCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			if !synced {
-				return preconditionErr(fmt.Errorf("run 'zotio sync' first to enable item similarity"))
+				return preconditionErr(fmt.Errorf("run '%s' first to enable item similarity", syncCommandFor("zotio sync")))
 			}
 			if !found {
 				return graphNotFound(args[0])
