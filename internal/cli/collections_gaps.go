@@ -296,8 +296,11 @@ type semanticScholarReference struct {
 }
 
 type semanticScholarReferencePaper struct {
-	ExternalIDs map[string]string `json:"externalIds"`
-	Title       string            `json:"title"`
+	// Other IDs of the object are not strings: CorpusId is a number.
+	ExternalIDs struct {
+		DOI string `json:"DOI"`
+	} `json:"externalIds"`
+	Title string `json:"title"`
 }
 
 func fetchSemanticScholarReferenceDOIs(ctx context.Context, httpClient *http.Client, doi string, providerCache *providerJSONCache) ([]string, map[string]string, bool, error) {
@@ -312,7 +315,7 @@ func fetchSemanticScholarReferenceDOIs(ctx context.Context, httpClient *http.Cli
 	refs := make([]string, 0, len(resp.Data))
 	titles := map[string]string{}
 	for _, ref := range resp.Data {
-		doi := normalizedGapDOI(ref.CitedPaper.ExternalIDs["DOI"])
+		doi := normalizedGapDOI(ref.CitedPaper.ExternalIDs.DOI)
 		if doi == "" {
 			continue
 		}
