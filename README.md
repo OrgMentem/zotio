@@ -474,7 +474,7 @@ zotio library health --for citation --fail-on high
 zotio search 'automation trust' --fulltext --data-source local --json
 
 # 6. Export annotations since a date as JSON for synthesis
-zotio annotations timeline --since 2026-05-01 --json > since-may.json
+zotio annotations timeline --since 2026-05-01 --limit 0 --json > since-may.json   # the default stops at 50
 ```
 
 ### Use the skill in a coding agent
