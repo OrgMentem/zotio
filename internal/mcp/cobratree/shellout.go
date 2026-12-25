@@ -234,6 +234,11 @@ func splitShellArgs(s string) ([]string, error) {
 	for _, r := range s {
 		switch {
 		case escaped:
+			// As in a shell, a backslash in double quotes is literal unless it
+			// escapes one of these: "C:\papers\a.pdf" keeps its separators.
+			if inDoubleQuote && !strings.ContainsRune("\"\\$`\n", r) {
+				cur = append(cur, '\\')
+			}
 			cur = append(cur, r)
 			hasToken = true
 			escaped = false
