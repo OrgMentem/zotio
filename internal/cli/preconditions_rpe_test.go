@@ -97,7 +97,7 @@ func TestRpeItemsMirrorRefusesAbsentOrUnfinishedPass(t *testing.T) {
 		"items audit", "items authors", "items retract-check", "items venues", "items stale", "library wrapped",
 		"items citekey-conflicts", "items missing-pdf", "items unfiled",
 		"items similar", "items summarize",
-		"tags audit", "tags audit fix", "tags inventory", "creators audit", "creators audit fix",
+		"tags audit", "tags audit fix", "tags inventory", "tags prune", "creators audit", "creators audit fix",
 	} {
 		for _, state := range []string{"absent", "unfinished empty", "unfinished with rows"} {
 			t.Run(capability+"/"+state, func(t *testing.T) {
