@@ -431,6 +431,7 @@ func TestJournalUndoTellsUnsyncedCreateFromGone(t *testing.T) {
 		{"connector apply", "connector", []string{"--yes"}, 1, 0, "nothing was undone", "already_trashed"},
 		{"connector batch", "connector", []string{"--yes", "--batch"}, 1, 0, "nothing was undone", "already_trashed"},
 		{"connector continue", "connector", []string{"--yes", "--continue-on-error"}, 1, 1, `"not_on_write_plane"`, "already_trashed"},
+		{"connector without a mirror", "connector no mirror", []string{"--yes"}, 1, 0, "nothing was undone", "already_trashed"},
 		{"web preview", "web", nil, 0, 0, `"ok"`, "not_on_write_plane"},
 		{"web apply", "web", []string{"--yes"}, 0, 1, "already_trashed", "not_on_write_plane"},
 	} {
@@ -444,9 +445,12 @@ func TestJournalUndoTellsUnsyncedCreateFromGone(t *testing.T) {
 			}, children: map[string][]map[string]any{}}
 			server := httptest.NewServer(http.HandlerFunc(plane.serve))
 			defer server.Close()
-			itemsUpdateSeedMirrorRow(t, helpersTestDefaultDBPath(t, "zotio"), `{"key":"`+key+`","version":1,"data":{"key":"`+key+`","itemType":"book"}}`)
+			via, _, noMirror := strings.Cut(tc.via, " ")
+			if !noMirror {
+				itemsUpdateSeedMirrorRow(t, helpersTestDefaultDBPath(t, "zotio"), `{"key":"`+key+`","version":1,"data":{"key":"`+key+`","itemType":"book"}}`)
+			}
 			create := func(key string) mutation.JournalOp {
-				return mutation.JournalOp{ID: key, Key: key, Kind: "item_create", Status: "applied", Reason: map[string]any{"via": tc.via, "key": key}, Changes: []mutation.Change{{Field: "item", Add: "created"}}}
+				return mutation.JournalOp{ID: key, Key: key, Kind: "item_create", Status: "applied", Reason: map[string]any{"via": via, "key": key}, Changes: []mutation.Change{{Field: "item", Add: "created"}}}
 			}
 			writeUndoBatchEntry(t, mutation.JournalEntry{RunID: "create1", Library: "user", Timestamp: time.Now(), Ops: []mutation.JournalOp{create(synced), create(key)}})
 			args := append([]string{"--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", "create1", "--json"}, tc.args...)
