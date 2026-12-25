@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -362,7 +363,7 @@ func (r *annotationReader) attachOwners(ctx context.Context, rows []annotationRo
 			attachmentKeys = append(attachmentKeys, key)
 		}
 	}
-	attachments, err := r.itemsByKey(ctx, attachmentKeys)
+	attachments, err := r.itemsByKey(ctx, "/items", nil, attachmentKeys)
 	if err != nil {
 		return nil, classifyAPIError(err, r.flags)
 	}
@@ -373,7 +374,7 @@ func (r *annotationReader) attachOwners(ctx context.Context, rows []annotationRo
 			parentKeys = append(parentKeys, parent)
 		}
 	}
-	parents, err := r.itemsByKey(ctx, parentKeys)
+	parents, err := r.itemsByKey(ctx, "/items", nil, parentKeys)
 	if err != nil {
 		return nil, classifyAPIError(err, r.flags)
 	}
@@ -398,9 +399,11 @@ func (r *annotationReader) attachOwners(ctx context.Context, rows []annotationRo
 const annotationKeyChunk = 50
 
 // itemsByKey reads items by key; a key that names no item is absent from the
-// result. The API takes the keys in itemKey batches. The mirror's item list
-// does not take itemKey, so the mirror is read one key at a time.
-func (r *annotationReader) itemsByKey(ctx context.Context, keys []string) (map[string]map[string]any, error) {
+// result. The API takes the keys in itemKey batches on the list path, narrowed
+// by params, and includes trashed items: the Web API still lists the
+// annotations of a trashed paper. The mirror's item list does not take itemKey,
+// so the mirror is read one key at a time.
+func (r *annotationReader) itemsByKey(ctx context.Context, path string, params map[string]string, keys []string) (map[string]map[string]any, error) {
 	items := make(map[string]map[string]any, len(keys))
 	if r.current().dataSource == "local" {
 		for _, key := range keys {
@@ -418,7 +421,9 @@ func (r *annotationReader) itemsByKey(ctx context.Context, keys []string) (map[s
 		return items, nil
 	}
 	for chunk := range slices.Chunk(keys, annotationKeyChunk) {
-		rows, err := r.fetchAll(ctx, "/items", map[string]string{"itemKey": strings.Join(chunk, ",")}, 0)
+		query := map[string]string{"itemKey": strings.Join(chunk, ","), "includeTrashed": "1"}
+		maps.Copy(query, params)
+		rows, err := r.fetchAll(ctx, path, query, 0)
 		if err != nil {
 			return nil, err
 		}

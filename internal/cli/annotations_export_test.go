@@ -706,3 +706,36 @@ func TestAnnotationsReadDoesNotSwitchToTheMirror(t *testing.T) {
 		})
 	}
 }
+
+// Owner batches name the item types they want and include the trash: the Web
+// API still lists the annotations of a trashed paper, and the desktop expands
+// an unfiltered itemKey list with every annotation of each attachment.
+func TestAnnotationsExportNamesTrashedOwner(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		q := r.URL.Query()
+		trashed := q.Get("includeTrashed") == "1"
+		switch {
+		case r.URL.Path == "/users/0/items" && q.Get("itemType") == "annotation":
+			_, _ = w.Write([]byte(`[{"key":"ANNA2345","data":{"key":"ANNA2345","itemType":"annotation","parentItem":"PDFA2345"}}]`))
+		case r.URL.Path == "/users/0/items" && q.Get("itemKey") == "PDFA2345" && q.Get("itemType") == "attachment":
+			_, _ = w.Write([]byte(`[{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","parentItem":"PAPR2345"}}]`))
+		case r.URL.Path == "/users/0/items/top" && q.Get("itemKey") == "PAPR2345" && trashed:
+			_, _ = w.Write([]byte(`[{"key":"PAPR2345","data":{"key":"PAPR2345","itemType":"journalArticle","title":"Trashed Paper","deleted":1}}]`))
+		default:
+			_, _ = w.Write([]byte("[]"))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+
+	out, err := runAnnotationsExportTest(t, &rootFlags{asJSON: true, dataSource: "live", noCache: true})
+	if err != nil {
+		t.Fatalf("annotations export: %v", err)
+	}
+	if !strings.Contains(out, "Trashed Paper") {
+		t.Fatalf("output = %s, want the trashed owner's title", out)
+	}
+}
