@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"zotio/internal/client"
 	"zotio/internal/mutation"
 )
 
@@ -36,6 +37,9 @@ type batchTagServer struct {
 	enforceVersion bool
 	// postFailureStatus makes the array write fail at the request level.
 	postFailureStatus int
+	// failFrom is the number of array writes that succeed before
+	// postFailureStatus applies.
+	failFrom int
 	// postStarted blocks the array write until its request context is
 	// cancelled, after signalling that the full chunk reached the server.
 	postStarted chan struct{}
@@ -86,7 +90,7 @@ func newBatchTagServer(t *testing.T, keys []string) *batchTagServer {
 				"data": map[string]any{"key": key, "version": version, "tags": b.tagsFor(key)},
 			})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/items"):
-			if b.postFailureStatus != 0 {
+			if b.postFailureStatus != 0 && len(b.posts) >= b.failFrom {
 				http.Error(w, "upstream exploded", b.postFailureStatus)
 				return
 			}
@@ -434,6 +438,29 @@ func TestItemsTagsBatchClassifiesAuthorizationFailure(t *testing.T) {
 	}
 	if env.Result == nil || env.Result.Summary.Failed != len(keys) || env.OK {
 		t.Errorf("envelope = %+v, want every request item failed and ok:false", env)
+	}
+}
+
+// Exit 13 is the only sign, without reading the envelope, that part of the run
+// is already in the library.
+func TestItemsTagsBatchPartlyAppliedExits13(t *testing.T) {
+	keys := make([]string, 0, zoteroBatchWriteMax+1)
+	for i := range zoteroBatchWriteMax + 1 {
+		keys = append(keys, batchTestKey(i))
+	}
+	b := newBatchTagServer(t, keys)
+	b.postFailureStatus, b.failFrom = http.StatusForbidden, 1
+	env, err := runBatchTagCmd(t, b, append([]string{"add", "--batch", "--tag", "sweep"}, keys...)...)
+	if err == nil || ExitCode(err) != 13 || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("error = %v (exit %d), want exit 13 that names HTTP 403", err, ExitCode(err))
+	}
+	if env.Result == nil || env.Result.Summary.Applied != zoteroBatchWriteMax || env.Result.Summary.Failed != 1 {
+		t.Fatalf("result = %+v, want %d applied and 1 failed", env.Result, zoteroBatchWriteMax)
+	}
+	partial := degradedErr(errors.New("mutation incomplete"))
+	updater := &batchItemUpdater{err: &client.APIError{StatusCode: http.StatusForbidden}}
+	if got := enrichBatchRunErr(updater, partial, &rootFlags{}); ExitCode(got) != 13 {
+		t.Errorf("enrich --batch = exit %d (%v), want 13", ExitCode(got), got)
 	}
 }
 

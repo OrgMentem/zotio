@@ -215,7 +215,7 @@ func runTagsMutationForKeys(cmd *cobra.Command, flags *rootFlags, operation, kin
 	// A request-level failure carries information the engine's generic error
 	// cannot express. Its message must win over runErr, because the same request
 	// failure also marks its items failed and therefore always makes runErr
-	// non-nil.
+	// non-nil. Exit 13 stays when an earlier request applied (preferApplyErr).
 	// Per-object rejections never enter updater.Err(), so their own conflict or
 	// failed status still uses the engine's exit contract. The journal barrier
 	// is not generic: it outranks an earlier chunk's request failure.
@@ -225,9 +225,9 @@ func runTagsMutationForKeys(cmd *cobra.Command, flags *rootFlags, operation, kin
 			// renderMutationResult marks the error rendered so no second JSON
 			// document follows it.
 			if cliutil.ClassifyHTTPError(batchErr.Error()) == cliutil.HTTPErrConflict {
-				runErr = apiErr(redactedAPIError(batchErr, batchErr.Error(), liveSecrets(flags), ""))
+				runErr = preferApplyErr(runErr, apiErr(redactedAPIError(batchErr, batchErr.Error(), liveSecrets(flags), "")))
 			} else {
-				runErr = classifyAPIError(batchErr, flags)
+				runErr = preferApplyErr(runErr, classifyAPIError(batchErr, flags))
 			}
 		}
 	}

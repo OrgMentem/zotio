@@ -972,9 +972,9 @@ entry it lists.`,
 			// so a 412 keeps the conflict exit.
 			if batchWriter != nil && batchWriter.err != nil && redirectErr == nil && !isJournalBarrier(runErr) {
 				if cliutil.ClassifyHTTPError(batchWriter.err.Error()) == cliutil.HTTPErrConflict {
-					runErr = apiErr(redactedAPIError(batchWriter.err, batchWriter.err.Error(), liveSecrets(flags), ""))
+					runErr = preferApplyErr(runErr, apiErr(redactedAPIError(batchWriter.err, batchWriter.err.Error(), liveSecrets(flags), "")))
 				} else {
-					runErr = classifyAPIError(batchWriter.err, flags)
+					runErr = preferApplyErr(runErr, classifyAPIError(batchWriter.err, flags))
 				}
 			}
 			if len(childrenNotChecked) > 0 && runErr == nil {
