@@ -989,6 +989,10 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ### Security
 
+- **Errors of `--keys-from` no longer repeat the input.** A wrong path could show a line
+  of a credentials file, also in the result of an MCP call. The error names the line or
+  entry and the rule.
+
 - **Release checksums cover the MCPB bundles.** `checksums.txt`, the file that
   cosign signs, now lists the `.mcpb` files too.
 
