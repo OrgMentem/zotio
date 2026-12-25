@@ -876,17 +876,13 @@ against --max-changes.`,
 					row.Status = status
 					row.Note = text
 					if flags.asJSON {
-						data, merr := json.Marshal(vaultWriteReport{
+						return printRunReport(out, vaultWriteReport{
 							Out:     outDir,
 							DryRun:  flags.dryRun,
 							Preview: preview,
 							Counts:  map[string]int{status: 1},
 							Results: []pushResult{row},
-						})
-						if merr != nil {
-							return merr
-						}
-						return printOutputWithFlags(out, json.RawMessage(data), flags)
+						}, flags, !preview)
 					}
 					_, werr := fmt.Fprintln(out, sanitizeErrorForTerminal(text))
 					return werr
@@ -2004,18 +2000,14 @@ func printVaultWriteReport(cmd *cobra.Command, results []pushResult, outDir stri
 		counts[r.Status]++
 	}
 	if flags.asJSON {
-		data, err := json.Marshal(vaultWriteReport{
+		if err := printRunReport(cmd.OutOrStdout(), vaultWriteReport{
 			Out:      outDir,
 			DryRun:   flags.dryRun,
 			Preview:  preview,
 			Counts:   counts,
 			Results:  results,
 			Warnings: warnings,
-		})
-		if err != nil {
-			return err
-		}
-		if err := printOutputWithFlags(cmd.OutOrStdout(), json.RawMessage(data), flags); err != nil {
+		}, flags, !preview); err != nil {
 			return err
 		}
 	} else {

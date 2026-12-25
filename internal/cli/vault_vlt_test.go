@@ -581,3 +581,55 @@ func TestVltVaultResolveRecreateAfterDeleteUsesAFreshWriteToken(t *testing.T) {
 		t.Fatalf("state after recreate = %+v, %v; want the new note key", st, err)
 	}
 }
+
+// An unset shell variable must not turn a scoped sync into one of the library.
+func TestVaultSyncRefusesEmptySelectors(t *testing.T) {
+	seedVaultStore(t)
+	vault := t.TempDir()
+	for _, name := range []string{"collection", "tag", "item-type", "scope"} {
+		_, err := vltRun(t, newVaultSyncCmd, rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--vault", vault, "--"+name, " ")
+		if ExitCode(err) != 2 {
+			t.Errorf("--%s with a blank value: err = %v, want a usage error", name, err)
+		}
+	}
+	if entries, err := os.ReadDir(vault); err != nil || len(entries) != 0 {
+		t.Fatalf("a refused sync wrote %d files (%v)", len(entries), err)
+	}
+}
+
+// --select can come from a profile meant for item lists. The files are written
+// by then, so a selector that matches nothing in the report must not fail.
+func TestWrittenFileReportsSurviveAForeignSelect(t *testing.T) {
+	t.Run("vault sync", func(t *testing.T) {
+		seedVaultStore(t)
+		out, err := vltRun(t, newVaultSyncCmd, rootFlags{asJSON: true, yes: true, maxChanges: -1, selectFields: "abstractNote"}, "--vault", t.TempDir())
+		if err != nil || !strings.Contains(out, `"created"`) {
+			t.Fatalf("err = %v, output = %q; want the whole report", err, out)
+		}
+	})
+	t.Run("preview refuses", func(t *testing.T) {
+		seedVaultStore(t)
+		if _, err := vltRun(t, newVaultSyncCmd, rootFlags{asJSON: true, maxChanges: -1, selectFields: "abstractNote"}, "--vault", t.TempDir()); ExitCode(err) != 2 {
+			t.Fatalf("err = %v, want a usage error while nothing is written", err)
+		}
+	})
+	t.Run("export snapshot", func(t *testing.T) {
+		isolateSnapshotV3(t, newSnapshotV3Fixture().serveTest(t))
+		out, _, err := runSnapshotV3(t, "live", "library", "--output", filepath.Join(t.TempDir(), "a.jsonl"), "--select", "abstractNote")
+		if err != nil || !strings.Contains(out, "content_sha256") {
+			t.Fatalf("err = %v, output = %q; want the whole report", err, out)
+		}
+	})
+	t.Run("annotations export", func(t *testing.T) {
+		helpersTestIsolateConfigEnv(t)
+		annotationsExportTestServer(t)
+		file := filepath.Join(t.TempDir(), "a.json")
+		out, err := runRootCommandOffline(t, "annotations", "export", "--data-source", "live", "--format", "json", "--output", file, "--json", "--select", "title")
+		if err != nil || !strings.Contains(out, `"format"`) {
+			t.Fatalf("err = %v, output = %q; want the whole report", err, out)
+		}
+		if data, err := os.ReadFile(file); err != nil || !strings.Contains(string(data), `"title"`) {
+			t.Fatalf("exported file = %q (%v), want the selected field", data, err)
+		}
+	})
+}

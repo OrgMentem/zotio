@@ -1946,11 +1946,7 @@ func printVaultSyncReport(cmd *cobra.Command, results []vaultSyncResult, outDir,
 			"issues":  issues,
 			"results": results,
 		}
-		data, err := json.Marshal(report)
-		if err != nil {
-			return err
-		}
-		if err := printOutputWithFlags(cmd.OutOrStdout(), json.RawMessage(data), flags); err != nil {
+		if err := printRunReport(cmd.OutOrStdout(), report, flags, !preview); err != nil {
 			return err
 		}
 	} else {

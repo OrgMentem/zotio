@@ -259,7 +259,7 @@ func writeCollectionExport(cmd *cobra.Command, flags *rootFlags, format, output 
 		}
 	}
 	if flags.asJSON {
-		return printJSONFiltered(cmd.OutOrStdout(), result, flags)
+		return printRunReport(cmd.OutOrStdout(), result, flags, !flags.dryRun)
 	}
 	if !flags.quiet {
 		fmt.Fprintln(cmd.ErrOrStderr(), result.message())

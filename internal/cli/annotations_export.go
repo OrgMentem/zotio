@@ -197,6 +197,12 @@ reports what was written; under --dry-run nothing is written.`,
 				}
 				noteEmptyLocalAnnotations(cmd, prov, count)
 				result.Items, result.Annotations = len(exports), count
+				if format == "json" {
+					// Refuse the --select that the run would refuse.
+					if _, err := annotationEnvelopeJSON(exports, flags, prov); err != nil {
+						return err
+					}
+				}
 			} else {
 				lockPath, canonicalTarget, err := outputWriterLockPath(flagOutput)
 				if err != nil {
@@ -233,7 +239,7 @@ reports what was written; under --dry-run nothing is written.`,
 				}
 			}
 			if flags.asJSON {
-				return printCommandJSON(cmd.OutOrStdout(), result, flags)
+				return printChangeResult(cmd.OutOrStdout(), result, commandJSONFlags(flags))
 			}
 			fmt.Fprintln(cmd.ErrOrStderr(), result.message())
 			return nil
@@ -575,10 +581,30 @@ func printCommandJSON(w io.Writer, v any, flags *rootFlags) error {
 	if err != nil {
 		return err
 	}
+	return printOutputWithFlags(w, json.RawMessage(data), commandJSONFlags(flags))
+}
+
+// printRunReport prints the report of a command that writes files or notes. A
+// run that wrote nothing refuses a --select that matches nothing in the report;
+// one that wrote keeps its report (printChangeResult).
+func printRunReport(w io.Writer, v any, flags *rootFlags, wrote bool) error {
+	if wrote {
+		return printChangeResult(w, v, flags)
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return printOutputWithFlags(w, data, flags)
+}
+
+// commandJSONFlags renders a command's own report as whole JSON, whatever row
+// format the flags ask for.
+func commandJSONFlags(flags *rootFlags) *rootFlags {
 	jsonFlags := *flags
 	jsonFlags.asJSON = true
 	jsonFlags.compact = false
 	jsonFlags.csv = false
 	jsonFlags.plain = false
-	return printOutputWithFlags(w, json.RawMessage(data), &jsonFlags)
+	return &jsonFlags
 }
