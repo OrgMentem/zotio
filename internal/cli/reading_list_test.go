@@ -164,10 +164,13 @@ func TestTagFiltersMatchHyphenTagLiterally(t *testing.T) {
 		t.Fatalf("tag filters = %q, want the escaped literal tag twice", tags)
 	}
 
-	cmd := newReadingListCmd(flags())
-	cmd.SilenceErrors, cmd.SilenceUsage = true, true
-	cmd.SetArgs([]string{"--tag", "a || b"})
-	if err := cmd.Execute(); ExitCode(err) != 2 {
-		t.Fatalf("--tag 'a || b': err = %v, want usage error (exit 2)", err)
+	// The desktop API and the mirror split on "||" with or without spaces.
+	for _, tag := range []string{"a || b", "a||b"} {
+		cmd := newReadingListCmd(flags())
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs([]string{"--tag", tag})
+		if err := cmd.Execute(); ExitCode(err) != 2 {
+			t.Fatalf("--tag %q: err = %v, want usage error (exit 2)", tag, err)
+		}
 	}
 }
