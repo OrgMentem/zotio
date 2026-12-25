@@ -348,6 +348,29 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   `--data-source live`, which silently read the mirror, and `--csv`, `--plain`
   and `--quiet` no longer print the table.
 
+- **`vault resolve` acts on the right note.** The command that `vault push` and
+  `vault pull` print names the item key, so it works when notes have no citation
+  key or share one. `vault resolve` refuses an empty or ambiguous target and
+  accepts a file name.
+
+- **`vault pull` keeps code as you typed it.** Code spans and fenced blocks no
+  longer show `&lt;`. Upgrade note: if an older `vault pull` left `&lt;` or `&amp;`
+  inside code in a note, correct it before the next push, because `vault push` now
+  sends code exactly as written.
+
+- **`vault sync` writes safer notes.** Titles such as `1984` or `true` stay text, a
+  title with a line break stays on one line, and a lone carriage return in an
+  abstract or annotation is a line break. A push no longer mixes line endings in a
+  CRLF note.
+
+- **Control characters in library text do not reach the terminal** from vault
+  reports, `export snapshot verify`, `library wrapped`, `items cite`, `items
+  bibliography` and `items summarize`, and no longer break the wrapped card.
+
+- **`export snapshot --data-source local` leaves out items just moved to the
+  trash**, and `items summarize` keeps a title with a line break on its heading
+  line.
+
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
   "database is locked". It now waits for the other writer.
