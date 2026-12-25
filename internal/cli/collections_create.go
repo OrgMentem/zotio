@@ -48,7 +48,7 @@ func newCollectionsCreateCmd(flags *rootFlags) *cobra.Command {
 				}
 			}
 			for _, parent := range parents {
-				if _, err := readCollectionVersion(c, flags, parent); err != nil {
+				if err := checkCollectionParent(c, flags, "", parent); err != nil {
 					return err
 				}
 			}
@@ -85,7 +85,7 @@ func newCollectionsCreateCmd(flags *rootFlags) *cobra.Command {
 					data, _, postErr := c.PostWithHeaders(path, body, map[string]string{"Zotero-Write-Token": token})
 					if postErr != nil {
 						if isCommittedCreateConflict(postErr) {
-							batchAmbiguous = collectionCreateRefusal(ops, token, postErr)
+							batchAmbiguous = collectionCreateRefusal(flags, ops, token, postErr)
 							applyErr = batchAmbiguous
 						} else {
 							batchTransport = classifyAPIError(postErr, flags)
@@ -156,15 +156,15 @@ func newCollectionsCreateCmd(flags *rootFlags) *cobra.Command {
 // follow a committed write, or the write token was already submitted. Zotero
 // allows duplicate collection names, so a blind retry would duplicate every
 // collection in the request.
-func collectionCreateRefusal(ops []mutation.Op, token string, cause error) error {
+func collectionCreateRefusal(flags *rootFlags, ops []mutation.Op, token string, cause error) error {
 	names := make([]string, len(ops))
 	for i, op := range ops {
 		names[i] = strconv.Quote(sanitizeForTerminal(op.Key))
 	}
 	return fmt.Errorf("collections create: refusing automatic retry of the %d collection(s) in that request (%s): %w; "+
 		"the request may already be committed in Zotero (write token %s), so retrying could create duplicate collections: "+
-		"run 'zotio collections list' to check, then keep them or delete them and re-run with only the missing collection(s)",
-		len(ops), strings.Join(names, ", "), cause, token)
+		"run '%s' to check, then keep them or delete them and re-run with only the missing collection(s)",
+		len(ops), strings.Join(names, ", "), cause, token, libraryScopedCommand(flags, "zotio collections list"))
 }
 
 // collectionCreateBody validates the create flags or stdin payload and returns
@@ -220,6 +220,9 @@ func collectionCreateBody(cmd *cobra.Command, name, parent string, stdinBody boo
 	}
 	if strings.TrimSpace(name) == "" {
 		return nil, usageErr(fmt.Errorf("--name must not be empty"))
+	}
+	if parentSet && strings.TrimSpace(parent) == "" {
+		return nil, usageErr(fmt.Errorf("--parent-collection must not be empty; omit it for a top-level collection"))
 	}
 	collection := map[string]any{"name": name}
 	if parent != "" {
