@@ -99,7 +99,7 @@ The curated feature set. `zotio which "<goal>"` resolves natural-language querie
 
 ### Reading workflow
 
-- **`reading-list`** — Oldest unread papers by date added (key, title, author, year) — the next paper to triage or fetch fulltext for.
+- **`reading-list`** — Oldest unread papers by date added (key, title, author, year) — the next paper to triage or fetch fulltext for. In JSON, `count` is the rows returned (`--limit`, default 20) and `total` the size of the whole queue.
 - **`annotations export`** — Export highlights and notes from a collection or tag set as one markdown/JSON file, one section per paper, in reading order. `--limit` (default 50) can cut it: check `meta.truncated`, and use `--limit 0` for all.
 - **`annotations timeline`** — Annotations ordered by date — reconstruct what you read in any time window.
 - **`items open`** — Jump from CLI results to the item in the Zotero desktop app (`--launch`).
