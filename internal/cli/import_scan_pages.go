@@ -28,6 +28,10 @@ type pdfFile struct {
 	// What may still be decoded, so that a small file cannot expand without
 	// end. See allow.
 	streams, bytes int
+	// links is how many references may still be followed, and arrays the
+	// reference arrays already parsed: many objects can name the same one.
+	links  int
+	arrays map[int][]int
 }
 
 type pdfExtent struct{ start, end int }
@@ -40,11 +44,16 @@ type pdfPacked struct {
 const (
 	pdfMaxDecodedBytes = 64 << 20
 	pdfMaxPageDepth    = 64
+	// The first two pages need their path in the page tree and their own
+	// contents and links; a flat tree lists some thousand pages.
+	pdfMaxRefs = 100_000
+	// Parsing references costs about this many times as much as copying bytes.
+	pdfRefParseCost = 16
 )
 
 // allow sets the decoding budget of the next step.
 func (f *pdfFile) allow() {
-	f.streams, f.bytes = pdfMaxFlateStreams, pdfMaxDecodedBytes
+	f.streams, f.bytes, f.links = pdfMaxFlateStreams, pdfMaxDecodedBytes, pdfMaxRefs
 }
 
 var (
@@ -58,7 +67,7 @@ var (
 )
 
 func indexPDF(data []byte) *pdfFile {
-	f := &pdfFile{data: data, bodies: map[int]pdfExtent{}, packed: map[int]pdfPacked{}}
+	f := &pdfFile{data: data, bodies: map[int]pdfExtent{}, packed: map[int]pdfPacked{}, arrays: map[int][]int{}}
 	last := -1
 	keyword := []byte(" obj")
 	for at := 0; ; {
@@ -244,23 +253,41 @@ func (f *pdfFile) refs(dict []byte, key string) []int {
 		}
 		operand := bytes.TrimLeft(value, pdfWhitespace)
 		if len(operand) > 0 && operand[0] == '[' {
-			return pdfRefArray(operand)
+			return f.followed(f.refArray(operand))
 		}
 		m := pdfFirstRefRE.FindSubmatch(operand[:min(len(operand), 32)])
 		if m == nil {
 			continue
 		}
 		number, _ := strconv.Atoi(string(m[1]))
-		if numbers := pdfRefArray(bytes.TrimLeft(f.read(number), pdfWhitespace)); numbers != nil {
-			return numbers
+		numbers, parsed := f.arrays[number]
+		if !parsed {
+			numbers = f.refArray(bytes.TrimLeft(f.read(number), pdfWhitespace))
+			if f.bytes > 0 {
+				f.arrays[number] = numbers
+			}
 		}
-		return []int{number}
+		if numbers == nil {
+			numbers = []int{number}
+		}
+		return f.followed(numbers)
 	}
 }
 
-// pdfRefArray returns the objects of a reference array, each once, or nil when
+// followed charges the references a caller is about to follow, and returns none
+// once the budget is spent.
+func (f *pdfFile) followed(numbers []int) []int {
+	if len(numbers) > f.links {
+		f.links = 0
+		return []int{}
+	}
+	f.links -= len(numbers)
+	return numbers
+}
+
+// refArray returns the objects of a reference array, each once, or nil when
 // value is not an array.
-func pdfRefArray(value []byte) []int {
+func (f *pdfFile) refArray(value []byte) []int {
 	if len(value) == 0 || value[0] != '[' {
 		return nil
 	}
@@ -269,6 +296,10 @@ func pdfRefArray(value []byte) []int {
 		return nil
 	}
 	numbers := []int{}
+	if f.bytes <= 0 {
+		return numbers
+	}
+	f.bytes -= end * pdfRefParseCost
 	seen := map[int]bool{}
 	for _, m := range pdfRefRE.FindAllSubmatch(value[:end], -1) {
 		if number, err := strconv.Atoi(string(m[1])); err == nil && !seen[number] {
