@@ -299,3 +299,99 @@ func TestLoadAcceptsByteOrderMark(t *testing.T) {
 		t.Fatalf("UserID = %q, want 42", cfg.UserID)
 	}
 }
+
+// A config linked from a dotfiles repository must be rewritten in place:
+// replacing the link leaves the key in the linked file after a logout.
+func TestClearTokensScrubsASymlinkedConfig(t *testing.T) {
+	for _, name := range []string{"ZOTERO_API_KEY", "ZOTERO_BASE_URL", "ZOTERO_USER_ID", "ZOTIO_DEMO"} {
+		t.Setenv(name, "")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	target := filepath.Join(home, "dotfiles", "zotio.toml")
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("api_key = \"INLINE-KEY\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "config.toml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("creating a symlink: %v", err)
+	}
+	cfg, err := Load(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ClearTokens(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("config link was replaced: %v, %v", info, err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || strings.Contains(string(data), "INLINE-KEY") {
+		t.Fatalf("linked config after logout = %q, %v; want no key", data, err)
+	}
+}
+
+// Nix links the config into a store that refuses writes; logout must still
+// remove the key from the credentials file, and from a file that one links to.
+func TestClearTokensWithReadOnlyConfigTargetAndLinkedCredentials(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	for _, name := range []string{"ZOTERO_API_KEY", "ZOTERO_BASE_URL", "ZOTERO_USER_ID", "ZOTIO_DEMO"} {
+		t.Setenv(name, "")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ZOTERO_DATA_DIR", filepath.Join(home, "data"))
+	store := filepath.Join(home, "store")
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(store, "config.toml")
+	if err := os.WriteFile(target, []byte("user_id = \"1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(store, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(store, 0o700) })
+	link := filepath.Join(home, "config.toml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("creating a symlink: %v", err)
+	}
+	if err := cliutil.SaveCredentials(&cliutil.Credentials{AuthHeaderVal: "STORED-KEY"}); err != nil {
+		t.Fatal(err)
+	}
+	var credentials string
+	if err := filepath.WalkDir(home, func(path string, _ os.DirEntry, err error) error {
+		if err == nil && filepath.Base(path) == "credentials.toml" {
+			credentials = path
+		}
+		return err
+	}); err != nil || credentials == "" {
+		t.Fatalf("credentials file = %q, %v", credentials, err)
+	}
+	linked := filepath.Join(home, "secrets.toml")
+	if err := os.Rename(credentials, linked); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linked, credentials); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ClearTokens(); err != nil {
+		t.Fatalf("logout: %v", err)
+	}
+	for _, path := range []string{credentials, linked} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s survives the logout: %v", path, err)
+		}
+	}
+}

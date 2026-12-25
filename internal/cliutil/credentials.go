@@ -124,8 +124,15 @@ func RemoveCredentials() error {
 	if err != nil {
 		return err
 	}
+	// Removing only a symlink would leave the key in the file it names.
+	target, targetErr := filepath.EvalSymlinks(path)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("removing credentials: %w", err)
+	}
+	if targetErr == nil && target != path {
+		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("removing the credentials file that %s linked to: %w", path, err)
+		}
 	}
 	if err := RemoveAtomicTemps(path); err != nil {
 		return err
