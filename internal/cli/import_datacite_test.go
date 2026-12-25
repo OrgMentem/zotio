@@ -333,3 +333,16 @@ func TestDataCitePublisherUsesTheFieldOfTheType(t *testing.T) {
 		}
 	}
 }
+
+// The landing page of a dataset or a preprint looks like an article; the
+// registry that holds the DOI knows better.
+func TestImportURLAsksDataCiteForItsDOIs(t *testing.T) {
+	registryServers(t, http.StatusNotFound, dataCiteArxivBody)
+	page := serveHTML(t, `<html><head><title>x</title><meta name="citation_title" content="Page title"><meta name="citation_doi" content="10.48550/arxiv.2605.10930"></head></html>`)
+	for _, path := range []string{"/records/1", "/10.48550/arxiv.2605.10930"} {
+		item, source, err := buildImportItemFromURL(context.Background(), http.DefaultClient, page.URL+path)
+		if err != nil || item["itemType"] != "preprint" || !strings.HasPrefix(source, "DataCite") {
+			t.Errorf("%s: item = %v, source = %q, err = %v; want the DataCite preprint", path, item, source, err)
+		}
+	}
+}

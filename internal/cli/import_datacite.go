@@ -23,6 +23,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -117,10 +118,12 @@ func fetchDataCiteAttributes(ctx context.Context, httpClient *http.Client, doi s
 		return dataCiteAttributes{}, err
 	}
 	if dataCiteFirstTitle(decoded.Data.Attributes.Titles) == "" {
-		return dataCiteAttributes{}, fmt.Errorf("no title in DataCite record")
+		return dataCiteAttributes{}, errDataCiteNoTitle
 	}
 	return decoded.Data.Attributes, nil
 }
+
+var errDataCiteNoTitle = errors.New("no title in DataCite record")
 
 func dataCiteFirstTitle(titles []dataCiteTitle) string {
 	for _, t := range titles {
