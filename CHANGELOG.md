@@ -17,6 +17,10 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **`items create --via connector` with collections in the input is a usage error**
   (exit 2, was 1), also in the preview.
 
+- **`sync` refuses `--full` with `--latest-only`** (exit 2). It read one page of each
+  resource and exited 0. With `--since-version`, which overrides `--latest-only`, the
+  pair still works.
+
 - **MCP tools refuse argument names they do not read.** `command_run`,
   `workflow_submit` and `search` ignored them: a misplaced `dry-run` applied the
   workflow, and a misplaced scope widened a command to the library.
@@ -890,6 +894,20 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   `creators rename` and `creators audit fix` accept a scope of more than 32,766 items.
   The MCP collection manifest shows titles for cases, statutes, emails and notes. A
   stored-upload refusal no longer suggests a linked file for a group library.
+
+- **`sync --full` keeps a deleted collection until its items are read.** If the items
+  pass failed, items in the mirror kept the name of a collection that no later sync
+  repaired.
+
+- **`sync` and `tail` accept only a list as a listing.** A proxy page such as
+  `{"status":502,"data":[]}` with status 200 could count as an empty library. `tail`
+  exits 5 on it and holds its cursor.
+
+- **An old title, tag or collection list no longer returns to the mirror** after
+  `journal undo` and a second change of the same field, while Zotero still syncs.
+
+- **The sync age is correct after a change of time zone.** Commands could name a newer
+  resource as the oldest one.
 
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
