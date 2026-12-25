@@ -592,3 +592,60 @@ func TestSyncExpiresItemWritesBeforeListing(t *testing.T) {
 		t.Errorf("item requests = %v, want the expiry's keyed read first", requests)
 	}
 }
+
+// A delete through Zotero 10 reaps along mirrored links, which a move made in
+// Zotero since the last sync leaves stale. The next sync reads what hung below
+// the deleted item: what moved away comes back, and what was erased with it
+// leaves no marker.
+func TestSyncRestoresWhatMovedBeforeALocalPermanentDelete(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	const parent, target, moved, annotation, erased = "PARENT22", "TARGET22", "MOVED222", "ANNOT222", "ERASED22"
+	item := func(key string, version int, below string) deletedFeedObject {
+		if below != "" {
+			below = `,"parentItem":"` + below + `"`
+		}
+		return deletedFeedItem(key, version, `"itemType":"note"`+below)
+	}
+	fake := newDeletedFeedFake("/api/users/0")
+	fake.set("items", item(parent, 9, ""), item(target, 9, ""), item(moved, 9, parent), item(annotation, 9, moved), item(erased, 9, parent))
+	fake.set("items/trash")
+	fake.set("collections")
+	fake.set("searches")
+	routeLocalAPIToHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Zotero-Version", "10.0.10")
+		fake.ServeHTTP(w, r)
+	}))
+	base := "http://localhost:23119/api/users/0"
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	erasedTestSync(t, base, dbPath)
+
+	// Zotero moves the child to the other item, then the parent is deleted.
+	fake.set("items", item(target, 9, ""), item(moved, 11, target), item(annotation, 9, moved))
+	fake.mu.Lock()
+	fake.version = 11
+	fake.mu.Unlock()
+	db := erasedTestOpen(t, dbPath)
+	if err := db.ReapErasedItem(parent); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{parent, moved, annotation, erased} {
+		if deleted, err := db.PendingDeletion("items", key); err != nil || deleted {
+			t.Errorf("%s reads as a pending deletion: %v, %v", key, deleted, err)
+		}
+	}
+	if overdue, err := db.UnconfirmedDeletions(context.Background(), "items", time.Now().Add(time.Hour)); err != nil || len(overdue) != 0 {
+		t.Errorf("unconfirmed deletions = %v, %v; want none", overdue, err)
+	}
+
+	erasedTestSync(t, base, dbPath)
+	ids, err := db.ResourceIDs("items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ids[moved] || !ids[annotation] || ids[erased] || ids[parent] {
+		t.Errorf("mirrored: moved %v, its annotation %v, erased %v, parent %v; want the first two", ids[moved], ids[annotation], ids[erased], ids[parent])
+	}
+	if n, err := db.PendingWriteCount(); err != nil || n != 0 {
+		t.Errorf("pending writes = %d, %v; want every marker settled", n, err)
+	}
+}

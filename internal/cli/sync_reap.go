@@ -812,6 +812,9 @@ type reapProbe struct {
 type reapProbes struct {
 	byKey   map[string]*reapProbe
 	inTrash map[string]bool
+	// named are the absent collections a probed member still names on the
+	// plane: they are in the desktop's trash.
+	named map[string]bool
 }
 
 // forMember shares the deletion-marker check between classification and repair.
@@ -841,7 +844,7 @@ func (probes *reapProbes) forMember(db *store.Store, key string) (*reapProbe, er
 // touched without confirmation.
 func classifyAbsentCollections(ctx context.Context, c syncHTTPClient, db *store.Store, absent []string, out *incrementalReapOutcome) (confirmed, spared []string, probes *reapProbes) {
 	sort.Strings(absent)
-	probes = &reapProbes{byKey: map[string]*reapProbe{}, inTrash: map[string]bool{}}
+	probes = &reapProbes{byKey: map[string]*reapProbe{}, inTrash: map[string]bool{}, named: map[string]bool{}}
 	guarded, err := db.KeysWithCollections(ctx, "items-trash", absent)
 	if err != nil {
 		// The trash-row guard is lost; lifecycle arbitration in the normal
@@ -917,6 +920,7 @@ func classifyAbsentCollections(ctx context.Context, c syncHTTPClient, db *store.
 				// erased. Keep the row and every link; restore needs no
 				// repair because nothing was stripped.
 				spared = append(spared, id)
+				probes.named[id] = true
 			} else {
 				confirmed = append(confirmed, id)
 			}

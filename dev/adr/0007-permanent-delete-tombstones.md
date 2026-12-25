@@ -638,10 +638,13 @@ or drops a row):
   listing has no edit-stable order, so a walk of more than one page skipped the
   sweep, and no other pass removes an erased saved search on the desktop.
   Decision 6's `format=keys` fallback now applies to them as it does to items.
-  Collections keep the skip: the incremental reconciliation removes an erased
-  collection after it has repaired the members. A full pass with a verified
-  collection listing removes a collection that mirrored items name only after
-  the items pass, and keeps it if that pass failed.
+  It applies to collections of more than one page too (ADR 0013, amendment
+  2026-12-25). A full pass with a verified collection listing removes a
+  collection that mirrored items name only after the items pass, and keeps it
+  if that pass failed. If items still name it then, one member is read by key.
+  A member that still names it shows the desktop trash, and the row goes.
+  Otherwise the collection was erased during the run, and the row stays: the
+  incremental reconciliation removes it after it has repaired the members.
 - **2026-12-25 — desktop versions.** Decision 6 says that the desktop omits
   `Last-Modified-Version`. By its source it reports one on every list: Zotero 7
   and 9 the synced library version, which local edits do not change, Zotero 10

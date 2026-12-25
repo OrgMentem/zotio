@@ -155,7 +155,7 @@ type syncFullObservation struct {
 // holdCollectionsWithMembers adds the mirrored collections that listed lacks to
 // it if mirrored items still name them. The items pass of the same --full run
 // refreshes those items; until it has, the row is what makes a later sync repair
-// them. reapHeldCollections removes the row then.
+// them. reapHeldCollections then removes the rows.
 func holdCollectionsWithMembers(ctx context.Context, db *store.Store, listed map[string]bool) error {
 	obs, _ := ctx.Value(syncFullObservationContextKey{}).(*syncFullObservation)
 	if obs == nil {
@@ -187,16 +187,29 @@ func holdCollectionsWithMembers(ctx context.Context, db *store.Store, listed map
 	return nil
 }
 
-// reapHeldCollections removes the held collections once every item was read, and
-// reports whether it kept them instead.
-func reapHeldCollections(ctx context.Context, db *store.Store, held []string, itemsListed bool) (kept bool, err error) {
+// reapHeldCollections removes the held collections once every item was read,
+// and reports whether it left work to a later sync. A collection that items
+// still name is probed first: a live member that names it shows the desktop's
+// trash, which the listing leaves out. Otherwise it was erased after the items
+// were read, or that is unproven, and its row is what makes the next sync probe
+// it and repair the members.
+func reapHeldCollections(ctx context.Context, c syncHTTPClient, db *store.Store, held []string, itemsListed bool) (incomplete bool, err error) {
+	var out incrementalReapOutcome
 	if !itemsListed {
-		var out incrementalReapOutcome
 		out.warn(ctx, "items", "a deleted collection was kept because items did not sync completely, so member links still name it; run `"+syncCommandFor("zotio sync")+"` (which includes items) to repair them and drop it")
 		return true, nil
 	}
+	_, _, probes := classifyAbsentCollections(ctx, c, db, held, &out)
 	reaped := 0
 	for _, key := range held {
+		var members []string
+		if members, err = db.KeysWithCollections(ctx, "items", []string{key}); err != nil {
+			err = fmt.Errorf("collections: reading the members of a deleted collection: %w", err)
+			break
+		}
+		if len(members) > 0 && !probes.named[key] {
+			continue
+		}
 		if err = db.ReapResource("collections", key); err != nil {
 			err = fmt.Errorf("collections: reaping deleted rows: %w", err)
 			break
@@ -205,7 +218,7 @@ func reapHeldCollections(ctx context.Context, db *store.Store, held []string, it
 	}
 	syncChangeTrackerFrom(ctx).addDeleted("collections", reaped)
 	recordSyncReaped(ctx, "collections", "full_pass", reaped)
-	return err != nil, err
+	return out.incomplete || err != nil, err
 }
 
 // recordSyncFullObservation keeps the key set of a swept item listing. Only

@@ -5,6 +5,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -178,5 +179,33 @@ func TestIduInitHumanReportPrintsHealthVerdictOnce(t *testing.T) {
 	}
 	if got := strings.Count(stdout.String(), report.HealthVerdict); got != 1 {
 		t.Fatalf("health verdict %q printed %d times, want once:\n%s", report.HealthVerdict, got, stdout.String())
+	}
+}
+
+// A mirror of another library without a completed items pass still needs the
+// first sync, and its refusal is exit 9 here as everywhere else.
+func TestInitFirstSyncKeepsTheLibraryRefusal(t *testing.T) {
+	iduInitEnv(t)
+	fake := newDeletedFeedFake("/users/0")
+	openLibrary(fake, librarySyncSecond, 40, 1000, 1)
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	db := erasedTestOpen(t, helpersTestDefaultDBPath(t, "zotio"))
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{json.RawMessage(librarySyncObject(librarySyncFirst, 0, 10, `"itemType":"book"`).raw)}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{Use: "init"}
+	cmd.SetContext(context.Background())
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+
+	report, err := runInit(cmd, &rootFlags{noInput: true, yes: true, timeout: 5 * time.Second}, false)
+
+	requireLibraryRefusal(t, err, "users/555", "users/777")
+	for _, step := range report.Steps {
+		if step.Step == initStepSync && !strings.Contains(step.Remediation, "zotio init") {
+			t.Errorf("sync remediation = %q, want no API error advice", step.Remediation)
+		}
 	}
 }
