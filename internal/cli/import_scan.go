@@ -466,7 +466,7 @@ const (
 
 const (
 	pdfDOIContextBytes = 256
-	pdfMaxDOIs         = 50_000
+	pdfMaxDOIs         = 5_000
 )
 
 var (
@@ -493,7 +493,8 @@ type pdfDOIPicker struct {
 	// other is set when links, or Crossmark buttons, name more than one DOI, so
 	// none of them can be told apart as the paper's own.
 	other bool
-	// seen counts the DOIs examined; a real paper cites some hundreds.
+	// seen counts the DOIs examined; a real paper cites some hundreds, and
+	// ranking one runs several expressions over its context.
 	seen int
 }
 
@@ -545,10 +546,13 @@ var pdfTextShowOperatorRE = regexp.MustCompile(`\)[ \t\r\n\f\x00]*Tj|\][ \t\r\n\
 // object stream holds dictionaries whose strings (a link's /URI) must keep
 // their context to be ranked as links.
 func (p *pdfDOIPicker) scanStream(dict, data []byte) {
+	if p.seen >= pdfMaxDOIs {
+		return
+	}
 	// A page may spread one text object over several /Contents streams, so
 	// any non-object stream that shows text is joined.
 	contentStream := !bytes.Contains(dict, []byte("/ObjStm")) && !bytes.Contains(dict, []byte("/XRef")) &&
-		pdfTextShowOperatorRE.Match(data)
+		(bytes.Contains(data, []byte("Tj")) || bytes.Contains(data, []byte("TJ"))) && pdfTextShowOperatorRE.Match(data)
 	if !contentStream {
 		p.scanBytes(data, pdfDOIRankLink)
 		return
@@ -597,10 +601,10 @@ func (p *pdfDOIPicker) scanBytes(data []byte, worst int) {
 	if !p.init {
 		p.rank, p.init = pdfDOIRankNone, true
 	}
-	data = pdfUnescape(data)
 	if p.seen >= pdfMaxDOIs {
 		return
 	}
+	data = pdfUnescape(data)
 	for _, loc := range doiScanRE.FindAllIndex(data, pdfMaxDOIs-p.seen) {
 		p.seen++
 		from := loc[0] - pdfDOIContextBytes
@@ -683,6 +687,10 @@ func pdfLinkIsDOIResolver(before []byte) bool {
 }
 
 func pdfDOIRankOf(before []byte) int {
+	// Each context below holds one of these words, and most text holds none.
+	if lower := bytes.ToLower(before); !bytes.Contains(lower, []byte("doi")) && !bytes.Contains(lower, []byte("/uri")) {
+		return pdfDOIRankBare
+	}
 	switch {
 	case pdfDOIMetadataContext.Match(before):
 		return pdfDOIRankMetadata

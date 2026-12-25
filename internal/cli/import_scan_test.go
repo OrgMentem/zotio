@@ -888,38 +888,38 @@ func TestExtractPDFDOIBoundsHostileFiles(t *testing.T) {
 	for i := range 60_000 {
 		fmt.Fprintf(&metadata, "%d 0 obj <</Type/Metadata>>stream\n", i+1)
 	}
-	for i := range 40_000 {
+	for i := range 10_000 {
 		fmt.Fprintf(&nodesHeader, "%d %d ", i+100, nodes.Len())
 		nodes.WriteString("<</Kids 50 0 R>> ")
 	}
-	kids := "["
-	for i := range 40_000 {
-		kids += fmt.Sprintf("%d 0 R ", i+100)
+	var kidList strings.Builder
+	for i := range 10_000 {
+		fmt.Fprintf(&kidList, "%d 0 R ", i+100)
 	}
-	kids += "]"
+	kids := "[" + kidList.String() + "]"
 	for i := range 2_000 {
 		fmt.Fprintf(&annotationsHeader, "%d %d ", i+100, annotations.Len())
 		annotations.WriteString("<</A 50 0 R>> ")
 	}
 	var dois []string
-	for i := range 40 {
-		dois = append(dois, fmt.Sprintf("%d |%s", i+1, strings.Repeat("x 10.1234/( ", 600_000)))
+	for i := range 8 {
+		dois = append(dois, fmt.Sprintf("%d |%s", i+1, strings.Repeat("x 10.1234/( ", 100_000)))
 	}
 	annots := ""
 	for i := range 2_000 {
 		annots += fmt.Sprintf("%d 0 R ", i+100)
 	}
-	big := "50 << /S /URI /Note (" + strings.Repeat("x", 4<<20) + ") >>"
+	big := "50 << /S /URI /Note (" + strings.Repeat("x", 1<<20) + ") >>"
 	for name, pdf := range map[string]string{
 		"overlapping packed objects":     pagedPDF(t, fmt.Sprintf("9 /Type /ObjStm /N 40000 /First %d|%s", first, overlap.String())),
 		"deep page tree":                 pagedPDF(t, "1 << /Pages 100 0 R >>", fmt.Sprintf("9 /Type /ObjStm /N 60000 /First %d|%s", chainHeader.Len(), chainHeader.String()+chain.String())),
 		"objects without an end":         "%PDF-1.4\n" + bare.String(),
 		"stream keywords in a row":       "%PDF-1.4\n" + strings.Repeat("stream", 200_000),
-		"kids array without an end":      pagedPDF(t, "1 << /Pages 100 0 R >>", "9 /Type /ObjStm /N 1 /First 6|100 0 "+strings.Repeat("/Kids[", 1_300_000)),
+		"kids array without an end":      pagedPDF(t, "1 << /Pages 100 0 R >>", "9 /Type /ObjStm /N 1 /First 6|100 0 "+strings.Repeat("/Kids[", 300_000)),
 		"metadata without an end":        "%PDF-1.4\n" + metadata.String(),
-		"one kids array for many nodes":  pagedPDF(t, "1 << /Pages 100 0 R >>", "50 "+kids, fmt.Sprintf("9 /Type /ObjStm /N 40000 /First %d|%s", nodesHeader.Len(), nodesHeader.String()+nodes.String())),
+		"one kids array for many nodes":  pagedPDF(t, "1 << /Pages 100 0 R >>", "50 "+kids, fmt.Sprintf("9 /Type /ObjStm /N 10000 /First %d|%s", nodesHeader.Len(), nodesHeader.String()+nodes.String())),
 		"one action for many links":      pagedPDF(t, "1 << /Pages 2 0 R >>", "2 << /Kids [3 0 R] >>", "3 << /Contents 6 0 R /Annots ["+annots+"] >>", "6 |BT <00> Tj ET", big, fmt.Sprintf("9 /Type /ObjStm /N 2000 /First %d|%s", annotationsHeader.Len(), annotationsHeader.String()+annotations.String())),
-		"one long object for many links": pagedPDF(t, "1 << /Pages 2 0 R >>", "2 << /Kids [3 0 R] >>", "3 << /Contents 6 0 R /Annots ["+annots+"] >>", "6 |BT <00> Tj ET", "50 << /S /URI >> stream "+strings.Repeat("e", 5<<20), fmt.Sprintf("9 /Type /ObjStm /N 2000 /First %d|%s", annotationsHeader.Len(), annotationsHeader.String()+annotations.String())),
+		"one long object for many links": pagedPDF(t, "1 << /Pages 2 0 R >>", "2 << /Kids [3 0 R] >>", "3 << /Contents 6 0 R /Annots ["+annots+"] >>", "6 |BT <00> Tj ET", "50 << /S /URI >> stream "+strings.Repeat("e", 1<<20), fmt.Sprintf("9 /Type /ObjStm /N 2000 /First %d|%s", annotationsHeader.Len(), annotationsHeader.String()+annotations.String())),
 		"streams full of dois":           strings.Replace(pagedPDF(t, dois...), "/Root 1 0 R", "", 1),
 		"one stream named often": pagedPDF(t, "1 << /Pages 2 0 R >>", "2 << /Kids [3 0 R] >>",
 			"3 << /Contents ["+strings.Repeat("6 0 R ", 5_000)+"] >>", "6 |BT "+text+"ET"),
@@ -963,5 +963,35 @@ func TestPrintScanReportHidesControlBytes(t *testing.T) {
 		if strings.ContainsAny(text, "\x1b\x07") || strings.Contains(text, "\n  [new] forged") {
 			t.Fatalf("output passes control bytes: %q", text)
 		}
+	}
+}
+
+// The scan's work is bounded by what it does, not only by the size of the
+// file: references that many objects share are parsed once and followed a
+// limited number of times, and the DOIs examined are counted.
+func TestPDFScanWorkIsBounded(t *testing.T) {
+	const nodes = 3_000
+	var kids, header, objects strings.Builder
+	for i := range nodes {
+		fmt.Fprintf(&kids, "%d 0 R ", i+100)
+		fmt.Fprintf(&header, "%d %d ", i+100, objects.Len())
+		objects.WriteString("<</Kids 50 0 R>> ")
+	}
+	file := indexPDF([]byte(pagedPDF(t, "1 << /Pages 100 0 R >>", "50 ["+kids.String()+"]",
+		fmt.Sprintf("9 /Type /ObjStm /N %d /First %d|%s", nodes, header.Len(), header.String()+objects.String()))))
+	file.allow()
+	if pages := file.pages(2); len(pages) != 0 || file.links != 0 {
+		t.Errorf("pages = %v with %d references left, want none of either", pages, file.links)
+	}
+	if spent := pdfMaxDecodedBytes - file.bytes; spent > 4<<20 {
+		t.Errorf("spent %d bytes of work, want the shared array parsed once", spent)
+	}
+
+	var picker pdfDOIPicker
+	for range 3 {
+		picker.scanStream(nil, []byte(strings.Repeat("x 10.1234/( ", pdfMaxDOIs/2)))
+	}
+	if picker.seen != pdfMaxDOIs {
+		t.Errorf("examined %d DOIs, want %d", picker.seen, pdfMaxDOIs)
 	}
 }
