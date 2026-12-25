@@ -63,6 +63,10 @@ API must be enabled (Settings → Advanced → "Allow other applications…").`,
 					"path":           path,
 				}, flags)
 			}
+			if isTerminal(cmd.OutOrStdout()) {
+				// A pipe needs the exact path; a terminal must not act on it.
+				path = sanitizeForTerminal(path)
+			}
 			fmt.Fprintln(cmd.OutOrStdout(), path)
 			return nil
 		},
