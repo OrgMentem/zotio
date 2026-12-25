@@ -677,7 +677,7 @@ func syncTagSnapshot(ctx context.Context, c syncVersionHeaderHTTPClient, db *sto
 	if err != nil {
 		return failTagSnapshot(ctx, db, err, started)
 	}
-	syncChangeTrackerFrom(ctx).addDeleted(reaped)
+	syncChangeTrackerFrom(ctx).addDeleted("tags", reaped)
 	if humanFriendly && reaped > 0 {
 		fmt.Fprintf(os.Stderr, "  reaped %d tags row(s) for tags that no longer exist\n", reaped)
 	}

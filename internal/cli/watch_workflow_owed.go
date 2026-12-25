@@ -32,6 +32,15 @@ type watchWorkflowOwed struct {
 	// committed that nobody counted. It owes a run exactly as a counted change
 	// does.
 	Unknown bool
+	// External means another zotio process synced changes to a watched resource
+	// since Seen was recorded.
+	External bool
+	// Seen holds the mirror's sync change marks this obligation accounts for
+	// (store.SyncChangeMarksContext). It outlives the obligation: a cleared
+	// marker keeps it, so the next cycle can tell what another process synced
+	// in between. nil means no earlier cycle recorded one; that cycle has no
+	// baseline to compare with and only records it.
+	Seen map[string]string
 	// RunID names the workflow run the obligation is handed to. It is recorded
 	// before the run starts, so a crash after the run completed but before the
 	// marker was cleared can find the completed run and clear the marker
@@ -40,7 +49,30 @@ type watchWorkflowOwed struct {
 }
 
 func (o watchWorkflowOwed) changed() bool {
-	return o.Upserted > 0 || o.Deleted > 0 || o.Unknown
+	return o.Upserted > 0 || o.Deleted > 0 || o.Unknown || o.External
+}
+
+// cleared is the obligation once its workflow run is done.
+func (o watchWorkflowOwed) cleared() watchWorkflowOwed {
+	return watchWorkflowOwed{Seen: o.Seen}
+}
+
+// observe accounts for the changes other processes synced to resources up to
+// marks.
+func (o *watchWorkflowOwed) observe(marks map[string]string, resources []string) {
+	if o.Seen != nil && syncChangeMarksDiffer(o.Seen, marks, resources) {
+		o.External = true
+	}
+	o.Seen = marks
+}
+
+// describe names the changes that wait for the workflow.
+func (o watchWorkflowOwed) describe() string {
+	text := fmt.Sprintf("%d upserted, %d deleted row(s)", o.Upserted, o.Deleted)
+	if o.External {
+		text += ", and changes that another zotio process synced"
+	}
+	return text
 }
 
 func (o *watchWorkflowOwed) add(summary *syncChangeSummary) {
@@ -58,8 +90,11 @@ type watchWorkflowOwedFile struct {
 	Upserted int    `json:"upserted"`
 	Deleted  int    `json:"deleted"`
 	Unknown  bool   `json:"unknown,omitempty"`
+	External bool   `json:"external,omitempty"`
 	InFlight bool   `json:"in_flight,omitempty"`
 	RunID    string `json:"run_id,omitempty"`
+	// Seen is always written: an empty map is a baseline, null is none.
+	Seen map[string]string `json:"seen"`
 }
 
 // watchWorkflowOwedPath keys the marker by mirror and workflow spec, so two
@@ -96,17 +131,19 @@ func loadWatchWorkflowOwed(path string) (watchWorkflowOwed, error) {
 		Upserted: file.Upserted,
 		Deleted:  file.Deleted,
 		Unknown:  file.Unknown || file.InFlight,
+		External: file.External,
 		RunID:    file.RunID,
+		Seen:     file.Seen,
 	}, nil
 }
 
 // saveWatchWorkflowOwed publishes the obligation, or removes the marker when
-// nothing is owed and no cycle is in flight. It runs under the installation
+// nothing is owed, no cycle is in flight and no change marks were seen. It runs under the installation
 // writer lock: the obligation is derived from the same mirror state sync
 // publishes.
 func saveWatchWorkflowOwed(cmd *cobra.Command, flags *rootFlags, path string, owed watchWorkflowOwed, inFlight bool) error {
 	return withInstallationWriterLock(cmd, flags, "watch workflow marker", func() error {
-		if !owed.changed() && !inFlight {
+		if !owed.changed() && !inFlight && owed.Seen == nil {
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("removing %s: %w", path, err)
 			}
@@ -118,7 +155,8 @@ func saveWatchWorkflowOwed(cmd *cobra.Command, flags *rootFlags, path string, ow
 			return nil
 		}
 		data, err := json.Marshal(watchWorkflowOwedFile{
-			Upserted: owed.Upserted, Deleted: owed.Deleted, Unknown: owed.Unknown, InFlight: inFlight, RunID: owed.RunID,
+			Upserted: owed.Upserted, Deleted: owed.Deleted, Unknown: owed.Unknown, External: owed.External,
+			InFlight: inFlight, RunID: owed.RunID, Seen: owed.Seen,
 		})
 		if err != nil {
 			return err

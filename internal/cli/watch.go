@@ -54,8 +54,10 @@ steps, and --data-source with --health-scope.
 
 Add --workflow-on-change to run the workflow only after a cycle that changed
 the mirror: a row stored, rewritten with different content, or reaped because
-its object no longer exists upstream. An unchanged cycle logs that it skipped
-the workflow. A cycle whose sync failed, or in which any resource failed, never
+its object no longer exists upstream. Changes to the watched resources that
+another zotio process synced since the last cycle count too. The first cycle of
+a workflow has no earlier cycle to compare with, so it counts only its own
+changes. An unchanged cycle logs that it skipped the workflow. A cycle whose sync failed, or in which any resource failed, never
 runs it; its changes wait for the next complete cycle, even when that cycle
 is a later watch process or --once run: the wait is recorded beside the local
 mirror and cleared only when the workflow runs.
@@ -135,6 +137,11 @@ preprint-check fix.`,
 			// a --once run or a restart inherits it instead of reading "library
 			// unchanged".
 			var owedPath string
+			watched := args
+			if len(watched) == 0 {
+				watched = defaultSyncResources()
+			}
+			watched = syncChangeResources(watched)
 			if workflowOnChange {
 				var pathErr error
 				if owedPath, pathErr = watchWorkflowOwedPath(workflowPath); pathErr != nil {
@@ -163,10 +170,10 @@ preprint-check fix.`,
 						}
 						if done {
 							completedRunID := pending.RunID
-							if err := acknowledgeWatchWorkflowRun(cmd, flags, workflowPath, owedPath, completedRunID); err != nil {
+							if err := acknowledgeWatchWorkflowRun(cmd, flags, workflowPath, owedPath, completedRunID, pending.cleared()); err != nil {
 								return fmt.Errorf("clearing the workflow marker of completed run %s: %w", completedRunID, err)
 							}
-							pending = watchWorkflowOwed{}
+							pending = pending.cleared()
 							fmt.Fprintf(watchStatus(cmd, flags), "[watch] workflow run %s had already completed; its marker is cleared without running it again\n", completedRunID)
 						} else if err := refuseIncompleteWorkflowRun(workflowPath, pending.RunID); err != nil {
 							return err
@@ -179,6 +186,11 @@ preprint-check fix.`,
 				var summary *syncChangeSummary
 				if workflowOnChange {
 					summary = &syncChangeSummary{}
+					marks, err := readSyncChangeMarks(ctx)
+					if err != nil {
+						return err
+					}
+					pending.observe(marks, watched)
 					// Recorded before the sync can commit a row, so a kill inside
 					// the cycle still leaves the obligation behind.
 					if err := saveWatchWorkflowOwed(cmd, flags, owedPath, pending, true); err != nil {
@@ -194,6 +206,14 @@ preprint-check fix.`,
 				now := time.Now().UTC()
 				if summary != nil {
 					pending.add(summary)
+					// The summary counts this cycle's own sync, so its marks
+					// are seen. Without a reading they count as another
+					// process's: an extra run, never a lost one.
+					if marks, marksErr := readSyncChangeMarks(context.WithoutCancel(ctx)); marksErr != nil {
+						err = errors.Join(err, marksErr)
+					} else {
+						pending.Seen = marks
+					}
 					if saveErr := saveWatchWorkflowOwed(cmd, flags, owedPath, pending, false); saveErr != nil {
 						err = errors.Join(err, fmt.Errorf("recording the workflow marker: %w", saveErr))
 					}
@@ -212,8 +232,8 @@ preprint-check fix.`,
 						fmt.Fprintf(out, "[watch] %s workflow skipped: %s\n", now.Format(time.RFC3339), reason)
 					} else {
 						if summary != nil {
-							fmt.Fprintf(watchStatus(cmd, flags), "[watch] %s library changed: %d upserted, %d deleted row(s)\n",
-								now.Format(time.RFC3339), pending.Upserted, pending.Deleted)
+							fmt.Fprintf(watchStatus(cmd, flags), "[watch] %s library changed: %s\n",
+								now.Format(time.RFC3339), pending.describe())
 						}
 						// Never start a run after a stop: it would only leave
 						// a checkpoint behind.
@@ -241,11 +261,18 @@ preprint-check fix.`,
 							return fmt.Errorf("triggered workflow failed: %w", werr)
 						}
 						if owedPath != "" {
-							if ackErr := acknowledgeWatchWorkflowRun(cmd, flags, workflowPath, owedPath, runID); ackErr != nil {
+							// The lock is still held, so marks that moved during
+							// the run are the workflow's own syncs. They must not
+							// start it again.
+							if marks, marksErr := readSyncChangeMarks(context.WithoutCancel(ctx)); marksErr != nil {
+								fmt.Fprintf(cmd.ErrOrStderr(), "[watch] warning: a sync step of the workflow may run it once more: %v\n", marksErr)
+							} else {
+								pending.Seen = marks
+							}
+							if ackErr := acknowledgeWatchWorkflowRun(cmd, flags, workflowPath, owedPath, runID, pending.cleared()); ackErr != nil {
 								return fmt.Errorf("clearing the workflow marker (the next cycle finds the completed run and clears it without running it again): %w", ackErr)
 							}
 						}
-						pending = watchWorkflowOwed{}
 					}
 				}
 				return nil
@@ -323,7 +350,7 @@ preprint-check fix.`,
 	cmd.Flags().BoolVar(&healthCheckPreprints, "health-check-preprints", false, "With --health: also watch arXiv preprints for a published record each cycle (the items preprint-check lookups); a newly published preprint is reported once as a preprint_published finding")
 	cmd.Flags().StringVar(&healthPreprintRecheck, "health-preprint-recheck", "", "With --health-check-preprints: how long an unpublished answer is trusted before the preprint is looked up again (default 7d; e.g. 2w or 168h; at least 1h); published answers are kept")
 	cmd.Flags().StringVar(&workflowPath, "workflow", "", "Run this workflow after every successful sync; previews unless --yes, and failed applied runs require zotio workflow run <spec> --yes --resume")
-	cmd.Flags().BoolVar(&workflowOnChange, "workflow-on-change", false, "With --workflow: run it only after a complete sync cycle that stored, rewrote, or reaped mirror rows; unchanged cycles log a skip")
+	cmd.Flags().BoolVar(&workflowOnChange, "workflow-on-change", false, "With --workflow: run it only after a complete sync cycle that stored, rewrote, or reaped mirror rows, or that follows such a sync by another zotio process; unchanged cycles log a skip")
 
 	return cmd
 }
@@ -379,7 +406,11 @@ func watchWorkflowSkipReason(summary *syncChangeSummary, pending watchWorkflowOw
 	case summary == nil:
 		return ""
 	case !summary.Complete:
-		return fmt.Sprintf("sync incomplete (a resource or incremental repair failed); %d upserted and %d deleted row(s) wait for a complete cycle", pending.Upserted, pending.Deleted)
+		reason := fmt.Sprintf("sync incomplete (a resource or incremental repair failed); %d upserted and %d deleted row(s) wait for a complete cycle", pending.Upserted, pending.Deleted)
+		if pending.External {
+			reason += ", as do changes that another zotio process synced"
+		}
+		return reason
 	case !pending.changed():
 		return "library unchanged"
 	default:
@@ -389,11 +420,11 @@ func watchWorkflowSkipReason(summary *syncChangeSummary, pending watchWorkflowOw
 
 // acknowledgeWatchWorkflowRun retires run runID in the order
 // acknowledgeWorkflowRun documents: its leftover checkpoint, then the owed
-// marker, then the completion record. A failure to remove the completion record
+// marker (which becomes cleared), then the completion record. A failure to remove the completion record
 // is only reported: the run is acknowledged and the leftover record is harmless.
-func acknowledgeWatchWorkflowRun(cmd *cobra.Command, flags *rootFlags, specPath, owedPath, runID string) error {
+func acknowledgeWatchWorkflowRun(cmd *cobra.Command, flags *rootFlags, specPath, owedPath, runID string, cleared watchWorkflowOwed) error {
 	releaseErr, err := acknowledgeWorkflowRun(specPath, runID, flags.configPath, func() error {
-		return saveWatchWorkflowOwed(cmd, flags, owedPath, watchWorkflowOwed{}, false)
+		return saveWatchWorkflowOwed(cmd, flags, owedPath, cleared, false)
 	})
 	if releaseErr != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "[watch] warning: %v\n", releaseErr)

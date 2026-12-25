@@ -129,8 +129,8 @@ func TestWatchIdleUnlockAndMarkerReloadWatchtail(t *testing.T) {
 	if !strings.Contains(log.text(), "library changed: 7 upserted") || !strings.Contains(log.text(), "workflow preview") {
 		t.Fatalf("watch failed to reload the obligation: %s", log.text())
 	}
-	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("handled marker remains: %v", err)
+	if owed, err := loadWatchWorkflowOwed(marker); err != nil || owed.changed() || owed.RunID != "" {
+		t.Fatalf("handled marker still owes a run: %+v, %v", owed, err)
 	}
 }
 
@@ -161,7 +161,7 @@ func TestWatchMarkerFailureLoggedAndReturnedWatchtail(t *testing.T) {
 	}()
 	watchtailWaitLine(t, log, "cycle complete")
 	lock := watchtailAcquireIdle(t)
-	err = os.Mkdir(marker, 0o700)
+	err = errors.Join(os.Remove(marker), os.Mkdir(marker, 0o700))
 	if err == nil {
 		err = os.WriteFile(filepath.Join(marker, "keep"), []byte("occupied"), 0o600)
 	}

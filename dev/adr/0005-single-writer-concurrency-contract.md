@@ -287,6 +287,17 @@ claim distributed locking across machines, NFS, or iCloud-backed paths.
   `TestInstallationWriterLockHeldThroughSuccessfulLeafPreRun`,
   `TestExecuteRootInProcessReleasesStrandedWriterLock` and
   `TestNestedExecuteRootInProcessKeepsOuterWriterLock` pin these rules.
+- **2026-12-25 — every sync records which resources it changed.** Other writers
+  can sync between two watch cycles, and `watch --workflow-on-change` counted
+  only its own rows. Every sync run now tracks its changes and gives each changed
+  resource a new opaque mark in the mirror table `sync_changes`. The owed marker
+  keeps the marks its workflow has seen, also when nothing is owed, so it is no
+  longer removed after a run. Under the cycle's lock, watch compares them before
+  its own sync, adopts them after it, and adopts them again after a successful
+  workflow run: marks that move while the lock is held belong to the workflow.
+  A sync sets `in_flight` before it writes, so one that dies reads as a change:
+  an extra run, never a lost one. `sync_state.last_changed_at` was not used,
+  because it moves whenever a pass returns rows, and tags return on every pass.
 
 ## References
 

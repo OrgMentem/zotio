@@ -33,6 +33,7 @@ func (s *Store) migrateExtras(ctx context.Context, conn *sql.Conn) error {
 			schema_version TEXT NOT NULL,
 			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 		)`,
+		syncChangesTableSQL,
 	}
 	for _, m := range migrations {
 		if _, err := conn.ExecContext(ctx, m); err != nil {
