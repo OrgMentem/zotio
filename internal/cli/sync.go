@@ -2035,7 +2035,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 		checkRegression := !full && sinceVersion == 0 && effectiveSince > 0 && pagesFetched == 0
 		pageVersion := respVersion
 		if isPage && pageVersion == 0 && ((!versionFixed && libraryVersion == 0) || checkRegression) {
-			// The desktop omits Last-Modified-Version on list responses.
+			// The desktop reports no usable version for a library that never synced.
 			pageVersion = pageMaxObjectVersion(data)
 		}
 		comparisonVersion := pageVersion
@@ -2146,7 +2146,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("upserting batch for %s: %w", resource, err), Duration: time.Since(started)}
 		}
 
-		consumedTotal += len(items)
+		consumedTotal += len(toStore)
 		extractFailureTotal += extractFailures
 
 		// When a non-empty page yielded zero stored rows, the API
@@ -2335,7 +2335,13 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 	if completedNaturally {
 		// A resumed pass knows only the keys of this process, so it also
 		// refetches the prefix an earlier process stored.
-		moved := !listingVersionStable && keyParam != ""
+		//
+		// The library version of Zotero 7 and 9 ignores local edits, so on the
+		// desktop a stable one does not prove that a paged walk read one
+		// snapshot. A resumed pass has no such check: refetching its prefix
+		// would keep a capped first sync from ever finishing.
+		unprovenPages := pagesObserved > 1 && !resumed && isLocalZoteroAPI(c.Plane())
+		moved := (!listingVersionStable || unprovenPages) && keyParam != ""
 		if moved && !totals.known && listingVersion <= 0 {
 			// This plane reports neither Total-Results nor a version, so no
 			// walk can be verified and holding the checkpoint would hold it
@@ -2411,7 +2417,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 		// A stable order prevents edits from moving keys, but a delete plus
 		// an insert can shift offsets without changing Total-Results. Require
 		// an unchanged library version across pages, not object versions.
-		snapshotVerified := (pagesObserved == 1 || (listingVersion > 0 && listingVersionStable)) &&
+		snapshotVerified := !moved && (pagesObserved == 1 || (listingVersion > 0 && listingVersionStable)) &&
 			// Two stored spellings of a tag can answer as one name. One whole
 			// response whose count matches needs no distinct keys.
 			(isSchemaSyncResource(resource) || len(seenKeys) == totals.total || (tagListing && pagesObserved == 1))
@@ -2507,8 +2513,13 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 				})
 			}
 		} else if full && !orderVerified && storeResource == resource {
+			remedy := "use an API with sort=dateAdded support or a complete one-page listing"
+			if resource == "collections" {
+				// The incremental reconciliation repairs the members first.
+				remedy = "run `" + syncCommandFor("zotio sync") + "` to remove erased ones"
+			}
 			if humanFriendly {
-				fmt.Fprintf(os.Stderr, "warning: skipped reaping deleted %s rows because this API listing has no edit-stable order; use an API with sort=dateAdded support or a complete one-page listing\n", resource)
+				fmt.Fprintf(os.Stderr, "warning: skipped reaping deleted %s rows because this API listing has no edit-stable order; %s\n", resource, remedy)
 			} else {
 				emitSyncEvent(ctx, struct {
 					Event    string `json:"event"`
@@ -2519,7 +2530,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 					Event:    "sync_anomaly",
 					Resource: resource,
 					Reason:   "sweep_skipped_unstable_order",
-					Message:  "the API listing has no edit-stable order: no rows were reaped and no deletion markers were confirmed",
+					Message:  "the API listing has no edit-stable order: no rows were reaped and no deletion markers were confirmed; " + remedy,
 				})
 			}
 		} else if full && !snapshotVerified && storeResource == resource {
@@ -2554,7 +2565,11 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			if serr := db.RestartSyncCursorContext(ctx, resource, ""); serr != nil {
 				return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("restarting sync cursor for %s: %w", resource, serr), Duration: time.Since(started)}
 			}
-			incompleteReason = fmt.Sprintf("the listing moved during the walk and its unread objects were not fetched (%v); kept the previous checkpoint", unrecovered)
+			moved := "the listing moved during the walk"
+			if listingVersionStable {
+				moved = "nothing proved that the pages of the listing belong together"
+			}
+			incompleteReason = fmt.Sprintf("%s and its unread objects were not fetched (%v); kept the previous checkpoint", moved, unrecovered)
 			if !humanFriendly {
 				emitSyncEvent(ctx, struct {
 					Event    string `json:"event"`

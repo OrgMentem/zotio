@@ -640,3 +640,11 @@ or drops a row):
   Decision 6's `format=keys` fallback now applies to them as it does to items.
   Collections keep the skip: the incremental reconciliation removes an erased
   collection after it has repaired the members.
+- **2026-12-25 — desktop versions.** Decision 6 says that the desktop omits
+  `Last-Modified-Version`. By its source it reports one on every list: Zotero 7
+  and 9 the synced library version, which local edits do not change, Zotero 10
+  and later a local change counter that started at 0 with the upgrade. So a
+  stable version does not prove one snapshot on the desktop: a complete walk of
+  more than one page there also reads the key listing, stores what the walk did
+  not see, and sweeps from the listing. A version below the cursor makes `tail`
+  start again from the current records, as `sync` restarts its pass.

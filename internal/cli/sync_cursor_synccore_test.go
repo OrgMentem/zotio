@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -968,5 +969,75 @@ func TestSyncRejectedInitialPassRefusesMirrorConsumers(t *testing.T) {
 				t.Fatalf("partial-mirror consumer exit = %d (%v), output=%s; want precondition exit 9", ExitCode(err), err, out.String())
 			}
 		})
+	}
+}
+
+// Zotero 7 and 9 keep the library version through local edits, so a desktop
+// walk can miss a shifted item while the total and the version stay equal.
+func TestFullSyncOnTheDesktopKeepsItemShiftedDuringWalk(t *testing.T) {
+	for _, listingFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("key listing fails %t", listingFails), func(t *testing.T) { testShiftedDesktopWalk(t, listingFails) })
+	}
+}
+
+func testShiftedDesktopWalk(t *testing.T, listingFails bool) {
+	syncTestWithHumanFriendly(t, false)
+	indexes := make([]int, 101)
+	for i := range indexes {
+		indexes[i] = i
+	}
+	edited := false
+	routeLocalAPIToHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		start, _ := strconv.Atoi(q.Get("start"))
+		if start > 0 && !edited {
+			edited = true
+			indexes = append(slices.Delete(indexes, 3, 4), 101)
+		}
+		w.Header().Set("Last-Modified-Version", "60")
+		rows := make([]json.RawMessage, 0, len(indexes))
+		var keys []string
+		for _, i := range indexes {
+			if wanted := q.Get("itemKey"); wanted == "" || strings.Contains(wanted, synccoreKey(i)) {
+				rows = append(rows, synccoreItem(i, 60, "original"))
+				keys = append(keys, synccoreKey(i))
+			}
+		}
+		w.Header().Set("Total-Results", strconv.Itoa(len(rows)))
+		if q.Get("format") == "keys" {
+			if listingFails {
+				http.Error(w, "busy", http.StatusBadRequest)
+				return
+			}
+			_, _ = fmt.Fprint(w, strings.Join(keys, "\n"))
+			return
+		}
+		end := len(rows)
+		if limit, _ := strconv.Atoi(q.Get("limit")); limit > 0 {
+			end = min(start+limit, end)
+		}
+		_ = json.NewEncoder(w).Encode(rows[min(start, end):end])
+	}))
+	c := syncTestClient("http://localhost:23119/api/users/0")
+	db := syncTestOpenStore(t)
+	defer db.Close()
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{synccoreItem(100, 60, "original")}); err != nil {
+		t.Fatal(err)
+	}
+	if result := syncResource(context.Background(), c, db, "items", 0, true, 0, false); (result.Err != nil || result.Incomplete != "") != listingFails {
+		t.Fatalf("result = %+v, want an incomplete pass: %t", result, listingFails)
+	}
+	ids, err := db.ResourceIDs("items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listingFails {
+		if !ids[synccoreKey(100)] {
+			t.Error("an unproven walk removed a live item")
+		}
+		return
+	}
+	if !ids[synccoreKey(100)] || !ids[synccoreKey(101)] || ids[synccoreKey(3)] || len(ids) != 101 {
+		t.Errorf("mirror holds %d items; shifted %v, new %v, removed %v", len(ids), ids[synccoreKey(100)], ids[synccoreKey(101)], ids[synccoreKey(3)])
 	}
 }
