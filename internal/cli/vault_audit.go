@@ -57,7 +57,7 @@ as unscoped_library when the vault also holds another library's notes.
 
 Run 'zotio library health --for vault' first. A note filename comes from the citation
 key, so a missing or duplicated citekey renames or collides notes on the next
-'vault push'; this audit only sees the damage afterwards.`,
+'vault sync'; this audit only sees the damage afterwards.`,
 		Args:        cobra.NoArgs,
 		Annotations: map[string]string{"mcp:read-only": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
