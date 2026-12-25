@@ -6,6 +6,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1262,6 +1263,17 @@ func bibcheckItemsByCiteKey(items []citekeyItem) map[string][]citekeyItem {
 		}
 		byCiteKey[item.CiteKey] = append(byCiteKey[item.CiteKey], item)
 	}
+	// Word and LibreOffice follow a merge: a field that cites a merged item
+	// means the item that replaced it.
+	merged := make(map[string][]citekeyItem)
+	for _, item := range items {
+		for _, old := range item.Replaces {
+			if _, live := byCiteKey[zoteroFieldKeyPrefix+old]; !live {
+				merged[zoteroFieldKeyPrefix+old] = append(merged[zoteroFieldKeyPrefix+old], item)
+			}
+		}
+	}
+	maps.Copy(byCiteKey, merged)
 	for citeKey := range byCiteKey {
 		matches := byCiteKey[citeKey]
 		sort.Slice(matches, func(i, j int) bool { return citekeyItemLess(matches[i], matches[j]) })

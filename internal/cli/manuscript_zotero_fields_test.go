@@ -472,3 +472,46 @@ func TestZoteroFieldsStrictOpenXMLDocx(t *testing.T) {
 		t.Fatalf("keys = %v", keys)
 	}
 }
+
+// Word and LibreOffice resolve a citation of a merged item to the item that
+// replaced it, and a refresh appends that item's URI after the old one.
+func TestZoteroFieldsFollowAMerge(t *testing.T) {
+	home := bibcheckIsolatedHome(t)
+	item := func(key, relations string) json.RawMessage {
+		return json.RawMessage(`{"key":"` + key + `","version":1,"library":{"type":"user","id":1},"data":{"key":"` + key + `","itemType":"book","title":"T","relations":` + relations + `}}`)
+	}
+	cliTestSeedItemsStore(t, []json.RawMessage{
+		item("KEPT2222", `{"dc:replaces":["http://zotero.org/users/1/items/GONE3333","http://zotero.org/users/1/items/LIVE4444","http://zotero.org/groups/9/items/FRGN5555"]}`),
+		item("LIVE4444", `{}`),
+		item("TWIN6666", `{"dc:replaces":"http://zotero.org/users/1/items/BOTH7777"}`),
+		json.RawMessage(`{"key":"LOCL9999","version":0,"library":{"type":"user","id":0},"data":{"key":"LOCL9999","itemType":"book","title":"T","relations":{"dc:replaces":"http://zotero.org/users/local/aBcD1234/items/GONE9999"}}}`),
+		item("TWIN8888", `{"dc:replaces":"http://zotero.org/users/1/items/BOTH7777"}`),
+	})
+	user := func(key string) string { return "http://zotero.org/users/1/items/" + key }
+	path := zfDocx(t, home, "merged.docx",
+		zfDocxField(zfCode(user("GONE3333")), 1),
+		zfDocxField(strings.Replace(zfCode(user("GONE3333")), `GONE3333"]`, `GONE3333","`+user("KEPT2222")+`"]`, 1), 1),
+		zfDocxField(zfCode(user("LIVE4444")), 1),
+		zfDocxField(zfCode(user("FRGN5555")), 1),
+		zfDocxField(zfCode("http://zotero.org/users/local/aBcD1234/items/GONE9999"), 1),
+		zfDocxField(zfCode(user("BOTH7777")), 1))
+	report, _, err := runBibcheckJSON(t, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, key := range report.Keys {
+		got[key.CiteKey] = key.Status + " " + key.ItemKey
+	}
+	for key, want := range map[string]string{
+		"zotero:GONE3333": "ok KEPT2222",
+		"zotero:LIVE4444": "ok LIVE4444", // a live item wins over a stale link
+		"zotero:GONE9999": "ok LOCL9999",
+		"zotero:FRGN5555": "unknown ", // replaced in another library
+		"zotero:BOTH7777": "ambiguous ",
+	} {
+		if got[key] != want {
+			t.Errorf("%s = %q, want %q", key, got[key], want)
+		}
+	}
+}
