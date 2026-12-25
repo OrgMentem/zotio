@@ -82,6 +82,13 @@ func InverseOps(entry JournalEntry) (inverse []Op, refused []ReversalRefusal) {
 		}
 		if op.Status != "applied" && !ConfirmedCreate(op) {
 			if detail, ok := op.Reason.(map[string]any); ok && detail["committed"] == true {
+				if op.Kind == "duplicate_merge_partial" {
+					refused = append(refused, ReversalRefusal{
+						OpID: op.ID, Key: op.Key, Kind: op.Kind,
+						Reason: fmt.Sprintf("a merge cannot be undone; it stopped part way: %v", detail["message"]),
+					})
+					continue
+				}
 				if detail["outcome"] == "unknown" {
 					refused = append(refused, ReversalRefusal{
 						OpID: op.ID, Key: op.Key, Kind: op.Kind,
