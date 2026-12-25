@@ -1152,7 +1152,7 @@ func loadVaultNoteSet(outDir string) (vaultNoteSet, error) {
 		return nil
 	})
 	if err != nil {
-		return set, fmt.Errorf("reading vault dir: %w", err)
+		return set, inputFileErr(fmt.Errorf("reading vault dir: %w", err))
 	}
 	set.walk = walk
 	sort.Slice(set.notes, func(i, j int) bool { return set.notes[i].path < set.notes[j].path })

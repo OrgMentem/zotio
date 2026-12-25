@@ -150,7 +150,7 @@ func auditVaultNotes(cmd *cobra.Command, flags *rootFlags, outDir string) (vault
 		return nil
 	})
 	if err != nil {
-		return report, err
+		return report, inputFileErr(err)
 	}
 	if len(walk.unreadable) > 0 {
 		return report, walk.unreadable[0]

@@ -1709,6 +1709,9 @@ func runRetractedItem(ctx context.Context, db localQueryStore, hc *healthContext
 
 	httpClient := &http.Client{Timeout: enrichTimeout(hc.flags.timeout)}
 	if err := probeCrossrefRetractionAPI(ctx, httpClient); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, nil, ctxErr
+		}
 		return nil, &healthSkip{
 			Kind:         "retracted_item",
 			Precondition: "external_crossref",

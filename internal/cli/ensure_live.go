@@ -141,6 +141,9 @@ func ensureLive(cmd *cobra.Command, flags *rootFlags, launch bool) error {
 	if localAPIReachable(c) {
 		return printEnsureLiveReachable(cmd, flags)
 	}
+	if err := cmd.Context().Err(); err != nil {
+		return err
+	}
 	if !launch {
 		return preconditionErr(fmt.Errorf("Zotero desktop / local API not reachable; pass --launch to start it, or open Zotero and enable Settings -> Advanced -> 'Allow other applications to communicate with Zotero'"))
 	}

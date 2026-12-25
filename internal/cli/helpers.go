@@ -2083,6 +2083,8 @@ func errorKindForCode(code int) string {
 		return "timeout"
 	case 15:
 		return "stuck"
+	case exitInterrupted:
+		return "interrupted"
 	default:
 		return "general"
 	}

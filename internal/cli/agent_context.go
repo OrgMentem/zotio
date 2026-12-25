@@ -131,7 +131,7 @@ func agentContextExitCodes() []agentContextExitCode {
 	}{
 		{0, "ok", "Success."},
 		{1, "general", "Unclassified failure."},
-		{2, "", "Usage error: bad flag value, bad argument count, invalid key, mutually exclusive flags."},
+		{2, "", "Usage error: bad flag value, bad argument count, invalid key, mutually exclusive flags, missing input file."},
 		{3, "", "Not found: the key or name does not exist."},
 		{4, "", "Authentication failed or no Web API key."},
 		{5, "", "Upstream error: the Zotero API or a provider failed."},
@@ -143,6 +143,7 @@ func agentContextExitCodes() []agentContextExitCode {
 		{13, "", "Partial: part of a write applied and part failed for a non-conflict reason, or part of a read was unreadable."},
 		{14, "", "Timed out: a bounded wait ended before the condition held. Wait again."},
 		{15, "stuck", "Zotero is open but stuck: its connector cannot take requests."},
+		{exitInterrupted, "", "Interrupted: Ctrl-C, SIGTERM or SIGHUP stopped the run. A write that landed in part exits 13 instead."},
 	}
 	out := make([]agentContextExitCode, 0, len(rows))
 	for _, r := range rows {

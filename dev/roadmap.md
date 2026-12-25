@@ -178,7 +178,7 @@ run-local sequence, so agents/CI can diff):
 4   auth required                 13  incomplete (part of a write or a read failed)
 5   upstream API error            14  timed out (`desktop wait`)
 7   rate limited                  15  Zotero open but its connector is hung or off
-10  config error
+10  config error                  130 interrupted (Ctrl-C, SIGTERM, SIGHUP)
 ```
 
 **Mutation envelope** stays the shipped `internal/cli/mutate.go` shape (plan/result, gates,

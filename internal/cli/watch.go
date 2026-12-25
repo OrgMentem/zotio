@@ -279,7 +279,7 @@ preprint-check fix.`,
 			}
 
 			if once {
-				return runCycle(cmd.Context())
+				return withCancelCause(cmd.Context(), runCycle(cmd.Context()))
 			}
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)

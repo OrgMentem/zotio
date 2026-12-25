@@ -54,7 +54,7 @@ wins over --yes.`,
 			httpClient := &http.Client{Timeout: enrichTimeout(flags.timeout)}
 			item, source, err := buildImportItemFromURL(cmd.Context(), httpClient, rawURL)
 			if err != nil {
-				return err
+				return withCancelCause(cmd.Context(), err)
 			}
 			addImportCollection(item, flagCollection)
 

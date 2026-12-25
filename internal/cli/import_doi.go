@@ -144,7 +144,7 @@ wins over --yes.`,
 
 			item, err := fetchDOIItem(cmd, flags.timeout, doi)
 			if err != nil {
-				return err
+				return providerErr(err)
 			}
 			addImportCollection(item, flagCollection)
 

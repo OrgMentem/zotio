@@ -176,6 +176,9 @@ drawn with hex-encoded glyphs and scanned PDFs may report "unidentified".`,
 				}
 				results = append(results, result)
 			}
+			if err := cmd.Context().Err(); err != nil {
+				return err
+			}
 			return finishScanReport(cmd, results, len(pdfs), args[0], warnings, flags)
 		},
 	}

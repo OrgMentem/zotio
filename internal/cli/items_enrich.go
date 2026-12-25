@@ -672,7 +672,7 @@ Providers, partial results and the lookup cache:
 				warnings = append(warnings, w)
 			}
 			env.Warnings = append(env.Warnings, warnings...)
-			// A run stopped by its caller reports the cancellation (exit 1),
+			// A run stopped by its caller reports the cancellation (exit 130),
 			// not the work-queue read or lookups it cut short as an upstream
 			// failure, unless part of the plan already landed.
 			if ctxErr := cmd.Context().Err(); ctxErr != nil && (env.Result == nil || env.Result.Summary.Applied == 0) {

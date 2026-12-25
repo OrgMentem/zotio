@@ -285,10 +285,10 @@ Explicit flags always win over profile values; profile values win over defaults.
 |------|---------|
 | 0 | Success |
 | 1 | General error: anything without a typed code, a write conflict, or a write where nothing applied for different reasons |
-| 2 | Usage error: bad flag value, wrong argument count, invalid key, invalid enum or limit, mutually exclusive flags; also a `which` miss and `--dry-run` on `sync`/`watch`/`tail`/`init`/`workflow archive` |
+| 2 | Usage error: bad flag value, wrong argument count, invalid key, invalid enum or limit, mutually exclusive flags, missing input file; also a `which` miss and `--dry-run` on `sync`/`watch`/`tail`/`init`/`workflow archive` |
 | 3 | Resource not found: the key or name does not exist |
 | 4 | Authentication required |
-| 5 | API error (upstream issue) |
+| 5 | API error (upstream issue), or a metadata provider that `import` cannot reach |
 | 7 | Rate limited (wait and retry) |
 | 9 | Precondition unmet: unsynced store, Zotero or the Web API unreachable when required, a writer lock is held, or the journal could not record a write that landed (the run held back its later writes; the writes it lists as applied landed, so read them before retrying) |
 | 10 | Config error |
@@ -297,6 +297,7 @@ Explicit flags always win over profile values; profile values win over defaults.
 | 13 | Incomplete — part of a write applied and part failed for a non-conflict reason, or part of a read was unreadable; reconcile before retrying |
 | 14 | Timed out — `desktop wait --timeout` ended before Zotero's connector answered; wait again |
 | 15 | Zotero is open but its connector is hung or off (`desktop wait`); tell the user rather than wait |
+| 130 | Interrupted: Ctrl-C, SIGTERM or SIGHUP stopped the run (a write that landed in part exits 13; `watch` and `tail` in follow mode stop with 0) |
 
 `zotio agent-context --json` lists the same codes under `exit_codes`.
 

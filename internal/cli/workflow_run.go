@@ -223,6 +223,7 @@ A key the runner does not know is refused with exit 2 before any step runs.
 				MaxChanges:       workflowRunMaxChanges(flags),
 				VarOverrides:     varOverrides,
 			})
+			err = withCancelCause(cmd.Context(), err)
 			if len(report.Steps) > 0 {
 				if renderErr := renderWorkflowRunReport(cmd, flags, report); renderErr != nil && err == nil {
 					return renderErr
@@ -506,7 +507,7 @@ func loadWorkflowRunSpecFile(path string, resume bool) (workflowRunSpec, []byte,
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return workflowRunSpec{}, nil, "", fmt.Errorf("workflow spec file %q does not exist", path)
+			return workflowRunSpec{}, nil, "", usageErr(fmt.Errorf("workflow spec file %q does not exist", path))
 		}
 		return workflowRunSpec{}, nil, "", fmt.Errorf("read workflow spec %q: %w", path, err)
 	}

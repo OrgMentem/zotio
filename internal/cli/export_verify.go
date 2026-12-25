@@ -71,7 +71,7 @@ Version-only changes are reported as touched and do not fail --fail-on-drift.`,
 			lockPath := args[0]
 			lf, err := readExportLockfile(lockPath)
 			if err != nil {
-				return err
+				return inputFileErr(err)
 			}
 
 			current, err := readSnapshotVerify(cmd, flags, lf)
