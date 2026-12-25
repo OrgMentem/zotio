@@ -353,9 +353,9 @@ func renderImportPreview(cmd *cobra.Command, flags *rootFlags, env mutation.Enve
 			shown++
 			r := batch.plan.order[pos]
 			data, _ := json.Marshal(batch.recs[r].body)
-			text := string(data)
-			if len(text) > 100 {
-				text = text[:100] + "…"
+			text, cut := truncateRunes(string(data), 100)
+			if cut {
+				text += "…"
 			}
 			fmt.Fprintln(out, SanitizeForTerminal(fmt.Sprintf("  [planned] request %d, %s: %s", number+1, batch.recs[r].label(r), text)))
 		}
