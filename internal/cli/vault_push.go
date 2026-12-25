@@ -79,6 +79,9 @@ type pushNote struct {
 	// does not own to the libraries those notes record ("" for none). One map
 	// is shared by every note of the run.
 	otherNoteKeys map[string][]string
+	// sharedItemKey reports that another note of the vault holds the same item
+	// key, such as a copied file, so only the file name selects this one.
+	sharedItemKey bool
 }
 
 type pushRecoveryEvidence struct {
@@ -742,6 +745,9 @@ func newVaultResolveCmd(flags *rootFlags) *cobra.Command {
 the live remote version as the precondition. --recreate re-creates a child note
 that was deleted in Zotero.
 
+The target is a citation key, item key, note key, or note file name (with or
+without .md) that names one note.
+
 --keep-remote does the reverse: it pulls the live Zotero note body over the
 vault Notes region, discarding local edits (a forced 'vault pull'). Only notes
 in the shape this CLI writes are pulled.
@@ -773,7 +779,7 @@ against --max-changes.`,
 			}
 			// An empty target would match every note without a citation key.
 			if strings.TrimSpace(args[0]) == "" {
-				return usageErr(fmt.Errorf("refusing to resolve an empty target: pass the item key, note key, or citation key of one note"))
+				return usageErr(fmt.Errorf("refusing to resolve an empty target: pass the item key, note key, citation key, or file name of one note"))
 			}
 			outDir, err := resolveVaultOutDir(flags, flagOut)
 			if err != nil {
@@ -792,12 +798,14 @@ against --max-changes.`,
 				target := args[0]
 				var matches []*pushNote
 				for _, cand := range set.notes {
-					if cand.citekey == target || cand.itemKey == target || cand.state.NoteKey == target {
+					name := filepath.Base(cand.path)
+					if cand.citekey == target || cand.itemKey == target || cand.state.NoteKey == target ||
+						name == target || strings.TrimSuffix(name, ".md") == target {
 						matches = append(matches, cand)
 					}
 				}
 				if len(matches) == 0 {
-					return notFoundErr(fmt.Errorf("no vault note matches %q (by citekey, item key, or note key)", target))
+					return notFoundErr(fmt.Errorf("no vault note matches %q (by citekey, item key, note key, or file name)", target))
 				}
 
 				c, err := flags.newWriteClient()
@@ -839,7 +847,7 @@ against --max-changes.`,
 							names[i] += ", note " + cand.state.NoteKey
 						}
 					}
-					return usageErr(fmt.Errorf("%q matches %d vault notes (%s); pass an item key or note key that names only one of them",
+					return usageErr(fmt.Errorf("%q matches %d vault notes (%s); pass an item key, note key, or file name that names only one of them",
 						target, len(owned), strings.Join(names, "; ")))
 				}
 				n := owned[0]
@@ -1113,6 +1121,14 @@ func loadVaultNoteSet(outDir string) (vaultNoteSet, error) {
 	}
 	set.walk = walk
 	sort.Slice(set.notes, func(i, j int) bool { return set.notes[i].path < set.notes[j].path })
+	byItem := map[string]*pushNote{}
+	for _, n := range set.notes {
+		if first := byItem[n.itemKey]; first != nil {
+			first.sharedItemKey, n.sharedItemKey = true, true
+		} else {
+			byItem[n.itemKey] = n
+		}
+	}
 	return set, nil
 }
 
@@ -1310,13 +1326,18 @@ func vaultConflictRecordPrefix(citekey, noteKey, library string) string {
 
 // vaultResolveCommand is the resolve command for note n in the run's library:
 // a group record carries --group, so the command reaches that group. It names
-// the item key: a citation key can be absent or shared by several items.
+// the item key, or the file name when the item key is not unique: a citation
+// key can be absent or shared by several items.
 func vaultResolveCommand(n *pushNote, args string) string {
 	group := ""
 	if id, ok := strings.CutPrefix(canonicalVaultLibrary(n.runLibrary), "groups/"); ok {
 		group = id
 	}
-	return renderFollowUpCommand(group, shellSingleQuote, commandText("vault resolve"), commandValue(n.itemKey), commandText(args))
+	target := n.itemKey
+	if n.sharedItemKey {
+		target = filepath.Base(n.path)
+	}
+	return renderFollowUpCommand(group, shellSingleQuote, commandText("vault resolve"), commandValue(target), commandText(args))
 }
 
 // zoteroSelectLinkIn is the zotero://select link of key in library.

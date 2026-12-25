@@ -768,6 +768,31 @@ func TestVaultResolveCommandSelectsReportedNote(t *testing.T) {
 	}
 }
 
+// A copied note file shares every key with its original, so the printed command
+// must name the file.
+func TestVaultResolveCommandSelectsOneOfCopiedNotes(t *testing.T) {
+	outDir, files := resolveFixture(t, "smith2024")
+	writeFile(t, filepath.Join(outDir, "b copy.md"), files["b.md"])
+	set, err := loadVaultNoteSet(outDir)
+	if err != nil || len(set.notes) != 3 {
+		t.Fatalf("load notes = %d, %v", len(set.notes), err)
+	}
+	command := vaultResolveCommand(set.notes[2], "--keep-remote")
+	m := regexp.MustCompile(`vault resolve '([^']*)'`).FindStringSubmatch(command)
+	if m == nil {
+		t.Fatalf("no target in %q", command)
+	}
+	if err := runKeepRemote(t, outDir, m[1]); err != nil {
+		t.Fatalf("printed command: %v", err)
+	}
+	if got := readNote(t, filepath.Join(outDir, "b copy.md")); got != files["b.md"] {
+		t.Fatalf("the command for b.md rewrote its copy:\n%s", got)
+	}
+	if got := readNote(t, filepath.Join(outDir, "b.md")); !strings.Contains(got, "remote text") {
+		t.Fatalf("b.md was not resolved:\n%s", got)
+	}
+}
+
 func TestVaultResolveRefusesEmptyOrSharedTarget(t *testing.T) {
 	for _, tc := range []struct{ name, citekey, target, want string }{
 		{"empty", "", "", "empty target"},
