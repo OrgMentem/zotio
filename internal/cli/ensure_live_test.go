@@ -219,6 +219,54 @@ func TestEnsureLiveUnderVerifyEnvNeverLaunches(t *testing.T) {
 	}
 }
 
+// --dry-run launches nothing, even with --launch, and must not claim that the
+// desktop is reachable.
+func TestEnsureLiveDryRunDoesNotLaunch(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	oldReadiness := ensureLiveReadiness
+	ensureLiveReadiness = 3 * time.Second
+	t.Cleanup(func() { ensureLiveReadiness = oldReadiness })
+	t.Cleanup(client.SetRetryBackoffBaseForTest(time.Millisecond))
+
+	name, _ := launchCommand(runtime.GOOS, "zotero://select/library")
+	dir := t.TempDir()
+	marker := dir + "/launched"
+	if err := os.WriteFile(dir+"/"+name, []byte("#!/bin/sh\n: > '"+marker+"'\n"), 0o755); err != nil {
+		t.Fatalf("write fake launcher: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Port zero is not a usable destination, so the probe always fails.
+	baseURL := "http://127.0.0.1:0/users/0"
+
+	out, err := runEnsureLiveTest(t, baseURL, &rootFlags{dryRun: true}, true)
+	if err != nil {
+		t.Errorf("text dry run returned error: %v", err)
+	}
+	if want := "would open: zotero://select/library\n"; out != want {
+		t.Errorf("text output = %q, want %q", out, want)
+	}
+
+	out, err = runEnsureLiveTest(t, baseURL, &rootFlags{dryRun: true, asJSON: true}, true)
+	if err != nil {
+		t.Errorf("JSON dry run returned error: %v", err)
+	}
+	var got struct {
+		Status   string `json:"status"`
+		URI      string `json:"uri"`
+		Launched *bool  `json:"launched"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Errorf("JSON output %q: %v", out, err)
+	} else if got.Status != "unreachable" || got.URI != "zotero://select/library" || got.Launched == nil || *got.Launched {
+		t.Errorf("JSON output = %s, want status unreachable, the library URI and launched false", out)
+	}
+
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("dry run launched the desktop handler (stat err = %v)", err)
+	}
+}
+
 func captureEnsureLiveStdout(t *testing.T, fn func()) string {
 	t.Helper()
 	oldStdout := os.Stdout
