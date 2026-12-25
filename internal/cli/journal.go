@@ -1097,8 +1097,8 @@ func newJournalChildOwnership(entry mutation.JournalEntry, c *client.Client) *jo
 
 // unsyncedCreate reports whether key, absent from the write plane, may still be
 // a live item: the run created it through the desktop connector, and this
-// machine mirrors it or keeps no mirror. A Web create was on the write plane, so its absence there
-// means it is gone.
+// machine mirrors it or keeps no mirror. A Web create was on the write plane,
+// so its absence there means it is gone.
 func (owned *journalChildOwnership) unsyncedCreate(key string) bool {
 	if owned == nil || !owned.connector[key] {
 		return false

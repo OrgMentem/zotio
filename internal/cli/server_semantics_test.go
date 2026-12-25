@@ -403,10 +403,12 @@ func TestItemsDeletePermanentNeedsNoteAccess(t *testing.T) {
 	for _, notes := range []bool{true, false} {
 		t.Run(fmt.Sprintf("notes=%v", notes), func(t *testing.T) {
 			writes := semanticsServer(t, map[string]string{
-				"/items/REGLAB23": `{"key":"REGLAB23","version":7,"data":{"itemType":"book"},"meta":{"numChildren":0}}`,
-				"/keys/current":   fmt.Sprintf(`{"userID":0,"access":{"user":{"library":true,"write":true,"notes":%v}}}`, notes),
+				"/users/1/items/REGLAB23": `{"key":"REGLAB23","version":7,"data":{"itemType":"book"},"meta":{"numChildren":0}}`,
+				"/keys/current":           fmt.Sprintf(`{"userID":1,"access":{"user":{"library":true,"write":true,"notes":%v}}}`, notes),
 			})
-			withBase(t, &zoteroWebAPIBase, strings.TrimSuffix(os.Getenv("ZOTERO_BASE_URL"), "/users/0"))
+			server := strings.TrimSuffix(os.Getenv("ZOTERO_BASE_URL"), "/users/0")
+			withBase(t, &zoteroWebAPIBase, server)
+			t.Setenv("ZOTERO_BASE_URL", server+"/users/1")
 			private := allowPrivateOutboundForTests.Load()
 			allowPrivateOutboundForTests.Store(true)
 			t.Cleanup(func() { allowPrivateOutboundForTests.Store(private) })
