@@ -84,7 +84,7 @@ func validateDeliverOutputTarget(cmd *cobra.Command, flags *rootFlags) error {
 	if !fileSink || delivery == "" {
 		return nil
 	}
-	canonicalDelivery, err := canonicalDeliverTarget(delivery)
+	canonicalDelivery, err := canonicalDeliverTarget(cliutil.ExpandTilde(delivery))
 	if err != nil {
 		return err
 	}

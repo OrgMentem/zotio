@@ -210,7 +210,7 @@ func Load(configPath string) (*Config, error) {
 	cfg.snapshotFileConfig()
 
 	// Env var overrides
-	if v := os.Getenv("ZOTERO_API_KEY"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("ZOTERO_API_KEY")); v != "" {
 		cfg.ZoteroApiKey = v
 		cfg.markEnvOverride("ZoteroApiKey")
 		cfg.AuthSource = "env:ZOTERO_API_KEY"
@@ -255,7 +255,7 @@ func Load(configPath string) (*Config, error) {
 	}
 
 	// Base URL override (used by tests and mock servers)
-	if v := os.Getenv("ZOTERO_BASE_URL"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("ZOTERO_BASE_URL")); v != "" {
 		cfg.BaseURL = v
 		cfg.markEnvOverride("BaseURL")
 	}
@@ -268,7 +268,7 @@ func Load(configPath string) (*Config, error) {
 		cfg.UserIDKeyFingerprint = ""
 	}
 	// Web API user ID override (used to route writes without a keys/current lookup)
-	if v := os.Getenv("ZOTERO_USER_ID"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("ZOTERO_USER_ID")); v != "" {
 		cfg.UserID = v
 		cfg.markEnvOverride("UserID")
 	}
@@ -279,8 +279,9 @@ func resolveConfigPath(configPath string) (string, bool, error) {
 	if strings.TrimSpace(configPath) != "" {
 		return configPath, true, nil
 	}
-	if path := os.Getenv("ZOTERO_CONFIG"); path != "" {
-		return path, true, nil
+	// An env file or an MCP host sets this without a shell that expands ~.
+	if path := strings.TrimSpace(os.Getenv("ZOTERO_CONFIG")); path != "" {
+		return cliutil.ExpandTilde(path), true, nil
 	}
 	dir, err := cliutil.ConfigDir()
 	if err != nil {

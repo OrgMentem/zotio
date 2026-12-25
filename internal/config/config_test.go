@@ -413,3 +413,28 @@ func TestClearTokensWithReadOnlyConfigTargetAndLinkedCredentials(t *testing.T) {
 		t.Fatalf("logout with a key in a read-only linked config = %v, want an error that names it", err)
 	}
 }
+
+// Env files and MCP hosts pass values no shell touched: a carriage return or a
+// literal ~ must not send reads and writes to the default library.
+func TestLoadCleansEnvironmentValues(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := os.WriteFile(filepath.Join(home, "work.toml"), []byte("base_url = \"https://api.zotero.org/groups/7\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZOTERO_CONFIG", "~/work.toml\r")
+	t.Setenv("ZOTERO_BASE_URL", "")
+	t.Setenv("ZOTERO_API_KEY", "test-key\r\n")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.BaseURL != "https://api.zotero.org/groups/7" || cfg.ZoteroApiKey != "test-key" {
+		t.Fatalf("base URL = %q, key = %q; want the values of the file and the trimmed key", cfg.BaseURL, cfg.ZoteroApiKey)
+	}
+	t.Setenv("ZOTERO_BASE_URL", "https://api.zotero.org/groups/9\r")
+	if cfg, err = Load(""); err != nil || cfg.BaseURL != "https://api.zotero.org/groups/9" {
+		t.Fatalf("base URL = %q, %v; want it without the carriage return", cfg.BaseURL, err)
+	}
+}
