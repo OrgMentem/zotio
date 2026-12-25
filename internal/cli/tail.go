@@ -63,6 +63,9 @@ interrupted run is still owed. It previews unless this tail invocation carries
 invocation. A failed applied run leaves its checkpoint: subsequent applied
 triggers refuse until it is resumed or deleted with
 zotio workflow run <spec> --yes --resume.
+Global flags that zotio workflow run refuses are refused here too, except
+--timeout and --rate-limit, which apply to tail's own requests and not to the
+steps.
 The cursor advances once the events are delivered. The events the workflow has
 not yet run for are recorded next to the local database first (one record per
 API source and workflow spec), so a failed or interrupted trigger is retried on

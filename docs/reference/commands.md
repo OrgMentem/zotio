@@ -3894,6 +3894,9 @@ interrupted run is still owed. It previews unless this tail invocation carries
 invocation. A failed applied run leaves its checkpoint: subsequent applied
 triggers refuse until it is resumed or deleted with
 zotio workflow run &lt;spec&gt; --yes --resume.
+Global flags that zotio workflow run refuses are refused here too, except
+--timeout and --rate-limit, which apply to tail's own requests and not to the
+steps.
 The cursor advances once the events are delivered. The events the workflow has
 not yet run for are recorded next to the local database first (one record per
 API source and workflow spec), so a failed or interrupted trigger is retried on
@@ -4179,6 +4182,9 @@ successful sync cycle. It previews unless this watch invocation carries --yes.
 Destructive steps also require --allow-destructive on this watch invocation.
 A failed applied run leaves its checkpoint: subsequent applied triggers refuse
 until it is resumed or deleted with zotio workflow run &lt;spec&gt; --yes --resume.
+Global flags that zotio workflow run refuses are refused here too, except
+--timeout and --rate-limit, which apply to watch's own requests and not to the
+steps, and --data-source with --health-scope.
 
 Add --workflow-on-change to run the workflow only after a cycle that changed
 the mirror: a row stored, rewritten with different content, or reaped because
@@ -4313,6 +4319,10 @@ Steps inherit --group and --config unless they set their own; a group stored in
 a step's --profile counts as its own. --max-changes caps
 each mutation of every step; a step can only lower it. Resume requires the same
 outer group and config as the original run.
+Steps do not inherit --data-source, --via, --connector-target, --timeout,
+--rate-limit, --no-cache, --continue-on-error, --max-failures, --ignore-missing,
+or --allow-zotero-cloud. workflow run refuses them; put them in the args of each
+step that needs them.
 Each mutation gets its own journal run_id. All mutations share a workflow_run_id
 (zotio journal list --workflow &lt;workflow-run-id&gt;); undo each entry by its run_id.
 Steps apply in order. There is no rollback: if a step fails, earlier writes stay
