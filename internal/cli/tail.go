@@ -72,12 +72,15 @@ a crash in between settles the record without running the workflow again.
 
 A workflow that reads trigger values (${trigger.json:PATH} or "stdin_trigger")
 receives the cycle's events, with upserted and deleted keys in separate lists.
-It is skipped, with a notice, on the first poll (no stored cursor), which lists
+It is skipped, with a notice, on the first poll (no stored cursor) and when the
+library version went back, which both list
 the current records rather than changes, and on a cycle with more than 500
 events.
 
-Each page must report a positive Last-Modified-Version. Endpoints without this
-header, such as the default Zotero desktop items endpoint, cannot supply this feed.
+Each page must report a positive Last-Modified-Version. An endpoint without this
+header cannot supply this feed. The Zotero desktop reports it, except for a
+library that never synced or has not changed since an upgrade to Zotero 10; on
+Zotero 7 and 9 it covers a local change only after Zotero has synced it.
 ` + tailWebSetup + `
 
 Tail reports deletions only if the configured API serves /deleted. If the API
@@ -766,6 +769,26 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 	items, newVer, err := fetchTailWindow(ctx, c, resource, path, cursor)
 	if err != nil {
 		return 0, err
+	}
+	if newVer < cursor {
+		// One stale answer must not replay the library: ask again first.
+		if items, newVer, err = fetchTailWindow(ctx, c, resource, path, cursor); err != nil {
+			return 0, err
+		}
+	}
+	if newVer < cursor {
+		// The versions started over: Zotero 10 counts its own, and a restored
+		// library can go back. No window since the old cursor would ever hold
+		// a change again, so start with the current records.
+		fmt.Fprintf(os.Stderr, "warning: tail %s: the library version went back from %d to %d; starting again from the current records\n", resource, cursor, newVer)
+		cursor = 0
+		delete(params, "since")
+		if items, newVer, err = fetchTailWindow(ctx, c, resource, path, 0); err != nil {
+			return 0, err
+		}
+		if err := db.ResetLibraryVersionContext(ctx, cursorKey, c.BaseURL, 0); err != nil {
+			return 0, fmt.Errorf("tail %s: resetting cursor: %w", resource, err)
+		}
 	}
 
 	var buf bytes.Buffer
