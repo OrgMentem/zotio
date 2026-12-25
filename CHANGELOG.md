@@ -837,6 +837,16 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **`--db` refuses a database that another application created**, such as Zotero's own
   `zotero.sqlite`. `sync`, `tail` and `workflow archive` wrote zotio's tables into it.
 
+- **`items retract-check` and `items missing-pdf` refuse an unknown `--collection`**
+  (exit 3). A mistyped or deleted key gave an empty result with exit 0, which read as
+  "nothing retracted" and "no PDF missing". A script that passed before can fail for this
+  reason.
+
+- **A scoped `--verify-files` check covers the PDFs that the scope selects themselves**,
+  in `library health` and `items audit`. A PDF without a parent item was left out, so the
+  gate passed over its missing file. A `--fail-on` gate that passed before can fail, and
+  `--fail-on-new` can report such a PDF as new once.
+
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
   "database is locked". It now waits for the other writer.
