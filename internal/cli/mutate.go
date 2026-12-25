@@ -282,7 +282,7 @@ func renderMutation(cmd *cobra.Command, flags *rootFlags, env mutation.Envelope,
 	}
 
 	if env.Error == nil && singleLine != nil && len(env.Plan.Operations) == 1 {
-		fmt.Fprintln(out, singleLine(env))
+		fmt.Fprintln(out, sanitizeErrorForTerminal(singleLine(env)))
 		return nil
 	}
 
@@ -295,7 +295,7 @@ func renderMutation(cmd *cobra.Command, flags *rootFlags, env mutation.Envelope,
 	}
 	fmt.Fprintln(out)
 	if env.Error != nil {
-		fmt.Fprintf(out, "Error: %s — %s\n", env.Error.Code, env.Error.Message)
+		fmt.Fprintf(out, "Error: %s — %s\n", env.Error.Code, sanitizeErrorForTerminal(env.Error.Message))
 	}
 
 	// Row text splices server-controlled strings — a rejection message, an
