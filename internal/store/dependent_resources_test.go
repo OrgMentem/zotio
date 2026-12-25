@@ -501,3 +501,34 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 		t.Fatalf("%s mode = %04o, want %04o", path, got, want)
 	}
 }
+
+// Without statistics SQLite prefers the item_type or resource_type index, and
+// each lookup then reads the whole library.
+func TestAnnotationLookupUsesTheParentIndex(t *testing.T) {
+	s, err := OpenWithContext(context.Background(), filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rows, err := s.db.Query(`EXPLAIN QUERY PLAN `+annotationsForItemsSQL, `["TOP1"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(detail + "\n")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan.String(), "a USING INDEX idx_resources_parent_key") ||
+		strings.Contains(plan.String(), "idx_resources_type") || strings.Contains(plan.String(), "idx_resources_item_type") {
+		t.Errorf("plan reads more than the item's children:\n%s", plan.String())
+	}
+}
