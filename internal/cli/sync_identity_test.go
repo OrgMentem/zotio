@@ -103,6 +103,31 @@ func TestLiveReadFromAnotherPlaneDoesNotEnterTheMirror(t *testing.T) {
 	}
 }
 
+// Demo mode keeps the sample library apart from whatever a live read returns.
+func TestLiveReadInDemoModeLeavesTheSampleLibraryAlone(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(demoEnvVar, "1")
+	dbPath := helpersTestDefaultDBPath(t, "zotio")
+	db, err := store.OpenWithContext(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, identityObject("REAL2345", 7, 1))
+	}))
+	defer srv.Close()
+	c := client.New(&config.Config{BaseURL: srv.URL}, time.Second, 0)
+	c.NoCache = true
+	if _, _, err := resolveRead(context.Background(), c, &rootFlags{dataSource: "auto"}, "items", false, "/items/REAL2345", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := identityMirrorKeys(t, dbPath, "items"); len(got) != 0 {
+		t.Errorf("demo database holds %v after a live read, want nothing added", got)
+	}
+}
+
 // Cached single reads do not make a list; an unfinished first pass answers
 // with its prefix and says so.
 func TestLocalListsNeedASyncOfTheListedResource(t *testing.T) {
