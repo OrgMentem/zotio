@@ -421,6 +421,10 @@ func collectionBundleAnnotationItems(items []json.RawMessage, annByKey map[strin
 func collectionBundleBibliography(items []summarizeBundle) []collectionBundleCitation {
 	bibliography := make([]collectionBundleCitation, 0, len(items))
 	for _, item := range items {
+		// A standalone note or file is in the collection, but is not a work.
+		if !bibliographyItemTypeIsCiteable(item.ItemType) {
+			continue
+		}
 		bibliography = append(bibliography, collectionBundleCitation{Key: item.Key, Citation: item.Citation})
 	}
 	return bibliography
