@@ -281,6 +281,18 @@ func readNote(t *testing.T, path string) string {
 	return string(b)
 }
 
+// A lone CR is a line break in Markdown, so it must not leave the abstract
+// callout or start a block inside an annotation bullet.
+func TestVaultBlocksTreatLoneCRAsLineBreak(t *testing.T) {
+	block := managedAbstractBlock(vaultMeta{Abstract: "a\r\rb\r\nc"})
+	if want := vaultAbstractBegin + "\n> [!abstract]\n> a\n> \n> b\n> c\n" + vaultAbstractEnd; block != want {
+		t.Errorf("abstract block = %q, want %q", block, want)
+	}
+	if line := renderAnnotationLine("", annotationSummary{Text: "x\r# y", Comment: "z\r- w"}); line != "- x # y\n  - Note: z - w\n" {
+		t.Errorf("annotation line = %q", line)
+	}
+}
+
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {

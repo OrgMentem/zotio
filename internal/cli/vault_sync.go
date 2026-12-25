@@ -856,7 +856,7 @@ func managedAbstractBlock(meta vaultMeta) string {
 	var b strings.Builder
 	b.WriteString(vaultAbstractBegin)
 	b.WriteString("\n> [!abstract]\n")
-	for _, ln := range strings.Split(abstract, "\n") {
+	for _, ln := range strings.Split(normalizeNewlines(abstract), "\n") {
 		b.WriteString("> " + ln + "\n")
 	}
 	b.WriteString(vaultAbstractEnd)
@@ -1250,7 +1250,7 @@ func renderAnnotationLine(library string, a annotationSummary) string {
 	// Annotation content is Zotero-derived text rendered inside a managed region;
 	// neutralize markers. Flatten first: joining lines can complete a marker.
 	flatten := func(s string) string {
-		return strings.TrimSpace(sanitizeManagedFenceMarkers(strings.ReplaceAll(s, "\n", " ")))
+		return strings.TrimSpace(sanitizeManagedFenceMarkers(singleLine(s)))
 	}
 	text := flatten(a.Text)
 	comment := flatten(a.Comment)
@@ -1516,10 +1516,18 @@ func yamlStrictScalar(s string) string {
 // logseqPropScalar keeps Logseq property values on one physical line so metadata
 // cannot inject sibling properties.
 func logseqPropScalar(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.ReplaceAll(s, "\r", " ")
-	return strings.TrimSpace(s)
+	return strings.TrimSpace(singleLine(s))
+}
+
+// normalizeNewlines rewrites CRLF and a lone CR, both line breaks in Markdown,
+// as LF, so that line-by-line rendering sees every line.
+func normalizeNewlines(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+}
+
+// singleLine keeps library text inside the one output line it is rendered on.
+func singleLine(s string) string {
+	return strings.ReplaceAll(normalizeNewlines(s), "\n", " ")
 }
 
 // --- note rendering (new files) ---
