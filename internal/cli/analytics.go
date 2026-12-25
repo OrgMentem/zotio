@@ -100,6 +100,23 @@ tag. --limit caps the groups shown (0 = no limit).`,
 				}
 				defer db.Close()
 
+				// A cached live read also creates rows; counts over those would
+				// describe a part of the library as the whole.
+				if groupBy != "" || reportedType == "items" {
+					ready, err := ItemsMirrorReady(cmd.Context(), db)
+					if err != nil {
+						return err
+					}
+					if !ready {
+						if itemType != "" && !analyticsItemTypes[itemType] {
+							return unknownAnalyticsItemTypeErr(itemType)
+						}
+						return emitPreconditionUnmetWithRemediation(cmd.OutOrStdout(), flags, commandRegistryPath(cmd), preconditionSyncedStore,
+							"the items mirror has no completed sync pass, so counts would cover only part of the library",
+							librarySyncRemediation(flags, importItemsMirrorRemediation(), "zotio sync"))
+					}
+				}
+
 				switch {
 				case groupBy != "":
 					rows, err = analyticsGroupRows(db, resourceKind, itemType, groupBy, limit)
