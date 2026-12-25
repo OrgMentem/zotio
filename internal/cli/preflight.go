@@ -340,7 +340,7 @@ func commandNeedsItemsMirror(cmd *cobra.Command) bool {
 			"items venues", "items stale", "library wrapped", "collections bundle", "vault sync",
 			"items citekey-conflicts", "items missing-pdf", "items unfiled",
 			"items similar", "items summarize",
-			"tags audit", "tags audit fix", "tags inventory",
+			"tags audit", "tags audit fix", "tags inventory", "tags prune",
 			"creators audit", "creators audit fix", "creators rename":
 			return true
 		}
