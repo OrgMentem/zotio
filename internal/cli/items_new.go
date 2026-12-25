@@ -99,11 +99,6 @@ Use --via web to keep manual tags.`,
 			if _, reason := connectorUnsavable(items); reason != "" {
 				flags.via = "web"
 			}
-			if targets := importItemCollectionKeys(item); len(targets) > 0 && resolveMutationMode(flags).Apply {
-				if err := refuseTrashedTargets(flags, true, targets...); err != nil {
-					return err
-				}
-			}
 			return runSingleItemCreate(cmd, flags, singleItemCreate{
 				operation: "items.new",
 				key:       itemType,

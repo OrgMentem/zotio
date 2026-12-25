@@ -203,18 +203,37 @@ func refuseTrashedTargets(flags *rootFlags, missingOK bool, keys ...string) erro
 	c.NoCache = true
 	c.DryRun = false
 	for _, key := range keys {
+		// An import asks for each of its entries.
+		if flags.checkedTargets[flags.group+"/"+key] {
+			continue
+		}
 		data, _, err := c.GetWithVersion(replacePathParam("/collections/{collectionKey}", "collectionKey", key), nil)
 		if missingOK && isNotFoundOrLag(err) {
+			flags.rememberTarget(key)
 			continue
 		}
 		if err != nil {
 			return classifyAPIError(err, flags)
 		}
 		if itemAlreadyTrashed(data) {
-			return usageErr(fmt.Errorf("collection %s is in the trash, so items filed there would be out of sight; restore it in Zotero first or name another collection", key))
+			return trashedTargetErr(key)
 		}
+		flags.rememberTarget(key)
 	}
 	return nil
+}
+
+func (flags *rootFlags) rememberTarget(key string) {
+	if flags.checkedTargets == nil {
+		flags.checkedTargets = map[string]bool{}
+	}
+	flags.checkedTargets[flags.group+"/"+key] = true
+}
+
+var errTrashedTarget = errors.New("is in the trash, so items filed there would be out of sight; restore it in Zotero first or name another collection")
+
+func trashedTargetErr(key string) error {
+	return usageErr(fmt.Errorf("collection %s %w", key, errTrashedTarget))
 }
 
 // checkCollectionParent reads parent and its ancestors on the write plane and

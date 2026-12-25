@@ -115,6 +115,11 @@ check the library and explicitly pass --reimport.`,
 					return err
 				}
 			}
+			if resolveMutationMode(flags).Apply && strings.TrimSpace(flagCollection) != "" {
+				if err := refuseTrashedTargets(flags, true, strings.TrimSpace(flagCollection)); err != nil {
+					return err
+				}
+			}
 			batch := newImportFileBatch(flags, items)
 			ops := make([]mutation.Op, 0, len(items))
 			for i := range items {

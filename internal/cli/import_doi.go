@@ -149,6 +149,7 @@ wins over --yes.`,
 			addImportCollection(item, flagCollection)
 
 			var res itemCreateResult
+			var createErr error
 			ops := []mutation.Op{{
 				ID:   "import.doi",
 				Key:  doi,
@@ -167,6 +168,7 @@ wins over --yes.`,
 					} else {
 						res, err = routeCreateItem(cmd.Context(), flags, c, item, itemCreateSourceURI(item), cmd.Flags().Changed("to"))
 					}
+					createErr = err
 					return singleItemCreateApplyResult(res, err, doi)
 				},
 			}}
@@ -189,6 +191,9 @@ wins over --yes.`,
 				})
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "import.doi", ops)
+			if errors.Is(createErr, errTrashedTarget) {
+				runErr = preferApplyErr(runErr, createErr)
+			}
 			if runErr == nil && res.Via == "connector" {
 				refreshItemsFromLocalAPI(cmd.Context(), flags)
 			}
