@@ -35,6 +35,7 @@ func TestExtractDOIFromURL(t *testing.T) {
 		"https://www.biorxiv.org/content/10.1101/2020.01.01.123456v2.full.pdf":                          "10.1101/2020.01.01.123456",
 		"https://link.example/10.1016%2FS0140-6736%2820%2930183-5":                                      "10.1016/S0140-6736(20)30183-5",
 		"https://doi.org/10.1000/a/full":                                                                "10.1000/a/full",
+		"https://publisher.example/doi/10.5555/x/full/":                                                 "10.5555/x",
 	}
 	for in, want := range cases {
 		if got := extractDOIFromURL(in); got != want {

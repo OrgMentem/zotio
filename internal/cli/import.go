@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -122,7 +123,7 @@ wins over --yes. Every record that would be sent counts against --max-changes.`,
 			}
 
 			scanner := bufio.NewScanner(reader)
-			scanner.Buffer(make([]byte, 1024*1024), 1024*1024) // 1MB line buffer
+			scanner.Buffer(make([]byte, 64<<10), 64<<20) // a note can be long
 
 			// The whole input is parsed up front, before any gate check or
 			// network call, so every well-formed line becomes a mutation.Op.
@@ -137,6 +138,11 @@ wins over --yes. Every record that would be sent counts against --max-changes.`,
 			for scanner.Scan() {
 				lineNo++
 				line := scanner.Text()
+				// The JSON decoder turns other bytes into replacement
+				// characters without a word.
+				if !utf8.ValidString(line) {
+					return usageErr(fmt.Errorf("line %d of the input is not valid UTF-8; convert the file to UTF-8 and import it again", lineNo))
+				}
 				if lineNo == 1 {
 					line = strings.TrimPrefix(line, "\ufeff")
 				}
