@@ -41,7 +41,11 @@ Use --via web to keep manual tags.`,
 			if itemType == "" {
 				return usageErr(fmt.Errorf("required flag %q not set", "item-type"))
 			}
-			if c := strings.TrimSpace(flagCollection); c != "" {
+			if cmd.Flags().Changed("to") {
+				c := strings.TrimSpace(flagCollection)
+				if c == "" {
+					return usageErr(fmt.Errorf("--to must not be empty; pass a collection key or omit the flag"))
+				}
 				if err := validateKeyArg("collection", c); err != nil {
 					return err
 				}
@@ -88,6 +92,13 @@ Use --via web to keep manual tags.`,
 			}
 			addImportCollection(item, flagCollection)
 
+			items := []map[string]any{item}
+			if err := refuseConnectorUnsavable(flags, items); err != nil {
+				return err
+			}
+			if _, reason := connectorUnsavable(items); reason != "" {
+				flags.via = "web"
+			}
 			return runSingleItemCreate(cmd, flags, singleItemCreate{
 				operation: "items.new",
 				key:       itemType,
