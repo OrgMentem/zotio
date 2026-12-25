@@ -723,3 +723,27 @@ func TestCopyableCommandRefusesControlCharacters(t *testing.T) {
 		}
 	}
 }
+
+// tags rename refuses a name with the search operator " || ", so the audit must
+// not suggest it, and the other commands must keep their own alias.
+func TestTagAuditSuggestsNoRenameOfAnOperatorName(t *testing.T) {
+	tagRows, countRows := tagAuditFixtureRows(map[string]int{"A || B": 3, "A || b": 2, "a || b": 1, "Data": 3, "data": 1})
+	plans := buildTagAuditPlans(tagRows, countRows, tagAuditPreferFrequency, nil)
+	aliases, commands := 0, 0
+	for _, plan := range plans {
+		aliases += len(plan.Aliases)
+		commands += len(plan.RenameCommands)
+	}
+	if aliases != 3 || commands != 1 {
+		t.Fatalf("plans = %+v, want 3 aliases and only the rename of data", plans)
+	}
+	cmd := newTagsAuditCmd(&rootFlags{})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := printTagAuditReport(cmd, &rootFlags{}, 5, plans, tagAuditPreferFrequency); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); strings.Count(got, "tags rename --from") != 1 || !strings.Contains(got, "--from data --to Data") && !strings.Contains(got, "--from 'data' --to 'Data'") || strings.Count(got, "only `tags audit fix`") != 2 {
+		t.Fatalf("report = %s", got)
+	}
+}

@@ -534,6 +534,9 @@ func buildTagAuditPlansFor(group string, tagRows, countRows []map[string]any, pr
 				continue
 			}
 			aliases = append(aliases, tag.name)
+			if tagOrOperatorRE.MatchString(tag.name) {
+				continue // tags rename cannot select it; tags audit fix can
+			}
 			// Single-quote generated shell arguments and render line breaks inert.
 			commands = append(commands, renderFollowUpCommand(group, quoteTagAuditCommandArg,
 				commandText("tags rename --from"), commandValue(tag.name),
@@ -678,8 +681,15 @@ func printTagAuditReport(cmd *cobra.Command, flags *rootFlags, totalTags int, pl
 				"# %s carries an automatic (type 1) tag; kept the frequency canonical instead of --prefer %s",
 				sanitizeForTerminal(plan.Canonical), prefer)))
 		}
-		for i, command := range plan.RenameCommands {
-			fmt.Fprintln(cmd.OutOrStdout(), copyableCommand(command, plan.Canonical, plan.Aliases[i]))
+		commands := plan.RenameCommands
+		for _, alias := range plan.Aliases {
+			if tagOrOperatorRE.MatchString(alias) {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s\n", dim(fmt.Sprintf(
+					"# only `tags audit fix` can rename %s: tag search reads ' || ' as OR", sanitizeForTerminal(alias))))
+				continue
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), copyableCommand(commands[0], plan.Canonical, alias))
+			commands = commands[1:]
 		}
 	}
 	return nil
