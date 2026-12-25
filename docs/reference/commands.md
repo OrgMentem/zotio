@@ -3634,9 +3634,7 @@ direction only: it pulls into the mirror and never writes to Zotero.
 
 The read API is normally the Zotero desktop local API (http://localhost:23119),
 NOT api.zotero.org — so this mirrors what the desktop app currently holds, which
-lags your cloud library until Zotero itself syncs. With Zotero 7 and 9, an
-incremental sync sees local changes only after Zotero has synced them; 'zotio
-sync --full' reads them earlier. 'zotio doctor' names the plane
+lags your cloud library until Zotero itself syncs. 'zotio doctor' names the plane
 each cursor came from under cache.resources[].cursor_source. Version numbers are
 per-plane, so changing the configured base URL discards the cursor and resyncs.
 
@@ -3661,6 +3659,12 @@ collections, trash rows and tags on any sync).
 API; without one, sync exits 9 before any request and asks for a plain
 'zotio sync' first. A --since-version above the stored version stores the rows
 but keeps the stored version, so the next plain sync reads the changes between.
+Zotero 7 to 9 leave changes they have not uploaded to zotero.org out of an
+incremental listing. Against such a desktop, sync reads all items, trash,
+collections and saved searches on every run, about one local request per 100
+objects. --since-version and --latest-only keep the filter and can miss those
+changes. Zotero 10 and later list them, so sync asks only for changes there.
+
 --max-pages and --latest-only cap a pass: a capped first pass keeps its resume
 point and does not count as a completed sync.
 
@@ -3914,8 +3918,11 @@ events.
 
 Each page must report a positive Last-Modified-Version. An endpoint without this
 header cannot supply this feed. The Zotero desktop reports it, except for a
-library that never synced or has not changed since an upgrade to Zotero 10; on
-Zotero 7 and 9 it covers a local change only after Zotero has synced it.
+library that never synced or has not changed since an upgrade to Zotero 10.
+
+Zotero 7 to 9 leave changes they have not uploaded to zotero.org out of a
+filtered listing. Against such a desktop, each poll reads the whole listing and
+compares it with the last one, recorded next to the local database.
 Set base_url or ZOTERO_BASE_URL to your Web API library URL, for example https://api.zotero.org/users/&lt;id&gt;. A Zotero Web API key is required (ZOTERO_API_KEY or zotio auth set-token --stdin).
 
 Tail reports deletions only if the configured API serves /deleted. If the API
