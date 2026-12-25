@@ -363,7 +363,7 @@ func (r *annotationReader) attachOwners(ctx context.Context, rows []annotationRo
 			attachmentKeys = append(attachmentKeys, key)
 		}
 	}
-	attachments, err := r.itemsByKey(ctx, "/items", nil, attachmentKeys)
+	attachments, err := r.itemsByKey(ctx, "/items", map[string]string{"itemType": "attachment"}, attachmentKeys)
 	if err != nil {
 		return nil, classifyAPIError(err, r.flags)
 	}
@@ -374,7 +374,7 @@ func (r *annotationReader) attachOwners(ctx context.Context, rows []annotationRo
 			parentKeys = append(parentKeys, parent)
 		}
 	}
-	parents, err := r.itemsByKey(ctx, "/items", nil, parentKeys)
+	parents, err := r.itemsByKey(ctx, "/items/top", nil, parentKeys)
 	if err != nil {
 		return nil, classifyAPIError(err, r.flags)
 	}
