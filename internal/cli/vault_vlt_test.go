@@ -5,6 +5,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -644,6 +645,54 @@ func TestVaultSyncAndBundleNeedACompletedItemsSync(t *testing.T) {
 		}
 		if !commandNeedsItemsMirror(cmd) {
 			t.Errorf("%v passes preflight on a partial items mirror", args)
+		}
+	}
+}
+
+// A child note under an item in the trash is out of sight, and is erased with
+// the item when the trash is emptied.
+func TestVaultWritesRefuseANoteUnderATrashedItem(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Last-Modified-Version", "9")
+		switch {
+		case r.Method != http.MethodGet:
+			t.Errorf("unexpected write %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected", http.StatusInternalServerError)
+		case strings.HasSuffix(r.URL.Path, "/items"):
+			_, _ = w.Write([]byte(`{}`)) // Zotero lists no trashed items here
+		case strings.HasSuffix(r.URL.Path, "/items/"+vltItemKey):
+			fmt.Fprintf(w, `{"key":%q,"version":9,"data":{"key":%q,"itemType":"book","deleted":1}}`, vltItemKey, vltItemKey)
+		case strings.HasSuffix(r.URL.Path, "/children"):
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_USER_ID", "")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	outDir := t.TempDir()
+	path := filepath.Join(outDir, "fresh.md")
+	writeFile(t, path, "---\nzotero_key: "+vltItemKey+"\ncitekey: "+vltCitekey+"\n---\n## Notes\n"+vaultNotesBegin+"\nmy thoughts\n"+vaultNotesEnd+"\n")
+	before := readNote(t, path)
+	for _, yes := range []bool{false, true} {
+		flags := rootFlags{asJSON: true, yes: yes, maxChanges: -1}
+		out, err := vltRun(t, newVaultPushCmd, flags, "--vault", outDir)
+		if err != nil || !strings.Contains(out, `"skipped"`) || !strings.Contains(out, "is in the trash") {
+			t.Errorf("push yes=%v: err = %v, output = %s; want the note skipped", yes, err, out)
+		}
+	}
+	if readNote(t, path) != before {
+		t.Error("a refused push changed the note file")
+	}
+
+	bound := t.TempDir()
+	vltWriteNote(t, bound, "", "my thoughts")
+	for _, yes := range []bool{false, true} {
+		_, err := vltRun(t, newVaultResolveCmd, rootFlags{asJSON: true, yes: yes, maxChanges: -1}, vltCitekey, "--keep-vault", "--recreate", "--vault", bound)
+		if ExitCode(err) != 2 || !strings.Contains(err.Error(), "is in the trash") {
+			t.Errorf("resolve --recreate yes=%v: err = %v, want a refusal", yes, err)
 		}
 	}
 }
