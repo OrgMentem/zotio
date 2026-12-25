@@ -431,6 +431,7 @@ func emptyAnnotation(a annotationSummary) bool {
 // newSummarizeBundle fills the item identity both bundle shapes share.
 func newSummarizeBundle(raw json.RawMessage) (summarizeBundle, vaultMeta) {
 	meta := vaultItemMeta(raw)
+	meta.Authors = leadingAuthors(meta.Authors)
 	return summarizeBundle{
 		Key:      meta.Key,
 		Citation: summarizeCitation(meta, extractVenue(raw)),

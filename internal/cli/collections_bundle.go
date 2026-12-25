@@ -410,7 +410,7 @@ func collectionBundleAnnotationItems(items []json.RawMessage, annByKey map[strin
 			Key:         meta.Key,
 			Title:       meta.Title,
 			Year:        meta.Year,
-			Authors:     meta.Authors,
+			Authors:     leadingAuthors(meta.Authors),
 			DOI:         meta.DOI,
 			Annotations: annotations,
 		})

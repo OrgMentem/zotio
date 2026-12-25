@@ -235,14 +235,14 @@ func TestNoteMetadataFromItem(t *testing.T) {
 		}
 	})
 
-	t.Run("caps authors at three", func(t *testing.T) {
+	t.Run("keeps authors after the third", func(t *testing.T) {
 		raw := `{"data":{"creators":[{"lastName":"A"},{"lastName":"B"},{"lastName":"C"},{"lastName":"D"}]}}`
 		got, err := noteMetadataFromItem(json.RawMessage([]byte(raw)))
 		if err != nil {
 			t.Fatalf("noteMetadataFromItem error = %v", err)
 		}
-		if len(got.Authors) != 3 {
-			t.Fatalf("Authors len = %d, want 3", len(got.Authors))
+		if strings.Join(got.Authors, ",") != "A,B,C,D" {
+			t.Fatalf("Authors = %q, want A to D", got.Authors)
 		}
 	})
 }
@@ -1015,7 +1015,7 @@ func TestNoteAuthorsLeaveOutOtherRoles(t *testing.T) {
 		{[]any{creator("producer", "P"), creator("director", "Jones")}, []string{"Jones"}},
 		{[]any{creator("director", "Jones"), creator("creator", "Smith")}, []string{"Smith"}},
 		{[]any{creator("interviewer", "Frost"), creator("interviewee", "Nixon")}, []string{"Nixon"}},
-		{[]any{creator("author", "A"), creator("author", "B"), creator("author", "C"), creator("author", "D")}, []string{"A", "B", "C"}},
+		{[]any{creator("author", "A"), creator("author", "B"), creator("author", "C"), creator("author", "D")}, []string{"A", "B", "C", "D"}},
 	} {
 		if got := noteAuthors(tc.creators); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("noteAuthors(%v) = %v, want %v", tc.creators, got, tc.want)
