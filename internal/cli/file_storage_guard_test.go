@@ -1576,3 +1576,16 @@ user_pref("extensions.zotero.sync.storage.enabled", "garbage");
 		t.Fatalf("file_storage_evidence_profiles = %q, want %q", ev, dir)
 	}
 }
+
+// import pdf has no --attach-mode flag and never uses the connector to attach.
+func TestImportPDFAttachRefusalNamesCommandsThatWork(t *testing.T) {
+	steps := strings.Join(storedUploadRefusalSteps(storedUploadVerdict{reason: storedUploadReasonWebDAV, route: storedUploadImportPDFAttach}), "\n")
+	for _, want := range []string{"attachments add <existing-key> <file> --via connector", "attachments add <existing-key> <file> --attach-mode linked-file", "--allow-zotero-cloud"} {
+		if !strings.Contains(steps, want) {
+			t.Errorf("steps lack %q:\n%s", want, steps)
+		}
+	}
+	if strings.Contains(steps, "import apply") || strings.Contains(steps, "Use '--attach-mode") {
+		t.Errorf("steps name flags import pdf does not have:\n%s", steps)
+	}
+}
