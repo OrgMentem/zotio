@@ -4,7 +4,6 @@ package cli
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -717,7 +716,7 @@ func collectCacheReport(ctx context.Context, staleAfterSpec string) map[string]a
 		var rtype string
 		var count, libraryVersion int64
 		var cursorSource string
-		var lastSynced, lastChanged sql.NullTime
+		var lastSynced, lastChanged store.NullTime
 		if err := rows.Scan(&rtype, &count, &lastSynced, &libraryVersion, &cursorSource, &lastChanged); err != nil {
 			warnings = append(warnings, fmt.Sprintf("reading sync_state row: %v", err))
 			continue

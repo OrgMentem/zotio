@@ -33,7 +33,7 @@ func readSyncHintStateContext(ctx context.Context, db *store.Store, resourceType
 	// rest of the mirror.
 	query += ` ORDER BY resource_type IN ('fulltext', 'schema-item-type-fields', 'schema-item-type-creator-types'), last_synced_at ASC LIMIT 1`
 
-	var lastSynced sql.NullTime
+	var lastSynced store.NullTime
 	err := db.QueryRowContext(ctx, query, args...).Scan(&lastSynced)
 	if err == nil {
 		if !lastSynced.Valid {

@@ -106,7 +106,7 @@ func readSnapshotMirror(ctx context.Context, flags *rootFlags, read snapshotMirr
 	var library, probeLibrary string
 	for rows.Next() {
 		var resource string
-		var syncedAt sql.NullTime
+		var syncedAt store.NullTime
 		var cursor, cursorSource sql.NullString
 		var raw []byte
 		if err := rows.Scan(&resource, &syncedAt, &cursor, &cursorSource, &raw); err != nil {

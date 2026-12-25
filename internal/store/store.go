@@ -2607,7 +2607,7 @@ func (s *Store) GetSyncResumeState(resourceType string) (cursor, scope string, l
 // GetSyncResumeStateContext is GetSyncResumeState bound to a request context.
 func (s *Store) GetSyncResumeStateContext(ctx context.Context, resourceType string) (cursor, scope string, lastSynced time.Time, count int, err error) {
 	var rawCursor, rawScope sql.NullString
-	var rawSynced sql.NullTime
+	var rawSynced NullTime
 	var rawCount sql.NullInt64
 	err = s.QueryRowContext(ctx,
 		`SELECT last_cursor, cursor_scope, last_synced_at, total_count FROM sync_state WHERE resource_type = ?`,
@@ -2629,7 +2629,7 @@ func (s *Store) GetSyncResumeStateContext(ctx context.Context, resourceType stri
 // objects; with that refusal in place every completion stamp is evidence of an
 // unfiltered baseline. An unfinished pass on top of a baseline keeps it.
 func (s *Store) HasSyncBaselineContext(ctx context.Context, resourceType, source string) (bool, error) {
-	var synced sql.NullTime
+	var synced NullTime
 	var storedSource sql.NullString
 	err := s.QueryRowContext(ctx,
 		`SELECT last_synced_at, cursor_source FROM sync_state WHERE resource_type = ?`,
@@ -3129,7 +3129,7 @@ func (s *Store) PendingWritesContext(ctx context.Context, resourceType string) (
 	pending := map[string]PendingWrite{}
 	for rows.Next() {
 		var id, changes string
-		var writtenAt sql.NullTime
+		var writtenAt NullTime
 		var deleted int
 		if err := rows.Scan(&id, &changes, &writtenAt, &deleted); err != nil {
 			return nil, err
@@ -3389,6 +3389,26 @@ func (s *Store) ResetLibraryVersionContext(ctx context.Context, resourceType, so
 		resourceType, version, source,
 	)
 	return err
+}
+
+// NullTime scans a timestamp column like sql.NullTime, in every time zone. The
+// driver stores a bound time.Time as its String form and cannot parse that back
+// where the zone has no name but a four-digit offset ("+0545 +0545" in Nepal),
+// so it hands over the text.
+type NullTime sql.NullTime
+
+// Scan implements sql.Scanner.
+func (n *NullTime) Scan(value any) error {
+	if text, ok := value.(string); ok {
+		if fields := strings.Fields(text); len(fields) >= 3 {
+			t, err := time.Parse("2006-01-02 15:04:05.999999999 -0700", strings.Join(fields[:3], " "))
+			if err == nil {
+				n.Time, n.Valid = t, true
+				return nil
+			}
+		}
+	}
+	return (*sql.NullTime)(n).Scan(value)
 }
 
 // GetLibraryVersion returns the stored Zotero library version checkpoint for a

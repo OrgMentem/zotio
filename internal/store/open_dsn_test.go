@@ -96,3 +96,29 @@ func TestPendingWriteAgeIgnoresTheLocalZone(t *testing.T) {
 		}
 	}
 }
+
+// Zones without a name of their own print their offset twice, which the driver
+// cannot read back: the mirror of a user in Nepal or Iran was unreadable after
+// its first sync.
+func TestSyncStateIsReadableInAZoneWithoutAName(t *testing.T) {
+	saved := time.Local
+	t.Cleanup(func() { time.Local = saved })
+	for _, zone := range []*time.Location{
+		time.FixedZone("+0545", 5*3600+45*60), time.FixedZone("-0930", -9*3600-30*60),
+		time.FixedZone("+03", 3*3600), time.FixedZone("AWST", 8*3600), time.UTC,
+	} {
+		time.Local = zone
+		s, err := OpenWithContext(context.Background(), filepath.Join(t.TempDir(), "data.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveSyncState("items", "", 1); err != nil {
+			t.Fatal(err)
+		}
+		_, synced, _, err := s.GetSyncState("items")
+		if age := time.Since(synced); err != nil || age < 0 || age > time.Minute {
+			t.Errorf("%s: last sync = %v, %v; want a moment ago", zone, synced, err)
+		}
+		s.Close()
+	}
+}
