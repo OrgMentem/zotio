@@ -117,7 +117,7 @@ func runInit(cmd *cobra.Command, flags *rootFlags, launch bool) (initReport, err
 		return report, configErr(config.ErrDemoConfig)
 	}
 
-	if cfg.Updates == nil && !flags.noInput && !flags.agent && cfg.Path != "" {
+	if cfg.Updates == nil && !flags.noInput && !flags.agent && !flags.quiet && cfg.Path != "" {
 		updatesOK, updatesStep := runInitUpdateCheckStep(cmd, in, cfg)
 		report.Steps = append(report.Steps, updatesStep)
 		if err := initInterrupted(cmd, &report); err != nil {
@@ -296,7 +296,7 @@ func runInitAPIKeyStep(cmd *cobra.Command, flags *rootFlags, in *bufio.Reader, c
 		return true, initStepReport{Step: initStepAPIKey, OK: true, Status: "configured"}
 	}
 	remediation := "create a Zotero API key at https://www.zotero.org/settings/keys, then run: printf %s \"$ZOTERO_API_KEY\" | zotio auth set-token --stdin"
-	if flags.noInput || flags.agent {
+	if flags.noInput || flags.agent || flags.quiet {
 		return false, initStepReport{Step: initStepAPIKey, OK: false, Status: "missing", Remediation: remediation}
 	}
 
@@ -356,7 +356,7 @@ func runInitSyncStep(cmd *cobra.Command, flags *rootFlags, in *bufio.Reader, loc
 	}
 	if !flags.yes {
 		// Non-interactive is not approval: without a prompt, only --yes runs the sync.
-		if flags.noInput || flags.agent {
+		if flags.noInput || flags.agent || flags.quiet {
 			return false, initStepReport{Step: initStepSync, OK: false, Status: "consent_required", Remediation: initSyncConsentRemediation(flags)}, nil, nil
 		}
 		yes, _, err := promptInitYesNo(cmd, in, "Run the first sync now? Copies your Zotero library into the local store. [Y/n]: ")

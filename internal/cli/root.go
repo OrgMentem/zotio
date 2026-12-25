@@ -570,6 +570,12 @@ See README.md or the bundled SKILL.md for recipes.`,
 		if err := rejectWriteFlagsOnReadCommand(cmd, flags); err != nil {
 			return err
 		}
+		if flags.quiet {
+			// Here and not in each command: a text renderer that forgot the
+			// flag printed its whole report. A --deliver sink set up below still
+			// receives what the command writes.
+			cmd.SetOut(io.Discard)
+		}
 		if flags.deliverSpec != "" {
 			// The command context carries Ctrl-C/MCP cancellation and the
 			// --timeout deadline into webhook DNS preflight: a stalled lookup
