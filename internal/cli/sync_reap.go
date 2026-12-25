@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -219,6 +220,26 @@ func reapErasedFulltext(ctx context.Context, c syncHTTPClient, db *store.Store) 
 	return total, firstErr
 }
 
+// storeUnmirroredTrash fetches the listed trash keys the mirror holds in
+// neither item state. Trashing or restoring a parent does not change its
+// children, so a desktop pass that dropped a child from the live items before
+// the trash pass stored it would leave it out of every later incremental pass.
+// Keys with a deletion marker stay out.
+func storeUnmirroredTrash(ctx context.Context, c syncHTTPClient, db *store.Store, path string, listed map[string]bool) error {
+	keys := slices.Sorted(maps.Keys(listed))
+	held, err := db.HeldKeysContext(ctx, []string{"items", "items-trash"}, keys)
+	if err != nil {
+		return err
+	}
+	pending, err := db.PendingWritesContext(ctx, "items-trash")
+	if err != nil {
+		return err
+	}
+	keys = slices.DeleteFunc(keys, func(key string) bool { return held[key] || pending[key].Deleted })
+	_, err = storeUnseenKeys(ctx, c, db, "items-trash", path, keys)
+	return err
+}
+
 // sweepIncrementalTrash reaps mirrored trash rows absent from the complete key
 // listing. It reuses SweepMissing, so deletion markers retire exactly as on a
 // full pass (ADR-0007): a marker whose key the complete listing stopped
@@ -250,6 +271,11 @@ func sweepIncrementalTrash(ctx context.Context, c syncHTTPClient, db *store.Stor
 		return
 	}
 	c = syncClientForResource(c, "items")
+	if isLocalZoteroAPI(c.Plane()) {
+		if err := storeUnmirroredTrash(ctx, c, db, path, seen); err != nil {
+			out.warn(ctx, resource, fmt.Sprintf("could not read trash items the mirror lacks: %v", err))
+		}
+	}
 	batches, err := planPurgedTrash(ctx, db, seen, isLocalZoteroAPI(c.Plane()))
 	if err != nil {
 		out.warn(ctx, resource, fmt.Sprintf("could not reap deleted %s rows: %v; kept them", resource, err))

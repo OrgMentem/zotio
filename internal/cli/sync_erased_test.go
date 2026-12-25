@@ -385,6 +385,35 @@ func TestSyncDesktopRestoreKeepsLeafNote(t *testing.T) {
 	}
 }
 
+// An interrupted sync --full can drop the note of a just-trashed item from the
+// live rows before the trash pass stores it. The note itself never changes, so
+// a plain sync must notice that the mirror lacks a listed trash key.
+func TestSyncDesktopStoresTrashChildTheMirrorLacks(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	const note = "NOTE2345"
+	fake := newDeletedFeedFake("/api/users/0")
+	seedDeletedFeedFake(fake)
+	fake.set("items")
+	fake.set("items/trash",
+		deletedFeedItem(deletedFeedItemKey, 9, `"itemType":"book","deleted":1`),
+		deletedFeedItem(note, 3, `"itemType":"note","parentItem":"`+deletedFeedItemKey+`","note":"x"`))
+	routeLocalAPIToHandler(t, fake)
+	base := "http://localhost:23119/api/users/0"
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	erasedTestSync(t, base, dbPath)
+	db := erasedTestOpen(t, dbPath)
+	if err := db.ReapResource("items-trash", note); err != nil {
+		t.Fatal(err)
+	}
+
+	fake.version = 11
+	erasedTestSync(t, base, dbPath)
+
+	if !erasedTestHas(t, db, "items-trash", note) {
+		t.Error("the listed note is still missing from the mirrored trash")
+	}
+}
+
 // A purge elsewhere erases a child with an unconfirmed write: the write is
 // dropped, and said so.
 func TestSyncEmptiedTrashReportsDroppedWrite(t *testing.T) {
