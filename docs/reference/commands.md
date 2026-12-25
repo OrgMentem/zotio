@@ -3,7 +3,7 @@
 
 Every `zotio` command, generated directly from the binary. Add `--agent` for JSON output and non-interactive defaults. Commands that write to Zotero or the vault preview unless `--yes` is passed. Local-state writers `auth set-token`, `profile save`, and `feedback` apply directly; use `--dry-run` to preview them. `sync`, `workflow archive`, `watch`, `tail`, and `init` also write local state directly, but reject `--dry-run`. See [Safe-by-default writes](../concepts/write-safety.md) for file-output and delivery rules.
 
-Ordinary list and single-resource reads emit a `{meta, results}` envelope in JSON mode. `results` is always an array, including the one-element array from `items get`. `analytics` uses this envelope in every mode. `reading-list` also uses it, with sibling fields `queue_tag`, `count`, and `oldest`.
+Ordinary list and single-resource reads emit a `{meta, results}` envelope in JSON mode. `results` is always an array, including the one-element array from `items get`. `analytics` uses this envelope in every mode. `reading-list` also uses it, with sibling fields `queue_tag`, `count` (rows returned), `total` (size of the whole queue, omitted when the server does not report it), and `oldest`.
 
 Do not assume that every JSON response has `results`. These commands use their own report or document shapes instead:
 

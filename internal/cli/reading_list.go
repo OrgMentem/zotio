@@ -24,6 +24,7 @@ type readingListItem struct {
 type readingListResult struct {
 	QueueTag string            `json:"queue_tag"`
 	Count    int               `json:"count"`
+	Total    *int              `json:"total,omitempty"` // whole queue; nil when unknown
 	Oldest   string            `json:"oldest"`
 	Items    []readingListItem `json:"items"`
 }
@@ -64,16 +65,9 @@ func newReadingListCmd(flags *rootFlags) *cobra.Command {
 				"sort":      "dateAdded",
 				"direction": "asc",
 			}
-			if flagLimit > 0 {
-				params["limit"] = fmt.Sprintf("%d", flagLimit)
-			}
-			data, prov, err := resolveListRead(cmd.Context(), c, flags, "items", true, "/items", params)
+			items, total, prov, err := resolveReadingQueue(cmd.Context(), c, flags, params, flagLimit)
 			if err != nil {
-				return classifyAPIError(err, flags)
-			}
-			items, err := decodeZoteroItems(data)
-			if err != nil {
-				return fmt.Errorf("parsing reading queue: %w", err)
+				return err
 			}
 
 			queue := make([]readingListItem, 0, len(items))
@@ -96,6 +90,7 @@ func newReadingListCmd(flags *rootFlags) *cobra.Command {
 			result := readingListResult{
 				QueueTag: queueTag,
 				Count:    len(queue),
+				Total:    total,
 				Items:    queue,
 			}
 			if len(queue) > 0 {
@@ -113,11 +108,15 @@ func newReadingListCmd(flags *rootFlags) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				wrapped, err := wrapWithProvenanceExtra(filtered, prov, map[string]any{
+				extra := map[string]any{
 					"queue_tag": result.QueueTag,
 					"count":     result.Count,
 					"oldest":    result.Oldest,
-				})
+				}
+				if result.Total != nil {
+					extra["total"] = *result.Total
+				}
+				wrapped, err := wrapWithProvenanceExtra(filtered, prov, extra)
 				if err != nil {
 					return err
 				}
@@ -169,7 +168,7 @@ func printReadingList(cmd *cobra.Command, result readingListResult) error {
 	if oldest == "" {
 		oldest = "n/a"
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Reading queue: %d items (oldest: %s)\n", result.Count, advisoryCell(oldest))
+	fmt.Fprintf(cmd.OutOrStdout(), "Reading queue: %s (oldest: %s)\n", readingQueueSize(result.Count, result.Total), advisoryCell(oldest))
 	if len(result.Items) == 0 {
 		return nil
 	}
