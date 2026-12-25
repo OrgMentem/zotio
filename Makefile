@@ -90,7 +90,7 @@ lockstep:
 # locally is not merely slower but blind: a green plain suite proves nothing
 # about concurrent access.
 test-race:
-	go test -race -count=1 ./...
+	go test -race -timeout 20m -count=1 ./...
 
 # ci.yml: cross-build. GoReleaser ships 6 targets; the host build never
 # compiles the other platforms' files, so a platform-only break reaches the

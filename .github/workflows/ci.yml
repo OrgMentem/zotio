@@ -152,7 +152,9 @@ jobs:
       - name: Test
         # Race detector on the fast runner only; the plain suite structurally
         # cannot see races.
-        run: go test ${RACE:+"$RACE"} ./...
+        # internal/cli takes 6 to 10 minutes under the race detector, depending on
+        # the runner; go test's default limit is 10 minutes per package.
+        run: go test ${RACE:+"$RACE"} -timeout 20m ./...
         env:
           RACE: ${{ matrix.os == 'ubuntu-latest' && '-race' || '' }}
 
