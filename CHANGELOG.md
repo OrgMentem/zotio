@@ -267,6 +267,11 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   refuses a non-boolean `fulltext`, and `"C:\papers\a.pdf"` in `args` keeps its
   backslashes.
 
+- **The guides say what works without an API key.** The README, the guides and the
+  Claude Desktop bundle now say that reads and new items through the desktop app
+  need no key, that edits and group writes do, and that reading while Zotero is
+  closed also needs `ZOTERO_BASE_URL`.
+
 - **The update check no longer offers an older release** to a build from source,
   and names `brew upgrade` only for a Homebrew install.
 
