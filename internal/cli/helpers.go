@@ -2263,3 +2263,14 @@ func isLocalZoteroTransportError(err error) bool {
 	}
 	return false
 }
+
+// refuseEmptySelectors refuses a selector flag that was given without a value:
+// an unset shell variable must not widen a command to the whole library.
+func refuseEmptySelectors(cmd *cobra.Command, names ...string) error {
+	for _, name := range names {
+		if flag := cmd.Flags().Lookup(name); flag != nil && flag.Changed && strings.TrimSpace(flag.Value.String()) == "" {
+			return usageErr(fmt.Errorf("--%s is empty; pass a value, or leave the flag out to work on everything", name))
+		}
+	}
+	return nil
+}
