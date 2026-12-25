@@ -346,6 +346,9 @@ func listTagRenameUpdates(c *client.Client, oldName, newName string, limit int) 
 	if limit > 100 {
 		limit = 100
 	}
+	if err := refuseTagOrOperator(oldName); err != nil {
+		return nil, 0, err
+	}
 	var all []tagRenameUpdate
 	matched := 0
 	for start := 0; ; start += limit {
