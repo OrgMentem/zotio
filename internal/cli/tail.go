@@ -304,7 +304,7 @@ native streaming instead of polling.`,
 	cmd.Flags().DurationVar(&interval, "interval", 10*time.Second, "Poll interval")
 	cmd.Flags().BoolVar(&follow, "follow", true, "Keep running (set --follow=false for single poll)")
 	// Cursor persistence location.
-	cmd.Flags().StringVar(&dbFlag, "db", "", "Database path (default: ~/.local/share/zotio/data.db)")
+	cmd.Flags().StringVar(&dbFlag, "db", "", "Path of zotio's own mirror, not of Zotero's database (default: ~/.local/share/zotio/data.db)")
 	cmd.Flags().StringVar(&workflowPath, "workflow", "", "Run this workflow after a poll that emits events or still owes a failed run; previews unless --yes, and failed applied runs require zotio workflow run <spec> --yes --resume")
 	cmd.Flags().BoolVar(&flags.allowDestructive, "allow-destructive", false, "Allow destructive steps in --workflow (requires --workflow)")
 

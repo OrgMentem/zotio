@@ -63,7 +63,7 @@ sync. Run 'zotio sync' directly to choose resources, --since-version, or concurr
 		},
 	}
 
-	cmd.Flags().StringVar(&dbFlag, "db", "", "Database path (default: ~/.local/share/zotio/data.db)")
+	cmd.Flags().StringVar(&dbFlag, "db", "", "Path of zotio's own mirror, not of Zotero's database (default: ~/.local/share/zotio/data.db)")
 	cmd.Flags().BoolVar(&full, "full", false, "Full resync, as sync --full: ignore the stored checkpoint and per-row versions")
 
 	return cmd

@@ -124,7 +124,14 @@ func TestOpenConvertsAnExistingDeleteModeDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := previous.Exec(`CREATE TABLE legacy (v TEXT)`); err != nil {
+	if _, err := previous.Exec(`CREATE TABLE resources (
+		id TEXT NOT NULL,
+		resource_type TEXT NOT NULL,
+		data JSON NOT NULL,
+		synced_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (resource_type, id)
+	); CREATE TABLE legacy (v TEXT)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := previous.Exec(`INSERT INTO legacy (v) VALUES ('survives')`); err != nil {

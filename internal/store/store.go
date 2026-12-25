@@ -220,6 +220,35 @@ func ownDatabaseName(name string) bool {
 	return name == "data.db" || name == "demo.db" || strings.HasPrefix(name, "data-group-")
 }
 
+// ErrForeignDatabase reports a database that zotio did not create.
+var ErrForeignDatabase = errors.New("not a zotio mirror")
+
+// refuseForeignDatabase rejects an existing database that has tables but none
+// of zotio's, such as Zotero's own zotero.sqlite. The writable connection sets
+// WAL mode in the file header before anything can read it, so the check runs
+// first, on a connection that takes no lock and writes nothing. A file it cannot
+// read, or whose tables are still in the WAL, is left to that connection.
+func refuseForeignDatabase(ctx context.Context, dbPath string) error {
+	if info, err := os.Stat(dbPath); err != nil || info.Size() == 0 {
+		return nil
+	}
+	s, err := OpenImmutableSnapshotContext(ctx, dbPath)
+	if err != nil {
+		return ctx.Err()
+	}
+	defer s.Close()
+	var tables, own int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*), COALESCE(SUM(name IN ('resources', 'sync_state', 'pending_writes')), 0)
+		 FROM sqlite_master WHERE type = 'table'`).Scan(&tables, &own); err != nil {
+		return ctx.Err()
+	}
+	if tables > 0 && own == 0 {
+		return fmt.Errorf("%s is %w: it holds the tables of another application, for example Zotero's own database, which zotio never writes; name another file or omit --db", dbPath, ErrForeignDatabase)
+	}
+	return nil
+}
+
 // OpenWithContext opens or creates the SQLite store at dbPath. The
 // context is honored by the migration path: cancellation interrupts the
 // retry-on-SQLITE_BUSY loop and propagates ctx.Err() back to the caller
@@ -234,6 +263,11 @@ func OpenWithContext(ctx context.Context, dbPath string) (*Store, error) {
 	if filepath.Base(dbDir) == "zotio" && ownDatabaseName(filepath.Base(dbPath)) {
 		if err := os.Chmod(dbDir, 0o700); err != nil {
 			return nil, fmt.Errorf("securing db directory: %w", err)
+		}
+	}
+	if filepath.Base(dbDir) != "zotio" || !ownDatabaseName(filepath.Base(dbPath)) {
+		if err := refuseForeignDatabase(ctx, dbPath); err != nil {
+			return nil, err
 		}
 	}
 	// SQLite gives the WAL and SHM files the mode of the database file, so a new
