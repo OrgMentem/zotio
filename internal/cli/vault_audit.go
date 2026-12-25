@@ -42,8 +42,12 @@ func newVaultAuditCmd(flags *rootFlags) *cobra.Command {
 		Use:   "audit [--vault <dir>]",
 		Short: "Audit managed vault notes without writing",
 		Long: `Audit managed vault notes without writing: notes whose Zotero item is gone, notes
-that drifted behind the store, notes missing a '## Notes' boundary, and notes on the
-old zotero-select link shape.
+whose Zotero child note changed (stale), notes missing a '## Notes' boundary, and
+notes on the old zotero-select link shape.
+
+stale compares one thing: the version of the bound child note in the synced store
+with the version the vault note last recorded. It does not compare item titles,
+metadata or annotations. Run 'zotio vault pull' for a stale note.
 
 Only notes of the active library (--group, else the personal library) are audited.
 A note names its library in zotero_library or in its zotero://select link; notes of
@@ -268,7 +272,8 @@ func vaultAuditRecommendedAction(issue string) *RecommendedAction {
 	case vaultAuditIssueUnscoped:
 		return &RecommendedAction{Text: "Add zotero_library (users/<id> or groups/<id>) to the note's frontmatter to bind it to its library"}
 	case vaultAuditIssueStale:
-		return &RecommendedAction{Command: "zotio vault sync"}
+		// Only the child note moved; vault sync never touches the Notes region.
+		return &RecommendedAction{Command: "zotio vault pull"}
 	case vaultAuditIssueUpgradeable, vaultAuditIssueNeedsNotesBoundary:
 		return &RecommendedAction{Command: "zotio vault sync"}
 	default:
