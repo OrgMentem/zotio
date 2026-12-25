@@ -755,6 +755,39 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   `bibliography.json`. The `library wrapped` card keeps long names clear of the coverage
   bar. Advice to run `zotio sync` names the selected group.
 
+- **On the desktop API, `sync` reads all tags every time.** A tag added or removed after
+  the first sync never reached the mirror.
+
+- **Libraries with more than 10,000 tags sync with the default `--max-pages`.** Every
+  sync and `watch` cycle failed before.
+
+- **`sync` exits 4 when Zotero refuses access to the items.** It exited 0 with an old
+  mirror, so a scheduled job did not notice.
+
+- **`sync --full` keeps items that move while it runs.** On Zotero 7 and 9, an edit during
+  the sync could drop an item from the mirror.
+
+- **`tail` refuses what it cannot do.** `--dry-run` exits 2, because it delivered and used
+  up the events. `tail tags` on the desktop exits 9. `tail --follow=false` exits with the
+  code of the API failure.
+
+- **`tail` starts again when the library version goes back**, for example after the
+  upgrade to Zotero 10, and prints a warning. It stayed silent for good before.
+
+- **`watch` and `tail` show the steps and plans of a workflow preview.**
+
+- **A local `search` shows a full-text match as item key, attachment key, title and
+  passage** instead of the whole document text. `--json` honours `--compact`, and so
+  `--agent`.
+
+- **A saved search evaluated offline leaves out trashed items.**
+
+- **`library health --group all --fail-on` lists the findings of the libraries that
+  failed the gate** at the top level.
+
+- **A later edit of a tag or collection list is not hidden in the mirror.** After
+  `items update --tags` or `--collections`, it could stay hidden for up to 7 days.
+
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
   "database is locked". It now waits for the other writer.
