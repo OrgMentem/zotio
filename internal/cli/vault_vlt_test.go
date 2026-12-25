@@ -633,3 +633,17 @@ func TestWrittenFileReportsSurviveAForeignSelect(t *testing.T) {
 		}
 	})
 }
+
+// An unfinished first items sync would publish a package or notes with items
+// and highlights missing, and nothing would say so.
+func TestVaultSyncAndBundleNeedACompletedItemsSync(t *testing.T) {
+	for _, args := range [][]string{{"vault", "sync"}, {"collections", "bundle"}} {
+		cmd, _, err := newRootCmd(&rootFlags{}).Find(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !commandNeedsItemsMirror(cmd) {
+			t.Errorf("%v passes preflight on a partial items mirror", args)
+		}
+	}
+}
