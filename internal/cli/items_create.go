@@ -40,6 +40,10 @@ Each switch between keyed and unkeyed items starts a request, so group keyed ite
 For a Zotero API object, this command uses the data object and requires any outer key to match data.key.
 Before creating items from an export, remove version fields from the data objects; only keyed items may specify numeric zero.
 
+Zotero stores the tags of an item saved through the desktop connector as
+automatic tags, and drops them when it is set not to tag items automatically.
+Use --via web to keep manual tags.
+
 This command shares one connector session across the invocation when routed
 through --via connector; the Zotero desktop surfaces its own progress UI and
 zotio cannot dismiss it — no connector endpoint closes or completes a save
