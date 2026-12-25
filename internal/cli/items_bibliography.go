@@ -698,7 +698,7 @@ func renderedBibliography(c bibliographyGetter, keys []string, format, style str
 // with a single request over its scope listing, or refuses.
 func renderBibliographyFeed(c bibliographyGetter, feed *bibliographyFeed, entries int, style string, flags *rootFlags) (json.RawMessage, error) {
 	if feed == nil || entries > bibliographyBibLimit {
-		return nil, usageErr(fmt.Errorf("cannot render %d entries as one sorted bibliography: the Zotero Web API takes %d item keys per request, and %d items only for a library, collection, tag or query scope; narrow the selection, or export with --format csljson, bibtex, biblatex or ris", entries, bibliographyChunkSize, bibliographyBibLimit))
+		return nil, usageErr(fmt.Errorf("cannot render %d entries as one sorted bibliography: the Zotero Web API takes %d item keys per request, and %d items only for a library, collection, tag or query scope; narrow the selection, or export it with --format csljson and render it with Pandoc (pandoc --citeproc --bibliography FILE), which has no entry limit; bibtex, biblatex and ris have none either", entries, bibliographyChunkSize, bibliographyBibLimit))
 	}
 	params := cloneStringMap(feed.params)
 	params["format"] = "bib"

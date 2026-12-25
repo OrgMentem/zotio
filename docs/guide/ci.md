@@ -78,6 +78,23 @@ To publish the bibliography the manuscript actually cites, export it with `--man
       - run: zotio items bibliography --manuscript thesis.tex --follow-includes --format biblatex > references.bib
 ```
 
+### More than 50 cited works
+
+The default `bib` format renders in one Zotero Web API request, because the CSL style sorts and numbers only within a request. A manuscript, `saved-search:`, or `AND` selection is limited to 50 entries, and a library, collection, tag, or query scope to 150. A larger selection exits 2 and writes nothing. The other formats have no such limit, so export CSL-JSON and let [Pandoc](https://pandoc.org) render it:
+
+```yaml
+      - run: zotio items bibliography --manuscript thesis.tex --follow-includes --format csljson > references.json
+      - run: pandoc thesis.tex --citeproc --bibliography references.json --csl apa.csl -o thesis.html
+```
+
+`--csl` takes a CSL file, for example from the [CSL style repository](https://github.com/citation-style-language/styles); without it, Pandoc uses its default style. The CSL-JSON export needs a unique Better BibTeX citation key on every item and exits 9 otherwise. To render only the bibliography, for example for a scope or a Word manuscript, give Pandoc a document that cites every entry:
+
+```yaml
+      - run: |
+          printf -- "---\nnocite: '@*'\n---\n" > all.md
+          pandoc all.md --citeproc --bibliography references.json --csl apa.csl -o bibliography.html
+```
+
 ### Word and LibreOffice manuscripts
 
 `items bibcheck` and `items bibliography --manuscript` also read the Zotero citation fields in `.docx` and `.odt` files, so a manuscript written with the Zotero plugin needs no LaTeX or Pandoc source:
