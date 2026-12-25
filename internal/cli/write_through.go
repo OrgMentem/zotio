@@ -10,9 +10,11 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -330,7 +332,7 @@ func recordMirroredWrite(db *store.Store, key string, raw json.RawMessage, chang
 		_, err := db.UpsertKeyed("items", []string{key}, []json.RawMessage{raw})
 		return err
 	}
-	encoded, err := json.Marshal(pendingChangesWithWas(db, key, changes))
+	encoded, err := json.Marshal(pendingChangesWithWas(db, key, changes, reconciles))
 	if err != nil {
 		// Unreachable in practice — changes marshal by construction — but keep
 		// the prior degraded state (row lands, marker missing) rather than
@@ -999,6 +1001,10 @@ func applyCollectionsSetChangeToData(data map[string]any, c mutation.Change) boo
 type pendingChange struct {
 	mutation.Change
 	Was []string `json:"was,omitempty"`
+	// StatesLost names the fields whose earlier entries a journal undo
+	// replaced: the read plane may still show a state no entry records. "item"
+	// stands for every field. Each entry of a marker carries the same list.
+	StatesLost []string `json:"states_lost,omitempty"`
 }
 
 // isMirrorScalarChange reports whether applyChangeToItemData replays c as a
@@ -1025,11 +1031,38 @@ func isMirrorScalarChange(c mutation.Change) (string, bool) {
 // Was value has moved on, and the marker must not replay the write over it. A
 // missing or unreadable row leaves the entries unannotated, which keeps plain
 // replay.
-func pendingChangesWithWas(db *store.Store, key string, changes []mutation.Change) []pendingChange {
+func pendingChangesWithWas(db *store.Store, key string, changes []mutation.Change, reconciles bool) []pendingChange {
 	entries := make([]pendingChange, len(changes))
 	for i, c := range changes {
 		entries[i] = pendingChange{Change: c}
 	}
+	earlier, known := pendingEntries(db, key)
+	fieldOf := func(c pendingChange) string { return cmp.Or(pendingListOf(c.Field), c.Field) }
+	lost := map[string]bool{}
+	if !known {
+		lost["item"] = true
+	}
+	for _, e := range earlier {
+		for _, field := range e.StatesLost {
+			lost[field] = true
+		}
+	}
+	defer func() {
+		if reconciles {
+			for _, e := range earlier {
+				lost[fieldOf(e)] = true
+			}
+		}
+		for _, e := range entries {
+			if len(e.Was) > 0 {
+				delete(lost, fieldOf(e))
+			}
+		}
+		fields := slices.Sorted(maps.Keys(lost))
+		for i := range entries {
+			entries[i].StatesLost = fields
+		}
+	}()
 	raw, err := db.Get("items", key)
 	if err != nil || len(raw) == 0 {
 		return entries
@@ -1041,13 +1074,50 @@ func pendingChangesWithWas(db *store.Store, key string, changes []mutation.Chang
 		return entries
 	}
 	for i, c := range changes {
+		if lost["item"] || lost[fieldOf(entries[i])] {
+			continue
+		}
 		if _, ok := isMirrorScalarChange(c); ok {
-			entries[i].Was = []string{stringFromMap(item.Data, c.Field)}
+			entries[i].Was = pendingScalarWas(earlier, c.Field, stringFromMap(item.Data, c.Field))
 		} else if list := pendingListOf(c.Field); list != "" {
-			entries[i].Was = pendingListWas(db, key, c, item.Data[list])
+			entries[i].Was = pendingListWas(earlier, c, item.Data[list])
 		}
 	}
 	return entries
+}
+
+// pendingEntries returns the changes of key that the read plane has not
+// confirmed, and whether they could be read.
+func pendingEntries(db *store.Store, key string) ([]pendingChange, bool) {
+	pending, err := db.PendingWrites("items")
+	if err != nil {
+		return nil, false
+	}
+	mark, ok := pending[key]
+	if !ok || mark.Deleted {
+		return nil, true
+	}
+	var entries []pendingChange
+	err = json.Unmarshal(mark.Changes, &entries)
+	return entries, err == nil
+}
+
+// pendingScalarWas returns the values of a field the read plane could still show
+// while it lags a write: the mirrored one and those behind an earlier write that
+// is still pending. An earlier write without recorded values leaves no list.
+func pendingScalarWas(earlier []pendingChange, field, mirrored string) []string {
+	was := []string{mirrored}
+	for _, change := range earlier {
+		if change.Field != field {
+			continue
+		}
+		if len(change.Was) == 0 {
+			return nil
+		}
+		was = append(was, change.Was...)
+	}
+	slices.Sort(was)
+	return slices.Compact(was)
 }
 
 // pendingListOf names the item list a whole-list replacement writes.
@@ -1063,16 +1133,13 @@ func pendingListOf(field string) string {
 
 // pendingListWas returns the states of a list the read plane could still show
 // while it lags a replacement: the mirrored one, the live one the write replaced
-// (c.Remove, which a stale mirror lacks) and those behind an earlier replacement that is still pending. An earlier change to single members has no
-// recorded state, so then there is no list and the replacement always replays.
-func pendingListWas(db *store.Store, key string, c mutation.Change, mirrored any) []string {
+// (c.Remove, which a stale mirror lacks) and those behind an earlier replacement
+// that is still pending. An earlier change to single members has no recorded
+// state, so then there is no list and the replacement always replays.
+func pendingListWas(earlier []pendingChange, c mutation.Change, mirrored any) []string {
 	field := c.Field
 	state, ok := pendingListState(field, mirrored)
 	if !ok {
-		return nil
-	}
-	pending, err := db.PendingWrites("items")
-	if err != nil {
 		return nil
 	}
 	was := []string{state}
@@ -1083,22 +1150,16 @@ func pendingListWas(db *store.Store, key string, c mutation.Change, mirrored any
 		}
 		was = append(was, replaced)
 	}
-	if mark, ok := pending[key]; ok && !mark.Deleted {
-		var earlier []pendingChange
-		if json.Unmarshal(mark.Changes, &earlier) != nil {
+	for _, change := range earlier {
+		switch change.Field {
+		case pendingListOf(field), "item":
 			return nil
-		}
-		for _, change := range earlier {
-			switch change.Field {
-			case pendingListOf(field), "item":
+		case field:
+			written, ok := pendingListState(field, change.Add)
+			if !ok || len(change.Was) == 0 {
 				return nil
-			case field:
-				written, ok := pendingListState(field, change.Add)
-				if !ok || len(change.Was) == 0 {
-					return nil
-				}
-				was = append(append(was, written), change.Was...)
 			}
+			was = append(append(was, written), change.Was...)
 		}
 	}
 	slices.Sort(was)
