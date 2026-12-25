@@ -458,7 +458,7 @@ func TestMirrorCreatedItemRetiresADeletionMarkerForTheSameKey(t *testing.T) {
 
 	item, ok := mirrorCreatedItem(db, "GHOST001", []mutation.Change{
 		{Field: "item", Add: map[string]any{"itemType": "journalArticle", "title": "Recreated"}},
-	})
+	}, false)
 	if !ok {
 		t.Fatal("mirrorCreatedItem reported no row written")
 	}
@@ -516,7 +516,7 @@ func TestMirrorCreatedItemNeedsARecordedBody(t *testing.T) {
 		// Zotero item: the desktop translator produces the items.
 		{{Field: "item", Add: map[string]any{"file": "/tmp/refs.ris", "via": "connector", "record": 1}}},
 	} {
-		if item, ok := mirrorCreatedItem(db, "NOBODY01", changes); ok {
+		if item, ok := mirrorCreatedItem(db, "NOBODY01", changes, false); ok {
 			t.Fatalf("changes %+v mirrored %+v, want no row", changes, item)
 		}
 	}
@@ -543,7 +543,7 @@ func TestMirrorCreatedItemDoesNotEditTheRecordedChange(t *testing.T) {
 	defer db.Close()
 
 	body := map[string]any{"itemType": "journalArticle", "title": "Requested"}
-	if _, ok := mirrorCreatedItem(db, "COPY0001", []mutation.Change{{Field: "item", Add: body}}); !ok {
+	if _, ok := mirrorCreatedItem(db, "COPY0001", []mutation.Change{{Field: "item", Add: body}}, false); !ok {
 		t.Fatal("mirrorCreatedItem reported no row written")
 	}
 	if _, present := body["key"]; present {

@@ -276,6 +276,8 @@ func preconditionRemediation(precondition string) []string {
 			"Open Zotero desktop and enable Settings -> Advanced -> 'Allow other applications to communicate with Zotero'.",
 			"Use a local Zotero base URL (the default http://localhost:23119/api/users/0) and retry after 'zotio doctor' reports the desktop connector reachable.",
 		}
+	case preconditionLocalWriteKey:
+		return []string{"Run 'zotio auth local' and choose \"Always Allow\" in Zotero 10 or later, then retry."}
 	case preconditionZoteroFileStorage:
 		return storedUploadRefusalRemediation(storedUploadReasonWebDAV)
 	default:

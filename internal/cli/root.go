@@ -60,8 +60,12 @@ type rootFlags struct {
 	rateLimit     float64
 	dataSource    string
 	// creation write route; auto uses the desktop connector when local.
-	via             string
-	connectorTarget string
+	via string
+	// localWrites is the resolved --via local route of the running command;
+	// localWriteTarget is the desktop it writes to, set by the first client.
+	localWrites      bool
+	localWriteTarget *client.LocalWrite
+	connectorTarget  string
 	// checkedTargets are the collections, as group/key, that this invocation
 	// found not to be in the trash.
 	checkedTargets map[string]bool
@@ -562,7 +566,7 @@ See README.md or the bundled SKILL.md for recipes.`,
 	// accessible library at once for reads and diagnostics.
 	rootCmd.PersistentFlags().StringVar(&flags.group, "group", "", "Operate on a Zotero group library by numeric group ID, or 'all' to fan one read/diagnostic out across the personal library and every accessible group (default: personal library)")
 	// route item creates through the desktop connector when local.
-	rootCmd.PersistentFlags().StringVar(&flags.via, "via", "auto", "Item-creation route: auto (connector when local+reachable), connector (desktop), or web (api.zotero.org)")
+	rootCmd.PersistentFlags().StringVar(&flags.via, "via", "auto", "Write route: auto (creates use the connector when local+reachable, edits use the Web API), connector (creates through the desktop), web (api.zotero.org), or local (edits and items create through the Zotero 10 local API; run 'zotio auth local' once)")
 	rootCmd.PersistentFlags().StringVar(&flags.connectorTarget, "connector-target", "", "Desktop connector save target ID (for example C78); overrides --collection target mapping")
 
 	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
@@ -733,10 +737,13 @@ See README.md or the bundled SKILL.md for recipes.`,
 		}
 		// validate connector write-route selector.
 		switch flags.via {
-		case "auto", "connector", "web":
+		case "auto", "connector", "web", localWriteVia:
 			// valid
 		default:
-			return usageErr(fmt.Errorf("invalid --via value %q: must be auto, connector, or web", flags.via))
+			return usageErr(fmt.Errorf("invalid --via value %q: must be auto, connector, web, or local", flags.via))
+		}
+		if err := flags.selectLocalWriteRoute(cmd); err != nil {
+			return err
 		}
 		// Registry-driven preflight: refuse loudly (exit 9, precondition_unmet)
 		// when the running command declares a precondition the environment does
@@ -980,7 +987,11 @@ func (f *rootFlags) newClient() (*client.Client, error) {
 	// the Zotero local API is read-only, so when pointed at it, route writes
 	// to the Web API (resolved lazily on the first write) while reads stay local.
 	// Only an apply persists the resolved user ID: a preview must not save config.
-	if isLocalZoteroAPI(cfg.BaseURL) {
+	if f.localWrites {
+		if err := f.configureLocalWrites(c); err != nil {
+			return nil, err
+		}
+	} else if isLocalZoteroAPI(cfg.BaseURL) {
 		group := f.group
 		c.ResolveWriteBase = func(ctx context.Context) (string, error) {
 			if f.zoteroApply() {
@@ -1002,6 +1013,9 @@ func (f *rootFlags) newWriteClient() (*client.Client, error) {
 	c, err := f.newClient()
 	if err != nil {
 		return nil, err
+	}
+	if c.LocalWrite != nil && f.zoteroApply() {
+		fmt.Fprintf(os.Stderr, "→ writing via Zotero desktop: %s\n", c.BaseURL)
 	}
 	// Preview and apply read the same plane: the lazy resolver points reads at
 	// the Web write plane either way, but only an apply may persist the

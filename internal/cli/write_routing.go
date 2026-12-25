@@ -138,6 +138,8 @@ func (f *rootFlags) resolveCreateRoute(ctx context.Context, collectionRequested 
 		return createRoute{via: "connector", cause: webRouteCauseNone}, nil
 	case "web":
 		return createRoute{via: "web", cause: webRouteCauseExplicitWeb}, nil
+	case localWriteVia:
+		return createRoute{via: localWriteVia}, nil
 	case "connector":
 		cfg, err := config.Load(f.configPath)
 		if err != nil {
@@ -158,11 +160,11 @@ func (f *rootFlags) resolveCreateRoute(ctx context.Context, collectionRequested 
 		}
 		return createRoute{via: "connector", cause: webRouteCauseNone}, nil
 	default:
-		return createRoute{}, fmt.Errorf("invalid --via value %q: must be auto, connector, or web", f.via)
+		return createRoute{}, fmt.Errorf("invalid --via value %q: must be auto, connector, web, or local", f.via)
 	}
 }
 
-var errMissingWriteKey = errors.New("writes require a Zotero Web API key: zotio does not write through the local API; run zotio auth set-token --stdin or set ZOTERO_API_KEY")
+var errMissingWriteKey = errors.New("writes require a Zotero Web API key: run zotio auth set-token --stdin or set ZOTERO_API_KEY; with Zotero 10, zotio auth local and --via local need no key")
 
 // writeGroupID names the group library a write belongs to: the --group selector,
 // or the group a base URL such as http://localhost:23119/api/groups/123 names.

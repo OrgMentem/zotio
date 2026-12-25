@@ -11,26 +11,27 @@ The machine-readable registry classifies each command by operation, write target
 | `annotations timeline` | read |  |  |  |  |
 | `attachments add` | write | `web_api` |  | `web_api_key`, `zotero_file_storage` | `default`: `web_api_key`, `zotero_file_storage`<br>`connector`: `web_api_key`, `desktop_connector` |
 | `attachments strip-write-markers` | write | `web_api` |  | `web_api_key` |  |
+| `auth local` | write | `local_state` |  |  |  |
 | `auth logout` | write | `local_state` |  |  |  |
 | `auth set-token` | write | `local_state` |  |  |  |
 | `auth status` | read |  |  |  |  |
 | `collections bundle` | read | `local_file` |  | `synced_store` |  |
-| `collections create` | write | `web_api` |  | `web_api_key` |  |
-| `collections delete` | write | `web_api` | yes | `web_api_key` |  |
+| `collections create` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
+| `collections delete` | write | `web_api` | yes | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `collections export` | read | `local_file` |  | `live_local_api` | `default`: `live_local_api`<br>`json`: `synced_store` |
 | `collections gaps` | read |  |  |  |  |
 | `collections get` | read |  |  |  |  |
 | `collections items` | read |  |  |  |  |
 | `collections list` | read |  |  |  |  |
-| `collections move` | write | `web_api` |  | `web_api_key` |  |
+| `collections move` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `collections stats` | read |  |  | `synced_store` |  |
 | `collections subcollections` | read |  |  |  |  |
 | `collections tags` | read |  |  |  |  |
 | `collections top` | read |  |  |  |  |
-| `collections update` | write | `web_api` |  | `web_api_key` |  |
+| `collections update` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `creators audit` | read | `local_file` |  | `synced_store` |  |
-| `creators audit fix` | write | `web_api` | yes | `synced_store`, `web_api_key` |  |
-| `creators rename` | write | `web_api` | yes | `synced_store`, `web_api_key` |  |
+| `creators audit fix` | write | `web_api` | yes | `synced_store`, `web_api_key` | `default`: `synced_store`, `web_api_key`<br>`local`: `synced_store`, `live_local_api`, `local_write_key` |
+| `creators rename` | write | `web_api` | yes | `synced_store`, `web_api_key` | `default`: `synced_store`, `web_api_key`<br>`local`: `synced_store`, `live_local_api`, `local_write_key` |
 | `demo` | read | `local_file` |  |  |  |
 | `desktop status` | read |  |  |  |  |
 | `desktop wait` | read |  |  |  |  |
@@ -59,7 +60,7 @@ The machine-readable registry classifies each command by operation, write target
 | `import translators` | read |  |  | `desktop_connector` |  |
 | `import url` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`connector`: `desktop_connector` |
 | `init` | write | `local_state` |  |  |  |
-| `items add-to-collection` | write | `web_api` |  | `web_api_key` |  |
+| `items add-to-collection` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `items annotations` | read |  |  |  |  |
 | `items audit` | read |  |  | `synced_store` | `default`: `synced_store`<br>`verify-files`: `synced_store`, `live_local_api` |
 | `items authors` | read |  |  | `synced_store` |  |
@@ -69,8 +70,8 @@ The machine-readable registry classifies each command by operation, write target
 | `items cite` | read |  |  |  | `default`: <br>`style`: `web_api_key` |
 | `items citekey-conflicts` | read |  |  | `synced_store`, `better_bibtex` |  |
 | `items collections-of` | read |  |  |  |  |
-| `items create` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`connector`: `desktop_connector` |
-| `items delete` | write | `web_api` | yes | `web_api_key` |  |
+| `items create` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`connector`: `desktop_connector`<br>`local`: `live_local_api`, `local_write_key` |
+| `items delete` | write | `web_api` | yes | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `items duplicates` | read |  |  | `synced_store` |  |
 | `items duplicates resolve` | write | `web_api` | yes | `synced_store`, `web_api_key` |  |
 | `items enrich` | write | `web_api` |  | `synced_store`, `web_api_key` |  |
@@ -80,7 +81,7 @@ The machine-readable registry classifies each command by operation, write target
 | `items get` | read |  |  |  |  |
 | `items list` | read |  |  |  |  |
 | `items missing-pdf` | read |  |  | `synced_store` |  |
-| `items move` | write | `web_api` |  | `web_api_key` |  |
+| `items move` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `items new` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`connector`: `web_api_key`, `desktop_connector` |
 | `items note-template` | read |  |  |  | `default`: <br>`local`: `synced_store`<br>`live`: `live_local_api` |
 | `items open` | other |  |  |  |  |
@@ -88,24 +89,24 @@ The machine-readable registry classifies each command by operation, write target
 | `items preprint-check fix` | write | `web_api` |  | `web_api_key` |  |
 | `items recent` | read |  |  |  |  |
 | `items related` | read |  |  | `synced_store` |  |
-| `items restore` | write | `web_api` |  | `web_api_key` |  |
+| `items restore` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `items retract-check` | read |  |  | `synced_store` |  |
 | `items similar` | read |  |  | `synced_store` |  |
 | `items stale` | read |  |  | `synced_store` |  |
 | `items summarize` | read |  |  | `synced_store` |  |
 | `items tags` | read |  |  |  |  |
-| `items tags add` | write | `web_api` |  | `web_api_key` |  |
+| `items tags add` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `items tags list` | read |  |  |  |  |
-| `items tags remove` | write | `web_api` |  | `web_api_key` |  |
+| `items tags remove` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `items top` | read |  |  |  |  |
 | `items trash` | read |  |  |  |  |
-| `items trash empty` | write | `web_api` | yes | `web_api_key` |  |
+| `items trash empty` | write | `web_api` | yes | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `items unfiled` | read |  |  | `synced_store` |  |
-| `items update` | write | `web_api` |  | `web_api_key` |  |
+| `items update` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `items venues` | read |  |  | `synced_store` |  |
 | `journal list` | read |  |  |  |  |
 | `journal show` | read |  |  |  |  |
-| `journal undo` | write | `web_api` |  | `web_api_key` |  |
+| `journal undo` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `library health` | read | `local_file` |  | `synced_store` |  |
 | `library prisma` | read |  |  | `synced_store` |  |
 | `library stats` | read |  |  | `synced_store` |  |
@@ -116,9 +117,9 @@ The machine-readable registry classifies each command by operation, write target
 | `profile show` | read |  |  |  |  |
 | `profile use` | read |  |  |  |  |
 | `reading-list` | read |  |  |  |  |
-| `reading-list add` | write | `web_api` |  | `web_api_key` |  |
-| `reading-list done` | write | `web_api` |  | `web_api_key` |  |
-| `reading-list start` | write | `web_api` |  | `web_api_key` |  |
+| `reading-list add` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
+| `reading-list done` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
+| `reading-list start` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `schema creator-fields` | read |  |  |  |  |
 | `schema drift` | read | `local_file` |  |  |  |
 | `schema item-fields` | read |  |  |  |  |
@@ -133,13 +134,13 @@ The machine-readable registry classifies each command by operation, write target
 | `searches run` | read |  |  |  | `default`: <br>`local`: `synced_store`<br>`live`: `live_local_api` |
 | `sync` | sync |  |  |  |  |
 | `tags audit` | read |  |  | `synced_store` |  |
-| `tags audit fix` | write | `web_api` |  | `synced_store`, `web_api_key` |  |
-| `tags delete` | write | `web_api` |  | `web_api_key` |  |
+| `tags audit fix` | write | `web_api` |  | `synced_store`, `web_api_key` | `default`: `synced_store`, `web_api_key`<br>`local`: `synced_store`, `live_local_api`, `local_write_key` |
+| `tags delete` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `tags get` | read |  |  |  |  |
 | `tags inventory` | read |  |  | `synced_store` |  |
 | `tags list` | read |  |  |  |  |
-| `tags prune` | write | `web_api` |  | `synced_store`, `web_api_key` |  |
-| `tags rename` | write | `web_api` |  | `web_api_key` |  |
+| `tags prune` | write | `web_api` |  | `synced_store`, `web_api_key` | `default`: `synced_store`, `web_api_key`<br>`local`: `synced_store`, `live_local_api`, `local_write_key` |
+| `tags rename` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
 | `tail` | read |  |  |  |  |
 | `vault audit` | read |  |  |  |  |
 | `vault conflicts` | read |  |  |  |  |

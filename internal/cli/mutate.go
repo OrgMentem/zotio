@@ -107,6 +107,7 @@ func runMutationWithWriteThrough(ctx context.Context, flags *rootFlags, operatio
 	if len(ops) > 0 {
 		env.Undoes = ops[0].Undoes
 	}
+	env.LocalPlane = flags.localWrites
 	recordWorkflowRunMutation(ctx, &env)
 	if writeThrough && mirrorWriteThrough != nil {
 		mirrorWriteThrough(&env)
@@ -120,7 +121,7 @@ func runMutationWithWriteThrough(ctx context.Context, flags *rootFlags, operatio
 		}
 	}
 	if keyErr := firstMissingWriteKey(applyErrs); keyErr != nil && (env.Result == nil || env.Result.Summary.Applied == 0) {
-		// Nothing reached the library because no Web API key exists: that is a
+		// Nothing reached the library because no write key exists: that is a
 		// setup precondition (exit 9 with credential guidance), not a per-item
 		// write failure. The envelope still lists the refused operation.
 		return env, keyErr
@@ -195,7 +196,8 @@ func watchApplyErrors(ops []mutation.Op) (applyErrs []error, restore func()) {
 	return applyErrs, restore
 }
 
-// firstMissingWriteKey returns the first missing-Web-API-key refusal.
+// firstMissingWriteKey returns the first refusal that no write key exists: no
+// Web API key, or no usable local key or database for --via local.
 // Selection clients defer the missing-key refusal to the first write so keyless
 // planning and no-op applies still work; without this, the refusal surfaced as
 // an ordinary failed item and exit 1.
@@ -203,6 +205,9 @@ func firstMissingWriteKey(applyErrs []error) error {
 	for _, err := range applyErrs {
 		if errors.Is(err, errMissingWriteKey) {
 			return err
+		}
+		if refusal, local := localWriteFailure(err, nil); local {
+			return refusal
 		}
 	}
 	return nil

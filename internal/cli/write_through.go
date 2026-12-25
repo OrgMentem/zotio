@@ -88,11 +88,24 @@ func applyMirrorWriteThrough(env *mutation.Envelope) {
 	singleWrite := env.Result.Summary.Applied == 1
 	// Keys whose marker a reconciling op of this envelope already replaced.
 	reconciled := make(map[string]bool)
+	pending := map[string]store.PendingWrite{}
+	if env.LocalPlane {
+		if pending, err = db.PendingWrites("items"); err != nil {
+			warnMirrorOpenFailed(env, err)
+			return
+		}
+	}
 	for i := range env.Result.Items {
 		it := &env.Result.Items[i]
 		if it.Status != "applied" || it.Key == "" {
 			continue
 		}
+		// A marker holds the mirror against a read plane that lags. A local
+		// write went to the read plane itself, so a new marker could only
+		// overrule a later edit in Zotero. A marker an earlier Web API write
+		// left must still learn the newer value, or it would replay the old one.
+		_, marked := pending[it.Key]
+		unmarked := env.LocalPlane && !marked
 		// An op that skipped part of its plan (an undo leaves alone what the
 		// live item no longer holds) replays and records only what it wrote.
 		// Replaying the plan would overwrite a later edit in the mirror and
@@ -118,7 +131,7 @@ func applyMirrorWriteThrough(env *mutation.Envelope) {
 			// The op already carries the body that was sent and the engine has
 			// adopted the key the write plane confirmed, which is everything a
 			// row needs.
-			if item, ok := mirrorCreatedItem(db, it.Key, changesByOp[it.OpID]); ok && singleWrite {
+			if item, ok := mirrorCreatedItem(db, it.Key, changesByOp[it.OpID], unmarked); ok && singleWrite {
 				it.Item = item
 			}
 			continue
@@ -238,7 +251,11 @@ func applyMirrorWriteThrough(env *mutation.Envelope) {
 		// Only the first reconciling op on an item replaces its marker: the
 		// later ones add to it, or the earlier reversals would lose protection.
 		reconciles := reconcilesByOp[it.OpID] && !reconciled[it.Key]
-		if err := recordMirroredWrite(db, it.Key, raw, changesByOp[it.OpID], reconciles); err != nil {
+		recorded := changesByOp[it.OpID]
+		if unmarked {
+			recorded = nil
+		}
+		if err := recordMirroredWrite(db, it.Key, raw, recorded, reconciles); err != nil {
 			warnMirrorUpdateFailed(it.Key, err)
 			continue
 		}
@@ -273,7 +290,7 @@ func applyMirrorWriteThrough(env *mutation.Envelope) {
 // dateAdded, dateModified and meta are server-assigned; they stay absent rather
 // than being fabricated from this machine's clock, so a local read reports what
 // was created and nothing zotio cannot know.
-func mirrorCreatedItem(db *store.Store, key string, changes []mutation.Change) (map[string]any, bool) {
+func mirrorCreatedItem(db *store.Store, key string, changes []mutation.Change, unmarked bool) (map[string]any, bool) {
 	data, ok := createdItemData(changes)
 	if !ok {
 		return nil, false // no recorded body — the next sync reconciles the create
@@ -301,7 +318,7 @@ func mirrorCreatedItem(db *store.Store, key string, changes []mutation.Change) (
 	// marker commit in one transaction (finding zotio-f570e9ac7c877d14), so a
 	// crash between them cannot strand half of the three.
 	var encoded []byte
-	if len(changes) > 0 {
+	if len(changes) > 0 && !unmarked {
 		var merr error
 		encoded, merr = json.Marshal(changes)
 		if merr != nil {

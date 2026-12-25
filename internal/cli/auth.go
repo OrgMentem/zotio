@@ -24,6 +24,7 @@ func newAuthCmd(flags *rootFlags) *cobra.Command {
 
 	cmd.AddCommand(newAuthStatusCmd(flags))
 	cmd.AddCommand(newAuthSetTokenCmd(flags))
+	cmd.AddCommand(newAuthLocalCmd(flags))
 	cmd.AddCommand(newAuthLogoutCmd(flags))
 
 	return cmd
@@ -75,6 +76,9 @@ func newAuthStatusCmd(flags *rootFlags) *cobra.Command {
 				if optional {
 					out["api_key"] = "not set (optional for the local API)"
 				}
+				if localWriteKeysStored() {
+					out["local_write_key"] = "stored"
+				}
 				if printErr := printJSONFiltered(w, out, flags); printErr != nil {
 					return printErr
 				}
@@ -82,6 +86,9 @@ func newAuthStatusCmd(flags *rootFlags) *cobra.Command {
 					return authErr(fmt.Errorf("no credentials configured"))
 				}
 				return nil
+			}
+			if localWriteKeysStored() {
+				fmt.Fprintln(w, "Local write key: stored (--via local)")
 			}
 			if optional {
 				fmt.Fprintln(w, "api_key: not set (optional for the local API)")
@@ -283,7 +290,7 @@ func newAuthLogoutCmd(flags *rootFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:     "logout",
 		Short:   "Clear stored credentials",
-		Long:    "Previews by default: shows what would be cleared and changes nothing. Pass --yes to clear the stored API key from the config file and remove the credentials file.",
+		Long:    "Previews by default: shows what would be cleared and changes nothing. Pass --yes to clear the stored API key from the config file and remove the credentials file and the keys that auth local stored.",
 		Example: "  zotio auth logout\n  zotio auth logout --yes",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := config.Load(flags.configPath)
@@ -304,6 +311,12 @@ func newAuthLogoutCmd(flags *rootFlags) *cobra.Command {
 				if err != nil {
 					return configErr(fmt.Errorf("resolving credentials path: %w", err))
 				}
+				localKeysPath := ""
+				if localWriteKeysStored() {
+					if localKeysPath, err = cliutil.LocalWriteKeysPath(); err != nil {
+						return configErr(err)
+					}
+				}
 				if flags.asJSON {
 					out := map[string]any{
 						"cleared":          false,
@@ -311,17 +324,26 @@ func newAuthLogoutCmd(flags *rootFlags) *cobra.Command {
 						"config_path":      cfg.Path,
 						"credentials_path": credentialsPath,
 					}
+					if localKeysPath != "" {
+						out["local_write_keys_path"] = localKeysPath
+					}
 					if flags.dryRun {
 						out["dry_run"] = true
 					}
 					return printJSONFiltered(cmd.OutOrStdout(), out, flags)
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "Preview: would clear stored credentials in %s and remove %s. Pass --yes to apply.\n", cfg.Path, credentialsPath)
+				if localKeysPath != "" {
+					fmt.Fprintf(cmd.OutOrStdout(), "It would also remove the local write keys in %s.\n", localKeysPath)
+				}
 				return nil
 			}
 
 			if err := cfg.ClearTokens(); err != nil {
 				return configErr(fmt.Errorf("clearing tokens: %w", err))
+			}
+			if err := cliutil.RemoveLocalWriteKeys(); err != nil {
+				return configErr(fmt.Errorf("removing local write keys: %w", err))
 			}
 			if flags.quiet {
 				return nil
