@@ -366,7 +366,7 @@ func renderExportVerifyHuman(w io.Writer, report exportVerifyReport) error {
 			if title == "" {
 				title = "(untitled)"
 			}
-			if _, err := fmt.Fprintf(w, "  - %s\t%s\n", item.Key, title); err != nil {
+			if _, err := fmt.Fprintf(w, "  - %s\t%s\n", item.Key, sanitizeForTerminal(title)); err != nil {
 				return err
 			}
 		}

@@ -433,14 +433,14 @@ func printLibraryWrapped(cmd *cobra.Command, report libraryWrappedReport) error 
 	if len(report.TopVenues) > 0 {
 		typed := make([]statRow, 0, len(report.TopVenues))
 		for _, v := range report.TopVenues {
-			typed = append(typed, statRow{label: truncate(v.Name, 42), count: v.Count})
+			typed = append(typed, statRow{label: truncate(sanitizeForTerminal(v.Name), 42), count: v.Count})
 		}
 		printStatSection(w, "Top venues", typed)
 	}
 	if len(report.TopAuthors) > 0 {
 		typed := make([]statRow, 0, len(report.TopAuthors))
 		for _, a := range report.TopAuthors {
-			typed = append(typed, statRow{label: truncate(a.Name, 42), count: a.Count})
+			typed = append(typed, statRow{label: truncate(sanitizeForTerminal(a.Name), 42), count: a.Count})
 		}
 		printStatSection(w, "Top first authors", typed)
 	}
@@ -493,7 +493,7 @@ func printWrappedHighlights(w io.Writer, report libraryWrappedReport) {
 		rows = append(rows, row{"Most annotated", fmt.Sprintf("%q — %d annotations", truncate(h.MostAnnotated.Title, 40), h.MostAnnotated.Count)})
 	}
 	if h.TopTag != nil {
-		rows = append(rows, row{"Top tag", fmt.Sprintf("%s (%d items)", h.TopTag.Name, h.TopTag.Count)})
+		rows = append(rows, row{"Top tag", fmt.Sprintf("%s (%d items)", sanitizeForTerminal(h.TopTag.Name), h.TopTag.Count)})
 	}
 	if len(rows) == 0 {
 		return
@@ -990,7 +990,15 @@ func wrappedSVGMonthBarsSized(months []libraryWrappedMonthCount, x, baseline, ba
 }
 
 func svgText(s string) string {
-	return html.EscapeString(strings.TrimSpace(s))
+	// XML 1.0 forbids most control characters even as references; one in a
+	// title or tag would stop the whole card from rendering.
+	s = strings.Map(func(r rune) rune {
+		if r == '\t' || r == '\n' || r == '\r' || r >= 0x20 && r != 0xFFFE && r != 0xFFFF {
+			return r
+		}
+		return '\uFFFD'
+	}, strings.TrimSpace(s))
+	return html.EscapeString(s)
 }
 
 func pluralCount(n int, singular, plural string) string {
