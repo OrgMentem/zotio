@@ -643,4 +643,9 @@ func TestVaultStateCommentKeepsCRLF(t *testing.T) {
 			t.Errorf("%s: mixed line endings in %q", name, got)
 		}
 	}
+	// Repairing a cut comment replaces its line only, however that line ends.
+	mixed := "# T\r\n" + vaultStatePrefix + "{\nkept\nmore\r\n"
+	if got := replaceOrInsertStateComment(mixed, st); got != "# T\r\n"+stateComment(st)+"\nkept\nmore\r\n" {
+		t.Errorf("cut comment before an LF line: %q", got)
+	}
 }
