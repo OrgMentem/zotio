@@ -140,8 +140,8 @@ func TestWdTailWorkflowSelectsOnlyTheChangedItemInPreview(t *testing.T) {
 		t.Fatalf("baseline poll ran the workflow: %v", err)
 	}
 
-	if stderr := runTail(); !strings.Contains(stderr, "workflow preview ok") {
-		t.Fatalf("change poll stderr = %q, want a successful preview run", stderr)
+	if stderr := runTail(); !strings.Contains(stderr, "workflow preview ok") || !strings.Contains(stderr, `"plan":[{`) || strings.Contains(stderr, delivered) {
+		t.Fatalf("change poll stderr = %q, want a successful preview that shows the planned tags and no arguments", stderr)
 	}
 	data, err := os.ReadFile(delivered)
 	if err != nil {

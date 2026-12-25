@@ -482,7 +482,7 @@ func triggeredPreviewSteps(steps []workflowRunStepReport) []triggeredPreviewStep
 		}
 		out = append(out, triggeredPreviewStep{
 			Index: step.Index, Step: label, Status: step.Status, Reason: step.Reason,
-			Ops: len(step.Plan), Plan: step.Plan[:min(len(step.Plan), triggeredPreviewPlanOps)],
+			Ops: len(step.ops), Plan: step.ops[:min(len(step.ops), triggeredPreviewPlanOps)],
 		})
 	}
 	return out
