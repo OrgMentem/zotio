@@ -568,7 +568,6 @@ func storedUploadRefusalSteps(v storedUploadVerdict) []string {
 			// leaves doctor showing the risk-ranked representative, which for
 			// a group refusal is routinely a profile that evidenced nothing.
 			pin,
-			linkedFile,
 			override,
 		}
 	case storedUploadReasonPersonalSyncMalformed:
@@ -582,7 +581,6 @@ func storedUploadRefusalSteps(v storedUploadVerdict) []string {
 		return []string{
 			"Re-save the preference in Zotero (toggle Settings -> Sync -> File Syncing -> 'Sync attachment files in group libraries'), or remove the malformed sync.storage.groups.enabled line from that profile's prefs.js while Zotero is closed.",
 			pin,
-			linkedFile,
 			override,
 		}
 	case storedUploadReasonUnevaluable, storedUploadReasonUnreadable:

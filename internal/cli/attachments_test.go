@@ -287,6 +287,12 @@ func (f *fakeZoteroUpload) handle(w http.ResponseWriter, r *http.Request) {
 		f.uploads++
 		w.WriteHeader(http.StatusCreated)
 
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/items/"+f.parentKey):
+		_, _ = fmt.Fprintf(w, `{"key":%q,"version":1,"data":{"key":%q,"version":1,"itemType":"book"}}`, f.parentKey, f.parentKey)
+
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/items/NPEABCDE"):
+		http.NotFound(w, r)
+
 	default:
 		http.Error(w, fmt.Sprintf(`{"error":"unexpected %s %s"}`, r.Method, r.URL.Path), http.StatusInternalServerError)
 	}
