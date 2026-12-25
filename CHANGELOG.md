@@ -225,6 +225,20 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   profile beside `agent` are kept, and config files with a UTF-8 byte order mark
   load.
 
+- **`init` stops at a prompt on Ctrl-C.** The process stayed, and the next Enter
+  answered yes and saved the setting or the pasted key.
+
+- **`doctor` judges only its checks.** A home folder or configuration path with a
+  word such as "error" or "missing" no longer makes a healthy setup exit 11. The
+  sync hints of a `--group` run name that group.
+
+- **A workflow step with its own `--profile` uses the group stored in it.** It
+  wrote to the personal library. Resume refuses if that profile now selects
+  another group.
+
+- **MCP `workflow_submit` leaves no checkpoint behind** in the temporary directory
+  after a failed group run.
+
 - **The update check no longer offers an older release** to a build from source,
   and names `brew upgrade` only for a Homebrew install.
 
