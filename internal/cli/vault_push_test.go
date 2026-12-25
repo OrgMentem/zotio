@@ -4,9 +4,11 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1645,5 +1647,25 @@ func TestConflictCleanupFollowsRenamedAndRecreatedNotes(t *testing.T) {
 	}
 	if _, err := os.Stat(paths[1]); err != nil {
 		t.Errorf("record of another child note removed: %v", err)
+	}
+}
+
+// The report counts notes, so a stop must be named beside the counts.
+func TestVaultReportKeepsTheInterrupt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	failed := pushResult{File: "b.md", Status: "failed"}
+	for want, results := range map[int][]pushResult{
+		exitInterrupted: {failed},
+		13:              {{File: "a.md", Status: "updated"}, failed},
+	} {
+		flags := &rootFlags{asJSON: true, maxChanges: -1}
+		cmd := newVaultPushCmd(flags)
+		cmd.SetContext(ctx)
+		cmd.SetOut(io.Discard)
+		err := printVaultWriteReport(cmd, results, "vault", flags, false, "Pushed", "Would push")
+		if got := ExitCode(interruptedErr(ctx, err)); got != want {
+			t.Errorf("%v: exit = %d (%v), want %d", results, got, err, want)
+		}
 	}
 }

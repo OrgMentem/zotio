@@ -466,7 +466,7 @@ func duplicateResolveSurfacePartialWarnings(env *mutation.Envelope, runErr error
 			hadKnownPartialFailure = true
 		}
 	}
-	if hadKnownPartialFailure && ExitCode(runErr) == 1 &&
+	if hadKnownPartialFailure && !isJournalBarrier(runErr) &&
 		(errors.Is(runErr, mutation.ErrIncomplete) || errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded)) {
 		return degradedErr(runErr)
 	}

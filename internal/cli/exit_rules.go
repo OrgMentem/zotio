@@ -34,7 +34,7 @@ func interruptedErr(ctx context.Context, err error) error {
 // withCancelCause adds the cancellation of ctx to an error that reports what
 // the cancellation broke without naming it.
 func withCancelCause(ctx context.Context, err error) error {
-	if err == nil || !errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+	if err == nil || ctx == nil || !errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", err, ctx.Err())

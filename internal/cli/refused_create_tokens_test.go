@@ -278,3 +278,55 @@ func TestAmbiguousCreateRefusalExplainsSpentToken(t *testing.T) {
 		}
 	}
 }
+
+// Of two identical entries Zotero refuses the first and creates the second.
+// Without the refused entry the other one takes over its token, which must
+// still be spent.
+func TestImportApplyRefusedCopyStaysSpent(t *testing.T) {
+	s := newTokenServer(t)
+	entry := importManifestEntry{Action: "create", Status: "resolved", Title: "Synthetic",
+		Item: map[string]any{"itemType": "book", "title": "Synthetic"}}
+	apply := func(entries ...importManifestEntry) mutation.Envelope {
+		flags := refusedCreateFlags()
+		flags.continueOnError = true
+		path := writeImportApplyTestManifest(t, importManifest{SchemaVersion: importManifestSchemaVersion, Dir: t.TempDir(), Entries: entries})
+		env, _, _ := runImportApplyTestCmdWithFlags(t, flags, []string{path})
+		if env.Result == nil {
+			t.Fatalf("env = %+v, want a result", env)
+		}
+		return env
+	}
+	s.reply = func(n int) (int, string) {
+		if len(s.tokens) == 1 {
+			return refuseAll(n)
+		}
+		return acceptAll(n)
+	}
+	if env := apply(entry, entry); env.Result.Summary.Applied != 1 || env.Result.Summary.Failed != 1 {
+		t.Fatalf("first run = %+v, want one entry refused and one created", env.Result.Summary)
+	}
+	if env := apply(entry); env.Result.Summary.Applied != 0 {
+		t.Fatalf("second run = %+v, want no second copy", env.Result.Summary)
+	}
+}
+
+// A second identical entry does not send the first one back to a token that
+// Zotero may have forgotten.
+func TestImportApplyCopyKeepsTheRecordedGeneration(t *testing.T) {
+	s := newTokenServer(t)
+	entry := importManifestEntry{Action: "create", Status: "resolved", Title: "Synthetic",
+		Item: map[string]any{"itemType": "book", "title": "Synthetic"}}
+	apply := func(entries ...importManifestEntry) {
+		flags := refusedCreateFlags()
+		flags.continueOnError = true
+		path := writeImportApplyTestManifest(t, importManifest{SchemaVersion: importManifestSchemaVersion, Dir: t.TempDir(), Entries: entries})
+		_, _, _ = runImportApplyTestCmdWithFlags(t, flags, []string{path})
+	}
+	apply(entry)
+	s.reply = acceptAll
+	apply(entry)
+	apply(entry, entry)
+	if len(s.tokens) != 4 || s.tokens[0] == s.tokens[1] || s.tokens[2] != s.tokens[1] {
+		t.Fatalf("tokens = %q; want the first copy to replay the token that created the item", s.tokens)
+	}
+}

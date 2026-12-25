@@ -126,6 +126,12 @@ type createTokenPoster interface {
 // has spent, so a refused create can be repeated at once while every other
 // repeat still replays its token.
 func postCreateBatch(poster createTokenPoster, path string, body []map[string]any, baseToken string) (json.RawMessage, int, error) {
+	return postRepeatableCreateBatch(poster, path, body, baseToken, true)
+}
+
+// postRepeatableCreateBatch is postCreateBatch for a batch whose full refusal
+// is recorded only if repeatable is set.
+func postRepeatableCreateBatch(poster createTokenPoster, path string, body []map[string]any, baseToken string, repeatable bool) (json.RawMessage, int, error) {
 	send := func(generation int) (json.RawMessage, int, error) {
 		return poster.PostWithHeaders(path, body, map[string]string{"Zotero-Write-Token": writeTokenGeneration(baseToken, generation)})
 	}
@@ -158,7 +164,7 @@ func postCreateBatch(poster createTokenPoster, path string, body []map[string]an
 		}
 	}
 	data, status, err := send(generation)
-	if err == nil && status >= http.StatusOK && status < http.StatusMultipleChoices && createRefusedInFull(data, len(body)) {
+	if repeatable && err == nil && status >= http.StatusOK && status < http.StatusMultipleChoices && createRefusedInFull(data, len(body)) {
 		if saveErr := saveRefusedCreateToken(recordPath, tokens, id, generation+1); saveErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: Zotero refused this create in full, but that could not be recorded, so repeating it within 12 hours will be refused: %v\n", saveErr)
 		}
