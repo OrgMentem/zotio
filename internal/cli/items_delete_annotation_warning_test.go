@@ -35,7 +35,7 @@ func TestItemsDeletePermanentWarnsThatAnnotationsAreNotCounted(t *testing.T) {
 			t.Setenv("ZOTERO_API_KEY", "")
 			t.Setenv("ZOTERO_BASE_URL", "http://localhost:23119/api/users/0")
 			t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
-			cmd := newItemsDeleteCmd(&rootFlags{asJSON: true, maxChanges: -1})
+			cmd := newItemsDeleteCmd(&rootFlags{asJSON: true, maxChanges: -1, allowDestructive: true})
 			var out, errOut bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetErr(&errOut)
