@@ -261,3 +261,28 @@ func TestItemsEnrichBatchSkipsFieldsFilledSinceSync(t *testing.T) {
 		t.Fatalf("filled item DOI = %v version = %d, want it untouched", got, plane.version[keys[0]])
 	}
 }
+
+// The mirror can still hold an item that is gone from the library. It fails
+// alone; the others are written.
+func TestItemsEnrichBatchMissingItemFailsAlone(t *testing.T) {
+	plane, keys := newEnrichBatchFixture(t, 3)
+	delete(plane.items, keys[1])
+	out, err := runEnrichBatchCLI(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--batch")
+	if err == nil {
+		t.Fatal("a missing item must not read as success")
+	}
+	var env mutation.Envelope
+	if jsonErr := json.Unmarshal(out, &env); jsonErr != nil {
+		t.Fatalf("decode envelope: %v (run error %v); out=%s", jsonErr, err, out)
+	}
+	if env.Result == nil || env.Result.Summary.Applied != 2 || env.Result.Summary.Failed != 1 {
+		t.Fatalf("result = %+v, want two applied and one failed", env.Result)
+	}
+}
+
+func TestItemsEnrichRefusesEmptyKeys(t *testing.T) {
+	plane, _ := newEnrichBatchFixture(t, 1)
+	if _, err := runEnrichBatchCLI(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "--keys", " "); ExitCode(err) != 2 || plane.patches+plane.posts != 0 {
+		t.Fatalf("err = %v, want a usage error and no write", err)
+	}
+}

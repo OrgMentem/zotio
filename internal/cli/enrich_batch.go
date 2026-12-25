@@ -56,7 +56,7 @@ func enrichBatchOps(c *client.Client, proposals []enrichProposal, ops []mutation
 	}
 	// A cached list would carry stale versions and turn every write into a 412.
 	c.NoCache = true
-	snapshots, err := fetchItemSnapshots(c, keys, flags)
+	snapshots, err := fetchFoundItemSnapshots(c, keys, flags)
 	if err != nil {
 		return nil, err
 	}
