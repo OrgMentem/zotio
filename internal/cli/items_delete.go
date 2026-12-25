@@ -3,7 +3,9 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -59,6 +61,8 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 			var applyErr error
 			// Set when a permanent delete covers an attachment.
 			attachments := false
+			// Set when a permanent delete covers an item that can hold notes.
+			mayHoldNotes := false
 			links := map[string]itemLink{}
 			plan := func(key string) (mutation.Op, error) {
 				path := replacePathParam("/items/{itemKey}", "itemKey", key)
@@ -161,6 +165,11 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 						if err := json.Unmarshal(body, &state); err != nil {
 							return op, apiErr(fmt.Errorf("decoding item %s: %w", key, err))
 						}
+						switch state.Data.ItemType {
+						case "note", "annotation", "attachment":
+						default:
+							mayHoldNotes = true
+						}
 						destroyed, err := countDescendants(c, key, state, map[string]bool{key: true}, &attachments)
 						if err != nil {
 							return op, classifyAPIError(err, flags)
@@ -220,6 +229,11 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 					return classifyAPIError(err, flags)
 				}
 				ops = ordered
+				if mayHoldNotes {
+					if err := requireNoteAccess(cmd.Context(), c, flags); err != nil {
+						return err
+					}
+				}
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "items.delete", ops)
 			// The desktop API reports no children for an attachment and lists no
@@ -248,6 +262,23 @@ outright. That cannot be undone by 'items restore' and requires --allow-destruct
 	cmd.Flags().StringVar(&keysFrom, "keys-from", "", "Read item keys from a file or '-' for stdin (lines or JSON), instead of positional keys")
 
 	return cmd
+}
+
+// requireNoteAccess refuses a permanent delete under a key that cannot read
+// notes: the Web API leaves them out of the children it lists, so the plan would
+// not mention notes that the delete destroys.
+func requireNoteAccess(ctx context.Context, c *client.Client, flags *rootFlags) error {
+	if !strings.HasPrefix(c.BaseURL, zoteroWebAPIBase+"/") {
+		return nil
+	}
+	canReadNotes, err := keyReadsNotes(ctx, c.Config, flags.timeout, duplicateResolveScopeFromBase(c.BaseURL))
+	if err != nil {
+		return preconditionErr(fmt.Errorf("cannot verify that the API key can read the notes this delete would destroy: %w", err))
+	}
+	if !canReadNotes {
+		return preconditionErr(errors.New("the Zotero API key cannot read notes, so notes under these items would be destroyed unseen; allow notes access for the key, or trash the items without --permanent"))
+	}
+	return nil
 }
 
 // countDescendants counts what a permanent delete of item destroys below it,
