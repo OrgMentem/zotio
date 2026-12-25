@@ -105,7 +105,7 @@ func buildPreprintCheckFixOps(cmd *cobra.Command, flags *rootFlags, readClient z
 	for _, item := range candidates {
 		key := zoteroString(item, "key")
 		title := zoteroString(item, "title")
-		arxivID := extractArxivID(item)
+		arxivID := ownArxivID(item)
 		if arxivID == "" {
 			skipped = append(skipped, preprintCheckFixSkip{Key: key, Title: title, Category: "preprint_check_fix", Reason: "no_arxiv_id"})
 			continue
