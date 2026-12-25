@@ -433,3 +433,18 @@ func TestGenericImportAcceptsByteOrderMark(t *testing.T) {
 		t.Fatalf("err=%v env=%+v requests=%d stderr=%q (%s)", err, env, *requests, stderr, raw)
 	}
 }
+
+// A Latin-1 file would arrive with its letters replaced; a long note is a
+// record like any other.
+func TestImportGenericChecksTheEncodingAndTakesLongLines(t *testing.T) {
+	srv, requests := recordingImportServer(t)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL)
+	path := writeImportGenericFixture(t, "{\"itemType\":\"book\",\"title\":\"Fine\"}\n{\"itemType\":\"book\",\"title\":\"\xdcber\"}\n")
+	if _, _, _, err := runImportGeneric(t, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "items", "--input", path); ExitCode(err) != 2 || !strings.Contains(err.Error(), "line 2") || *requests != 0 {
+		t.Fatalf("err = %v after %d requests, want a refusal that names line 2", err, *requests)
+	}
+	path = writeImportGenericFixture(t, `{"itemType":"note","note":"`+strings.Repeat("a", 2<<20)+`"}`+"\n")
+	if env, _, _, err := runImportGeneric(t, &rootFlags{asJSON: true, maxChanges: -1}, "items", "--input", path); err != nil || env.Failed != 0 {
+		t.Fatalf("long line: %+v, err = %v", env, err)
+	}
+}

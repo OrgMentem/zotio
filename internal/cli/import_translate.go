@@ -177,6 +177,7 @@ func fallbackWebpageItem(rawURL, accessDate string) map[string]any {
 // links), without what the link adds: a query, ".pdf", "/full", a version.
 func extractDOIFromURL(rawURL string) string {
 	m, err := url.PathUnescape(urlDOIRE.FindString(rawURL))
+	m = strings.TrimRight(m, "/")
 	if err != nil || m == "" {
 		return ""
 	}
