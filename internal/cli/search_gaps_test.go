@@ -531,6 +531,7 @@ func TestSearchLimitZeroReturnsEveryLocalMatch(t *testing.T) {
 // --select names the fields a caller wants of each match, and a field no match
 // has is a usage error, as on every other list.
 func TestSearchJSONHonoursSelect(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	trashParityMirror(t, map[string][]json.RawMessage{"items": {
 		json.RawMessage(`{"key":"ZEBR2345","version":1,"data":{"key":"ZEBR2345","itemType":"book","title":"zebra"}}`),
 	}}, nil)

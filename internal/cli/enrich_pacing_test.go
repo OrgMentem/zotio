@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"zotio/internal/mutation"
 )
 
@@ -940,34 +942,35 @@ func TestItemsEnrichCancelledRunExitsOne(t *testing.T) {
 	}
 }
 
-// cancelOnRead cancels its context on the first read, then serves the keys:
-// stdin for --keys-from is read after the mirror opens and before the work
-// queue is queried, so the queue read sees the cancellation.
+// cancelOnRead gives its command a cancelled context when the keys are read.
+// Stdin for --keys-from is read after the mirror opens and before the work
+// queue is queried, so the queue read sees the cancellation. The read itself
+// keeps the context it started with.
 type cancelOnRead struct {
-	cancel context.CancelFunc
-	r      *strings.Reader
+	cmd *cobra.Command
+	r   *strings.Reader
 }
 
 func (c *cancelOnRead) Read(p []byte) (int, error) {
-	c.cancel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.cmd.SetContext(ctx)
 	return c.r.Read(p)
 }
 
 // A cancellation that stops the work-queue read is the caller's interruption,
 // not a failed provider lookup: the JSON result names it as such and exits 1.
 func TestItemsEnrichCancelledBeforeWorkQueueReportsInterruption(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	seedEnrichDOIQueue(t, map[string]string{"CANA2345": "One"})
 	cmd := newItemsEnrichCmd(&rootFlags{asJSON: true, maxChanges: -1})
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	cmd.SetArgs([]string{"--missing-doi", "--no-openalex", "--no-semantic-scholar", "--keys-from", "-"})
-	cmd.SetIn(&cancelOnRead{cancel: cancel, r: strings.NewReader("CANA2345\n")})
+	cmd.SetIn(&cancelOnRead{cmd: cmd, r: strings.NewReader("CANA2345\n")})
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&bytes.Buffer{})
 
-	err := cmd.ExecuteContext(ctx)
+	err := cmd.ExecuteContext(context.Background())
 	if ExitCode(err) != 1 || !errors.Is(err, context.Canceled) {
 		t.Fatalf("exit = %d (err %v), want 1 for the cancellation", ExitCode(err), err)
 	}
