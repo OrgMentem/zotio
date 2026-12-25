@@ -38,7 +38,8 @@ type snapshotV3Fixture struct {
 	mixedLibraries                 bool
 	collectionPageVersion          string
 	resourceLibrary                int
-	recordedKeyVersion             string
+	versionAfterKeyRead            string // the library version once a single item was read
+	keyRead                        bool
 	recordedKeyEndpointUnavailable bool
 	objectVersion                  int
 }
@@ -89,9 +90,9 @@ func (f *snapshotV3Fixture) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Last-Modified-Version", "17")
 	switch {
 	case strings.HasPrefix(path, "/items/"):
-		if f.recordedKeyVersion != "" {
-			w.Header().Set("Last-Modified-Version", f.recordedKeyVersion)
-		}
+		// A single object's header is its own version, not the library's.
+		w.Header().Set("Last-Modified-Version", "3")
+		f.keyRead = true
 		if f.recordedKeyEndpointUnavailable {
 			http.Error(w, "No endpoint found", http.StatusNotFound)
 			return
@@ -113,6 +114,9 @@ func (f *snapshotV3Fixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		http.NotFound(w, r)
 		return
+	}
+	if f.keyRead && f.versionAfterKeyRead != "" {
+		w.Header().Set("Last-Modified-Version", f.versionAfterKeyRead)
 	}
 	query := r.URL.Query()
 	start, _ := strconv.Atoi(query.Get("start"))
