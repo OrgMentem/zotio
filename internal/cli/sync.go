@@ -1826,7 +1826,6 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 
 	var progressCount int64
 	pagesFetched := 0
-	lastNextCursor := ""
 	// extractFailureTotal accumulates per-item primary-key extraction
 	// misses across pages within this resource sync. Resource-level
 	// concurrency is 1 (one goroutine per resource via the work channel)
@@ -2025,14 +2024,11 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			listingVersionStable = false
 		}
 
-		items, nextCursor, hasMore, isPage, extractErr := extractPageItemsWithError(data, pageSize.cursorParam)
-		if extractErr == nil && (!isPage || errorObject(data)) {
-			// A proxy can answer an error object with status 200. Every
-			// synced endpoint answers a list.
-			extractErr = errors.New("the response is an object, not a list")
-		}
+		// Every synced endpoint answers a bare array. A proxy can answer an
+		// object with status 200.
+		items, extractErr := decodeListPage[json.RawMessage](data, resource+" page")
 		if extractErr != nil {
-			return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("decoding page for %s: %w", resource, extractErr), Duration: time.Since(started)}
+			return syncResult{Resource: resource, Count: totalCount, Err: extractErr, Duration: time.Since(started)}
 		}
 		// Check the page against Total-Results before it is stored or the pass
 		// can end on it. A contradiction means the response is not the
@@ -2110,34 +2106,18 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			libraryVersion = pageVersion
 		}
 
-		if nextCursor == "" && pageSize.cursorParam == "start" && len(items) == pageSize.limit {
-			// Zotero array endpoints paginate via start/limit and put Link headers
-			// outside the JSON body, so derive the next offset when a full page arrives.
-			currentStart, _ := strconv.Atoi(params[pageSize.cursorParam])
-			nextCursor = strconv.Itoa(currentStart + len(items))
-			hasMore = true
+		// A full page has a next one; its offset is not in the body.
+		nextCursor := ""
+		if len(items) == pageSize.limit {
+			nextCursor = strconv.Itoa(pageStart + len(items))
 		}
 
 		if len(items) == 0 {
-			if !hasMore || nextCursor == "" {
-				if terr := totals.finish(pageStart + len(items)); terr != nil {
-					return failPass(fmt.Errorf("fetching %s: %w", resource, terr))
-				}
-				completedNaturally = true
-				break
+			if terr := totals.finish(pageStart); terr != nil {
+				return failPass(fmt.Errorf("fetching %s: %w", resource, terr))
 			}
-			pagesFetched++
-			if maxPages > 0 && pagesFetched >= maxPages {
-				incompleteReason = fmt.Sprintf("reached --max-pages cap of %d", maxPages)
-				break
-			}
-			if nextCursor == lastNextCursor {
-				incompleteReason = "the API returned a repeated pagination cursor"
-				break
-			}
-			lastNextCursor = nextCursor
-			cursor = nextCursor
-			continue
+			completedNaturally = true
+			break
 		}
 
 		// Batch upsert all items from this page. UpsertBatch returns
@@ -2283,8 +2263,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 
 		pagesFetched++
 
-		terminalPage := !hasMore || len(items) < pageSize.limit || nextCursor == ""
-		if terminalPage {
+		if nextCursor == "" {
 			// A short page ends the listing only if the server's count
 			// agrees; otherwise the response was partial and the sweep and
 			// the version checkpoint below must not treat it as complete.
@@ -2315,32 +2294,6 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			incompleteReason = fmt.Sprintf("reached --max-pages cap of %d", maxPages)
 			break
 		}
-
-		// Sticky-cursor detector: if the API echoes the same next cursor across
-		// consecutive pages without advancing, abort to prevent burning the
-		// --max-pages budget on a non-terminating loop. Checked AFTER the cap
-		// guard so cap-hit takes precedence; terminal pages have already exited
-		// above.
-		if nextCursor != "" && nextCursor == lastNextCursor {
-			if humanFriendly {
-				fmt.Fprintf(os.Stderr, "\n  %s: API returned the same next cursor across two pages; aborting to prevent budget waste.\n", resource)
-			} else {
-				emitSyncEvent(ctx, struct {
-					Event    string `json:"event"`
-					Resource string `json:"resource"`
-					Reason   string `json:"reason"`
-					Message  string `json:"message"`
-				}{
-					Event:    "sync_warning",
-					Resource: resource,
-					Reason:   "stuck_pagination",
-					Message:  fmt.Sprintf("API returned the same next cursor across two pages for resource %s; aborting to prevent budget waste.", resource),
-				})
-			}
-			incompleteReason = "the API returned a repeated pagination cursor"
-			break
-		}
-		lastNextCursor = nextCursor
 
 		cursor = nextCursor
 	}
@@ -2791,194 +2744,6 @@ func pageMaxObjectVersion(data json.RawMessage) int {
 	return maxVersion
 }
 
-// extractPageItemsWithError extracts a collection page and distinguishes it
-// from a validated singleton object. isPage is true for direct arrays and
-// recognized pagination envelopes, including empty envelopes.
-func extractPageItemsWithError(data json.RawMessage, cursorParam string) ([]json.RawMessage, string, bool, bool, error) {
-	data = bytes.TrimSpace(data)
-	if len(data) == 0 {
-		return nil, "", false, false, fmt.Errorf("empty response body")
-	}
-
-	if data[0] == '[' {
-		var items []json.RawMessage
-		if err := json.Unmarshal(data, &items); err != nil {
-			return nil, "", false, false, fmt.Errorf("decoding response array: %w", err)
-		}
-		return items, "", false, true, nil
-	}
-	if data[0] != '{' {
-		return nil, "", false, false, fmt.Errorf("expected JSON array or object")
-	}
-
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(data, &envelope); err != nil {
-		return nil, "", false, false, fmt.Errorf("decoding response object: %w", err)
-	}
-
-	itemKeys := []string{"data", "results", "items", "records", "nodes", "entries"}
-	for _, key := range itemKeys {
-		raw, ok := envelope[key]
-		if !ok {
-			continue
-		}
-		raw = bytes.TrimSpace(raw)
-		if len(raw) == 0 || raw[0] != '[' {
-			continue
-		}
-		var items []json.RawMessage
-		if err := json.Unmarshal(raw, &items); err != nil {
-			return nil, "", false, false, fmt.Errorf("decoding pagination envelope %q: %w", key, err)
-		}
-		nextCursor, hasMore := extractPaginationFromEnvelope(envelope, cursorParam)
-		return items, nextCursor, hasMore, true, nil
-	}
-
-	// Fall back to one non-empty resource-named array, e.g. {"markets":[...]}.
-	var arrayItems []json.RawMessage
-	arrayCount := 0
-	for _, raw := range envelope {
-		raw = bytes.TrimSpace(raw)
-		if len(raw) == 0 || raw[0] != '[' {
-			continue
-		}
-		var candidate []json.RawMessage
-		if err := json.Unmarshal(raw, &candidate); err == nil && len(candidate) > 0 {
-			arrayItems = candidate
-			arrayCount++
-		}
-	}
-	if arrayCount == 1 {
-		nextCursor, hasMore := extractPaginationFromEnvelope(envelope, cursorParam)
-		return arrayItems, nextCursor, hasMore, true, nil
-	}
-
-	// A syntactically valid object with no collection envelope is a singleton.
-	return nil, "", false, false, nil
-}
-
-// extractPaginationFromEnvelope extracts cursor and has_more from a response envelope.
-func extractPaginationFromEnvelope(envelope map[string]json.RawMessage, cursorParam string) (string, bool) {
-	var hasMore bool
-
-	nextCursor := nextCursorFromLinks(envelope, cursorParam)
-
-	// Try common cursor field names
-	cursorKeys := []string{
-		"next_cursor", "nextCursor", "cursor", "next_page_token",
-		"nextPageToken", "page_token", "after", "end_cursor", "endCursor",
-	}
-	if nextCursor == "" {
-		nextCursor = findCursorInMap(envelope, cursorKeys)
-	}
-
-	// If no top-level cursor was found, look one level deeper into well-known
-	// pagination wrapper objects. Slack returns {"messages":[...],
-	// "response_metadata":{"next_cursor":"..."}}; MongoDB Atlas uses
-	// "pagination"; many APIs use "meta" or "paging". Purely additive — only
-	// runs when the top-level scan returned empty — and uses the same
-	// cursorKeys set so wrapper contents go through the same name match.
-	if nextCursor == "" {
-		paginationWrapperKeys := []string{"response_metadata", "pagination", "meta", "paging"}
-		for _, wrapperKey := range paginationWrapperKeys {
-			rawWrapper, ok := envelope[wrapperKey]
-			if !ok {
-				continue
-			}
-			var inner map[string]json.RawMessage
-			if json.Unmarshal(rawWrapper, &inner) != nil {
-				continue
-			}
-			if c := findCursorInMap(inner, cursorKeys); c != "" {
-				nextCursor = c
-				break
-			}
-		}
-	}
-
-	// Try common has_more field names
-	hasMoreKeys := []string{"has_more", "hasMore", "has_next", "hasNext", "next_page"}
-	for _, key := range hasMoreKeys {
-		if raw, ok := envelope[key]; ok {
-			if err := json.Unmarshal(raw, &hasMore); err == nil {
-				break
-			}
-		}
-	}
-
-	// If we found a cursor, assume there are more pages even without explicit has_more
-	if nextCursor != "" && !hasMore {
-		hasMore = true
-	}
-
-	return nextCursor, hasMore
-}
-
-// nextCursorFromLinks extracts JSON:API-style pagination cursors from
-// {"links":{"next":"https://example.com/items?page[cursor]=..."}}.
-func nextCursorFromLinks(envelope map[string]json.RawMessage, cursorParam string) string {
-	rawLinks, ok := envelope["links"]
-	if !ok {
-		return ""
-	}
-	var links map[string]json.RawMessage
-	if json.Unmarshal(rawLinks, &links) != nil {
-		return ""
-	}
-	rawNext, ok := links["next"]
-	if !ok {
-		return ""
-	}
-	var nextURL string
-	if json.Unmarshal(rawNext, &nextURL) != nil || nextURL == "" {
-		return ""
-	}
-
-	cursorKeys := []string{cursorParam}
-	if cursorParam != "page[cursor]" {
-		cursorKeys = append(cursorKeys, "page[cursor]")
-	}
-	if cursorParam != "cursor" {
-		cursorKeys = append(cursorKeys, "cursor")
-	}
-	if cursorParam != "after" {
-		cursorKeys = append(cursorKeys, "after")
-	}
-
-	parsed, err := url.Parse(nextURL)
-	if err != nil {
-		return ""
-	}
-	values := parsed.Query()
-	for _, key := range cursorKeys {
-		if key == "" {
-			continue
-		}
-		if cursor := values.Get(key); cursor != "" {
-			return cursor
-		}
-	}
-	return ""
-}
-
-// findCursorInMap returns the first non-empty string-typed value in m
-// whose key matches one of cursorKeys. Used by extractPaginationFromEnvelope
-// to scan both the top-level envelope and well-known wrapper objects with
-// the same name-match rules — extracted so the two scans can't drift.
-func findCursorInMap(m map[string]json.RawMessage, cursorKeys []string) string {
-	for _, key := range cursorKeys {
-		raw, ok := m[key]
-		if !ok {
-			continue
-		}
-		var s string
-		if err := json.Unmarshal(raw, &s); err == nil && s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
 func upsertResourceBatch(ctx context.Context, db *store.Store, resource string, items []json.RawMessage) (int, int, error) {
 	storeResource := canonicalStoreResource(resource)
 	// Rows pulled from the read plane predate any write the read plane has not
@@ -3213,19 +2978,6 @@ func canonicalStoreResource(resource string) string {
 	default:
 		return resource
 	}
-}
-
-// errorObject reports whether a body is a JSON object that names an error, which
-// may itself hold a list of errors.
-func errorObject(data json.RawMessage) bool {
-	if trimmed := bytes.TrimSpace(data); len(trimmed) == 0 || trimmed[0] != '{' {
-		return false
-	}
-	var obj map[string]json.RawMessage
-	if json.Unmarshal(data, &obj) != nil {
-		return false
-	}
-	return obj["error"] != nil || obj["errors"] != nil || obj["message"] != nil
 }
 
 // isCriticalSyncResource reports whether a sync resource failure must fail the
