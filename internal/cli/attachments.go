@@ -182,11 +182,15 @@ By default this previews the planned attachment; apply with --yes.`,
 				Kind:    kind,
 				Changes: []mutation.Change{{Field: "attachment", Add: change}},
 				Apply: func() (string, any, error) {
+					if viaConnector {
+						return applyConnectorReparentUpload(cmd.Context(), cmd, flags, c, req)
+					}
+					if err := refuseTrashedParent(c, parentKey, flags); err != nil {
+						return "failed", nil, err
+					}
 					switch {
 					case mode == "linked-file":
 						return applyLinkedAttachment(c, req, flags)
-					case viaConnector:
-						return applyConnectorReparentUpload(cmd.Context(), cmd, flags, c, req)
 					default:
 						return applyStoredUpload(cmd.Context(), c, req, flags)
 					}
@@ -215,6 +219,27 @@ By default this previews the planned attachment; apply with --yes.`,
 	_ = cmd.Flags().MarkHidden("mode")
 	cmd.Flags().StringVar(&title, "title", "", "Attachment title (default: the file name)")
 	return cmd
+}
+
+// refuseTrashedParent refuses to add a file to an item in the trash: the file
+// would be out of sight, and gone with the item when the trash is emptied. A
+// parent the write plane does not show yet is left to the create itself.
+func refuseTrashedParent(c *client.Client, parentKey string, flags *rootFlags) error {
+	body, _, err := c.GetWithVersion("/items/"+parentKey, nil)
+	if isNotFoundOrLag(err) {
+		return nil
+	}
+	if err != nil {
+		return classifyAPIError(fmt.Errorf("reading target item %s: %w", parentKey, err), flags)
+	}
+	if itemAlreadyTrashed(body) {
+		return trashedParentErr(parentKey)
+	}
+	return nil
+}
+
+func trashedParentErr(parentKey string) error {
+	return usageErr(fmt.Errorf("target %s is in the trash; restore it first with 'zotio items restore %s'", parentKey, parentKey))
 }
 
 // attachmentsAddPreviewText describes what an apply would do, for the terminal
@@ -356,6 +381,9 @@ func ensureLinkedAttachment(c *client.Client, req storedUploadRequest, flags *ro
 	}
 	key, ok := createdItemKey(resp)
 	if !ok {
+		if reason := importRejection(resp); reason != "" && checkBatchEnvelope(resp, 1) == nil {
+			return "", false, errors.New(reason)
+		}
 		return "", false, fmt.Errorf("could not read created linked-file attachment key from /items response")
 	}
 	return key, true, nil
@@ -573,6 +601,11 @@ func readAttachmentContentProbe(path string) ([]byte, error) {
 func storedAttachmentContentType(filename string, probe []byte) string {
 	if strings.EqualFold(filepath.Ext(filename), ".pdf") && bytes.HasPrefix(probe, []byte("%PDF-")) {
 		return "application/pdf"
+	}
+	// Sniffing sees only the ZIP container, and Zotero opens a book in its
+	// reader by this type.
+	if strings.EqualFold(filepath.Ext(filename), ".epub") && bytes.HasPrefix(probe, []byte("PK\x03\x04")) {
+		return "application/epub+zip"
 	}
 	return http.DetectContentType(probe)
 }
