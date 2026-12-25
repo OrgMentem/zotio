@@ -289,12 +289,15 @@ FROM resources i, json_each(json_extract(i.data,'$.data.creators')) AS creator
 WHERE i.resource_type='items'
 	AND json_extract(i.data,'$.data.itemType') NOT IN ('attachment','note','annotation')
 	AND ` + store.ItemNotTrashedSQL("i")
-	args := make([]any, 0, len(scope.Keys))
+	var args []any
 	if !scope.All {
-		query += "\n\tAND i.id IN (" + placeholders(len(scope.Keys)) + ")"
-		for _, key := range scope.Keys {
-			args = append(args, key)
+		// One bind for any number of keys; SQLite caps the number of variables.
+		encoded, err := json.Marshal(append([]string{}, scope.Keys...))
+		if err != nil {
+			return nil, err
 		}
+		query += "\n\tAND i.id IN (SELECT value FROM json_each(?))"
+		args = append(args, string(encoded))
 	}
 	query += "\nORDER BY i.id, creator_index"
 	rows, err := db.QueryRaw(query, args...)

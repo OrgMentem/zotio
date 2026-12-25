@@ -203,6 +203,9 @@ func newTagsAuditFixCmd(flags *rootFlags) *cobra.Command {
 
 			env, runErr := runMutation(cmd.Context(), flags, "tags.audit.fix", ops)
 			return renderMutationResult(cmd, flags, env, runErr, func(env mutation.Envelope) string {
+				if line, ok := oneOpOutcome(env); ok {
+					return line
+				}
 				action := "would fix"
 				if env.Mode == "apply" {
 					action = "fixed"
@@ -411,6 +414,8 @@ func filterTagAuditFixOps(ops []mutation.Op, keys map[string]bool) []mutation.Op
 	return kept
 }
 
+// tagAuditAliasItemsQuery reads the items that carry any alias of the bound JSON
+// array: one scan of the mirror, however many aliases the plan has.
 var tagAuditAliasItemsQuery = `
 SELECT data
 FROM resources r
@@ -418,23 +423,29 @@ WHERE r.resource_type = 'items'
 	AND EXISTS (
 		SELECT 1
 		FROM json_each(json_extract(r.data, '$.data.tags')) AS tags
-		WHERE json_extract(tags.value, '$.tag') = ?
+		WHERE json_extract(tags.value, '$.tag') IN (SELECT value FROM json_each(?))
 	)
 	AND ` + store.ItemNotTrashedSQL("r") + `
 ORDER BY r.id ASC`
 
 func buildTagAuditFixOps(db localQueryStore, plans []tagAuditPlan, apply func(tagRenameUpdate) (string, any, error)) ([]mutation.Op, error) {
+	carriers, err := tagAuditAliasCarriers(db, plans)
+	if err != nil {
+		return nil, fmt.Errorf("planning tag audit fix: %w", err)
+	}
 	ops := make([]mutation.Op, 0)
 	for _, plan := range plans {
 		canonical := plan.Canonical
 		for _, alias := range plan.Aliases {
-			updates, err := tagAuditFixUpdates(db, alias, canonical)
+			data, err := json.Marshal(carriers[alias])
+			if err != nil {
+				return nil, err
+			}
+			updates, err := buildTagRenameUpdates(data, alias, canonical)
 			if err != nil {
 				return nil, fmt.Errorf("planning tag audit fix for %q: %w", alias, err)
 			}
 			for _, update := range updates {
-				update := update
-				alias := alias
 				ops = append(ops, tagRenameOp("tags.audit.fix:"+alias+":"+update.key, update, alias, canonical, apply))
 			}
 		}
@@ -442,24 +453,45 @@ func buildTagAuditFixOps(db localQueryStore, plans []tagAuditPlan, apply func(ta
 	return ops, nil
 }
 
-func tagAuditFixUpdates(db localQueryStore, alias, canonical string) ([]tagRenameUpdate, error) {
-	rows, err := db.QueryRaw(tagAuditAliasItemsQuery, alias)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]json.RawMessage, 0, len(rows))
-	for _, row := range rows {
-		raw := sqlStringValue(row["data"])
-		if raw == "" {
-			continue
+// tagAuditAliasCarriers maps each alias to the items that carry it, in key order.
+func tagAuditAliasCarriers(db localQueryStore, plans []tagAuditPlan) (map[string][]json.RawMessage, error) {
+	carriers := map[string][]json.RawMessage{}
+	aliases := []string{}
+	for _, plan := range plans {
+		for _, alias := range plan.Aliases {
+			carriers[alias] = []json.RawMessage{}
+			aliases = append(aliases, alias)
 		}
-		items = append(items, json.RawMessage(raw))
 	}
-	data, err := json.Marshal(items)
+	encoded, err := json.Marshal(aliases)
 	if err != nil {
 		return nil, err
 	}
-	return buildTagRenameUpdates(data, alias, canonical)
+	rows, err := db.QueryRaw(tagAuditAliasItemsQuery, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		raw := json.RawMessage(sqlStringValue(row["data"]))
+		var item struct {
+			Data struct {
+				Tags []struct {
+					Tag string `json:"tag"`
+				} `json:"tags"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, fmt.Errorf("parsing mirrored item: %w", err)
+		}
+		seen := map[string]bool{}
+		for _, tag := range item.Data.Tags {
+			if items, isAlias := carriers[tag.Tag]; isAlias && !seen[tag.Tag] {
+				seen[tag.Tag] = true
+				carriers[tag.Tag] = append(items, raw)
+			}
+		}
+	}
+	return carriers, nil
 }
 
 func buildTagAuditPlans(tagRows, countRows []map[string]any, prefer tagAuditPrefer, automaticTags map[string]bool) []tagAuditPlan {
