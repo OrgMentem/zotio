@@ -90,6 +90,9 @@ nothing is written, not even a lock file, and the result reports what would be.`
 				return runMirrorCollectionExport(cmd, flags, collKey, flagOutput, flagFlat, flagPageSize)
 			}
 			if flags.dataSource == "local" {
+				if err := demoLiveRefusal("a " + format + " export"); err != nil {
+					return err
+				}
 				return refuseTranslatorExport(cmd, flags, format, "--data-source local cannot reach Zotero's export translators")
 			}
 			return runTranslatorCollectionExport(cmd, flags, collKey, format, flagOutput, flagFlat, flagPageSize)

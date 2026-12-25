@@ -307,6 +307,9 @@ func requireMirrorOnlySource(flags *rootFlags, cmdPath string) error {
 // cannot serve: an explicit --data-source local is a usage error. source names
 // what the command reads.
 func requireLiveOnlySource(flags *rootFlags, cmdPath, source string) error {
+	if err := demoLiveRefusal(cmdPath); err != nil {
+		return err
+	}
 	if flags != nil && flags.dataSource == "local" {
 		return usageErr(fmt.Errorf("%s reads %s only; --data-source local is not supported (use auto or live)", cmdPath, source))
 	}
@@ -329,8 +332,7 @@ func writeThroughCacheForPath(ctx context.Context, c *client.Client, resourceTyp
 	if resourceType == "schema" {
 		return
 	}
-	// Demo mode reads the user's own desktop when one runs, and its database
-	// holds the sample library only.
+	// The demo database holds the sample library only.
 	if demoActive() {
 		return
 	}

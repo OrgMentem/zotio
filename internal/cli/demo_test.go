@@ -79,15 +79,14 @@ func runReadCmd(t *testing.T, cmd *cobra.Command, args []string) []byte {
 	return out.Bytes()
 }
 
-func TestDemoTourCommandsPinLocalDataSource(t *testing.T) {
-	const prefix = "ZOTIO_DEMO=1 zotio --data-source local "
+func TestDemoTourCommandsSetDemoMode(t *testing.T) {
 	commands := demoTourCommands()
 	if len(commands) == 0 {
 		t.Fatal("demo tour has no commands")
 	}
 	for _, command := range commands {
-		if !strings.HasPrefix(command, prefix) {
-			t.Errorf("demo command %q does not pin the local data source", command)
+		if !strings.HasPrefix(command, demoEnvVar+"=1 zotio ") {
+			t.Errorf("demo command %q does not set demo mode", command)
 		}
 	}
 }

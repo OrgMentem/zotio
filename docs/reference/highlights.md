@@ -161,7 +161,7 @@ Guided first run: detect Zotero, enable the local API, set the Web API key, firs
 
 ### `demo`
 
-Zero-setup trial: seed a bundled sample library (34 classic papers, one genuinely retracted) and run local reads with ZOTIO_DEMO=1 --data-source local — no Zotero or API key.
+Zero-setup trial: seed a bundled sample library (34 classic papers, one genuinely retracted) and explore it with ZOTIO_DEMO=1 — no Zotero or API key.
 
 > **Why it matters** — Evaluate zotio before pointing it at a real library; force --data-source local because auto can query a running Zotero desktop.
 

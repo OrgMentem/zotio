@@ -229,7 +229,9 @@ releases feed at most once a day.`,
 			// Cloudflare-fronted, Akamai-fronted, or otherwise bot-detected
 			// sites. By going through flags.newClient(), the doctor's
 			// reachability verdict matches what real commands experience.
-			if cfg != nil && cfg.BaseURL != "" {
+			if demoActive() {
+				report["api"] = "not checked (demo mode never contacts Zotero; unset ZOTIO_DEMO to check it)"
+			} else if cfg != nil && cfg.BaseURL != "" {
 				c, clientErr := flags.newClient()
 				if clientErr != nil {
 					report["api"] = fmt.Sprintf("client init error: %s", clientErr)

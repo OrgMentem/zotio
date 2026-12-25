@@ -124,6 +124,9 @@ type Client struct {
 	// readOnly is set on a CloneForRead client: every mutating method on it
 	// refuses before any network I/O or cache change.
 	readOnly bool
+	// Refusal, when set, is returned for every request instead of sending it.
+	// Only the preview of a write under DryRun, which sends nothing, still runs.
+	Refusal error
 	// Quiet silences the retry and back-off progress notices written to
 	// stderr, so --quiet ("print nothing") holds while a request is retried.
 	// Warnings about degraded behavior are not progress notices and stay.
@@ -414,6 +417,7 @@ func (c *Client) CloneForRead(baseURL string) *Client {
 		DryRun:     c.DryRun,
 		NoCache:    c.NoCache,
 		Quiet:      c.Quiet,
+		Refusal:    c.Refusal,
 		readOnly:   true,
 		cacheDir:   c.cacheDir,
 		limiter:    c.limiter,
@@ -1255,6 +1259,9 @@ func (c *Client) doRequestOnBase(ctx context.Context, baseOverride, method, path
 	}
 	if c.readOnly && isMutatingMethod(method) {
 		return nil, 0, nil, fmt.Errorf("%s %s: refused: this client was made by CloneForRead and is read-only", method, path)
+	}
+	if c.Refusal != nil && (!c.DryRun || !isMutatingMethod(method)) {
+		return nil, 0, nil, c.Refusal
 	}
 	// A multi-object write carries its precondition as each object's body
 	// `version` because one If-Unmodified-Since-Version header cannot express
@@ -2183,6 +2190,9 @@ func (c *Client) GetFromWriteBaseWithVersionAndHeader(path string, params map[st
 func (c *Client) getFromWriteBaseWithVersionAndHeader(ctx context.Context, path string, params map[string]string, header string) (json.RawMessage, int, string, error) {
 	if ctx == nil {
 		ctx = c.baseCtx()
+	}
+	if c.Refusal != nil {
+		return nil, 0, "", c.Refusal
 	}
 	base, err := c.writeBaseForRead(ctx)
 	if err != nil {

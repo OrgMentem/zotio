@@ -101,7 +101,7 @@ func TestReadingListOmitsAnUnusableLiveQueueSize(t *testing.T) {
 func TestReadingListReportsTheMirrorQueueSize(t *testing.T) {
 	for _, source := range []string{"local", "auto"} {
 		t.Run(source, func(t *testing.T) {
-			isolateDemoEnv(t, "1")
+			isolateDemoEnv(t, "0") // demo mode has no live source to fall back from
 			if _, err := seedDemoStore(context.Background(), helpersTestDefaultDBPath(t, "zotio")); err != nil {
 				t.Fatal(err)
 			}

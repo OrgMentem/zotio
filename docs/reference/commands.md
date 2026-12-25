@@ -887,9 +887,10 @@ Seed a bundled sample library into a separate demo store and print a
 short tour of commands to try.
 
 The demo library is a separate SQLite database (demo.db) beside your real
-store. Set ZOTIO_DEMO=1 and pass --data-source local to keep reads inside it.
-Without that flag, the default auto source can query a running Zotero desktop.
-No Zotero desktop and no API key are required for local demo reads.
+store. With ZOTIO_DEMO=1, every read stays inside it, also while Zotero runs:
+--data-source auto means local. Commands that need your own library (sync,
+watch, tail, --data-source live and applied writes) are refused with exit 9.
+No Zotero desktop and no API key are required.
 
 ```
 zotio demo [flags]

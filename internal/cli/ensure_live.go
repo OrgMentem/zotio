@@ -131,6 +131,9 @@ func printEnsureLiveWouldLaunch(cmd *cobra.Command, flags *rootFlags, uri string
 var ensureLiveReadiness = 15 * time.Second
 
 func ensureLive(cmd *cobra.Command, flags *rootFlags, launch bool) error {
+	if err := demoLiveRefusal("doctor --ensure-live"); err != nil {
+		return err
+	}
 	c, err := flags.newClient()
 	if err != nil {
 		return err

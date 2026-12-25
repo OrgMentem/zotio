@@ -122,6 +122,9 @@ records that already match unchanged. Run zotio sync to refresh the local mirror
 			if flags.groupFanout || flags.group == groupFanoutAll {
 				return usageErr(fmt.Errorf("import snapshot needs a single target; --group all is not supported"))
 			}
+			if err := demoLiveRefusal(cmd.CommandPath()); err != nil {
+				return err
+			}
 			if flags.dataSource == "local" || flags.via == "connector" {
 				return usageErr(fmt.Errorf("import snapshot uses the Web API; --data-source local and --via connector are not supported"))
 			}

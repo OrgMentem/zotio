@@ -73,6 +73,9 @@ published by rename, with the manifest published last.`,
 				return usageErr(fmt.Errorf("unknown snapshot format %q: use jsonl, bibtex, ris, or csljson", format))
 			}
 			if format != "jsonl" && flags.dataSource == "local" {
+				if err := demoLiveRefusal("a " + format + " snapshot"); err != nil {
+					return err
+				}
 				return usageErr(fmt.Errorf("%s snapshots need Zotero to render them; use --data-source live or --format jsonl", format))
 			}
 			if strings.TrimSpace(outputFile) == "" {
