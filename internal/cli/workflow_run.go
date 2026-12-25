@@ -184,6 +184,10 @@ Steps inherit --group and --config unless they set their own; a group stored in
 a step's --profile counts as its own. --max-changes caps
 each mutation of every step; a step can only lower it. Resume requires the same
 outer group and config as the original run.
+Steps do not inherit --data-source, --via, --connector-target, --timeout,
+--rate-limit, --no-cache, --continue-on-error, --max-failures, --ignore-missing,
+or --allow-zotero-cloud. workflow run refuses them; put them in the args of each
+step that needs them.
 Each mutation gets its own journal run_id. All mutations share a workflow_run_id
 (zotio journal list --workflow <workflow-run-id>); undo each entry by its run_id.
 Steps apply in order. There is no rollback: if a step fails, earlier writes stay

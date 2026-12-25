@@ -48,6 +48,9 @@ successful sync cycle. It previews unless this watch invocation carries --yes.
 Destructive steps also require --allow-destructive on this watch invocation.
 A failed applied run leaves its checkpoint: subsequent applied triggers refuse
 until it is resumed or deleted with zotio workflow run <spec> --yes --resume.
+Global flags that zotio workflow run refuses are refused here too, except
+--timeout and --rate-limit, which apply to watch's own requests and not to the
+steps, and --data-source with --health-scope.
 
 Add --workflow-on-change to run the workflow only after a cycle that changed
 the mirror: a row stored, rewritten with different content, or reaped because

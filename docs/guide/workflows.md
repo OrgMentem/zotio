@@ -117,6 +117,7 @@ Each journal entry records the numeric Zotero library its writes went to. `journ
     - `--dry-run` always wins — even alongside `--yes`, the run previews.
     - The workflow owns approval: steps that embed their own `--yes`/`--dry-run` are rejected.
     - A step's `--allow-destructive` declaration requires `--allow-destructive` on `workflow run` itself before apply.
+    - Steps inherit `--group`, `--config`, `--max-changes`, `--agent`, and `--no-input`. `workflow run` refuses `--data-source`, `--via`, `--connector-target`, `--timeout`, `--rate-limit`, `--no-cache`, `--continue-on-error`, `--max-failures`, `--ignore-missing`, and `--allow-zotero-cloud` (exit 2), because the steps do not get them: put them in the `args` of each step that needs them. `watch --workflow` and `tail --workflow` refuse them too, except `--timeout` and `--rate-limit`, which apply to their own requests and not to the steps, and `watch --data-source` with `--health-scope`.
     - A `${...}` placeholder is *data* — it fills a flag's value but can't build a flag name or redirect a step to another command.
 
 ## How it works

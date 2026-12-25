@@ -616,6 +616,11 @@ See README.md or the bundled SKILL.md for recipes.`,
 				flags.group = v
 			}
 		}
+		// Before the read-command rule, whose message for tail does not say
+		// where the flag belongs.
+		if err := rejectFlagsWorkflowStepsIgnore(cmd); err != nil {
+			return err
+		}
 		if err := rejectWriteFlagsOnReadCommand(cmd, flags); err != nil {
 			return err
 		}
