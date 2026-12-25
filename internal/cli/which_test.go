@@ -179,6 +179,16 @@ func TestRankWhich_AdvertisedPhrasesResolveFirst(t *testing.T) {
 		{"create a collection", "collections create"},
 		{"add an item to a collection", "items add-to-collection"},
 		{"file a paper into a collection", "items move"},
+		{"delete a tag", "tags delete"},
+		{"delete a tag from a paper", "items tags remove"},
+		{"remove a tag from an item", "items tags remove"},
+		{"delete duplicate papers", "items duplicates"},
+		{"remove duplicate items", "items duplicates"},
+		{"move paper to trash", "items delete"},
+		{"sync a group library", "sync"},
+		{"log out", "auth logout"},
+		{"attach a pdf", "attachments add"},
+		{"list my highlights", "annotations timeline"},
 	}
 	for _, tc := range cases {
 		got := rankWhich(index, tc.query, 3)

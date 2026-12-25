@@ -127,7 +127,40 @@ var whichAliases = map[string][]string{
 		"delete an item",
 		"trash an item",
 		"move an item to the trash",
+		"move a paper to the trash",
+		"move paper to trash",
 		"remove an item from my library",
+	},
+	// Without these, a goal about a tag or a duplicate named items delete, which
+	// trashes whole items.
+	"tags delete": {
+		"delete a tag",
+		"remove a tag from the library",
+	},
+	"items tags remove": {
+		"remove a tag from an item",
+		"remove tag from item",
+		"delete a tag from an item",
+		"delete a tag from a paper",
+	},
+	"items duplicates": {
+		"delete duplicate papers",
+		"remove duplicate items",
+		"find duplicate papers",
+		"merge duplicates",
+	},
+	"sync": {
+		"sync a group library",
+	},
+	"auth logout": {
+		"log out",
+	},
+	"attachments add": {
+		"attach a pdf",
+		"attach a pdf to an item",
+	},
+	"annotations timeline": {
+		"list my highlights",
 	},
 	"journal undo": {
 		"undo that zotero change",
