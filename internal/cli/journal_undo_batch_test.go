@@ -37,7 +37,7 @@ func (p *undoBatchPlane) row(key string) map[string]any {
 	item := p.items[key]
 	return map[string]any{
 		"key": key, "version": item["version"],
-		"data": map[string]any{"key": key, "itemType": item["itemType"], "deleted": item["deleted"]},
+		"data": map[string]any{"key": key, "itemType": item["itemType"], "deleted": item["deleted"], "parentItem": item["parentItem"]},
 		"meta": map[string]any{"numChildren": len(p.children[key])},
 	}
 }
