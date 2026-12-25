@@ -104,12 +104,12 @@ func TestResolveKeys(t *testing.T) {
 		{
 			name:        "bad line names its line",
 			fileContent: ptr("KEYAAAA2\nKEY0O1AB\n"),
-			wantErr:     `--keys-from line 2: invalid Zotero item key "KEY0O1AB"`,
+			wantErr:     `--keys-from line 2 is not a Zotero item key`,
 		},
 		{
 			name:        "bad json key is a usage error",
 			fileContent: ptr(`[{"key":"KEYAAAA2"},{"key":"short"}]`),
-			wantErr:     `invalid Zotero item key "short"`,
+			wantErr:     `--keys-from entry 2 is not a Zotero item key`,
 		},
 	}
 
@@ -285,5 +285,34 @@ func TestResolveKeysStopsReadingOnCancel(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("still reading stdin after the cancellation")
+	}
+}
+
+// A mistyped path can name a file with credentials, and the error can reach an
+// MCP result or a log.
+func TestResolveKeysNeverQuotesItsInput(t *testing.T) {
+	const value = "private words"
+	for _, input := range []string{
+		"api_key = '" + value + "'\n",
+		"KEYAAAA2\n" + value + "\n",
+		"[zotero]\napi_key = '" + value + "'\n",
+		`{"api_key":"` + value + `"}`,
+		`["KEYAAAA2","` + value + `"]`,
+		`{"items":[{"key":"` + value + `"}]}`,
+		`{"findings":"` + value + `"}`,
+		`[1234567890123456789012]`,
+		`[{"key":1234567890}]`,
+	} {
+		_, err := resolveKeys(context.Background(), nil, "-", strings.NewReader(input))
+		if ExitCode(err) != 2 {
+			t.Errorf("%q: %v (exit %d), want exit 2", input, err, ExitCode(err))
+		}
+		if err != nil && (strings.Contains(err.Error(), value) || strings.Contains(err.Error(), "api_key") || strings.Contains(err.Error(), "1234567890")) {
+			t.Errorf("%q: the error quotes the input: %v", input, err)
+		}
+	}
+	// A key typed on the command line is still named.
+	if _, err := resolveKeys(context.Background(), []string{"badkey"}, "", nil); err == nil || !strings.Contains(err.Error(), "badkey") {
+		t.Errorf("positional key: %v, want it named", err)
 	}
 }
