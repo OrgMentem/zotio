@@ -282,6 +282,8 @@ func TestPrepareItemsCreateObjectTrimsTags(t *testing.T) {
 func TestWritesRefuseInputsThatDoSomethingElse(t *testing.T) {
 	file := writeUploadFixture(t, "paper.pdf", []byte(uploadFixturePDF))
 	flags := semanticsFlags()
+	groupFlags := semanticsFlags()
+	groupFlags.group = "42"
 	connectorFlags := semanticsFlags()
 	connectorFlags.via = "connector"
 	for _, tc := range []struct {
@@ -294,6 +296,13 @@ func TestWritesRefuseInputsThatDoSomethingElse(t *testing.T) {
 		{"linked file on a trashed item", "in the trash", newAttachmentsAddCmd(flags), []string{"TRSHAB23", file, "--attach-mode", "linked-file"}},
 		{"stored file on a trashed item", "in the trash", newAttachmentsAddCmd(flags), []string{"TRSHAB23", file}},
 		{"create without a type", "itemType", newItemsCreateCmd(flags), []string{"--items", `{"items":[{"itemType":"book"}]}`}},
+		{"create under a trashed item", "in the trash", newItemsCreateCmd(flags), []string{"--items", `{"itemType":"note","parentItem":"TRSHAB23","note":"x"}`}},
+		{"collection under a trashed one", "in the trash", newCollectionsCreateCmd(flags), []string{"--name", "x", "--parent-collection", "CLIVAB23"}},
+		{"collection moved under a trashed one", "in the trash", newCollectionsMoveCmd(flags), []string{"CQLLAB23", "--to", "CTRSAB23"}},
+		{"collection under an unset variable", "--parent-collection must not be empty", newCollectionsCreateCmd(flags), []string{"--name", "x", "--parent-collection", ""}},
+		{"new item to an unset variable", "--to must not be empty", newItemsNewCmd(flags), []string{"--item-type", "book", "--to", ""}},
+		{"new attachment over the connector", "cannot save", newItemsNewCmd(connectorFlags), []string{"--item-type", "attachment"}},
+		{"linked file in a group", "My Library only", newAttachmentsAddCmd(groupFlags), []string{"ITEMAB23", file, "--attach-mode", "linked-file"}},
 		{"delete a tag with an operator", "reads as OR", newTagsDeleteCmd(flags), []string{"a || b"}},
 		{"rename a tag with an operator", "reads as OR", newTagsRenameCmd(flags), []string{"--from", "a || b", "--to", "c"}},
 	} {
@@ -303,7 +312,11 @@ func TestWritesRefuseInputsThatDoSomethingElse(t *testing.T) {
 				"/items/ITEMAB23":          `{"key":"ITEMAB23","version":7,"data":{"itemType":"book","collections":["CQLLAB23"]}}`,
 				"/items/TRSHAB23":          `{"key":"TRSHAB23","version":7,"data":{"itemType":"book","deleted":1}}`,
 				"/items/TRSHAB23/children": `[]`,
-				"/items":                   `[]`,
+				"/items/new":               `{"itemType":"attachment","title":""}`,
+				"/items":                   `[{"key":"TRSHAB23","version":7,"data":{"version":7,"itemType":"book","deleted":1}}]`,
+				"/collections/CQLLAB23":    `{"key":"CQLLAB23","version":7,"data":{"key":"CQLLAB23","name":"a","parentCollection":false}}`,
+				"/collections/CTRSAB23":    `{"key":"CTRSAB23","version":7,"data":{"key":"CTRSAB23","name":"t","parentCollection":false,"deleted":true}}`,
+				"/collections/CLIVAB23":    `{"key":"CLIVAB23","version":7,"data":{"key":"CLIVAB23","name":"b","parentCollection":"CTRSAB23"}}`,
 			})
 			out, err := runSemanticsCmd(tc.cmd, "", tc.args...)
 			if err == nil || len(writes()) != 0 || !strings.Contains(err.Error()+out, tc.mention) {
