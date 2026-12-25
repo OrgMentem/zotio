@@ -132,7 +132,11 @@ func executeVaultPull(cmd *cobra.Command, flags *rootFlags, outDir string, previ
 				// These are the only statuses that reach a write below;
 				// apply against the exact remote state classified above,
 				// not a second fetch.
-				applied = append(applied, pullOne(c, outDir, targetLib, n, flags, false, remotes[i]))
+				res := pullOne(c, outDir, targetLib, n, flags, false, remotes[i])
+				if res.Status == "converged" || res.Status == "pulled" {
+					res = clearSolvedConflicts(outDir, n, res)
+				}
+				applied = append(applied, res)
 			default:
 				// Nothing to apply differently: reuse the classify result
 				// verbatim rather than re-fetching a note that will not be

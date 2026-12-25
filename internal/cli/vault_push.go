@@ -220,6 +220,9 @@ func executeVaultPush(cmd *cobra.Command, flags *rootFlags, outDir string, previ
 		res := p.result
 		if !preview && p.changesNote() {
 			res = p.apply(c, outDir, flags)
+			if res.Status == "converged" || res.Status == "updated" {
+				res = clearSolvedConflicts(outDir, p.note, res)
+			}
 		}
 		results = append(results, res)
 	}
@@ -1261,7 +1264,7 @@ func writeConflictArtifact(outDir string, n *pushNote, liveVer int, liveHTML str
 	b.WriteString("# Conflict: " + markdownInlineText(cmp.Or(n.citekey, n.itemKey)) + "\n\n")
 	b.WriteString("The Zotero child note changed remotely and the vault Notes region also changed.\n")
 	b.WriteString("Neither side was overwritten. Review, then resolve.\n\n")
-	b.WriteString("- Vault note: [[" + markdownInlineText(strings.TrimSuffix(filepath.Base(n.path), ".md")) + "]]\n")
+	b.WriteString("- Vault note: " + conflictRecordFile(n) + "\n")
 	b.WriteString("- Library: " + markdownInlineText(vaultLibraryLabel(n.runLibrary)) + "\n")
 	b.WriteString("- Zotero note: " + markdownInlineText(zoteroSelectLinkIn(n.runLibrary, n.state.NoteKey)) + "\n")
 	b.WriteString("- Baseline version: " + strconv.Itoa(n.state.NoteVersion) + " · live version: " + strconv.Itoa(liveVer) + "\n\n")
@@ -1353,8 +1356,21 @@ func zoteroSelectLinkIn(library, key string) string {
 	return "zotero://select/" + segment + "/items/" + url.PathEscape(key)
 }
 
+// clearSolvedConflicts removes the conflict records of a note whose two sides
+// agree again, so `vault conflicts` stops listing it.
+func clearSolvedConflicts(outDir string, n *pushNote, res pushResult) pushResult {
+	for _, kept := range removeConflictArtifacts(outDir, n) {
+		if res.Note != "" {
+			res.Note += "; "
+		}
+		res.Note += kept
+	}
+	return res
+}
+
 // removeConflictArtifacts removes the conflict records of note n in the run's
-// library. A record named for another library is left alone. A record written
+// library. A record named for another library is left alone, and so is one that
+// names another file while a copy of n is in the vault. A record written
 // before records were named for a library is removed when its own content
 // shows it is n's; one whose library is unclear is left in place, and the
 // returned messages say how to remove it.
@@ -1372,6 +1388,11 @@ func removeConflictArtifacts(outDir string, n *pushNote) []string {
 		path := filepath.Join(dir, name)
 		switch {
 		case strings.HasPrefix(name, own):
+			if n.sharedItemKey {
+				if _, file := conflictRecordSubject(path); file != "" && file != conflictRecordFile(n) {
+					continue
+				}
+			}
 			_ = os.Remove(path)
 		case strings.HasPrefix(name, legacy):
 			owned, unclear := legacyConflictRecordOwner(path, n)
@@ -1387,6 +1408,29 @@ func removeConflictArtifacts(outDir string, n *pushNote) []string {
 	return kept
 }
 
+// conflictRecordSubject reads which library's note and which vault file a
+// conflict record is about; either is "" when the record does not say.
+func conflictRecordSubject(path string) (library, file string) {
+	data, err := os.ReadFile(path) //nolint:gosec // G304: a record inside the user's own vault conflicts folder.
+	if err != nil {
+		return "", ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if link, ok := strings.CutPrefix(line, "- Zotero note: "); ok {
+			library = libraryFromZoteroSelect(strings.TrimSpace(link))
+		}
+		if name, ok := strings.CutPrefix(line, "- Vault note: "); ok {
+			file = strings.TrimSpace(name)
+		}
+	}
+	return library, file
+}
+
+// conflictRecordFile is n's file as its conflict records name it.
+func conflictRecordFile(n *pushNote) string {
+	return "[[" + markdownInlineText(strings.TrimSuffix(filepath.Base(n.path), ".md")) + "]]"
+}
+
 // legacyConflictRecordOwner decides from its own content whether a conflict
 // record without a library in its name is note n's. It is not n's when it names
 // another vault note or its Zotero link names another library. It is n's when
@@ -1394,21 +1438,9 @@ func removeConflictArtifacts(outDir string, n *pushNote) []string {
 // binds, decides: it is n's unless a note the run does not own binds that key
 // too and nothing in the record tells the two apart; then unclear says why.
 func legacyConflictRecordOwner(path string, n *pushNote) (owned bool, unclear string) {
-	data, err := os.ReadFile(path) //nolint:gosec // G304: a record inside the user's own vault conflicts folder.
-	if err != nil {
-		return false, ""
-	}
-	var linkLibrary, vaultNote string
-	for _, line := range strings.Split(string(data), "\n") {
-		if link, ok := strings.CutPrefix(line, "- Zotero note: "); ok {
-			linkLibrary = libraryFromZoteroSelect(strings.TrimSpace(link))
-		}
-		if name, ok := strings.CutPrefix(line, "- Vault note: "); ok {
-			vaultNote = strings.TrimSpace(name)
-		}
-	}
+	linkLibrary, vaultNote := conflictRecordSubject(path)
 	switch {
-	case vaultNote != "" && vaultNote != "[["+markdownInlineText(strings.TrimSuffix(filepath.Base(n.path), ".md"))+"]]":
+	case vaultNote != "" && vaultNote != conflictRecordFile(n):
 		return false, ""
 	case linkLibrary != "" && vaultLibrariesDiffer(linkLibrary, n.runLibrary):
 		return false, ""
