@@ -651,3 +651,58 @@ func TestAnnotationsExportSkipsAttachmentsWithoutAnnotations(t *testing.T) {
 		t.Fatalf("output = %s, want the PDF's annotation", out)
 	}
 }
+
+// In auto mode a read that lost Zotero half way used to continue from the
+// mirror, whose rows and offsets differ, and exit 0.
+func TestAnnotationsReadDoesNotSwitchToTheMirror(t *testing.T) {
+	page := make([]string, 0, 100)
+	for i := range 100 {
+		page = append(page, fmt.Sprintf(`{"key":"L%03d","data":{"key":"L%03d","itemType":"annotation","dateAdded":"2026-08-01T10:00:00Z"}}`, i, i))
+	}
+	for name, args := range map[string][]string{
+		// the second page of one list fails
+		"page": {"--limit", "0"},
+		// the list is live, the children of its item fail
+		"children": {"--collection", "CDEF2345"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			seedAnnotationSearchStore(t, []json.RawMessage{
+				json.RawMessage(`{"key":"PAPR2345","data":{"key":"PAPR2345","itemType":"journalArticle"}}`),
+				json.RawMessage(`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","contentType":"application/pdf","parentItem":"PAPR2345"}}`),
+				json.RawMessage(`{"key":"ANNA2345","data":{"key":"ANNA2345","itemType":"annotation","parentItem":"PDFA2345"}}`),
+			})
+			var srv *httptest.Server
+			// Zotero goes away after the named response: later dials are refused.
+			quit := func() {
+				if err := srv.Listener.Close(); err != nil {
+					t.Errorf("close listener: %v", err)
+				}
+			}
+			srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.URL.Path == "/users/0/items" && r.URL.Query().Get("start") == "0":
+					_, _ = w.Write([]byte("[" + strings.Join(page, ",") + "]"))
+					quit()
+				case r.URL.Path == "/users/0/collections/CDEF2345":
+					_, _ = w.Write([]byte(`{"key":"CDEF2345","data":{"key":"CDEF2345"}}`))
+				case r.URL.Path == "/users/0/collections/CDEF2345/items/top":
+					_, _ = w.Write([]byte(`[{"key":"PAPR2345","meta":{"numChildren":1},"data":{"key":"PAPR2345","itemType":"journalArticle"}}]`))
+					quit()
+				default:
+					t.Errorf("unexpected request %s", r.URL.String())
+					http.Error(w, "unexpected request", http.StatusNotFound)
+				}
+			}))
+			srv.Config.SetKeepAlivesEnabled(false)
+			srv.Start()
+			t.Cleanup(srv.Close)
+			t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+
+			out, err := runAnnotationsExportTest(t, &rootFlags{asJSON: true, dataSource: "auto", noCache: true}, args...)
+			if err == nil {
+				t.Fatalf("export succeeded with a half-live read: %.300s", out)
+			}
+		})
+	}
+}
