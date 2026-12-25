@@ -98,6 +98,17 @@ func TestInverseOpsRefusesCommittedConflict(t *testing.T) {
 	}
 }
 
+func TestInverseOpsNamesAPartialMerge(t *testing.T) {
+	inverse, refused := InverseOps(JournalEntry{Ops: []JournalOp{{
+		ID: "m", Key: "K1", Kind: "duplicate_merge_partial", Status: "failed",
+		Reason: map[string]any{"committed": true, "message": "merge K2 into K1: trash failed"},
+	}}})
+	if len(inverse) != 0 || len(refused) != 1 || !strings.Contains(refused[0].Reason, "merge cannot be undone") ||
+		!strings.Contains(refused[0].Reason, "trash failed") || strings.Contains(refused[0].Reason, "nil") {
+		t.Fatalf("inverse = %v, refused = %+v", inverse, refused)
+	}
+}
+
 // A create is undone through its confirmed Zotero key. An applied create whose
 // key was never recorded (a connector correlation id that no library lookup
 // resolved) has nothing safe to trash, so it is refused with recovery guidance
