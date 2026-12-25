@@ -430,7 +430,7 @@ func TestGroupFanoutAggregatesTheFindingsThatTrippedTheGate(t *testing.T) {
 	dataDir := isolateFanoutEnv(t, fx.server.URL+"/users/0")
 	seedFanoutLibraryStore(t, dataDir, "data-group-99.db", time.Now().Add(-time.Hour).Truncate(time.Second),
 		[]json.RawMessage{json.RawMessage(`{"key":"LABITEM","version":1,"data":{"key":"LABITEM","itemType":"journalArticle","title":"Lab Paper"}}`)})
-	out, _, err := runFanoutCmd(t, "library", "health", "--group", "all", "--json", "--fail-on", "any")
+	out, _, err := runFanoutCmd(t, "library", "health", "--for", "citation", "--group", "all", "--json", "--fail-on", "any")
 	if err == nil {
 		t.Fatalf("library health --fail-on any passed: %s", out)
 	}
