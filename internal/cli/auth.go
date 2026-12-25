@@ -144,7 +144,7 @@ func newAuthSetTokenCmd(flags *rootFlags) *cobra.Command {
 				}
 				return authErr(fmt.Errorf("reading token from stdin: %w", readErr))
 			}
-			token := strings.TrimSpace(string(tokenBytes))
+			token := strings.TrimSpace(strings.TrimPrefix(string(tokenBytes), "\ufeff"))
 			if token == "" {
 				return authErr(fmt.Errorf("empty token on stdin"))
 			}
