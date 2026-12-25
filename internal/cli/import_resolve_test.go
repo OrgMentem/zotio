@@ -439,11 +439,17 @@ func TestImportResolveUnreadablePDFReportsDegraded(t *testing.T) {
 // The library stores DOIs in any case ("10.1007/bf03392100").
 func TestImportResolveManifestReclassifiesEditedCreateAgainstLibrary(t *testing.T) {
 	iprSeedSyncedLibrary(t)
+	book := writeUploadFixture(t, "book.pdf", []byte(uploadFixturePDF))
+	sum, err := fileMD5(book)
+	if err != nil {
+		t.Fatal(err)
+	}
 	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
 	if err != nil {
 		t.Fatalf("open seeded store: %v", err)
 	}
 	if _, _, err := db.UpsertBatchContext(context.Background(), "items", []json.RawMessage{
+		json.RawMessage(`{"key":"BKPDF222","data":{"key":"BKPDF222","itemType":"attachment","title":"book.pdf","contentType":"application/pdf","md5":"` + sum + `"}}`),
 		json.RawMessage(`{"key":"NNWIIM8C","data":{"key":"NNWIIM8C","itemType":"journalArticle","title":"Held","DOI":"10.1007/bf03392100"}}`),
 		json.RawMessage(`{"key":"PDFNNWII","data":{"key":"PDFNNWII","itemType":"attachment","parentItem":"NNWIIM8C","contentType":"application/pdf"}}`),
 		json.RawMessage(`{"key":"NOPDF222","data":{"key":"NOPDF222","itemType":"journalArticle","title":"Bare","DOI":"10.1/nopdf"}}`),
@@ -469,6 +475,9 @@ func TestImportResolveManifestReclassifiesEditedCreateAgainstLibrary(t *testing.
 		}, {
 			// A discovered work has no file, so there is nothing to attach.
 			Classification: "new", Action: "create", IdentifierType: "doi", Identifier: "10.1/nopdf", Status: "unresolved",
+		}, {
+			// An earlier apply handed this file to the recognizer.
+			Path: book, Classification: "unidentified", Action: "recognize", Status: "unresolved",
 		}},
 	}); err != nil {
 		t.Fatalf("encode manifest: %v", err)
@@ -495,6 +504,9 @@ func TestImportResolveManifestReclassifiesEditedCreateAgainstLibrary(t *testing.
 	}
 	if bare := got.Entries[1]; bare.Classification != "duplicate" || bare.Action != "skip" || bare.MatchedKey != "NOPDF222" {
 		t.Fatalf("entry without a file = %+v, want a skipped duplicate of NOPDF222", bare)
+	}
+	if stored := got.Entries[2]; stored.Action != "skip" || stored.MatchedKey != "BKPDF222" {
+		t.Fatalf("recognized file = %+v, want it skipped as the stored BKPDF222", stored)
 	}
 }
 
