@@ -563,6 +563,9 @@ Exit codes & warnings:
 				events = quietSyncEvents{w: cmd.ErrOrStderr()}
 			}
 			ctx = context.WithValue(ctx, syncEventWriterContextKey{}, &syncEventWriter{w: events})
+			if !cmd.Flags().Changed("max-pages") {
+				ctx = context.WithValue(ctx, syncDefaultPageCapContextKey{}, true)
+			}
 			reapTally := &syncReapTally{}
 			ctx = context.WithValue(ctx, syncReapTallyContextKey{}, reapTally)
 			// On the Web API plane an incremental pass leaves its completion
@@ -906,7 +909,7 @@ Exit codes & warnings:
 	cmd.Flags().IntVar(&sinceVersion, "since-version", 0, "Only sync objects modified since this Zotero library version (0 = use stored checkpoint). Needs a completed sync of each selected resource first (exit 9 otherwise). Get versions from a prior sync or 'items list --since-version'. Tags are always read whole.")
 	cmd.Flags().IntVar(&concurrency, "concurrency", 4, "Number of parallel sync workers")
 	cmd.Flags().StringVar(&dbFlag, "db", "", "Path of zotio's own mirror, not of Zotero's database (default: ~/.local/share/zotio/data.db)")
-	cmd.Flags().IntVar(&maxPages, "max-pages", 100, "Maximum data pages per resource (0 = unlimited). The default does not apply to tags. Tag snapshots can use an extra request to confirm the end. An incomplete tag snapshot restarts from the first page.")
+	cmd.Flags().IntVar(&maxPages, "max-pages", 100, "Maximum data pages per resource (0 = unlimited). The default does not apply to tags, or to the whole listings an incremental sync reads from Zotero 7 to 9. Tag snapshots can use an extra request to confirm the end. An incomplete tag snapshot restarts from the first page.")
 	cmd.Flags().BoolVar(&latestOnly, "latest-only", false, "Refresh the head only; reset the resume offset and cap data pages at 1. Keep the previous tag snapshot if the new one does not fit. --since-version takes precedence.")
 	cmd.Flags().BoolVar(&strict, "strict", false, "Exit non-zero on any per-resource failure (partial per-item-type schema fan-out always exits 13).")
 	cmd.Flags().BoolVar(&fulltext, "fulltext", false, "Also sync PDF full-text content (slower; one request per attachment)")
@@ -1742,6 +1745,10 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 		desktopSinceMissesLocalChanges(ctx, requestClient, resource)
 	if readAll {
 		effectiveSince = 0
+		if ctx.Value(syncDefaultPageCapContextKey{}) != nil {
+			// The default cap would stop every run of a large library.
+			maxPages = 0
+		}
 	}
 	tagHeaderClient, canReadTagHeaders := requestClient.(syncVersionHeaderHTTPClient)
 	tagListing := resource == "tags"

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -341,6 +342,30 @@ func TestSyncCappedPassResumesOnOldDesktop(t *testing.T) {
 	}
 }
 
+// The default page cap must not stop a large library on every run.
+func TestSyncDefaultPageCapSparesOldDesktop(t *testing.T) {
+	d := newSinceDesktop(t, "9.0.5", false)
+	for i := range 10_000 {
+		d.save("searches", checkpointKey(i), "old")
+	}
+	d.save("searches", "NNNNAAAA", "new")
+	d.upload(50)
+	dbPath := filepath.Join(t.TempDir(), "data.db")
+	db, err := store.OpenWithContext(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(db.SaveLibraryVersion("searches", oldDesktopBase, 50), db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runDeletedFeedSync(t, oldDesktopBase, dbPath, "--resources", "searches", "--max-pages", "2"); ExitCode(err) != 13 {
+		t.Errorf("explicit cap: err = %v, want exit 13", err)
+	}
+	if _, err := runDeletedFeedSync(t, oldDesktopBase, dbPath, "--resources", "searches"); err != nil {
+		t.Errorf("default cap: %v", err)
+	}
+}
+
 func TestDesktopSinceSeesLocalChanges(t *testing.T) {
 	for version, want := range map[string]bool{
 		"": false, "x": false, "7.0.32": false, "9.0.5": false,
@@ -413,6 +438,13 @@ func TestTailReportsLocalChangesFromOldDesktop(t *testing.T) {
 	expect("first poll without a record", "upsert "+checkpointKey(500))
 	d.save("items", checkpointKey(7), "edited")
 	expect("next poll", "upsert "+checkpointKey(7))
+
+	// A restored library starts again from the current records, once.
+	d.upload(20)
+	if got, err := poll(); err != nil || len(got) != 151 {
+		t.Fatalf("after a restore = %d events, err %v; want all 151", len(got), err)
+	}
+	expect("quiet after the restore")
 
 	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)

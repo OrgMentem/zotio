@@ -4589,7 +4589,7 @@
           "type": "integer"
         },
         "max-pages": {
-          "description": "Maximum data pages per resource (0 = unlimited). The default does not apply to tags. Tag snapshots can use an extra request to confirm the end. An incomplete tag snapshot restarts from the first page. (default: 100)",
+          "description": "Maximum data pages per resource (0 = unlimited). The default does not apply to tags, or to the whole listings an incremental sync reads from Zotero 7 to 9. Tag snapshots can use an extra request to confirm the end. An incomplete tag snapshot restarts from the first page. (default: 100)",
           "type": "integer"
         },
         "resources": {
