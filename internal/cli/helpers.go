@@ -22,6 +22,7 @@ import (
 	"text/tabwriter"
 	"time"
 	"unicode"
+	"unicode/utf8"
 	"zotio/internal/client"
 	"zotio/internal/cliutil"
 	"zotio/internal/config"
@@ -445,46 +446,55 @@ func isLocalWriteRejection(msg string) bool {
 		strings.Contains(msg, "Method not implemented")
 }
 
-// sanitizeForTerminal replaces ESC and the other control bytes, including
+// sanitizeForTerminal replaces ESC and the other control characters, including
 // newline, with U+FFFD so a hostile library or remote value cannot drive the
-// terminal or forge extra output lines. Tab is kept.
+// terminal, reorder a printed line, or forge extra output lines. Tab is kept.
 func sanitizeForTerminal(s string) string {
-	return replaceControlBytes(s, terminalControlByte)
+	return replaceTerminalControls(s, false, false)
 }
 
 // sanitizeErrorForTerminal is for zotio's own error and hint text: it keeps
 // newline, which multi-line hints depend on.
 func sanitizeErrorForTerminal(s string) string {
-	return replaceControlBytes(s, errorControlByte)
+	return replaceTerminalControls(s, true, false)
 }
 
-func replaceControlBytes(s string, bad func(byte) bool) string {
-	for i := range len(s) {
-		if bad(s[i]) {
-			var out strings.Builder
-			out.Grow(len(s))
-			out.WriteString(s[:i])
-			out.WriteRune('\uFFFD')
-			for j := i + 1; j < len(s); j++ {
-				b := s[j]
-				if bad(b) {
-					out.WriteRune('\uFFFD')
-					continue
-				}
-				out.WriteByte(b)
-			}
-			return out.String()
+func replaceTerminalControls(s string, keepNewline, keepBidi bool) string {
+	bad := func(r rune, size int) bool {
+		switch {
+		case r == '\t', r == '\n' && keepNewline:
+			return false
+		case r == utf8.RuneError && size == 1:
+			return true // A stray byte: 0x9B is CSI on an 8-bit terminal.
 		}
+		return r < 0x20 || (r >= 0x7f && r <= 0x9f) || (!keepBidi && bidiOverride(r))
+	}
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if !bad(r, size) {
+			i += size
+			continue
+		}
+		var out strings.Builder
+		out.Grow(len(s))
+		out.WriteString(s[:i])
+		for i < len(s) {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if bad(r, size) {
+				r = utf8.RuneError
+			}
+			out.WriteRune(r)
+			i += size
+		}
+		return out.String()
 	}
 	return s
 }
 
-func errorControlByte(b byte) bool {
-	return (b < 0x20 && b != '\t' && b != '\n') || b == 0x7f
-}
-
-func terminalControlByte(b byte) bool {
-	return (b < 0x20 && b != '\t') || b == 0x7f
+// bidiOverride reports the bidirectional embeddings, overrides and isolates,
+// which can show a title or a suggested command in another order than it has.
+func bidiOverride(r rune) bool {
+	return (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
 }
 
 // newTabWriter returns a tabwriter for plain (unstyled) tab-separated output.
@@ -1150,7 +1160,8 @@ func plainCell(v any) string {
 		}
 		return r
 	}, s)
-	return sanitizeForTerminal(s)
+	// CSV and plain rows are data: a right-to-left title keeps its marks.
+	return replaceTerminalControls(s, false, true)
 }
 
 // printOutput auto-detects arrays and renders as tables, or prints raw JSON for objects.

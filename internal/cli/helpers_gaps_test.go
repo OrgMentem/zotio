@@ -868,3 +868,21 @@ func TestCheckSelectFieldsRejectsUnknownFieldBesideLists(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeForTerminalReplacesControlsAndBidiOverrides(t *testing.T) {
+	for in, want := range map[string]string{
+		"Müller 北京 \u200fשלום\tok": "Müller 北京 \u200fשלום\tok",
+		"a\x1b[2Jb\x7f":            "a\ufffd[2Jb\ufffd",
+		"a\u009b2Jb":               "a\ufffd2Jb",
+		"a\x9b2Jb":                 "a\ufffd2Jb",
+		"rm \u202egpj.exe\u2069":   "rm \ufffdgpj.exe\ufffd",
+		"one\ntwo":                 "one\ufffdtwo",
+	} {
+		if got := sanitizeForTerminal(in); got != want {
+			t.Errorf("sanitizeForTerminal(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := sanitizeErrorForTerminal("one\ntwo\u009b"); got != "one\ntwo\ufffd" {
+		t.Errorf("sanitizeErrorForTerminal = %q, want the newline kept", got)
+	}
+}
