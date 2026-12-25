@@ -6,6 +6,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -284,6 +285,7 @@ func readImportManifest(path string, stdin io.Reader) (importManifest, error) {
 	if !utf8.Valid(data) {
 		return importManifest{}, usageErr(fmt.Errorf("the manifest is not valid UTF-8; save it as UTF-8 and try again"))
 	}
+	data = bytes.TrimPrefix(data, []byte(utf8BOM))
 	var m importManifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		return importManifest{}, usageErr(fmt.Errorf("parsing manifest: %w", err))

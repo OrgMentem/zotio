@@ -495,3 +495,16 @@ func TestImportFileConnectorRefusesABrokenBibTeXEntry(t *testing.T) {
 		t.Fatalf("err = %v, want a usage error that names line 2", err)
 	}
 }
+
+func TestImportFileConnectorRefusesOtherEncodings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "refs.bib")
+	if err := os.WriteFile(path, []byte("@article{a, title={M\xfcller}}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newImportFileCmd(&rootFlags{via: "connector", maxChanges: -1})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{path})
+	if err := cmd.Execute(); err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "UTF-8") {
+		t.Fatalf("err = %v, want a usage error about UTF-8", err)
+	}
+}

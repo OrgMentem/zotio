@@ -2536,3 +2536,10 @@ func TestImportApplyRefusesLinkedFilesInAGroup(t *testing.T) {
 		t.Fatalf("err = %v, want a usage error about group libraries", err)
 	}
 }
+
+func TestReadImportManifestAcceptsAByteOrderMark(t *testing.T) {
+	m, err := readImportManifest("-", strings.NewReader(utf8BOM+`{"schema_version":2,"entries":[{"action":"skip"}]}`))
+	if err != nil || len(m.Entries) != 1 {
+		t.Fatalf("manifest = %+v, err = %v", m, err)
+	}
+}
