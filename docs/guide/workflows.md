@@ -204,7 +204,7 @@ zotio watch --workflow workflow.json --workflow-on-change   # only after a cycle
 zotio tail items --workflow workflow.json     # once after a poll cycle that emitted change events
 ```
 
-`tail` needs the Web API: set `ZOTERO_BASE_URL=https://api.zotero.org/users/<id>` and an API key. Older Zotero desktop versions send no version for item lists, so `tail items` refuses them, and no desktop version reports deletions.
+`tail` follows `collections`, `items`, `searches`, or `tags`; any other name exits 2. It needs the Web API: set `ZOTERO_BASE_URL=https://api.zotero.org/users/<id>` and an API key. Older Zotero desktop versions send no version for item lists, so `tail items` refuses them, and no desktop version reports deletions.
 
 `watch --workflow` fires after each successful sync; `tail --workflow` fires only on cycles that saw events, or that still owe a failed run (quiet otherwise). Triggered runs follow the same contract: they **preview unless the `watch`/`tail` invocation itself carries `--yes`**. With `watch`, a trigger failure is logged and the loop continues. With `tail`, the events are delivered and the cursor advances before the workflow runs, and the events the workflow has not run for are recorded next to the local database. A failed trigger is retried on the next poll, alone and together with any newer events, without delivering the earlier events again; without `--follow`, `tail` exits with an error and the next run retries it. Workflows must be idempotent: a crash after a successful run can repeat it. A failed *applied* trigger leaves its checkpoint (in either command) — later applied triggers refuse until you resume or delete it (`zotio workflow run workflow.json --yes --resume`).
 

@@ -24,6 +24,8 @@ An incremental `sync` against the Web API also reads Zotero's deletion feed. Ite
 
 `sync --since-version` needs a completed plain sync of each resource first. On a resource that never finished one, it exits 9 before any request, so a mirror holding only recent objects is never marked complete.
 
+A live read also caches the rows it returns, but a few cached rows are not a library. Until `sync` has run, local lists of items, children, collections, and tags exit 9 and name the sync command to run. While the first sync is unfinished, they answer with what the mirror holds and print a warning on stderr.
+
 ## Supported local scopes
 
 The synced mirror supports these resource-specific reads:
@@ -37,6 +39,8 @@ The synced mirror supports these resource-specific reads:
 - Tag lists, including collection tags, with name search and pagination; individual tags by name.
 - A collection's direct subcollections, with pagination.
 - Trash lists, with pagination.
+- `schema` commands (except `schema drift`, which reads live) and `items template`. A plain sync mirrors the item types and the general field lists. The fields and creator types of each item type need one explicit `zotio sync --resources schema-item-type-fields,schema-item-type-creator-types`. A request the mirror cannot answer exits 9 and names the sync command.
+- Collections, saved searches, and tags by name, through `search`. A mirror synced by an older version needs `zotio sync --full` once for this.
 - Saved-search results through `searches run` and `--scope saved-search:KEY`, within the supported condition subset. This includes text fields, creators, tags, collections, item types, dates, and selected parent/child flags. Unsupported conditions refuse the whole search.
 
 Top-level collection lists have no local planner and return an unsupported-scope error. Local item lists refuse `--since-version` and `--format` with an exit-9 precondition requiring the live API; they never fall back to an unfiltered dump.

@@ -218,7 +218,7 @@ zotio import apply manifest.json --dry-run     # preview the writes
 zotio import apply manifest.json --yes         # schema-valid creation via the Web API
 ```
 
-- **Scan** classifies a folder of PDFs against your existing library — extracting DOIs from filenames or the PDF bytes — so you never re-import what you already have.
+- **Scan** classifies a folder of PDFs against your existing library — extracting DOIs from filenames or the PDF bytes, and comparing the file with your stored PDFs when no DOI matches — so you do not re-import what the synced mirror already holds.
 - **Resolve** turns findings into an editable JSON manifest, enriching create-entries from CrossRef or DataCite. This is the human touchpoint.
 - **Apply** creates schema-valid items, preview-first, with an explicit `--attach-mode none|linked-file|stored` contract. `stored` uploads the file bytes: `--via connector` hands the item and its file to Zotero desktop in one session, while the direct Web API route is guarded by the file-storage precondition (`--allow-zotero-cloud` to override).
   After an interrupted stored connector import, reconcile existing items and attachments before using `import apply --reimport` to permit another create. Older versions added a `#zotio-write-…` marker to the URL of each stored PDF; `zotio attachments strip-write-markers` removes those markers (preview first, `--yes` to apply, `journal undo` to put them back).
@@ -497,7 +497,7 @@ zotio collections list --dry-run             # no write of any kind; reads like 
 zotio collections list --agent               # JSON + compact + non-interactive + no color
 ```
 
-Also available: `--csv`, `--plain` (`annotations export` and reports such as `library health` reject both with exit 2), `--quiet` (print nothing; the exit code is the answer), `--compact`, and `--deliver stdout|file:<path>|webhook:<url>`. `--deliver` routes the command's output, also under `--dry-run`. `--select` naming a field the output lacks exits 2.
+Also available: `--csv`, `--plain` (`annotations export` and reports such as `library health` reject both with exit 2), `--quiet` (print nothing on stdout; the exit code is the answer, errors stay on stderr), `--compact`, and `--deliver stdout|file:<path>|webhook:<url>`. `--deliver` routes the command's output, also under `--dry-run`. `--select` naming a field the output lacks exits 2.
 
 ---
 
