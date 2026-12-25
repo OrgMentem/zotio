@@ -530,7 +530,7 @@ An explicit `--config` path must exist, or the command exits 10. Exceptions are 
 | `ZOTERO_CONFIG` | `config.toml` in the config directory | Path of the config file to load. |
 | `ZOTERO_PROFILE` | unset | Profile name; the `--profile` flag takes precedence. `zotio-mcp` also reports it at startup. |
 | `ZOTERO_PROFILE_DIR` | auto-discovered | Pins the Zotero desktop profile directory instead of discovering it. |
-| `ZOTERO_GROUP` | unset | Group library ID; the `--group` flag takes precedence. `zotio-mcp` requires a numeric ID. |
+| `ZOTERO_GROUP` | unset | Group library ID; the `--group` flag takes precedence. It replaces the group of a `--profile`, except in a workflow step that names its own profile. `zotio-mcp` requires a numeric ID. |
 | `ZOTERO_QUEUE_TAG` | `to-read` | Tag that `reading-list` uses as its queue. |
 | `ZOTERO_CONFIG_DIR`, `ZOTERO_DATA_DIR`, `ZOTERO_STATE_DIR`, `ZOTERO_CACHE_DIR` | platform default | Absolute directory for that kind of file. Each takes precedence over `ZOTERO_HOME` and the XDG variables. |
 | `ZOTERO_HOME` | unset | Absolute base directory; `config`, `data`, `state`, and `cache` subdirectories live under it. |
