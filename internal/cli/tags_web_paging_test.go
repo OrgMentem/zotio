@@ -86,7 +86,8 @@ func (p *webTagPlane) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		start, _ := strconv.Atoi(q.Get("start"))
 		since, _ := strconv.Atoi(q.Get("since"))
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		if limit < 1 || limit > 100 || start < 0 || q.Get("format") != "" {
+		desktop := strings.HasPrefix(path, "/api/")
+		if limit < 1 || (limit > 100 && !desktop) || start < 0 || q.Get("format") != "" {
 			http.Error(w, "expected tag pagination parameters", http.StatusBadRequest)
 			return
 		}
@@ -101,6 +102,9 @@ func (p *webTagPlane) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		// Zotero's Web API sends no next link for the tag projection.
 		w.Header().Set("Link", `<https://example.invalid/library>; rel="alternate"`)
 		rows := p.rows
+		if desktop && since > 0 {
+			rows = nil // Desktop tags carry no version, so since matches none.
+		}
 		if strings.Contains(path, "/collections/") {
 			if strings.HasSuffix(path, "/collections/CLCTAB23/tags") && !strings.HasPrefix(path, "/api/") {
 				rows = nil // The misleading Web route succeeds with no tags.
@@ -114,7 +118,7 @@ func (p *webTagPlane) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		total := p.strictTotal
 		if total == "" {
 			total = "0"
-			if strings.HasPrefix(path, "/api/") {
+			if desktop {
 				count := 0
 				for _, row := range rows {
 					if row.Version > since {
@@ -482,35 +486,39 @@ func TestWebTagsSyncConfirmsEmptyAndChecksItemEvidence(t *testing.T) {
 	}
 }
 
-func TestDesktopTagSyncKeepsStrictRequestAndCheckpoint(t *testing.T) {
-	plane := newTagPlaneFixture(2)
+// The desktop gives tags no version, so every pass reads the whole listing:
+// a since filter would answer that no tag ever changed.
+func TestDesktopTagSyncReadsTheWholeListing(t *testing.T) {
+	plane := newTagPlaneFixture(250)
 	setupDesktopTagCLI(t, plane)
-	plane.mu.Lock()
-	plane.itemTagged = true
-	plane.mu.Unlock()
-	if out, err := runWebTagCLI(t, "sync", "--full", "--resources", "tags,items", "--concurrency", "1"); err != nil {
-		t.Fatalf("desktop full sync: %v\n%s", err, out)
-	}
-	plane.assertPaths(t, "/api/users/0/tags", "/api/users/0/items", "/api/users/0/items/trash")
-	plane.assertRequests(t, webTagRequest{0, 100, 0})
-	want := slices.Clone(plane.rows)
+	whole := webTagRequest{0, desktopTagPageLimit, 0}
+	mustSyncWebTags(t, "--full")
+	plane.assertPaths(t, "/api/users/0/tags")
+	plane.assertRequests(t, whole)
+	assertWebTagMirror(t, plane.rows)
+
 	plane.replaceFirst("renamed", webTagVersion+1, 2)
-	mustSyncWebTags(t)
-	plane.assertRequests(t, webTagRequest{0, 100, webTagVersion})
-	want = append(want, plane.rows[0]) // Desktop incremental sync does not reap tags.
-	assertWebTagMirror(t, want)
-	assertWebTagSyncState(t, webTagVersion+1, true)
+	for _, flags := range [][]string{nil, nil, {"--since-version", strconv.Itoa(webTagVersion)}, {"--latest-only"}} {
+		out, err := syncWebTags(t, flags...)
+		if err != nil || strings.Contains(out, "sync_anomaly") {
+			t.Fatalf("sync %v: %v\n%s", flags, err, out)
+		}
+		plane.assertRequests(t, whole)
+		assertWebTagMirror(t, plane.rows)
+		assertWebTagSyncState(t, webTagVersion+1, true)
+	}
+}
 
-	plane.replaceFirst("renamed-again", webTagVersion+2, 4)
-	mustSyncWebTags(t, "--since-version", strconv.Itoa(webTagVersion+1))
-	plane.assertRequests(t, webTagRequest{0, 100, webTagVersion + 1})
-	want = append(want, plane.rows[0])
-	assertWebTagMirror(t, want)
-	assertWebTagSyncState(t, webTagVersion+2, true)
-
+// The default page cap must not refuse a tag snapshot, which is stored whole or
+// not at all; an explicit cap still does.
+func TestWebTagSyncIsNotCappedByDefault(t *testing.T) {
+	plane, base := newWebTagPlane(t, 10_050)
+	setupWebTagCLI(t, base)
 	mustSyncWebTags(t)
-	plane.assertRequests(t, webTagRequest{0, 100, webTagVersion + 2})
-	assertWebTagMirror(t, want)
+	assertWebTagMirror(t, plane.rows)
+	if out, err := syncWebTags(t, "--full", "--max-pages", "100"); ExitCode(err) != 13 {
+		t.Errorf("explicit cap: err %v, want exit 13\n%s", err, out)
+	}
 }
 
 func TestWebTagsLiveListAndWindows(t *testing.T) {

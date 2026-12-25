@@ -334,7 +334,7 @@ this version of zotio first synced the mirror leave it on one
 'zotio sync --full', which also drops local writes for items no longer in the
 library. The desktop local API has no deletion feed; there, objects deleted
 elsewhere leave the mirror on the next 'zotio sync --full' (deleted
-collections and trash rows on any sync).
+collections, trash rows and tags on any sync).
 
 --since-version needs a completed sync of each selected resource from the same
 API; without one, sync exits 9 before any request and asks for a plain
@@ -590,7 +590,13 @@ Exit codes & warnings:
 				last = "tags"
 			}
 			results := startSyncPool(ctx, workerResources, last, concurrency, func(resource string) syncResult {
-				return syncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, concurrency == 1, headRefresh)
+				pages := maxPages
+				if resource == "tags" && !headRefresh && !cmd.Flags().Changed("max-pages") {
+					// A tag snapshot is stored whole or not at all, so the
+					// default cap would refuse a large listing every time.
+					pages = 0
+				}
+				return syncResourcePass(ctx, c, db, resource, sinceVersion, full, pages, concurrency == 1, headRefresh)
 			})
 
 			var totalSynced int
@@ -852,10 +858,10 @@ Exit codes & warnings:
 
 	cmd.Flags().StringSliceVar(&resources, "resources", nil, "Comma-separated resource types to sync (items also syncs items-trash; per-item-type schema resources are explicit and cost one request per item type)")
 	cmd.Flags().BoolVar(&full, "full", false, "Full resync (ignore previous checkpoint)")
-	cmd.Flags().IntVar(&sinceVersion, "since-version", 0, "Only sync objects modified since this Zotero library version (0 = use stored checkpoint). Needs a completed sync of each selected resource first (exit 9 otherwise). Get versions from a prior sync or 'items list --since-version'. If the tags endpoint reports an unusable total, sync reads all tags.")
+	cmd.Flags().IntVar(&sinceVersion, "since-version", 0, "Only sync objects modified since this Zotero library version (0 = use stored checkpoint). Needs a completed sync of each selected resource first (exit 9 otherwise). Get versions from a prior sync or 'items list --since-version'. Tags are always read whole.")
 	cmd.Flags().IntVar(&concurrency, "concurrency", 4, "Number of parallel sync workers")
 	cmd.Flags().StringVar(&dbFlag, "db", "", "Database path (default: ~/.local/share/zotio/data.db)")
-	cmd.Flags().IntVar(&maxPages, "max-pages", 100, "Maximum data pages per resource (0 = unlimited). Tag snapshots can use an extra request to confirm the end. An incomplete tag snapshot restarts from the first page.")
+	cmd.Flags().IntVar(&maxPages, "max-pages", 100, "Maximum data pages per resource (0 = unlimited). The default does not apply to tags. Tag snapshots can use an extra request to confirm the end. An incomplete tag snapshot restarts from the first page.")
 	cmd.Flags().BoolVar(&latestOnly, "latest-only", false, "Refresh the head only; reset the resume offset and cap data pages at 1. Keep the previous tag snapshot if the new one does not fit. --since-version takes precedence.")
 	cmd.Flags().BoolVar(&strict, "strict", false, "Exit non-zero on any per-resource failure (partial per-item-type schema fan-out always exits 13).")
 	cmd.Flags().BoolVar(&fulltext, "fulltext", false, "Also sync PDF full-text content (slower; one request per attachment)")
@@ -1564,6 +1570,26 @@ func prepareSyncItemVersions(ctx context.Context, db *store.Store, plane string,
 	return nil
 }
 
+// desktopTagPageLimit asks the desktop, which sets no page maximum, for the
+// whole tag listing at once.
+const desktopTagPageLimit = 1_000_000
+
+// unmirroredRows returns the rows the mirror does not hold byte for byte.
+func unmirroredRows(ctx context.Context, db *store.Store, resource string, rows []json.RawMessage) ([]json.RawMessage, error) {
+	mirrored, err := db.ListContext(ctx, resource, 0)
+	if err != nil {
+		return nil, fmt.Errorf("reading mirrored %s: %w", resource, err)
+	}
+	held := make(map[string]struct{}, len(mirrored))
+	for _, row := range mirrored {
+		held[string(row)] = struct{}{}
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row json.RawMessage) bool {
+		_, ok := held[string(row)]
+		return ok
+	}), nil
+}
+
 // syncResource runs a standalone pass. The command prepares its item passes
 // together instead, before any of its workers start. On the Web API plane an
 // incremental pass commits its checkpoint only with the deletion feed that
@@ -1626,6 +1652,13 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 	// The effective filter must be known before a saved cursor can be trusted.
 	// A cursor from another plane, mode, or since checkpoint starts at page zero.
 	existingCursor := ""
+	pageSize := determinePaginationDefaults()
+	if resource == "tags" && isLocalZoteroAPI(c.Plane()) {
+		// Desktop tags carry no version, so a since filter drops every one of
+		// them. Each pass reads the whole listing in one response, which also
+		// shows the tags that are gone (ADR 0010).
+		full, sinceVersion, pageSize.limit = true, 0, desktopTagPageLimit
+	}
 
 	// Determine the since value: an explicit --since version wins; otherwise use
 	// the stored Last-Modified-Version checkpoint for incremental sync (skipped
@@ -1647,7 +1680,6 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 	}
 	tagHeaderClient, canReadTagHeaders := requestClient.(syncVersionHeaderHTTPClient)
 	tagListing := resource == "tags"
-	pageSize := determinePaginationDefaults()
 	if tagListing && canReadTagHeaders {
 		snapshotVersion, unfinished, err := db.TagSnapshotCheckpointContext(ctx, c.Plane())
 		if err != nil {
@@ -2102,7 +2134,14 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 				}
 			}
 		}
-		stored, extractFailures, err := upsertResourceBatch(ctx, db, resource, items)
+		toStore := items
+		if tagListing {
+			// The desktop sends every tag on every pass: write what changed.
+			if toStore, err = unmirroredRows(ctx, db, storeResource, items); err != nil {
+				return failPass(err)
+			}
+		}
+		stored, extractFailures, err := upsertResourceBatch(ctx, db, resource, toStore)
 		if err != nil {
 			return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("upserting batch for %s: %w", resource, err), Duration: time.Since(started)}
 		}
@@ -2115,7 +2154,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 		// likely scalar IDs (Firebase /topstories.json, GitHub user-
 		// repo lists) where the spec author should declare a hydration
 		// pattern, or an unrecognized primary-key field name.
-		if len(items) > 0 && stored == 0 {
+		if len(toStore) > 0 && stored == 0 {
 			if humanFriendly {
 				fmt.Fprintf(os.Stderr, "warning: %s returned %d items but stored 0 — the local store will be empty for this resource. Likely cause: scalar item shape rather than objects with extractable IDs.\n", resource, len(items))
 			} else {
@@ -2373,7 +2412,9 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 		// an insert can shift offsets without changing Total-Results. Require
 		// an unchanged library version across pages, not object versions.
 		snapshotVerified := (pagesObserved == 1 || (listingVersion > 0 && listingVersionStable)) &&
-			(isSchemaSyncResource(resource) || len(seenKeys) == totals.total)
+			// Two stored spellings of a tag can answer as one name. One whole
+			// response whose count matches needs no distinct keys.
+			(isSchemaSyncResource(resource) || len(seenKeys) == totals.total || (tagListing && pagesObserved == 1))
 		sweepVerified := countsVerified && orderVerified && snapshotVerified
 		var keyListingErr error
 		if full && observedEverything && (itemResource || resource == "searches") && storeResource == resource && !sweepVerified {

@@ -37,9 +37,9 @@ func refuseSinceVersionWithoutBaseline(ctx context.Context, db *store.Store, pla
 		if _, dependent := dependentSchemaSyncResources[resource]; dependent {
 			continue // per-item-type schema passes send no since filter
 		}
-		if resource == "tags" && !isLocalZoteroAPI(plane) {
-			// On the Web API the tag pass answers an explicit threshold with
-			// an unfiltered snapshot (syncTagSnapshot), never a filtered list.
+		if resource == "tags" {
+			// The tag pass answers an explicit threshold with the whole
+			// listing (ADR 0010), never a filtered one.
 			continue
 		}
 		if db == nil {

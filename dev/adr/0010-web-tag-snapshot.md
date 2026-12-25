@@ -57,3 +57,16 @@ On the Web plane the tag mirror is a **snapshot**, not an incremental feed.
 | Trust `Total-Results` when it is positive | It is never positive for tags; a special case that cannot fire is dead code. |
 | Keep `since` and add a periodic full walk | Between full walks the mirror is wrong in ways no command can detect. |
 | Derive tags from mirrored items | Tag types and unused tags are not recoverable from items. |
+
+## Amendments
+
+- **2026-12-25 — desktop tags are read whole:** the statement that the desktop
+  has none of these defects is wrong. By their source, Zotero 7, 8, 9 and main filter a `since`
+  listing by the version of each object, and tag objects carry none, so the
+  answer is always empty: a tag added or removed after the first sync never
+  reached the mirror. On the desktop plane every pass now reads the tag listing
+  in one unfiltered response, writes the rows that changed and removes the tags that are gone. `--since-version` has no effect
+  there, and `tail tags` is refused.
+- **2026-12-25 — no default page cap:** a snapshot is stored whole or not at
+  all, so the default `--max-pages` made every sync of a library with more than
+  10,000 tags fail. The cap applies to tags only when the user gives it.
