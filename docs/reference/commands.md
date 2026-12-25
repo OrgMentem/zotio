@@ -53,7 +53,6 @@ These flags are available on every command.
 | `--dry-run` | `bool` | `false` | Preview writes without sending them; read requests still run |
 | `--group` | `string` |  | Operate on a Zotero group library by numeric group ID, or 'all' to fan one read/diagnostic out across the personal library and every accessible group (default: personal library) |
 | `--human-friendly` | `bool` | `false` | Force colored output (auto-enabled on terminals; NO_COLOR and --no-color still win) |
-| `--idempotent` | `bool` | `false` | Accepted for compatibility; it has no effect, because Zotero never reports that a created object already exists |
 | `--ignore-missing` | `bool` | `false` | Treat missing delete targets as a successful no-op |
 | `--json` | `bool` | `false` | Output as JSON |
 | `--max-changes` | `int` | `-1` | Max write operations a single mutation may apply before refusing (0 refuses all writes; -1 = default: 500, or 50 under --agent; values below -1 are invalid) |

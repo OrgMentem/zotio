@@ -674,8 +674,9 @@ func TestClassifyAPIErrorConflictStaysAnErrorUnderIdempotent(t *testing.T) {
 	if !strings.Contains(err.Error(), "Library is locked") {
 		t.Errorf("error = %q, want the server's reason", err)
 	}
-	if stdout.Len() != 0 || stderr.Len() != 0 {
-		t.Errorf("classifier printed stdout=%q stderr=%q, want nothing", stdout.String(), stderr.String())
+	// The deprecation notice is the only line --idempotent may add.
+	if notice := stderr.String(); stdout.Len() != 0 || strings.Count(notice, "\n") != 1 || !strings.HasPrefix(notice, idempotentNotice) {
+		t.Errorf("printed stdout=%q stderr=%q, want only the deprecation notice", stdout.String(), notice)
 	}
 }
 
