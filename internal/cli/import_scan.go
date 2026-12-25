@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -811,7 +812,7 @@ func cleanDOICandidate(m string) string {
 		doi = doi[:slash+1] + strings.TrimLeft(doi[slash+1:], "/")
 	}
 	doi = strings.TrimRight(doi, ".,;:")
-	if !strings.Contains(doi, "/") || strings.HasSuffix(doi, "/") {
+	if _, suffix, _ := strings.Cut(doi, "/"); !strings.ContainsFunc(suffix, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
 		return ""
 	}
 	return doi
