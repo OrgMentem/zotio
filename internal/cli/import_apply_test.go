@@ -2479,3 +2479,30 @@ func TestReadImportManifestRefusesOtherEncodings(t *testing.T) {
 		t.Fatalf("err = %v, want a usage error about UTF-8", err)
 	}
 }
+
+// A Web create is in the mirror at once: a second resolve before the next sync
+// must find it, not propose it again.
+func TestImportApplyMirrorsAWebCreate(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	cliTestSeedItemsStore(t, []json.RawMessage{json.RawMessage(`{"key":"OTHER001","data":{"key":"OTHER001","itemType":"book","title":"Other"}}`)})
+	fake := newFakeZoteroUpload(t, "")
+	mirrorWriteThrough = applyMirrorWriteThrough
+	t.Cleanup(func() { mirrorWriteThrough = nil })
+	manifest := importManifest{SchemaVersion: importManifestSchemaVersion, Entries: []importManifestEntry{{
+		Action: "create", Status: "resolved", Title: "Edited title",
+		Item: map[string]any{"itemType": "journalArticle", "title": "Paper", "DOI": "10.1002/mirrored"},
+	}}}
+	flags := &rootFlags{asJSON: true, yes: true, via: "web", maxChanges: -1, configPath: testConfigFile(t, fake.srv.URL+"/users/0")}
+	if env, stderr, err := runImportApplyTestCmdWithFlags(t, flags, []string{writeImportApplyTestManifest(t, manifest)}); err != nil {
+		t.Fatalf("apply: %v; result=%+v; stderr=%s", err, env.Result, stderr)
+	}
+	db, err := openStoreForRead(context.Background(), "zotio")
+	if err != nil || db == nil {
+		t.Fatalf("open mirror: %v", err)
+	}
+	defer db.Close()
+	idx, err := buildLibraryDOIIndex(context.Background(), db)
+	if li := idx.byDOI["10.1002/mirrored"]; err != nil || li.key != "PARENTAB" {
+		t.Fatalf("mirror entry = %+v (err %v), want PARENTAB", li, err)
+	}
+}

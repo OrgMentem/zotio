@@ -862,6 +862,10 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 			copies[payload]++
 			writeToken := createBatchWriteToken("zotio.import.apply", strconv.Itoa(copies[payload]), item)
 			var resolverCreate itemCreateResult
+			// landed is the item a Web create sent, for the mirror and the
+			// journal; the plan names only its title. Zotero desktop serves a
+			// connector create itself, so there the mirror is refreshed.
+			var landed []mutation.Change
 			storedEntry := &importApplyStoredEntry{
 				number: entryNumber, title: entryTitle, path: entryPath,
 				sourceURL: importEntrySourceURL(entry, item), item: item,
@@ -905,9 +909,10 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 				changes = append(changes, mutation.Change{Field: "collection", Add: webDestination})
 			}
 			ops = append(ops, mutation.Op{
-				ID:      fmt.Sprintf("import.apply:%03d:create", entryNumber),
-				Kind:    "import_create",
-				Changes: changes,
+				ID:        fmt.Sprintf("import.apply:%03d:create", entryNumber),
+				Kind:      "import_create",
+				Changes:   changes,
+				Effective: func() []mutation.Change { return landed },
 				Apply: func() (string, any, error) {
 					itemType, _ := item["itemType"].(string)
 					itemType = strings.TrimSpace(itemType)
@@ -1072,6 +1077,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 						}
 						return "failed", nil, err
 					}
+					landed = append([]mutation.Change{{Field: "item", Add: item}}, changes[1:]...)
 					// "key" is what the engine adopts as the journaled key, so
 					// `journal undo` can trash this item.
 					detail := map[string]any{"key": createdKey, "parent_key": createdKey}
