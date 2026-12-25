@@ -636,6 +636,7 @@ See README.md or the bundled SKILL.md for recipes.`,
 			if err != nil {
 				return err
 			}
+			sink = workflowRunStepFrom(cmd.Context()).previewDeliverSink(sink)
 			flags.deliverSink = sink
 			if sink.Scheme != "stdout" && sink.Scheme != "" {
 				var spool *deliverSpool

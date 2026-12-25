@@ -143,10 +143,24 @@ func TestWdTailWorkflowSelectsOnlyTheChangedItemInPreview(t *testing.T) {
 	if stderr := runTail(); !strings.Contains(stderr, "workflow preview ok") || !strings.Contains(stderr, `"plan":[{`) || strings.Contains(stderr, delivered) {
 		t.Fatalf("change poll stderr = %q, want a successful preview that shows the planned tags and no arguments", stderr)
 	}
-	data, err := os.ReadFile(delivered)
-	if err != nil {
-		t.Fatalf("read delivered step output: %v", err)
+	if _, err := os.Stat(delivered); !os.IsNotExist(err) {
+		t.Fatalf("the triggered preview delivered its step output: %v", err)
 	}
+
+	// A triggered preview only logs its outcome, so read the plan of the same
+	// batch from the step report.
+	trigger, skip := tailWorkflowTrigger("items", tailChangeBatch{Events: []workflowRunTriggerEvent{
+		{Event: "upsert", Resource: "items", Key: "AAAA2222"},
+		{Event: "delete", Resource: "items", Key: "DDDD4444"},
+	}})
+	if skip != "" {
+		t.Fatalf("trigger batch skipped: %s", skip)
+	}
+	report, err := runWorkflowRunFile(context.Background(), specPath, workflowRunInvocation{Trigger: trigger})
+	if err != nil {
+		t.Fatalf("preview of the change batch: %v", err)
+	}
+	data := []byte(report.Steps[0].Output)
 	var envelope struct {
 		Plan struct {
 			Operations []struct {

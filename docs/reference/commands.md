@@ -4286,7 +4286,8 @@ Preview or apply a declarative multi-step workflow
 Runs a declarative workflow spec in process. By default, every step that
 changes anything is previewed with --dry-run: library writes, local state
 writes, and steps that write a local file (an export, a report, a baseline).
-Steps that change nothing run normally.
+Steps that change nothing run normally. A preview does not deliver a step's
+--deliver file or webhook output; the step report says so.
 
 Specs may declare top-level "vars" and use ${vars.NAME} in step arguments.
 Override declared values with repeatable --var NAME=value. Arguments may also

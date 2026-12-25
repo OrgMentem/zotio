@@ -544,7 +544,8 @@ type tailTriggerHeldError struct {
 	// delivered counts this poll's new events; owed counts every delivered
 	// event the workflow has not run for, including those.
 	delivered, owed int
-	// cursorHeld is set when unread deletions kept the cursor in place, so
+	// cursorHeld is set when unread deletions or a delivery withheld by a
+	// workflow preview kept the cursor in place, so
 	// this window's upserts are delivered again regardless of the trigger.
 	cursorHeld bool
 	err        error
@@ -552,7 +553,7 @@ type tailTriggerHeldError struct {
 
 func (e *tailTriggerHeldError) Error() string {
 	if e.cursorHeld {
-		return fmt.Sprintf("tail %s: triggered workflow failed: %v; delivered %d new event(s) this poll, but the cursor is held because deletions could not be read, so the next poll delivers this window's upserts again; the workflow still owes %d delivered event(s) and is retried on the next poll", e.resource, e.err, e.delivered, e.owed)
+		return fmt.Sprintf("tail %s: triggered workflow failed: %v; delivered %d new event(s) this poll, but the cursor is held because deletions could not be read or a workflow preview withheld --deliver, so the next poll delivers this window's upserts again; the workflow still owes %d delivered event(s) and is retried on the next poll", e.resource, e.err, e.delivered, e.owed)
 	}
 	return fmt.Sprintf("tail %s: triggered workflow failed: %v; delivered %d new event(s) this poll and the cursor advanced; the %d delivered event(s) the workflow still owes are not re-delivered, and the next poll retries only the workflow", e.resource, e.err, e.delivered, e.owed)
 }
@@ -954,7 +955,10 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 		}
 	}
 
-	if newVer > cursor && !deletionsIncomplete {
+	// A workflow preview that withheld this step's --deliver sink holds the
+	// cursor too, or the applied run would never deliver these events.
+	holdCursor := deletionsIncomplete || workflowRunStepFrom(ctx).deliveryWithheld()
+	if newVer > cursor && !holdCursor {
 		if err := db.SaveLibraryVersion(cursorKey, c.BaseURL, newVer); err != nil {
 			return emitted, fmt.Errorf("tail %s: saving cursor: %w", resource, err)
 		}
@@ -966,7 +970,7 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 				resource:   resource,
 				delivered:  emitted,
 				owed:       len(owed.Events),
-				cursorHeld: deletionsIncomplete,
+				cursorHeld: holdCursor,
 				err:        err,
 			}
 		}

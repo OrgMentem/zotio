@@ -157,7 +157,8 @@ func newWorkflowRunCmd(flags *rootFlags) *cobra.Command {
 		Long: `Runs a declarative workflow spec in process. By default, every step that
 changes anything is previewed with --dry-run: library writes, local state
 writes, and steps that write a local file (an export, a report, a baseline).
-Steps that change nothing run normally.
+Steps that change nothing run normally. A preview does not deliver a step's
+--deliver file or webhook output; the step report says so.
 
 Specs may declare top-level "vars" and use ${vars.NAME} in step arguments.
 Override declared values with repeatable --var NAME=value. Arguments may also
@@ -1747,6 +1748,7 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 		// The target was recorded from the selectors read before the step
 		// ran; a step that changes them does not relabel its own writes.
 		stepReport.Output = capWorkflowRunOutput(output)
+		stepReport.Reason = evidence.withheldDeliverReason()
 		stepReport.Plan = evidence.destructivePlan()
 		stepReport.ops = evidence.plannedOps()
 		stepReport.Destructive = stepReport.Destructive || len(stepReport.Plan) > 0
@@ -1823,6 +1825,9 @@ type workflowRunCreateEvidence struct {
 
 	maxChanges *int
 	ops        []mutation.Op // the planned operations of the step that change something
+
+	preview         bool
+	withheldDeliver string // scheme of the --deliver sink a preview withheld
 }
 
 // workflowRunStepFrom returns the enclosing workflow step's collector, or nil
@@ -1854,12 +1859,12 @@ func (e *workflowRunCreateEvidence) plannedOps() []mutation.Op {
 
 // withWorkflowRunStep returns a context that makes runMutation report each
 // run's applied count to the returned collector, and that carries the run's
-// --max-changes cap to the step's root pre-run.
+// --max-changes cap and preview mode to the step's root pre-run.
 func withWorkflowRunStep(ctx context.Context, execution workflowRunExecution) (context.Context, *workflowRunCreateEvidence) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	evidence := &workflowRunCreateEvidence{maxChanges: execution.MaxChanges}
+	evidence := &workflowRunCreateEvidence{maxChanges: execution.MaxChanges, preview: execution.Mode == workflowRunModePreview}
 	return context.WithValue(ctx, workflowRunEvidenceKey{}, evidence), evidence
 }
 
@@ -2727,6 +2732,9 @@ func renderWorkflowRunReport(cmd *cobra.Command, flags *rootFlags, report workfl
 		label = sanitizeForTerminal(label)
 		if step.Error != "" {
 			fmt.Fprintf(out, "%d\t%s\t%s: %s\n", step.Index, label, step.Status, sanitizeErrorForTerminal(step.Error))
+			if step.Reason != "" {
+				fmt.Fprintf(out, "  %s\n", sanitizeForTerminal(step.Reason))
+			}
 		} else if step.Reason != "" {
 			fmt.Fprintf(out, "%d\t%s\t%s (%s)\n", step.Index, label, step.Status, sanitizeForTerminal(step.Reason))
 		} else {
