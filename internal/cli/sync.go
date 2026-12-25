@@ -2461,7 +2461,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			(isSchemaSyncResource(resource) || len(seenKeys) == totals.total || (tagListing && pagesObserved == 1))
 		sweepVerified := countsVerified && orderVerified && snapshotVerified
 		var keyListingErr error
-		if full && observedEverything && keyParam != "" && storeResource == resource && !sweepVerified {
+		if full && observedEverything && keyParam != "" && (resource != "collections" || pagesObserved > 1) && storeResource == resource && !sweepVerified {
 			// An erased collection whose members still name it stays until they
 			// are repaired (holdCollectionsWithMembers, below).
 			//

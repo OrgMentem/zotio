@@ -221,8 +221,9 @@ func TestSyncRefusesPagesOfAnotherLibrary(t *testing.T) {
 	}
 }
 
-func TestSyncRefusesAMirrorThatAlreadyMixesLibraries(t *testing.T) {
-	_, base, dbPath := newLibrarySync(t)
+// A mirror that an older version mixed keeps syncing, with a warning.
+func TestSyncWarnsAboutAMirrorThatAlreadyMixesLibraries(t *testing.T) {
+	fake, base, dbPath := newLibrarySync(t)
 	db := erasedTestOpen(t, dbPath)
 	foreign := librarySyncObject(librarySyncSecond, 980, 9, `"itemType":"book","title":"Foreign"`)
 	if _, _, err := db.UpsertBatch("items", []json.RawMessage{json.RawMessage(foreign.raw)}); err != nil {
@@ -239,8 +240,14 @@ func TestSyncRefusesAMirrorThatAlreadyMixesLibraries(t *testing.T) {
 	if _, err := db.ExecWrite(context.Background(), `DELETE FROM pending_writes`); err != nil {
 		t.Fatal(err)
 	}
-	_, err := runDeletedFeedSync(t, base, dbPath, "--resources", deletedFeedResources)
-	requireLibraryRefusal(t, err, "users/555", "users/777", dbPath)
+	events, err := runDeletedFeedSync(t, base, dbPath, "--resources", deletedFeedResources)
+	if got := fmt.Sprint(events); err != nil || !strings.Contains(got, "mirror_holds_other_library") || !strings.Contains(got, "users/555, users/777") {
+		t.Fatalf("sync of a mixed mirror = %s, %v; want a warning naming both", got, err)
+	}
+	openLibrary(fake, 888, 40, 1000, 1)
+	_, err = runDeletedFeedSync(t, base, dbPath, "--resources", deletedFeedResources)
+	requireLibraryRefusal(t, err, "users/555, users/777", "users/888", dbPath)
+	openLibrary(fake, librarySyncFirst, 11, 0, 2)
 	erasedTestSync(t, base, dbPath, "--full")
 	erasedTestSync(t, base, dbPath)
 	if libraries := librarySyncLibraries(t, dbPath); len(libraries) != 1 || libraries["users/555"] == nil {
