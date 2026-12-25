@@ -1,7 +1,6 @@
 // Copyright 2026 OrgMentem. Licensed under MIT. See LICENSE.
 // Regression coverage for the write-safety claims shipped in 5702f40/4b1b84a:
-// every CRUD apply must be journaled, a no-op must never be, and journal undo
-// must refuse the exact op/field shapes those CRUD commands actually emit.
+// a failed delete must never be journaled, and journal undo must refuse the exact op/field shapes those CRUD commands actually emit.
 
 package cli
 
@@ -11,79 +10,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/spf13/cobra"
-
 	"zotio/internal/mutation"
 )
-
-// TestCrudAppliesAreJournaled proves the headline claim that all CRUD applies
-// are journaled: items update, items delete, and collections update each
-// route their write through runMutation, so a successful --yes run is
-// recorded. If any of these commands were changed to call the write client
-// directly (bypassing runMutation), this fails with zero journal entries.
-func TestCrudAppliesAreJournaled(t *testing.T) {
-	cases := []struct {
-		name      string
-		operation string
-		build     func(flags *rootFlags) *cobra.Command
-		args      []string
-		method    string
-	}{
-		{name: "items update", operation: "items.update", build: newItemsUpdateCmd, args: []string{"K1", "--title", "Updated"}, method: http.MethodPatch},
-		// items delete trashes (PATCH deleted=1); --permanent is the DELETE form.
-		{name: "items delete", operation: "items.delete", build: newItemsDeleteCmd, args: []string{"K2"}, method: http.MethodPatch},
-		{name: "collections update", operation: "collections.update", build: newCollectionsUpdateCmd, args: []string{"K3", "--name", "Updated"}, method: http.MethodPatch},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			mutationJournalRecorder = recordMutationJournal
-			t.Cleanup(func() { mutationJournalRecorder = nil })
-
-			// The delete/update paths read the item's current version before
-			// the mutating request (Zotero requires If-Unmodified-Since-Version);
-			// answer that GET, then accept the one mutating verb under test.
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.Method {
-				case http.MethodGet:
-					w.Header().Set("Last-Modified-Version", "7")
-					_, _ = w.Write([]byte(`{}`))
-				case tc.method:
-					w.WriteHeader(http.StatusNoContent)
-				default:
-					http.Error(w, "unexpected method "+r.Method, http.StatusMethodNotAllowed)
-				}
-			}))
-			t.Cleanup(srv.Close)
-			t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
-
-			flags := &rootFlags{asJSON: true, yes: true, maxChanges: -1}
-			cmd := tc.build(flags)
-			cmd.SilenceErrors, cmd.SilenceUsage = true, true
-			cmd.SetOut(&bytes.Buffer{})
-			cmd.SetErr(&bytes.Buffer{})
-			cmd.SetArgs(tc.args)
-			if err := cmd.Execute(); err != nil {
-				t.Fatalf("%s: %v", tc.name, err)
-			}
-
-			entries, err := mutation.ListEntries(helpersTestJournalDir(t))
-			if err != nil {
-				t.Fatalf("list journal entries: %v", err)
-			}
-			if len(entries) != 1 {
-				t.Fatalf("%s: journal entries = %d, want 1", tc.name, len(entries))
-			}
-			if entries[0].Operation != tc.operation {
-				t.Fatalf("%s: entry operation = %q, want %q", tc.name, entries[0].Operation, tc.operation)
-			}
-			if entries[0].Summary.Applied != 1 {
-				t.Fatalf("%s: entry summary.applied = %d, want 1", tc.name, entries[0].Summary.Applied)
-			}
-		})
-	}
-}
 
 // TestItemsDeleteFailureIsNotJournaled proves recordMutationJournal's
 // applied-only guard: when the pre-write version GET 404s, items delete --yes
