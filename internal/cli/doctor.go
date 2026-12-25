@@ -115,6 +115,9 @@ releases feed at most once a day.`,
 				return err
 			}
 			if ensureLiveFlag || launchFlag {
+				if failOn != "" {
+					return usageErr(fmt.Errorf("--fail-on judges the full report, which --ensure-live and --launch replace; run them as two commands"))
+				}
 				return ensureLive(cmd, flags, launchFlag)
 			}
 			report := map[string]any{}
