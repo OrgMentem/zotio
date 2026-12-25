@@ -390,3 +390,11 @@ func TestRunMirroredInProcessDoesNotReadProcessStdin(t *testing.T) {
 	}
 	releaseMirroredSlot()
 }
+
+func TestSplitShellArgsKeepsWindowsPathInDoubleQuotes(t *testing.T) {
+	got, err := splitShellArgs(`import pdf "C:\papers\new one.pdf" "say \"hi\" \\ now"`)
+	want := []string{"import", "pdf", `C:\papers\new one.pdf`, `say "hi" \ now`}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("splitShellArgs = %q, %v; want %q", got, err, want)
+	}
+}
