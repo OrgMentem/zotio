@@ -314,17 +314,22 @@ func TestItemsFulltextLiveSkipsUnindexedPDF(t *testing.T) {
 		case "/items/PARENTAB":
 			_, _ = w.Write([]byte(`{"key":"PARENTAB","data":{"key":"PARENTAB"}}`))
 		case "/items/PARENTAB/children":
-			_, _ = w.Write([]byte(`[{"key":"PDFONEAB","itemType":"attachment","contentType":"application/pdf","parentItem":"PARENTAB"},{"key":"PDFTWOAB","itemType":"attachment","contentType":"application/pdf","parentItem":"PARENTAB"}]`))
-		case "/items/PDFTWOAB/fulltext":
+			_, _ = w.Write([]byte(`[{"key":"PDFONEAB","itemType":"attachment","contentType":"application/pdf","parentItem":"PARENTAB"},{"key":"PDFTWXAB","itemType":"attachment","contentType":"application/pdf","parentItem":"PARENTAB"}]`))
+		case "/items/PDFTWXAB/fulltext":
 			_, _ = w.Write([]byte(`{"content":"second text"}`))
+		case "/items/PDFTWXAB":
+			_, _ = w.Write([]byte(`{"key":"PDFTWXAB","data":{"key":"PDFTWXAB","itemType":"attachment","contentType":"application/pdf"}}`))
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(srv.Close)
 	t.Setenv("ZOTERO_BASE_URL", srv.URL)
-	out, err := runRootCommandOffline(t, "items", "fulltext", "PARENTAB", "--refresh")
-	if err != nil || !strings.Contains(out, "second text") {
-		t.Fatalf("err = %v, output = %q; want the second PDF's text", err, out)
+	// The mirror reads an attachment key as itself, and so must the live path.
+	for _, key := range []string{"PARENTAB", "PDFTWXAB"} {
+		out, err := runRootCommandOffline(t, "items", "fulltext", key, "--refresh")
+		if err != nil || !strings.Contains(out, "second text") {
+			t.Fatalf("%s: err = %v, output = %q; want the second PDF's text", key, err, out)
+		}
 	}
 }
