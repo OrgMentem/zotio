@@ -54,7 +54,7 @@ func TestRfWebhookDeliveryFailureWarningOmitsCredentials(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			derr := deliverCapturedOutput(nil, context.Background(), sink, spool, false)
+			derr := deliverCapturedOutput(nil, context.Background(), &rootFlags{deliverSink: sink, deliverSpool: spool})
 			if derr == nil || ExitCode(derr) != 5 {
 				t.Fatalf("deliverCapturedOutput error = %v (exit %d), want webhook failure exit 5", derr, ExitCode(derr))
 			}
