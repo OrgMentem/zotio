@@ -40,8 +40,8 @@ The machine-readable registry classifies each command by operation, write target
 | `export snapshot verify` | read |  |  |  | `default`: <br>`local`: `synced_store`<br>`live`:  |
 | `feedback` | write | `local_state` |  |  |  |
 | `feedback list` | read |  |  |  |  |
-| `groups inspect` | read |  |  |  |  |
-| `groups list` | read |  |  |  |  |
+| `groups inspect` | read |  |  |  | `default`: <br>`live`: `live_local_api` |
+| `groups list` | read |  |  |  | `default`: <br>`live`: `live_local_api` |
 | `import` | write | `web_api` |  | `web_api_key` |  |
 | `import apply` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`connector`: `desktop_connector` |
 | `import arxiv` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`connector`: `desktop_connector` |
