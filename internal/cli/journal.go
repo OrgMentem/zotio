@@ -1097,10 +1097,24 @@ func newJournalChildOwnership(entry mutation.JournalEntry, c *client.Client) *jo
 
 // unsyncedCreate reports whether key, absent from the write plane, may still be
 // a live item: the run created it through the desktop connector, and this
-// machine mirrors it. A Web create was on the write plane, so its absence there
+// machine mirrors it or keeps no mirror. A Web create was on the write plane, so its absence there
 // means it is gone.
 func (owned *journalChildOwnership) unsyncedCreate(key string) bool {
-	return owned != nil && owned.connector[key] && classifyWritePlaneAbsence(key) == absenceMirroredOnly
+	if owned == nil || !owned.connector[key] {
+		return false
+	}
+	switch classifyWritePlaneAbsence(key) {
+	case absenceMirroredOnly:
+		return true
+	case absenceUnknown:
+		// With no mirror at all nothing here says that the item is gone.
+		db, err := openExistingStoreForWrite(context.Background(), "zotio")
+		if db != nil {
+			_ = db.Close()
+		}
+		return err == nil && db == nil && mirrorWriteThrough != nil
+	}
+	return false
 }
 
 type undoChildData struct {
@@ -1172,7 +1186,7 @@ var errUndoChildUnavailable = errors.New("children read failed")
 // connector that this machine still mirrors while the write plane does not have
 // it. Zotero may not have synced it yet, or the mirror row is stale; undo must
 // not call the item gone.
-var errUndoNotOnWritePlane = errors.New("created through Zotero desktop and not on the Zotero Web API: either Zotero has not synced it yet, or it was deleted since; trash it after the next Zotero sync with 'zotio items delete <key>', and if it is already gone, 'zotio sync --full' drops the stale local row")
+var errUndoNotOnWritePlane = errors.New("created through Zotero desktop and not on the Zotero Web API: either Zotero has not synced it yet, or it was deleted since; trash it after the next Zotero sync with 'zotio items delete <key>', and if it is already gone, 'zotio sync --full' clears it from this machine")
 
 // Inspect the parent and each child page on the plane that would receive the
 // inverse. A nil ownership check is only used when reversing an item restore.
