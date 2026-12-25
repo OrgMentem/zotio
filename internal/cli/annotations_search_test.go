@@ -222,7 +222,7 @@ func TestAnnotationsSearchLiveScopeFiltersByAttachmentParent(t *testing.T) {
 		switch {
 		case r.URL.Path == "/users/0/items" && q.Get("itemType") == "annotation":
 			_, _ = w.Write([]byte("[" + strings.Join(anns, ",") + "]"))
-		case r.URL.Path == "/users/0/items" && q.Get("itemKey") != "":
+		case (r.URL.Path == "/users/0/items" || r.URL.Path == "/users/0/items/top") && q.Get("itemKey") != "":
 			mu.Lock()
 			lookups++
 			mu.Unlock()
@@ -422,7 +422,7 @@ func TestAnnotationsSearchAutoFallsBackToLiveWithoutMirror(t *testing.T) {
 			_, _ = w.Write([]byte(`[{"key":"ANN1","version":1,"data":{"key":"ANN1","itemType":"annotation","parentItem":"PDF1","annotationText":"Live needle passage"}}]`))
 		case r.URL.Path == "/users/0/items" && r.URL.Query().Get("itemKey") == "PDF1":
 			_, _ = w.Write([]byte(`[{"key":"PDF1","data":{"key":"PDF1","itemType":"attachment","parentItem":"PAPER1"}}]`))
-		case r.URL.Path == "/users/0/items" && r.URL.Query().Get("itemKey") == "PAPER1":
+		case r.URL.Path == "/users/0/items/top" && r.URL.Query().Get("itemKey") == "PAPER1":
 			_, _ = w.Write([]byte(`[{"key":"PAPER1","data":{"key":"PAPER1","itemType":"journalArticle","title":"Needle Paper"}}]`))
 		default:
 			t.Errorf("unexpected request %s", r.URL.String())
@@ -673,7 +673,7 @@ func TestAnnotationsSearchLiveReadsOwnersInBatches(t *testing.T) {
 		switch {
 		case r.URL.Path == "/users/0/items" && q.Get("itemType") == "annotation":
 			_, _ = w.Write([]byte("[" + strings.Join(anns, ",") + "]"))
-		case r.URL.Path == "/users/0/items" && q.Get("itemKey") != "":
+		case (r.URL.Path == "/users/0/items" || r.URL.Path == "/users/0/items/top") && q.Get("itemKey") != "":
 			mu.Lock()
 			owners++
 			mu.Unlock()

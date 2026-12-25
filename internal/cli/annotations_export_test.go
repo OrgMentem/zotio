@@ -225,7 +225,7 @@ func annotationsExportTestServer(t *testing.T) {
 			_, _ = w.Write([]byte("[" + strings.Join(anns, ",") + "]"))
 		case r.URL.Path == "/users/0/items" && r.URL.Query().Get("itemKey") == "PDF1":
 			_, _ = w.Write([]byte(`[{"key":"PDF1","data":{"key":"PDF1","itemType":"attachment","contentType":"application/pdf","parentItem":"PAPER1"}}]`))
-		case r.URL.Path == "/users/0/items" && r.URL.Query().Get("itemKey") == "PAPER1":
+		case r.URL.Path == "/users/0/items/top" && r.URL.Query().Get("itemKey") == "PAPER1":
 			_, _ = w.Write([]byte("[" + paper + "]"))
 		case r.URL.Path == "/users/0/items/PDF1":
 			_, _ = w.Write([]byte(`{"key":"PDF1","data":{"key":"PDF1","itemType":"attachment","contentType":"application/pdf","parentItem":"PAPER1"}}`))
