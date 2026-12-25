@@ -238,7 +238,7 @@ func TestJournalIdentityRecordsHybridWebAccount(t *testing.T) {
 		requests = append(requests, r.Method+" "+r.URL.Path)
 		switch r.Method + " " + r.URL.Path {
 		case "GET /keys/current":
-			_, _ = w.Write([]byte(`{"userID":111}`))
+			_, _ = w.Write([]byte(`{"userID":111,"access":{"user":{"library":true,"notes":true,"write":true}}}`))
 		case "POST /users/111/items":
 			_, _ = fmt.Fprintf(w, `{"success":{"0":%q},"successful":{},"unchanged":{},"failed":{}}`, journalIdentityKey)
 		case "GET /users/111/items/" + journalIdentityKey:
@@ -276,7 +276,7 @@ func TestJournalIdentityRecordsHybridWebAccount(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if !slices.Equal(requests, []string{"GET /keys/current", "POST /users/111/items", "GET /users/111/items/" + journalIdentityKey, "GET /users/111/items/" + journalIdentityKey + "/children"}) {
+	if !slices.Equal(requests, []string{"GET /keys/current", "POST /users/111/items", "GET /keys/current", "GET /users/111/items/" + journalIdentityKey, "GET /users/111/items/" + journalIdentityKey + "/children"}) {
 		t.Errorf("hybrid requests = %v", requests)
 	}
 }

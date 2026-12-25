@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,7 +94,7 @@ func zoteroLiteralTagQuery(name string) string {
 // noCarriersRun reports a delete that found nothing to remove. The reason says
 // which of the two situations it is, because a caller cannot act on a bare
 // "selected: 0".
-func noCarriersRun(cmd *cobra.Command, flags *rootFlags, operation string, tagNames []string, reason map[string]any) error {
+func noCarriersRun(cmd *cobra.Command, flags *rootFlags, operation string, tagNames []string, reason map[string]any, warnings ...string) error {
 	ops := []mutation.Op{{
 		ID:         operation + ":" + strings.Join(tagNames, ","),
 		Key:        strings.Join(tagNames, ","),
@@ -101,7 +102,16 @@ func noCarriersRun(cmd *cobra.Command, flags *rootFlags, operation string, tagNa
 		NoOpReason: reason,
 	}}
 	env, runErr := runMutation(cmd.Context(), flags, operation, ops)
+	env.Warnings = append(env.Warnings, warnings...)
 	return renderMutationResult(cmd, flags, env, runErr, itemTagsSingleLine(false, tagNames))
+}
+
+// taggedNotesWarning says when a selection by tag may lack notes.
+func taggedNotesWarning(ctx context.Context, c *client.Client, flags *rootFlags) []string {
+	if err := checkNoteAccess(ctx, c, flags); err != nil {
+		return []string{"notes that carry the tag may be left out: " + err.Error()}
+	}
+	return nil
 }
 
 func newTagsDeleteCmd(flags *rootFlags) *cobra.Command {
@@ -143,14 +153,15 @@ func newTagsDeleteCmd(flags *rootFlags) *cobra.Command {
 			if selectErr != nil {
 				return classifyAPIError(selectErr, flags)
 			}
+			warnings := taggedNotesWarning(cmd.Context(), selectClient, flags)
 			if len(keys) == 0 {
 				return noCarriersRun(cmd, flags, "tags.delete", tagNames, map[string]any{
 					"reason":  "no item carries this tag in the write plane; nothing to delete",
 					"tags":    tagNames,
 					"matched": matched,
-				})
+				}, warnings...)
 			}
-			return runTagsMutationForKeys(cmd, flags, "tags.delete", "tag_remove", tagNames, keys, false, automaticOnly, batch)
+			return runTagsMutationForKeys(cmd, flags, "tags.delete", "tag_remove", tagNames, keys, false, automaticOnly, batch, warnings...)
 		},
 	}
 	cmd.Flags().BoolVar(&automaticOnly, "automatic-only", false, "Remove only Zotero automatic tags (type 1) with this name; leave manual tags alone")

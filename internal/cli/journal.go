@@ -831,6 +831,20 @@ entry it lists.`,
 				}
 			}
 
+			if children != nil && writeClient != nil {
+				children.notesErr = checkNoteAccess(cmd.Context(), writeClient, flags)
+			}
+
+			if apply && !flags.continueOnError && children != nil && children.notesErr != nil {
+				blocked, err := createsThatMayHoldNotes(writeClient, inverse)
+				if err != nil {
+					return classifyAPIError(err, flags)
+				}
+				if len(blocked) > 0 {
+					return fmt.Errorf("nothing was undone, because %s may have notes this run did not create: %w; --continue-on-error undoes the run's other items now, after which this run cannot be undone again",
+						strings.Join(blocked, ", "), children.notesErr)
+				}
+			}
 			if apply && !flags.continueOnError {
 				missing, err := unsyncedCreates(writeClient, inverse, children)
 				if err != nil {
@@ -1060,6 +1074,9 @@ type journalChildOwnership struct {
 	created    map[string]bool
 	connector  map[string]bool
 	start, end time.Time
+	// notesErr is why notes may be missing from the children the write plane
+	// lists; an item that could hold one is then not trashed.
+	notesErr error
 }
 
 func newJournalChildOwnership(entry mutation.JournalEntry, c *client.Client) *journalChildOwnership {
@@ -1235,7 +1252,13 @@ func undoForeignChildren(c *client.Client, path, key string, parent undoItemStat
 	if itemType == "" {
 		itemType = parent.ItemType
 	}
-	if itemType == "note" || itemType == "annotation" || (itemType == "attachment" && !parent.annotatable()) || parent.childless() {
+	if itemType == "note" || itemType == "annotation" || (itemType == "attachment" && !parent.annotatable()) {
+		return nil, nil
+	}
+	if owned.notesErr != nil && itemType != "attachment" {
+		return nil, fmt.Errorf("%w for %s: %w", errUndoChildCoverage, key, owned.notesErr)
+	}
+	if parent.childless() {
 		return nil, nil
 	}
 	var blocking []string
@@ -1320,7 +1343,7 @@ func undoChildCoverageConflict(err error) map[string]any {
 // whose children could not all be read.
 func undoChildConflictSummary(conflicts []mutation.ResultItem) string {
 	var foreign, notSynced []string
-	unverified := false
+	unverified := ""
 	for _, conflict := range conflicts {
 		detail, _ := conflict.Reason.(map[string]any)
 		if keys, ok := detail["child_keys"].([]string); ok && detail["code"] == "foreign_children" {
@@ -1331,7 +1354,9 @@ func undoChildConflictSummary(conflicts []mutation.ResultItem) string {
 			notSynced = append(notSynced, conflict.Key)
 			continue
 		}
-		unverified = true
+		if unverified == "" {
+			unverified, _ = detail["message"].(string)
+		}
 	}
 	var parts []string
 	if len(foreign) > 0 {
@@ -1340,8 +1365,8 @@ func undoChildConflictSummary(conflicts []mutation.ResultItem) string {
 	if len(notSynced) > 0 {
 		parts = append(parts, strings.Join(notSynced, ", ")+": "+errUndoNotOnWritePlane.Error())
 	}
-	if unverified {
-		parts = append(parts, "cannot verify that all children of the created items belong to this run")
+	if unverified != "" {
+		parts = append(parts, "cannot verify that all children of the created items belong to this run: "+unverified)
 	}
 	return strings.Join(parts, "; ")
 }
@@ -1590,6 +1615,36 @@ func unsyncedCreates(c *client.Client, inverse []mutation.Op, owned *journalChil
 		}
 	}
 	return missing, nil
+}
+
+// createsThatMayHoldNotes lists the created items that are live and could have a
+// child note. An apply under a key that cannot read notes asks before its first
+// write, for the same reason as unsyncedCreates.
+func createsThatMayHoldNotes(c *client.Client, inverse []mutation.Op) ([]string, error) {
+	var keys, blocked []string
+	for _, inv := range inverse {
+		if inv.Kind == "undo.item_create" {
+			keys = append(keys, inv.Key)
+		}
+	}
+	for chunk := range slices.Chunk(keys, zoteroBatchWriteMax) {
+		rows, err := readUndoBatchItems(c, chunk)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range chunk {
+			row, found := rows[key]
+			if !found || row.state.trashed() {
+				continue
+			}
+			switch row.state.Data.ItemType {
+			case "note", "annotation", "attachment":
+			default:
+				blocked = append(blocked, key)
+			}
+		}
+	}
+	return blocked, nil
 }
 
 // readUndoBatchItems reads up to zoteroBatchWriteMax items from the write

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -397,6 +398,14 @@ func TestImportAttachRefusesATrashedMatch(t *testing.T) {
 	}
 }
 
+// useSemanticsWebAPI makes the semantics server the Web API of user 1.
+func useSemanticsWebAPI(t *testing.T) {
+	t.Helper()
+	server := strings.TrimSuffix(os.Getenv("ZOTERO_BASE_URL"), "/users/0")
+	withBase(t, &zoteroWebAPIBase, server)
+	t.Setenv("ZOTERO_BASE_URL", server+"/users/1")
+}
+
 // The Web API leaves notes out for a key without notes access, so the plan of a
 // permanent delete would not mention the notes it destroys.
 func TestItemsDeletePermanentNeedsNoteAccess(t *testing.T) {
@@ -406,9 +415,7 @@ func TestItemsDeletePermanentNeedsNoteAccess(t *testing.T) {
 				"/users/1/items/REGLAB23": `{"key":"REGLAB23","version":7,"data":{"itemType":"book"},"meta":{"numChildren":0}}`,
 				"/keys/current":           fmt.Sprintf(`{"userID":1,"access":{"user":{"library":true,"write":true,"notes":%v}}}`, notes),
 			})
-			server := strings.TrimSuffix(os.Getenv("ZOTERO_BASE_URL"), "/users/0")
-			withBase(t, &zoteroWebAPIBase, server)
-			t.Setenv("ZOTERO_BASE_URL", server+"/users/1")
+			useSemanticsWebAPI(t)
 			private := allowPrivateOutboundForTests.Load()
 			allowPrivateOutboundForTests.Store(true)
 			t.Cleanup(func() { allowPrivateOutboundForTests.Store(private) })
@@ -426,5 +433,120 @@ func TestItemsDeletePermanentNeedsNoteAccess(t *testing.T) {
 				t.Fatalf("writes = %d with notes=%v", got, notes)
 			}
 		})
+	}
+}
+
+// Tag selections cannot see such notes either, so the run says so. Emptying the
+// trash would destroy them unseen.
+func TestTagsAndTrashEmptyUnderAKeyWithoutNoteAccess(t *testing.T) {
+	for _, notes := range []bool{true, false} {
+		for name, run := range map[string]func(flags *rootFlags) (*cobra.Command, []string){
+			"tags rename": func(flags *rootFlags) (*cobra.Command, []string) {
+				return newTagsRenameCmd(flags), []string{"--from", "x", "--to", "y"}
+			},
+			"tags delete":      func(flags *rootFlags) (*cobra.Command, []string) { return newTagsDeleteCmd(flags), []string{"x"} },
+			"tags delete none": func(flags *rootFlags) (*cobra.Command, []string) { return newTagsDeleteCmd(flags), []string{"none"} },
+			"trash empty":      func(flags *rootFlags) (*cobra.Command, []string) { return newItemsTrashEmptyCmd(flags), nil },
+		} {
+			t.Run(fmt.Sprintf("%s/notes=%v", name, notes), func(t *testing.T) {
+				writes := semanticsServer(t, map[string]string{
+					"/users/1/items":       `[{"key":"REGLAB23","version":7,"data":{"version":7,"itemType":"book","tags":[{"tag":"x"}]}}]`,
+					"/users/1/items/trash": `[{"key":"REGLAB23","version":7,"data":{"version":7,"itemType":"book","deleted":1}}]`,
+					"/keys/current":        fmt.Sprintf(`{"userID":1,"access":{"user":{"library":true,"write":true,"notes":%v}}}`, notes),
+				})
+				useSemanticsWebAPI(t)
+				cmd, args := run(&rootFlags{asJSON: true, maxChanges: -1, allowDestructive: true})
+				out, err := runSemanticsCmd(cmd, "", args...)
+				said := strings.Contains(out, "cannot read notes") || err != nil && strings.Contains(err.Error(), "cannot read notes")
+				if said == notes {
+					t.Errorf("out = %s, err = %v; want the notes gap named only when notes are hidden", out, err)
+				}
+				if refused := ExitCode(err) == 9 && err != nil; refused != (name == "trash empty" && !notes) || !refused && err != nil {
+					t.Errorf("err = %v (exit %d)", err, ExitCode(err))
+				}
+				if got := writes(); len(got) != 0 {
+					t.Errorf("writes = %+v, want none", got)
+				}
+			})
+		}
+	}
+}
+
+// Undo must not trash a created item together with a note it cannot see.
+func TestJournalUndoOfACreateNeedsNoteAccess(t *testing.T) {
+	for _, notes := range []bool{true, false} {
+		for _, extra := range [][]string{nil, {"--yes"}, {"--yes", "--batch"}, {"--yes", "--continue-on-error"}} {
+			t.Run(fmt.Sprintf("notes=%v %v", notes, extra), func(t *testing.T) {
+				setMutationCLIEndpoint(t, "")
+				installJournalIdentityRecorders(t)
+				plane := &undoBatchPlane{t: t, items: map[string]map[string]any{
+					"PRNT2345": {"version": float64(40), "itemType": "book", "deleted": float64(0)},
+				}, children: map[string][]map[string]any{}}
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/keys/current" {
+						_, _ = fmt.Fprintf(w, `{"userID":111,"access":{"user":{"library":true,"write":true,"notes":%v}}}`, notes)
+						return
+					}
+					plane.serve(w, r)
+				}))
+				defer server.Close()
+				withBase(t, &zoteroWebAPIBase, server.URL)
+				writeUndoBatchEntry(t, mutation.JournalEntry{RunID: "create1", Library: "user", Timestamp: time.Now(), Ops: []mutation.JournalOp{
+					{ID: "c", Key: "PRNT2345", Kind: "item_create", Status: "applied", Reason: map[string]any{"via": "web", "key": "PRNT2345"}, Changes: []mutation.Change{{Field: "item", Add: "created"}}},
+				}})
+				args := append([]string{"--config", testConfigFile(t, server.URL+"/users/111"), "journal", "undo", "create1", "--json"}, extra...)
+				out, _, err := runJournalIdentityCommand(t, args...)
+				if notes && err != nil {
+					t.Fatalf("undo: %v; %s", err, out)
+				}
+				if err != nil {
+					out += err.Error()
+				}
+				if !notes && (err == nil || !strings.Contains(out, "cannot read notes")) {
+					t.Fatalf("undo = %v, want a conflict that names the missing right; %s", err, out)
+				}
+				if wrote := plane.patches+len(plane.posts) > 0; wrote != (notes && extra != nil) {
+					t.Fatalf("wrote = %v with notes=%v %v", wrote, notes, extra)
+				}
+			})
+		}
+	}
+}
+
+// A restored child of a trashed parent is in no list, and emptying the trash
+// destroys it.
+func TestItemsRestoreWarnsOfATrashedParent(t *testing.T) {
+	reads := map[string]string{
+		"/items/NTEAAB23": `{"key":"NTEAAB23","version":7,"data":{"itemType":"note","parentItem":"PRNTAB23","deleted":1}}`,
+		"/items/PRNTAB23": `{"key":"PRNTAB23","version":7,"data":{"itemType":"book","deleted":1}}`,
+		"/items/ANNAAB23": `{"key":"ANNAAB23","version":7,"data":{"itemType":"annotation","parentItem":"PDFFAB23","deleted":1}}`,
+		"/items/PDFFAB23": `{"key":"PDFFAB23","version":7,"data":{"itemType":"attachment","parentItem":"PRNTAB23"}}`,
+		"/items/LVNTAB23": `{"key":"LVNTAB23","version":7,"data":{"itemType":"note","parentItem":"LVEPAB23","deleted":1}}`,
+		"/items/LVEPAB23": `{"key":"LVEPAB23","version":7,"data":{"itemType":"book"}}`,
+	}
+	for _, tc := range []struct {
+		keys []string
+		want bool
+	}{
+		{[]string{"NTEAAB23"}, true},
+		{[]string{"ANNAAB23"}, true},
+		{[]string{"NTEAAB23", "PRNTAB23"}, false},
+		{[]string{"LVNTAB23"}, false},
+	} {
+		for _, yes := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%v yes=%v", tc.keys, yes), func(t *testing.T) {
+				writes := semanticsServer(t, reads)
+				out, err := runSemanticsCmd(newItemsRestoreCmd(&rootFlags{asJSON: true, yes: yes, maxChanges: -1}), "", tc.keys...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(out, "restore PRNTAB23 too"); got != tc.want {
+					t.Errorf("warned = %v, want %v; %s", got, tc.want, out)
+				}
+				if got := len(writes()); yes && got != len(tc.keys) || !yes && got != 0 {
+					t.Errorf("writes = %d", got)
+				}
+			})
+		}
 	}
 }

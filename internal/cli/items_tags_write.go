@@ -93,7 +93,7 @@ func runItemsTagsMutation(cmd *cobra.Command, flags *rootFlags, operation, kind 
 // `tags prune`, so preview, --yes, --max-changes, --batch, journaling and
 // mirror write-through cannot drift between them. tagNames is already
 // normalised.
-func runTagsMutationForKeys(cmd *cobra.Command, flags *rootFlags, operation, kind string, tagNames, keys []string, add, automatic, batch bool) error {
+func runTagsMutationForKeys(cmd *cobra.Command, flags *rootFlags, operation, kind string, tagNames, keys []string, add, automatic, batch bool, warnings ...string) error {
 	var err error
 	// Checked before the write route is resolved, so a preview cannot succeed
 	// for a flag set the apply refuses, and the refusal cannot be pre-empted by
@@ -211,9 +211,11 @@ func runTagsMutationForKeys(cmd *cobra.Command, flags *rootFlags, operation, kin
 	}
 
 	env, runErr := runMutation(cmd.Context(), flags, operation, ops, runOptions...)
+	env.Warnings = append(env.Warnings, warnings...)
 	// A request-level failure carries information the engine's generic error
-	// cannot express. It must win over runErr, because the same request failure
-	// also marks its items failed and therefore always makes runErr non-nil.
+	// cannot express. Its message must win over runErr, because the same request
+	// failure also marks its items failed and therefore always makes runErr
+	// non-nil.
 	// Per-object rejections never enter updater.Err(), so their own conflict or
 	// failed status still uses the engine's exit contract. The journal barrier
 	// is not generic: it outranks an earlier chunk's request failure.
