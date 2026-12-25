@@ -31,6 +31,10 @@ needs a configured Web API key.`,
 		Annotations: map[string]string{"zotio:endpoint": "items.get", "zotio:method": "GET", "zotio:path": "/items/{itemKey}", "mcp:read-only": "true"},
 		Args:        cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Zotero renders citations; the mirror cannot.
+			if err := requireLiveOnlySource(flags, cmd.CommandPath(), "the live API"); err != nil {
+				return err
+			}
 			c, err := flags.newClient()
 			if err != nil {
 				return err

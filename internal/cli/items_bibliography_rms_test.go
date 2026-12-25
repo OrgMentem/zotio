@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 func TestRmsManuscriptIncludesUseSourceOrder(t *testing.T) {
@@ -438,5 +441,28 @@ func TestItemsBibliographyRenamesRepeatedEntryKeys(t *testing.T) {
 	out, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography", "--manuscript", path, "--format", "bibtex"})
 	if want := "@book{doe_t_2020-1,"; err != nil || !strings.Contains(out.String(), want) || strings.Count(out.String(), "@book{doe_t_2020,") != 1 {
 		t.Fatalf("err = %v, output = %q; want one doe_t_2020 and one doe_t_2020-1", err, out.String())
+	}
+}
+
+func TestRenderCommandsRefuseLocalDataSource(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s", r.URL.Path)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOME", t.TempDir())
+	useTestServer(t, srv)
+	t.Setenv("ZOTERO_API_KEY", "test-key")
+	for name, run := range map[string]func(*rootFlags) (*cobra.Command, []string){
+		"bibliography": func(f *rootFlags) (*cobra.Command, []string) { return newItemsBibliographyCmd(f), nil },
+		"cite":         func(f *rootFlags) (*cobra.Command, []string) { return newItemsCiteCmd(f), []string{"ABCD2345"} },
+	} {
+		cmd, args := run(&rootFlags{dataSource: "local"})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs(args)
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		if err := cmd.Execute(); err == nil || ExitCode(err) != 2 {
+			t.Errorf("%s: error = %v, want a usage error", name, err)
+		}
 	}
 }

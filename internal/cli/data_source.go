@@ -303,6 +303,16 @@ func requireMirrorOnlySource(flags *rootFlags, cmdPath string) error {
 	return nil
 }
 
+// requireLiveOnlySource is the counterpart for commands that the local mirror
+// cannot serve: an explicit --data-source local is a usage error. source names
+// what the command reads.
+func requireLiveOnlySource(flags *rootFlags, cmdPath, source string) error {
+	if flags != nil && flags.dataSource == "local" {
+		return usageErr(fmt.Errorf("%s reads %s only; --data-source local is not supported (use auto or live)", cmdPath, source))
+	}
+	return nil
+}
+
 // writeThroughCacheForPath upserts live API results into the local SQLite store
 // so FTS search covers everything the user has looked up, not just explicit
 // syncs. It is best-effort: the live result already succeeded, so a cache write

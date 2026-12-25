@@ -35,7 +35,7 @@ func newGroupsListCmd(flags *rootFlags) *cobra.Command {
   zotio search --group <id> <query>`,
 		Annotations: map[string]string{"mcp:read-only": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := requireLiveGroupsSource(flags, "groups list"); err != nil {
+			if err := requireLiveOnlySource(flags, "groups list", "the Zotero Web API"); err != nil {
 				return err
 			}
 			data, err := fetchAccessibleGroups(flags, "list groups")
@@ -77,7 +77,7 @@ ready for write, and 0 otherwise.`,
 		Args:        cobra.ExactArgs(1),
 		Annotations: map[string]string{"mcp:read-only": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := requireLiveGroupsSource(flags, "groups inspect"); err != nil {
+			if err := requireLiveOnlySource(flags, "groups inspect", "the Zotero Web API"); err != nil {
 				return err
 			}
 			groupID := args[0]
@@ -183,15 +183,6 @@ ready for write, and 0 otherwise.`,
 		},
 	}
 	return cmd
-}
-
-// requireLiveGroupsSource rejects --data-source local: group discovery reads
-// the Zotero Web API only, and no mirror holds the group list.
-func requireLiveGroupsSource(flags *rootFlags, cmdPath string) error {
-	if flags != nil && flags.dataSource == "local" {
-		return usageErr(fmt.Errorf("%s reads the Zotero Web API only; --data-source local is not supported (use auto or live)", cmdPath))
-	}
-	return nil
 }
 
 // groupFieldInt resolves a numeric group field; a missing or non-numeric
