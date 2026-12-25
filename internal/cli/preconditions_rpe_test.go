@@ -96,6 +96,7 @@ func TestRpeItemsMirrorRefusesAbsentOrUnfinishedPass(t *testing.T) {
 		"import scan", "import resolve", "items duplicates", "items duplicates resolve",
 		"items audit", "items authors", "items retract-check", "items venues", "items stale", "library wrapped",
 		"items citekey-conflicts", "items missing-pdf", "items unfiled",
+		"items similar", "items summarize",
 		"tags audit", "tags audit fix", "tags inventory", "creators audit", "creators audit fix",
 	} {
 		for _, state := range []string{"absent", "unfinished empty", "unfinished with rows"} {
@@ -118,6 +119,8 @@ func TestRpeItemsMirrorRefusesAbsentOrUnfinishedPass(t *testing.T) {
 				args := append([]string{"--json"}, strings.Fields(capability)...)
 				if strings.HasPrefix(capability, "import ") {
 					args = append(args, t.TempDir())
+				} else if capability == "items similar" || capability == "items summarize" {
+					args = append(args, "RPEITEM2")
 				}
 				root.SetArgs(args)
 				err := root.Execute()
