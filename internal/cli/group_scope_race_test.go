@@ -153,22 +153,6 @@ func TestActiveGroupIDIsRaceFreeAgainstConcurrentGroupScopeWrites(t *testing.T) 
 					}
 				}
 
-				vid := vaultLibraryIDFor(activeGroupIDLocked(), nil)
-				if vid != "" && vid != "groups/11111" && vid != "groups/22222" {
-					if !strings.HasPrefix(vid, "users/") {
-						select {
-						case errCh <- "vaultLibraryIDFor()=" + vid + " not in allowed set":
-						default:
-						}
-					}
-				}
-				if vid == "groups/" {
-					select {
-					case errCh <- "vaultLibraryIDFor()=groups/ is torn value":
-					default:
-					}
-				}
-
 				uri, _, libScope, err := zoteroDeepLink("item", "ABC123")
 				if err != nil {
 					select {

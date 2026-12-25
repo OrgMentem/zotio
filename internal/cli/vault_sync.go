@@ -366,7 +366,7 @@ func executeVaultSync(cmd *cobra.Command, flags *rootFlags, outDir, format, coll
 
 	// Related links need every note name in the run, so they are projected only
 	// after all filenames are resolved.
-	relations, err := loadVaultRelations(cmd.Context(), rawDB, libraryID, vaultLibraryIDFor("", flags))
+	relations, err := loadVaultRelations(cmd.Context(), rawDB, libraryID, personalLibraryID(flags))
 	if err != nil {
 		return err
 	}
@@ -833,18 +833,11 @@ func filenameTaken(fn, key, outDir string, idx vaultIndex, claimed map[string]bo
 	return false
 }
 
-// vaultLibraryIDFor returns the API library segment for identity frontmatter
-// ("groups/<id>" or "users/<id>") of group gid, or of the personal library for
-// "", resolved locally with no network call. Empty when the personal user ID
-// has not been cached yet.
-func vaultLibraryIDFor(gid string, flags *rootFlags) string {
-	if gid != "" {
-		return "groups/" + gid
-	}
-	if flags != nil {
-		if cfg, err := config.Load(flags.configPath); err == nil && cfg.UserID != "" {
-			return "users/" + cfg.UserID
-		}
+// personalLibraryID returns the personal library as "users/<id>", resolved
+// locally with no network call, or "" when the user ID has not been cached yet.
+func personalLibraryID(flags *rootFlags) string {
+	if cfg, err := config.Load(flags.configPath); err == nil && cfg.UserID != "" {
+		return "users/" + cfg.UserID
 	}
 	return ""
 }

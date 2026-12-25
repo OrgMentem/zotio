@@ -205,7 +205,7 @@ backwards-compatible resource exports.`,
 					// confirmed empty page, not at the total (ADR 0010).
 					fetched, fetchErr = exportWebTags(cmd.Context(), c, flags, path, limit, emitPage)
 				} else {
-					fetched, fetchErr = resumablePaginatedFetch(cmd.Context(), c, path, nil, 100, limit, "", flags.profileName, emitPage, "jsonl", nil)
+					fetched, fetchErr = fetchExportPages(cmd.Context(), c, path, limit, emitPage)
 				}
 				if fetchErr != nil {
 					return fetched, fetchErr
@@ -300,7 +300,7 @@ backwards-compatible resource exports.`,
 	cmd.Flags().BoolVar(&noCache, "no-cache", false, "Bypass response cache for fresh data")
 	// --no-cache belongs to the legacy resource-export form. Keep accepting
 	// it for existing scripts, but do not advertise it on the parent
-	// command: `export snapshot` has its own, JSONL-only interface.
+	// command: `export snapshot` always reads fresh data.
 	_ = cmd.Flags().MarkHidden("no-cache")
 
 	// paginated/resumable snapshot subcommand.

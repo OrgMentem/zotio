@@ -70,7 +70,7 @@ func newExportPaginateTestClient(t *testing.T, total int, requests *[]exportPagi
 	return srv
 }
 
-func TestResumablePaginatedFetchFullFetch(t *testing.T) {
+func TestFetchExportPagesFullFetch(t *testing.T) {
 	var requests []exportPaginateRequest
 	srv := newExportPaginateTestClient(t, 250, &requests)
 	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
@@ -83,10 +83,10 @@ func TestResumablePaginatedFetchFullFetch(t *testing.T) {
 	}
 
 	var got []json.RawMessage
-	fetched, err := resumablePaginatedFetch(context.Background(), c, "/items", nil, 100, 0, "", "", func(page []json.RawMessage) error {
+	fetched, err := fetchExportPages(context.Background(), c, "/items", 0, func(page []json.RawMessage) error {
 		got = append(got, page...)
 		return nil
-	}, "jsonl", nil)
+	})
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
@@ -118,87 +118,12 @@ func TestResumablePaginatedFetchFullFetch(t *testing.T) {
 	}
 }
 
-func TestResumablePaginatedFetchResumesFromCheckpoint(t *testing.T) {
-	var requests []exportPaginateRequest
-	srv := newExportPaginateTestClient(t, 250, &requests)
-	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
-	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
-
-	flags := &rootFlags{}
-	c, err := flags.newClient()
-	if err != nil {
-		t.Fatalf("new client: %v", err)
+func readExportCheckpoint(file string) (exportCheckpoint, bool) {
+	cp, exists, err := readExportCheckpointStatus(file)
+	if err != nil || !exists {
+		return exportCheckpoint{}, false
 	}
-
-	checkpointFile := filepath.Join(t.TempDir(), "export.checkpoint.json")
-	source := exportReadSource(c, "")
-	scope := exportCheckpointScope(source, "/items", map[string]string{"format": "json"}, 100, 0)
-	if err := writeExportCheckpoint(checkpointFile, exportCheckpoint{Path: "/items", Scope: scope, Source: source, NextStart: 200, Fetched: 200}); err != nil {
-		t.Fatalf("write checkpoint: %v", err)
-	}
-
-	var got []json.RawMessage
-	fetched, err := resumablePaginatedFetch(context.Background(), c, "/items", map[string]string{"format": "json"}, 100, 0, checkpointFile, "", func(page []json.RawMessage) error {
-		got = append(got, page...)
-		return nil
-	}, "jsonl", nil)
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if fetched != 250 {
-		t.Fatalf("fetched = %d, want 250", fetched)
-	}
-	if len(got) != 50 {
-		t.Fatalf("collected = %d, want final 50", len(got))
-	}
-	if len(requests) != 1 {
-		t.Fatalf("requests = %+v, want one resumed page", requests)
-	}
-	if requests[0] != (exportPaginateRequest{Start: 200, Limit: 100}) {
-		t.Fatalf("request = %+v, want start 200 limit 100", requests[0])
-	}
-
-	cp, ok := readExportCheckpoint(checkpointFile)
-	if !ok {
-		t.Fatalf("checkpoint not readable after fetch")
-	}
-	if cp != (exportCheckpoint{Path: "/items", Scope: scope, Source: source, Format: "jsonl", NextStart: 250, Fetched: 250, Done: true}) {
-		t.Fatalf("checkpoint = %+v, want done at 250", cp)
-	}
-	assertFileMode(t, checkpointFile, 0o600)
-}
-
-func TestResumablePaginatedFetchRejectsMismatchedCheckpointScope(t *testing.T) {
-	var requests []exportPaginateRequest
-	srv := newExportPaginateTestClient(t, 250, &requests)
-	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
-	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
-
-	c, err := (&rootFlags{}).newClient()
-	if err != nil {
-		t.Fatalf("new client: %v", err)
-	}
-	checkpointFile := filepath.Join(t.TempDir(), "export.checkpoint.json")
-	source := exportReadSource(c, "")
-	if err := writeExportCheckpoint(checkpointFile, exportCheckpoint{
-		Path:      "/items",
-		Scope:     exportCheckpointScope(source, "/items", map[string]string{"tag": "old"}, 100, 0),
-		Source:    source,
-		NextStart: 100,
-		Fetched:   100,
-	}); err != nil {
-		t.Fatalf("write checkpoint: %v", err)
-	}
-
-	_, err = resumablePaginatedFetch(context.Background(), c, "/items", map[string]string{"tag": "new"}, 100, 0, checkpointFile, "", func([]json.RawMessage) error {
-		return nil
-	}, "jsonl", nil)
-	if err == nil || !strings.Contains(err.Error(), "checkpoint scope does not match") {
-		t.Fatalf("fetch error = %v, want scope mismatch", err)
-	}
-	if len(requests) != 0 {
-		t.Fatalf("requests = %+v, want no request for mismatched checkpoint", requests)
-	}
+	return cp, true
 }
 
 func TestReadExportCheckpointMissingFile(t *testing.T) {
@@ -254,7 +179,7 @@ func TestWriteExportCheckpointPublishesAtomically(t *testing.T) {
 
 // Zotero 7 to 9 keep the library version and the count across a local edit, so
 // a record that moves between pages shows only as a repeated key.
-func TestResumablePaginatedFetchRefusesARepeatedKey(t *testing.T) {
+func TestFetchExportPagesRefusesARepeatedKey(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start, _ := strconv.Atoi(r.URL.Query().Get("start"))
 		if start > 0 {
@@ -274,7 +199,7 @@ func TestResumablePaginatedFetchRefusesARepeatedKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
-	_, err = resumablePaginatedFetch(context.Background(), c, "/items", nil, 100, 0, "", "", func([]json.RawMessage) error { return nil }, "jsonl", nil)
+	_, err = fetchExportPages(context.Background(), c, "/items", 0, func([]json.RawMessage) error { return nil })
 	if ExitCode(err) != 9 || !strings.Contains(err.Error(), "repeats K99") {
 		t.Fatalf("error = %v (exit %d), want a repeated-key refusal", err, ExitCode(err))
 	}
