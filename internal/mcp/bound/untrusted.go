@@ -202,7 +202,9 @@ func shortenLongRows(items []json.RawMessage) []json.RawMessage {
 
 func boundedLibraryListEnvelope(items []json.RawMessage, originalBytes int) []byte {
 	total := len(items)
-	if originalBytes > MaxBytes {
+	// The envelope around the rows needs a part of the budget too.
+	tooLarge := originalBytes > MaxBytes-1000
+	if tooLarge {
 		items = shortenLongRows(items[:min(total, MaxItems)])
 	}
 	build := func(subset []json.RawMessage) any {
@@ -211,7 +213,7 @@ func boundedLibraryListEnvelope(items []json.RawMessage, originalBytes int) []by
 			"count":             total,
 			"items":             subset,
 		}
-		if originalBytes > MaxBytes || len(subset) < total {
+		if tooLarge || len(subset) < total {
 			out["truncated"] = true
 			out["returned_count"] = len(subset)
 			out["original_bytes"] = originalBytes
