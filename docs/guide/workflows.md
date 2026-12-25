@@ -239,6 +239,7 @@ zotio tail items --workflow tag-new.json --yes    # apply each change batch
 - `upsert_keys` lists each upserted key once. Deleted keys are only in `delete_keys`, also when the same key was upserted earlier in the batch.
 - A batch without upserts skips the `upsert_keys` step (reason `stdin_trigger selected no values`). The step never runs with an empty key list, so it cannot select the whole library.
 - The batch is data. It never approves a write: the run previews unless `tail` itself has `--yes`.
+- A successful preview uses up its batch. A later `tail … --yes` does not apply the changes that an earlier preview showed; it applies only the changes that arrive after it. To write the previewed keys, run the command directly on them.
 - The first poll (no stored cursor) lists the current records, not changes. `tail` skips a workflow that reads trigger values on that poll and logs `workflow skipped`.
 - A cycle with more than 500 events also skips that workflow and logs the count. A partial key list would leave changed records out, so the runner does not cut the batch. The cursor still advances; run the workflow over an explicit scope to cover those records.
 - `stdin_trigger` cannot be combined with `stdin_from`.

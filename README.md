@@ -497,7 +497,7 @@ zotio collections list --dry-run             # no write of any kind; reads like 
 zotio collections list --agent               # JSON + compact + non-interactive + no color
 ```
 
-Also available: `--csv`, `--plain` (`annotations export` and reports such as `library health` reject both with exit 2), `--quiet` (print nothing on stdout; the exit code is the answer, errors stay on stderr), `--compact`, and `--deliver stdout|file:<path>|webhook:<url>`. `--deliver` routes the command's output, also under `--dry-run`. `--select` naming a field the output lacks exits 2.
+Also available: `--csv`, `--plain` (`annotations export` and reports such as `library health` reject both with exit 2), `--quiet` (print nothing on stdout; the exit code is the answer, errors stay on stderr), `--compact`, and `--deliver stdout|file:<path>|webhook:<url>`. `--deliver` routes the command's output, also under `--dry-run`. `--select` exits 2 when none of its names match a field.
 
 ---
 
