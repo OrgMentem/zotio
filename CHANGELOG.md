@@ -635,6 +635,14 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **`library stats` counts PDF coverage in a fraction of a second** on a large library.
   It read every attachment once per item.
 
+- **`items fulltext` accepts an attachment key** on the live API too.
+
+- **`export snapshot verify` works for a snapshot made with `--limit`.** It always said
+  that the library changed during the read. An item in the trash counts as removed.
+
+- **`vault conflicts` drops the record of a settled note** also when you re-created the
+  note or its citation key changed.
+
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
   "database is locked". It now waits for the other writer.
