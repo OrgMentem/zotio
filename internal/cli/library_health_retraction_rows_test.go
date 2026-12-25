@@ -4,6 +4,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"zotio/internal/store"
 )
 
 // readHealthIdentities returns a baseline file's identities, lowercased.
@@ -51,6 +54,13 @@ func TestLibraryHealthPartialRetractionCheckDropsSupersededIdentity(t *testing.T
 		json.RawMessage(`{"key":"EOC","version":1,"data":{"key":"EOC","itemType":"journalArticle","title":"Concern","DOI":"10.777/concern"}}`),
 		json.RawMessage(`{"key":"BAD","version":1,"data":{"key":"BAD","itemType":"journalArticle","title":"Unreachable","DOI":"10.777/bad"}}`),
 	})
+	db, err := store.OpenWithContext(t.Context(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(db.SaveSyncState("items", "", 2), db.Close()); err != nil {
+		t.Fatalf("seed items checkpoint: %v", err)
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/works":
