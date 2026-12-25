@@ -534,6 +534,101 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   trash**, and `items summarize` keeps a title with a line break on its heading
   line.
 
+- **An offline search finds what you typed.** A search for "item" or "collection" no
+  longer returns every item or collection. Collections, saved searches and tags are
+  found by name, `(cats OR dogs) behavior` works, `--limit 0` returns every match, and
+  `--json` honours `--select`. Upgrade note: run `zotio sync --full` once so that a
+  mirror from an older version finds collections, searches and tags by name.
+
+- **A local list says when it is incomplete.** Item, children, collection member and
+  tag lists exit 9 until a first sync has run, and warn while it is unfinished. A live
+  read through another Zotero API, or in demo mode, no longer changes the mirror.
+
+- **`sync` and `tail` refuse a name they do not know** (exit 2). `tail` accepts only
+  collections, items, searches and tags, because it cannot report deletions for other
+  resources. Each failed resource has exactly one `sync_error` event.
+
+- **`sync` keeps the mirror complete in more cases.** `--full` removes erased saved
+  searches also in a library with 100 or more, and a note or PDF of a trashed item that
+  an interrupted `--full` lost comes back with the next sync.
+
+- **`watch --health-check-preprints` reports a published preprint once**, also on the
+  first cycle, with `--once` and after a restart. With a webhook it repeats until a 2xx
+  answer.
+
+- **`sync --quiet` and `watch --quiet` print nothing on success.** Errors and warnings
+  still reach stderr.
+
+- **Schema commands and item templates work offline** from the mirrored schema; an
+  unknown item type exits 3.
+
+- **`searches materialize` does not detach an item** that has got a parent since the
+  search ran.
+
+- **`--db` leaves the mode of a foreign folder alone**, and new database files are
+  private from the start.
+
+- **Smaller sync and read fixes.** Sync advice in a `--group` run names the group.
+  `--group all --json` prints JSON also when every library fails. Ctrl-C ends
+  `--keys-from -` while it waits for input. Looking up an item's annotations no longer
+  reads all annotations of the library.
+
+- **`import scan`, `import resolve` and `import pdf` recognise a PDF that the library
+  already stores** by its content. A second pass over a folder imported every book and
+  scan without a DOI again.
+
+- **`import url` and `import doi` store the right names and titles.** A Wikipedia
+  article keeps its own title, authors of PubMed pages and Chinese and Japanese names
+  are no longer reversed, and "World Health Organization" is one name. Books, chapters
+  and proceedings papers keep their publisher and ISBN.
+
+- **`import file` reads Mendeley and EndNote BibTeX.** Braced escapes in URLs and DOIs,
+  several URLs in one field and one keyword to a line are read correctly. `--yes`
+  without a Web API key exits 9, as documented, not 13.
+
+- **A large stored import is much faster.** `import apply --attach-mode stored` read
+  the new items again for every entry.
+
+- **`import <resource> --input` refuses a file that is not UTF-8**, which it stored with
+  replacement characters, and reads lines longer than 1 MiB.
+
+- **`items enrich --batch` continues after an error in every category**, as its help
+  says, and `items find --arxiv` also finds an item that holds only the arXiv DOI.
+
+- **Annotation commands find every annotation.** `items annotations` lists the
+  highlights of a paper, not only those of an attachment key. Scoped `annotations
+  export`, `timeline` and `search` no longer skip papers with an outdated child count
+  or standalone PDFs, accept `query:` scopes that match collections, attachments or
+  notes, name the owner of every live result, and report an unknown item or
+  collection (exit 3). A Word file or web link no longer stops them on the Web API.
+
+- **One annotation answer has one source.** A run no longer mixes live and local data
+  when Zotero closes in the middle, and `items note-template` does not either.
+
+- **`annotations export --agent` and `--compact` keep the annotations**; the rows came
+  out empty. Markdown shows image and ink annotations and the page of comments.
+  `--color` knows magenta and gray. `timeline` and `search` honour `--csv` and
+  `--plain`; `annotations export` refuses them (exit 2).
+
+- **`reading-list` reads the whole queue** with `--limit 0` or a limit above 100, and
+  `journal undo` restores an automatic queue tag as automatic. A tag with a leading
+  hyphen is read literally there and in annotation scopes.
+
+- **`library wrapped` counts the right items.** It leaves out trashed items, counts
+  book, proceedings and publisher venues like `library stats`, and is much faster on a
+  large library.
+
+- **A `--data-source` that a command cannot honour is refused** (exit 2) instead of
+  ignored: `local` by `items cite` and `items bibliography`, `live` by `vault sync`,
+  `vault audit` and `items summarize`.
+
+- **`vault conflicts` forgets solved conflicts**, and `vault audit` recommends `vault
+  pull` for a changed child note.
+
+- **`export tags` works on the Web API.** `items summarize` refuses an item key
+  together with a scope, and `items summarize` and `vault sync` refuse an unknown
+  `--collection` key.
+
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
   "database is locked". It now waits for the other writer.
