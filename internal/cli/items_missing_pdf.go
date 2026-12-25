@@ -54,7 +54,7 @@ func newItemsMissingPdfCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			scopeExpr, err := reconcileScopeFlags(flagScope, scopeSugarFor("collection", "collection", flagCollection))
+			scopeExpr, err := collectionScopeExpr(flagScope, flagCollection)
 			if err != nil {
 				return err
 			}

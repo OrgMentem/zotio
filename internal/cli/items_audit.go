@@ -122,6 +122,19 @@ func scopeSugarFor(name, scopeType, value string) scopeSugarFlag {
 	return scopeSugarFlag{name: name, set: true, expr: scopeType + ":" + value}
 }
 
+// collectionScopeExpr is reconcileScopeFlags for a command whose --collection
+// means --scope collection:KEY. It lowers a lone --collection too, so a mistyped
+// key is refused by the scope resolver (exit 3) instead of selecting nothing and
+// reading as a clean collection.
+func collectionScopeExpr(scopeExpr, collection string) (string, error) {
+	sugar := scopeSugarFor("collection", "collection", collection)
+	expr, err := reconcileScopeFlags(scopeExpr, sugar)
+	if err == nil && expr == "" {
+		expr = sugar.expr
+	}
+	return expr, err
+}
+
 // reconcileScopeFlags returns the effective scope expression for a run. It is
 // empty when --scope was absent, which leaves the bespoke flags on the query
 // path they already had. A bespoke flag agrees with an intersection that names

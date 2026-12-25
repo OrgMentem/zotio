@@ -422,7 +422,7 @@ Providers, partial results and the lookup cache:
 			// library. Fail closed instead of guessing the cohort.
 			//
 			// --collection counts: it is the older spelling of
-			// --scope collection:KEY (reconcileScopeFlags lowers it below),
+			// --scope collection:KEY (collectionScopeExpr lowers it below),
 			// and it names just as bounded a cohort. Checking only the raw
 			// --scope string here would reject the documented spelling.
 			if flagRepairPDF && strings.TrimSpace(keys) == "" && strings.TrimSpace(keysFrom) == "" &&
@@ -466,8 +466,9 @@ Providers, partial results and the lookup cache:
 			if strings.TrimSpace(flagCollection) != "" && (strings.TrimSpace(keys) != "" || strings.TrimSpace(keysFrom) != "") {
 				return usageErr(fmt.Errorf("--collection cannot be combined with --keys/--keys-from: both select exact item keys; pass one of them"))
 			}
-			collectionScope := scopeSugarFor("collection", "collection", flagCollection)
-			effectiveScope, err := reconcileScopeFlags(flagScope, collectionScope)
+			// Lowered to a scope also because repair_pdf, whose queue has no safe
+			// library-wide form, needs the collection as an exact key allow-set.
+			effectiveScope, err := collectionScopeExpr(flagScope, flagCollection)
 			if err != nil {
 				return err
 			}
@@ -475,13 +476,6 @@ Providers, partial results and the lookup cache:
 				if err := validateKeyArg("collection", strings.TrimSpace(flagCollection)); err != nil {
 					return err
 				}
-			}
-			// reconcileScopeFlags intentionally leaves bespoke flags on their
-			// existing query paths when --scope is absent. Enrich also needs the
-			// collection as an exact key allow-set for repair_pdf, whose queue has
-			// no safe library-wide form, so lower this command's sugar here.
-			if effectiveScope == "" && collectionScope.set {
-				effectiveScope = collectionScope.expr
 			}
 			sel, err := resolveScopeSelection(cmd, flags, "items enrich", db, effectiveScope)
 			if err != nil {
@@ -710,7 +704,7 @@ Providers, partial results and the lookup cache:
 	cmd.Flags().IntVar(&flagLimit, "limit", 25, "Maximum items to process per category (0 = no limit); the default applies only to the whole library, not to a cohort from --scope, --collection, --keys or --keys-from")
 	cmd.Flags().StringVar(&flagScope, "scope", scopeFlagDefaultUnset, scopeFlagUsageDefaultLibrary)
 	// --collection predates --scope and stays supported; it lowers to
-	// --scope collection:KEY (see reconcileScopeFlags).
+	// --scope collection:KEY (see collectionScopeExpr).
 	cmd.Flags().StringVar(&flagCollection, "collection", "", "Scope the work queue to items in a collection key")
 	cmd.Flags().StringVar(&keys, "keys", "", "Comma-separated exact item keys to enrich")
 	cmd.Flags().StringVar(&keysFrom, "keys-from", "", "Read exact item keys from a file or '-' for stdin, then enrich only matching queued items")
