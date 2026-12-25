@@ -180,7 +180,7 @@ structured bundle; otherwise a readable Markdown brief you can paste into any LL
 				return fmt.Errorf("opening local database: %w", err)
 			}
 			if db == nil {
-				return preconditionErr(errors.New("local store not synced; run 'zotio sync' first"))
+				return preconditionErr(fmt.Errorf("local store not synced; run '%s' first", syncCommandFor("zotio sync")))
 			}
 			defer db.Close()
 			// database/sql opens SQLite lazily. Force the read-only connection now
@@ -213,7 +213,7 @@ structured bundle; otherwise a readable Markdown brief you can paste into any LL
 			}
 			raw, err := db.Get("items", args[0])
 			if errors.Is(err, store.ErrNotFound) {
-				return notFoundErr(fmt.Errorf("item %s not found locally; run 'zotio sync' (or check the key)", args[0]))
+				return notFoundErr(fmt.Errorf("item %s not found locally; run '%s' (or check the key)", args[0], syncCommandFor("zotio sync")))
 			}
 			if err != nil {
 				return fmt.Errorf("reading item: %w", err)

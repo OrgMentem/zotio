@@ -196,7 +196,7 @@ func readSnapshotMirror(ctx context.Context, flags *rootFlags, read snapshotMirr
 		}
 		state := synced[resource.name]
 		if state.at.IsZero() {
-			*resource.section = snapshotCoverage(snapshotCoverageUnavailable, fmt.Sprintf("the mirror has no completed %s sync; run 'zotio sync' first", resource.name))
+			*resource.section = snapshotCoverage(snapshotCoverageUnavailable, fmt.Sprintf("the mirror has no completed %s sync; run '%s' first", resource.name, syncCommandFor("zotio sync")))
 			continue
 		}
 		stamped := snapshotConfiguredLibrary(state.source, "")
@@ -213,12 +213,12 @@ func readSnapshotMirror(ctx context.Context, flags *rootFlags, read snapshotMirr
 		}
 	}
 	if read.requireCollections && mirror.resources.Collections.Coverage != snapshotCoverageComplete {
-		return snapshotMirror{}, preconditionErr(fmt.Errorf("cannot verify the selected collection in the mirror: %s; run 'zotio sync --resources collections' against the selected library", mirror.resources.Collections.Reason))
+		return snapshotMirror{}, preconditionErr(fmt.Errorf("cannot verify the selected collection in the mirror: %s; run '%s' against the selected library", mirror.resources.Collections.Reason, syncCommandFor("zotio sync --resources collections")))
 	}
 	mirror.source.SyncedAt = oldest.UTC().Format(time.RFC3339)
 	return mirror, nil
 }
 
 func snapshotNeedsSync(resource string) error {
-	return preconditionErr(fmt.Errorf("no completed local %s sync. Run 'zotio sync' first", resource))
+	return preconditionErr(fmt.Errorf("no completed local %s sync. Run '%s' first", resource, syncCommandFor("zotio sync")))
 }

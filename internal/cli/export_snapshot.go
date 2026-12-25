@@ -407,7 +407,7 @@ func exportSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, displayOut
 				if ExitCode(err) == 3 {
 					return err
 				}
-				return preconditionErr(fmt.Errorf("Zotero API unreachable and the local mirror cannot answer (%w). Run 'zotio sync' to enable offline access.\n\nOriginal error: %w", err, liveErr))
+				return preconditionErr(fmt.Errorf("Zotero API unreachable and the local mirror cannot answer (%w). Run '%s' to enable offline access.\n\nOriginal error: %w", err, syncCommandFor("zotio sync"), liveErr))
 			}
 			announceSnapshotFallback(cmd, flags, lf.Source)
 		}

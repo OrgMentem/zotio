@@ -662,5 +662,5 @@ func noteEmptyLocalAnnotations(cmd *cobra.Command, prov DataProvenance, count in
 	if count > 0 || prov.Source != "local" || commandQuiet(cmd) {
 		return
 	}
-	fmt.Fprintln(cmd.ErrOrStderr(), "note: no annotations matched in the local mirror; it can lag the library. Run 'zotio sync', or use --refresh")
+	fmt.Fprintln(cmd.ErrOrStderr(), "note: no annotations matched in the local mirror; it can lag the library. Run '"+syncCommandFor("zotio sync")+"', or use --refresh")
 }

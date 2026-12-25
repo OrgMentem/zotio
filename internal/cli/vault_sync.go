@@ -152,6 +152,9 @@ AND arms.`,
 			if err := validateLimitFlag("--limit", flagLimit); err != nil {
 				return err
 			}
+			if err := refuseEmptySelectors(cmd, "collection", "tag", "item-type", "scope"); err != nil {
+				return err
+			}
 			if flagCollection != "" {
 				if err := validateKeyArg("collection", flagCollection); err != nil {
 					return err
@@ -253,7 +256,7 @@ func executeVaultSync(cmd *cobra.Command, flags *rootFlags, outDir, format, coll
 		return fmt.Errorf("opening database: %w", err)
 	}
 	if rawDB == nil {
-		return preconditionErr(fmt.Errorf("no local data. Run 'zotio sync' first"))
+		return preconditionErr(fmt.Errorf("no local data. Run '%s' first", syncCommandFor("zotio sync")))
 	}
 	defer rawDB.Close()
 
