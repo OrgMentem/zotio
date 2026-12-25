@@ -524,7 +524,7 @@ func printFindLookupMiss(cmd *cobra.Command, flags *rootFlags, query findItemsQu
 // printTitleLookupMiss explains a --title lookup that matched nothing.
 func printTitleLookupMiss(cmd *cobra.Command, flags *rootFlags, title string, matches []nearTitleMatch, total int, lookup string) error {
 	if len(matches) == 0 {
-		return printNoNearTitleMatches(cmd, title, lookup)
+		return printNoNearTitleMatches(cmd, flags, title, lookup)
 	}
 	return printNearTitleMatches(cmd, flags, title, matches, total)
 }
@@ -532,7 +532,7 @@ func printTitleLookupMiss(cmd *cobra.Command, flags *rootFlags, title string, ma
 // printCiteKeyLookupMiss explains a --citekey lookup that matched nothing.
 func printCiteKeyLookupMiss(cmd *cobra.Command, flags *rootFlags, citekey string, matches []nearCiteKeyMatch, total int, lookup string) error {
 	if len(matches) == 0 {
-		return printNoNearCiteKeyMatches(cmd, citekey, lookup)
+		return printNoNearCiteKeyMatches(cmd, flags, citekey, lookup)
 	}
 	return printNearCiteKeyMatches(cmd, flags, citekey, matches, total)
 }
@@ -579,14 +579,14 @@ func printNearCiteKeyMatches(cmd *cobra.Command, flags *rootFlags, citekey strin
 // had nothing close. A failed near lookup is kept distinct: reporting
 // "nothing is close" when the search never ran would be a confident negative
 // the command did not earn.
-func printNoNearCiteKeyMatches(cmd *cobra.Command, citekey, lookup string) error {
+func printNoNearCiteKeyMatches(cmd *cobra.Command, flags *rootFlags, citekey, lookup string) error {
 	if lookup == citekeyLookupFailed {
 		fmt.Fprintf(cmd.ErrOrStderr(),
 			"No item has the citation key %q. The near-citekey lookup failed (reported above), so whether a close key exists is unknown.\n", citekey)
 		return nil
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(),
-		"No item has the citation key %q, and no citation key in your library is close to it. This reads the local mirror only, so run 'zotio sync' if you expected a hit.\n", citekey)
+		"No item has the citation key %q, and no citation key in your library is close to it. This reads the local mirror only, so run '%s' if you expected a hit.\n", citekey, libraryScopedCommand(flags, "zotio sync"))
 	return nil
 }
 
@@ -642,14 +642,14 @@ func printNearTitleMatches(cmd *cobra.Command, flags *rootFlags, title string, m
 //
 // A failed near lookup is kept distinct: reporting "nothing is close" when the
 // search never ran would be a confident negative the command did not earn.
-func printNoNearTitleMatches(cmd *cobra.Command, title, lookup string) error {
+func printNoNearTitleMatches(cmd *cobra.Command, flags *rootFlags, title, lookup string) error {
 	if lookup == titleLookupFailed {
 		fmt.Fprintf(cmd.ErrOrStderr(),
 			"No item has the title %q. The near-title lookup failed (reported above), so whether a close title exists is unknown.\n", title)
 		return nil
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(),
-		"No item has the title %q, and no title in your library is close to it. This reads the local mirror only, so run 'zotio sync' if you expected a hit.\n", title)
+		"No item has the title %q, and no title in your library is close to it. This reads the local mirror only, so run '%s' if you expected a hit.\n", title, libraryScopedCommand(flags, "zotio sync"))
 	return nil
 }
 
