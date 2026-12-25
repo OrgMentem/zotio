@@ -33,6 +33,10 @@ printf %s "$ZOTERO_API_KEY" | zotio auth set-token --stdin     # or export ZOTER
 The key lives in `credentials.toml` in the data directory, separate from the config file.
 An agentcookie-managed store keeps the key in its config file instead.
 
+An `api_key` in a `--config` file is ignored while `credentials.toml` holds different credentials.
+zotio warns about it on stderr, and the next config save removes the key from that file.
+Set `ZOTERO_API_KEY` to use another key for one run.
+
 Without a key, an apply that needs a Web API mutation fails with a precondition error (exit 9).
 The error names `ZOTERO_API_KEY` and `zotio auth set-token`.
 Previews that read the local plane and applies that need no mutation can still succeed without a key.
