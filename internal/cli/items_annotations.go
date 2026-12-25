@@ -21,6 +21,9 @@ func newItemsAnnotationsCmd(flags *rootFlags) *cobra.Command {
 		Annotations: map[string]string{"zotio:endpoint": "items.annotations", "zotio:method": "GET", "zotio:path": "/items/{itemKey}/children", "mcp:read-only": "true"},
 		Args:        cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateAnnotationColor(flagColor); err != nil {
+				return err
+			}
 			c, err := flags.newClient()
 			if err != nil {
 				return err

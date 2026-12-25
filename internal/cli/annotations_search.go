@@ -55,6 +55,9 @@ and annotations timeline.`,
 			if err := validateLimitFlag("--limit", flagLimit); err != nil {
 				return err
 			}
+			if err := validateAnnotationColor(flagColor); err != nil {
+				return err
+			}
 			if refresh && flags.dataSource == "local" {
 				return usageErr(fmt.Errorf("--refresh cannot be used with --data-source local"))
 			}
