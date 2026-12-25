@@ -811,3 +811,20 @@ func TestAnalyticsCountsAnItemOncePerCreator(t *testing.T) {
 		t.Fatalf("rows = %v, want one item for Jane Smith", rows)
 	}
 }
+
+func TestAnalyticsLeavesOutAnItemJustTrashed(t *testing.T) {
+	db := openAnalyticsTestStore(t)
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{
+		json.RawMessage(`{"key":"KEEP2345","version":1,"data":{"key":"KEEP2345","version":1,"itemType":"book"}}`),
+		json.RawMessage(`{"key":"GONE2345","version":1,"data":{"key":"GONE2345","version":1,"itemType":"book"}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mirrorTrashedItem(db, localQueryStore{Store: db}, "GONE2345")
+	for _, scope := range [][2]string{{"items", ""}, {"", "book"}} {
+		got, err := analyticsScopeForType(db, scope[0], scope[1])
+		if err != nil || len(got.rows) != 1 {
+			t.Errorf("scope %v = %d rows, %v; want the one item that is not trashed", scope, len(got.rows), err)
+		}
+	}
+}
