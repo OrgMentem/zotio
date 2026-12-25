@@ -1577,15 +1577,28 @@ user_pref("extensions.zotero.sync.storage.enabled", "garbage");
 	}
 }
 
-// import pdf has no --attach-mode flag and never uses the connector to attach.
+// import pdf has no --attach-mode flag and never uses the connector to attach,
+// so every refusal it prints must name commands that work.
 func TestImportPDFAttachRefusalNamesCommandsThatWork(t *testing.T) {
-	steps := strings.Join(storedUploadRefusalSteps(storedUploadVerdict{reason: storedUploadReasonWebDAV, route: storedUploadImportPDFAttach}), "\n")
-	for _, want := range []string{"attachments add <existing-key> <file> --via connector", "attachments add <existing-key> <file> --attach-mode linked-file", "--allow-zotero-cloud"} {
-		if !strings.Contains(steps, want) {
-			t.Errorf("steps lack %q:\n%s", want, steps)
-		}
-	}
-	if strings.Contains(steps, "import apply") || strings.Contains(steps, "Use '--attach-mode") {
-		t.Errorf("steps name flags import pdf does not have:\n%s", steps)
+	for _, tc := range []struct {
+		name, protocol string
+		enabled        bool
+	}{
+		{"webdav", "webdav", true},
+		{"file syncing off", "zotero", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setMutationCLIEndpoint(t, "http://127.0.0.1:1/users/1")
+			stubZoteroFileStorage(t, tc.protocol, tc.enabled)
+			path := writeUploadFixture(t, "paper.pdf", []byte(uploadFixturePDF))
+			_, _, err := applyImportPDFAttach(t.Context(), &rootFlags{}, path, scanResult{ItemKey: "ABCD2345"})
+			if err == nil {
+				t.Fatal("attach went ahead, want the storage refusal")
+			}
+			if got := err.Error(); !strings.Contains(got, "attachments add <existing-key> <file> --attach-mode linked-file") ||
+				strings.Contains(got, "Use '--via connector'") || strings.Contains(got, "Use '--attach-mode") {
+				t.Errorf("refusal names flags import pdf does not have:\n%s", got)
+			}
+		})
 	}
 }
