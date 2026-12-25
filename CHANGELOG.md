@@ -824,6 +824,19 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **`tags audit` suggests no rename that always fails** for a name with ` || `; it names
   `tags audit fix` for it.
 
+- **`items delete --permanent` refuses an API key without notes access** (exit 9).
+  Zotero hides notes from such a key, so the preview did not count the child notes that
+  the delete destroys.
+
+- **`journal undo` recognizes an unsynced create without a mirror too**, and reports it
+  as a conflict instead of a deleted item.
+
+- **`attachments add` stores web pages and text files with the bare content type**, so
+  Zotero opens them in its reader.
+
+- **`--db` refuses a database that another application created**, such as Zotero's own
+  `zotero.sqlite`. `sync`, `tail` and `workflow archive` wrote zotio's tables into it.
+
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
   "database is locked". It now waits for the other writer.
