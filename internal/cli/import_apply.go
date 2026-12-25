@@ -843,10 +843,11 @@ func importApplyUnresolvedWarning(flags *rootFlags, m importManifest) string {
 // Build mutation ops without network or disk I/O.
 func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Client, storedClient *client.Client, m importManifest, attachMode string, fetchPDF bool, defaultCollection string) []mutation.Op {
 	ops := make([]mutation.Op, 0, len(m.Entries))
-	copies := map[string]int{} // identical create payloads seen so far
+	copies := map[string]int{}  // identical create payloads seen so far
+	sources := map[string]int{} // identical manifest items seen so far
 	var session *importApplyConnectorSession
 	if attachMode == "stored" {
-		session = &importApplyConnectorSession{cmd: cmd, flags: flags, collectionKey: defaultCollection, manifest: m}
+		session = &importApplyConnectorSession{cmd: cmd, flags: flags, collectionKey: defaultCollection}
 	}
 	for i := range m.Entries {
 		entry := m.Entries[i]
@@ -867,6 +868,10 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 			payload := createBatchWriteToken("", "", item)
 			copies[payload]++
 			writeToken := createBatchWriteToken("zotio.import.apply", strconv.Itoa(copies[payload]), item)
+			// The replay guard names the record alone: a rerun may choose
+			// another route or destination, or edit other entries.
+			source := createBatchWriteToken("", "", entry.Item)
+			sources[source]++
 			var resolverCreate itemCreateResult
 			// landed is the item a Web create sent, for the mirror and the
 			// journal; the plan names only its title. Zotero desktop serves a
@@ -875,6 +880,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 			storedEntry := &importApplyStoredEntry{
 				number: entryNumber, title: entryTitle, path: entryPath,
 				sourceURL: importEntrySourceURL(entry, item), item: item,
+				source: source + ":" + strconv.Itoa(sources[source]),
 			}
 			// A connector save session has exactly one target: the run's
 			// destination. An entry with a destination joins it (the connector
@@ -891,16 +897,12 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 			} else if session != nil {
 				// An entry with its own collection needs its own session, but
 				// still needs the same durable replay guard as the shared batch.
-				entrySession = &importApplyConnectorSession{cmd: cmd, flags: flags, collectionKey: sessionCollection, manifest: m}
+				entrySession = &importApplyConnectorSession{cmd: cmd, flags: flags, collectionKey: sessionCollection}
 				entrySession.entries = append(entrySession.entries, storedEntry)
 			} else {
-				// The entry still knows its session's identity: a stored
-				// connector run that was never confirmed may have made it.
-				collection := sessionCollection
-				if collection == "" {
-					collection = defaultCollection
-				}
-				entrySession = &importApplyConnectorSession{cmd: cmd, flags: flags, collectionKey: collection, manifest: m}
+				// Only for the replay guard: a stored connector run that was
+				// never confirmed may have made this entry.
+				entrySession = &importApplyConnectorSession{cmd: cmd, flags: flags}
 				entrySession.entries = append(entrySession.entries, storedEntry)
 			}
 			changes := []mutation.Change{{Field: "item", Add: entryTitle}}
@@ -934,6 +936,9 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 					}
 					if attachMode != "stored" && importIntentsExist() {
 						if err := entrySession.checkIntents(); err != nil {
+							return "failed", nil, err
+						}
+						if err := refuseUnconfirmedPDFImport(entryPath); err != nil {
 							return "failed", nil, err
 						}
 					}
@@ -1187,6 +1192,9 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 				if entryPath == "" {
 					return "failed", nil, fmt.Errorf("manifest entry %d attachment path is empty", entryNumber)
 				}
+				if err := refuseUnconfirmedPDFImport(entryPath); err != nil {
+					return "failed", nil, err
+				}
 				if attachMode == "stored" {
 					req, err := newStoredUploadRequest(matchedKey, entryPath, "")
 					if err != nil {
@@ -1287,6 +1295,7 @@ type importApplyStoredEntry struct {
 	path           string
 	sourceURL      string
 	item           map[string]any
+	source         string // the manifest item and which copy of it this is
 	intentPath     string
 	intentIdentity string
 	// priorParents lists the top-level items that existed in the recovery
@@ -1327,7 +1336,6 @@ type importApplyConnectorSession struct {
 	// collectionKey is the run's destination; it becomes the session target
 	// unless --connector-target already names one.
 	collectionKey string
-	manifest      importManifest
 	pendingPaths  []string
 
 	done     bool
@@ -1349,23 +1357,13 @@ type importApplyPending struct {
 }
 
 // checkIntents checks every entry before file preflight can shrink the batch.
-// A removed or edited source file cannot change the manifest/position identity;
-// the hash belongs in the evidence, not in the replay guard's identity.
+// The identity is the record itself, so neither another route, destination or
+// file nor an edit elsewhere in the manifest loses it; the hash belongs in the
+// evidence.
 func (s *importApplyConnectorSession) checkIntents() error {
-	content, err := json.Marshal(map[string]any{
-		"manifest": s.manifest, "collection": s.collectionKey,
-		"target": strings.TrimSpace(s.flags.connectorTarget),
-	})
-	if err != nil {
-		return err
-	}
-	_, manifestIdentity, err := importFilePendingPath(content, "import.apply.stored.manifest")
-	if err != nil {
-		return err
-	}
 	reimport, _ := s.cmd.Flags().GetBool("reimport")
 	for _, entry := range s.entries {
-		path, identity, err := importFilePendingPath([]byte(manifestIdentity+":"+strconv.Itoa(entry.number)), "import.apply.stored.entry")
+		path, identity, err := importFilePendingPath([]byte(entry.source), "import.apply.stored.entry")
 		if err != nil {
 			return err
 		}

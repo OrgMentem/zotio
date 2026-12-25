@@ -111,6 +111,9 @@ func refuseUnconfirmedPDFImport(path string) error {
 		return nil
 	}
 	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // the modes that need the file refuse on their own
+	}
 	if err != nil {
 		return err
 	}
