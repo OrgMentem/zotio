@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -232,5 +233,47 @@ func TestSearchMatchesTextNotTheResourceType(t *testing.T) {
 		if err != nil || len(got) != want {
 			t.Errorf("TitleCandidates(%q) = %d rows, %v; want %d", title, len(got), err, want)
 		}
+	}
+}
+
+// The stored full-text row is the whole document without a key, so a match in
+// it must name its item and show only the passage.
+func TestSearchNamesTheItemOfAFulltextMatch(t *testing.T) {
+	s, err := OpenWithContext(context.Background(), filepath.Join(t.TempDir(), "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.UpsertBatch("items", []json.RawMessage{
+		json.RawMessage(`{"key":"PRNT2345","data":{"key":"PRNT2345","itemType":"book","title":"Birds"}}`),
+		json.RawMessage(`{"key":"ATTC2345","data":{"key":"ATTC2345","itemType":"attachment","parentItem":"PRNT2345","title":"PDF"}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]string{"content": strings.Repeat("filler words ", 2000) + "okapi" + strings.Repeat(" more filler", 2000)})
+	if _, err := s.UpsertKeyed("fulltext", []string{"ATTC2345"}, []json.RawMessage{body}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := s.Search("okapi", 10)
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("hits = %d, %v; want 1", len(hits), err)
+	}
+	var hit FulltextSearchResult
+	if err := json.Unmarshal(hits[0], &hit); err != nil {
+		t.Fatal(err)
+	}
+	if hit.ItemKey != "PRNT2345" || hit.AttachmentKey != "ATTC2345" || hit.Title != "Birds" || !strings.Contains(hit.Snippet, "okapi") || len(hits[0]) > 5000 {
+		t.Errorf("hit = %+v (%d bytes)", hit, len(hits[0]))
+	}
+
+	if _, _, err := s.UpsertBatch("items", []json.RawMessage{json.RawMessage(`{"key":"ALNE2345","data":{"key":"ALNE2345","itemType":"attachment","title":"Loose PDF"}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertKeyed("fulltext", []string{"ALNE2345"}, []json.RawMessage{json.RawMessage(`{"content":"a quokka passage"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err = s.Search("quokka", 10)
+	if err != nil || len(hits) != 1 || !strings.Contains(string(hits[0]), `"item_key":"ALNE2345"`) {
+		t.Errorf("standalone hits = %s, %v; want its own key as the item", hits, err)
 	}
 }

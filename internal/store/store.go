@@ -2113,16 +2113,27 @@ func (s *Store) Search(query string, limit int) ([]json.RawMessage, error) {
 // items-trash, and item or full-text rows whose item fails the shared trash
 // predicate (ItemNotTrashedSQL). A full-text row whose attachment is not
 // mirrored is kept unless its own key sits in the trash.
+//
+// A full-text match is a FulltextSearchResult, not the stored row: that is the
+// whole document without a key. A standalone attachment is its own item; ItemKey
+// is empty when that item is not mirrored.
 func (s *Store) SearchContext(ctx context.Context, query string, limit int) ([]json.RawMessage, error) {
 	if limit == 0 {
 		limit = 50
 	}
 	rows, err := s.queryWithBusyRetryContext(ctx,
-		`SELECT r.data FROM resources r
+		`SELECT r.resource_type = 'fulltext',
+			CASE r.resource_type WHEN 'fulltext' THEN substr(snippet(resources_fts, 2, '', '', ' … ', 24), 1, 4096) ELSE r.data END,
+			r.id, COALESCE(parent.id, ''), COALESCE(json_extract(parent.data, '$.data.title'), json_extract(parent.data, '$.data.caseName'),
+				json_extract(parent.data, '$.data.nameOfAct'), json_extract(parent.data, '$.data.subject'), '')
+		 FROM resources r
 		 JOIN resources_fts f ON r.id = f.id AND r.resource_type = f.resource_type
 		 LEFT JOIN resources subject
 			ON r.resource_type IN ('items', 'fulltext')
 			AND subject.resource_type = 'items' AND subject.id = r.id
+		 LEFT JOIN resources parent
+			ON r.resource_type = 'fulltext'
+			AND parent.resource_type = 'items' AND parent.id = COALESCE(NULLIF(subject.parent_key, ''), subject.id)
 		 WHERE resources_fts MATCH ?
 			AND r.resource_type != 'items-trash'
 			AND (r.resource_type NOT IN ('items', 'fulltext')
@@ -2141,9 +2152,20 @@ func (s *Store) SearchContext(ctx context.Context, query string, limit int) ([]j
 
 	results := make([]json.RawMessage, 0)
 	for rows.Next() {
+		var fulltext bool
 		var data string
-		if err := rows.Scan(&data); err != nil {
+		var hit FulltextSearchResult
+		if err := rows.Scan(&fulltext, &data, &hit.AttachmentKey, &hit.ItemKey, &hit.Title); err != nil {
 			return nil, err
+		}
+		if fulltext {
+			hit.Snippet = truncateFulltextSnippet(data)
+			raw, err := json.Marshal(hit)
+			if err != nil {
+				return nil, err
+			}
+			results = append(results, raw)
+			continue
 		}
 		results = append(results, json.RawMessage(data))
 	}
