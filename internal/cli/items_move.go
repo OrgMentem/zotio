@@ -35,8 +35,13 @@ then delegates the membership change here, so guards and idempotency are shared.
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Key-valued flags are validated here, not in the shared runner,
 			// which add-to-collection also calls with an already-resolved key.
-			for _, collectionKey := range []string{flagTo, flagFrom} {
+			for name, collectionKey := range map[string]string{"to": flagTo, "from": flagFrom} {
 				if collectionKey == "" {
+					// An unset shell variable must not turn a move into a
+					// plain removal or a plain add.
+					if cmd.Flags().Changed(name) {
+						return usageErr(fmt.Errorf("--%s must not be empty; pass a collection key or omit the flag", name))
+					}
 					continue
 				}
 				if err := validateKeyArg("collection", collectionKey); err != nil {
