@@ -249,13 +249,18 @@ func TestSyncMovedListingFetchesSkippedObjects(t *testing.T) {
 				t.Fatalf("missing = %v, checkpoint = %d; want none and %d", missing, got, version)
 			}
 
-			// A version-stable walk of the same listing needs no key listing.
+			// A version-stable walk of the same listing needs no key listing,
+			// except to sweep collections, whose pages have no stable order.
+			wantListings := 0
+			if tc.resource == "collections" {
+				wantListings = 1
+			}
 			plane.keyListings, plane.keyedReads = 0, 0
 			if _, err := runDeletedFeedSync(t, base, dbPath, "--resources", tc.resource, "--full"); err != nil {
 				t.Fatalf("stable sync: %v", err)
 			}
-			if plane.keyListings != 0 || plane.keyedReads != 0 {
-				t.Errorf("stable pass sent %d key listings and %d keyed reads, want none", plane.keyListings, plane.keyedReads)
+			if plane.keyListings != wantListings || plane.keyedReads != 0 {
+				t.Errorf("stable pass sent %d key listings and %d keyed reads, want %d and none", plane.keyListings, plane.keyedReads, wantListings)
 			}
 		})
 	}
