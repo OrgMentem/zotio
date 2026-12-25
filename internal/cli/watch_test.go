@@ -101,15 +101,15 @@ func TestWatchOnceRunsSingleSyncCycle(t *testing.T) {
 
 func TestWatchOnceWorkflowPreview(t *testing.T) {
 	specPath := writeWorkflowRunTestSpec(t, workflowRunSpec{Steps: []workflowRunStepSpec{
-		{Args: []string{"version"}},
+		{Args: []string{"version", "--timeout", "77s"}},
 	}})
 
 	stderr, err := runWatchOnceTest(t, specPath)
 	if err != nil {
 		t.Fatalf("watch --once --workflow returned error: %v; stderr=%s", err, stderr)
 	}
-	if !strings.Contains(stderr, "workflow preview ok") {
-		t.Fatalf("stderr = %q, want workflow preview success summary", stderr)
+	if !strings.Contains(stderr, `workflow preview ok, nothing was applied (use --yes); steps: [{"index":1,"step":"version"`) || strings.Contains(stderr, "77s") {
+		t.Fatalf("stderr = %q, want the steps without their arguments", stderr)
 	}
 }
 
