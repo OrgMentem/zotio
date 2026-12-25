@@ -260,6 +260,9 @@ func seedImportPDFDuplicateStore(t *testing.T, doi, existingKey string) {
 	if _, _, err := db.UpsertBatch("items", items); err != nil {
 		t.Fatalf("seed duplicate store: %v", err)
 	}
+	if err := db.SaveSyncState("items", "", len(items)); err != nil {
+		t.Fatalf("seed sync state: %v", err)
+	}
 }
 
 // doiFilename slash-encodes a DOI into a filename the way extractPDFDOI decodes
@@ -896,5 +899,34 @@ func TestImportPDFRefusesAnUnknownConnectorTarget(t *testing.T) {
 	status, _, err := importPDFOpWithOptions(testApplyCmd(), flags, f.conn(), path, "target.pdf", 1, importPDFOptions{OnDuplicate: "create"}).Apply()
 	if status != "failed" || err == nil || !strings.Contains(err.Error(), "C999") || f.saveStandaloneCalls != 0 {
 		t.Fatalf("apply = %q, %v after %d saves; want a refusal before the save", status, err, f.saveStandaloneCalls)
+	}
+}
+
+// A mirror with only collections knows no DOI, so it must not say "new".
+func TestImportDuplicateChecksNeedAnItemsPass(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveSyncState("collections", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, warning := loadImportPDFDuplicateIndex(context.Background()); !strings.Contains(warning, "duplicate detection disabled") {
+		t.Errorf("import pdf warning = %q", warning)
+	}
+	flags := &rootFlags{}
+	for _, name := range []string{"discover", "monitor"} {
+		root := newRootCmd(flags)
+		cmd, _, err := root.Find([]string{"import", name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !commandNeedsItemsMirror(cmd) {
+			t.Errorf("import %s passes preflight without an items pass", name)
+		}
 	}
 }

@@ -524,6 +524,11 @@ func loadImportPDFDuplicateIndex(ctx context.Context) (libraryDOIIndex, string) 
 		return empty, "duplicate detection disabled: local store is not synced; run 'zotio sync' to enable --on-duplicate checks"
 	}
 	defer db.Close()
+	if ready, reason, err := importItemsMirrorReady(ctx, db); err != nil {
+		return empty, fmt.Sprintf("duplicate detection disabled: %v", err)
+	} else if !ready {
+		return empty, "duplicate detection disabled: " + reason + "; run 'zotio sync --resources items'"
+	}
 	idx, err := buildLibraryDOIIndex(ctx, db)
 	if err != nil {
 		return empty, fmt.Sprintf("duplicate detection disabled: indexing library DOIs: %v", err)
