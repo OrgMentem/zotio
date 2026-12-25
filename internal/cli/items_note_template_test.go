@@ -1010,11 +1010,48 @@ func TestNoteAuthorsLeaveOutOtherRoles(t *testing.T) {
 		want     []string
 	}{
 		{[]any{creator("translator", "Guyer"), creator("author", "Kant")}, []string{"Kant"}},
-		{[]any{creator("editor", "Wood")}, []string{"Wood"}},
+		{[]any{creator("contributor", "X"), creator("editor", "Wood")}, []string{"Wood"}},
+		{[]any{creator("recipient", "Darwin")}, nil},
+		{[]any{creator("producer", "P"), creator("director", "Jones")}, []string{"Jones"}},
+		{[]any{creator("director", "Jones"), creator("creator", "Smith")}, []string{"Smith"}},
+		{[]any{creator("interviewer", "Frost"), creator("interviewee", "Nixon")}, []string{"Nixon"}},
 		{[]any{creator("author", "A"), creator("author", "B"), creator("author", "C"), creator("author", "D")}, []string{"A", "B", "C"}},
 	} {
 		if got := noteAuthors(tc.creators); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("noteAuthors(%v) = %v, want %v", tc.creators, got, tc.want)
+		}
+	}
+}
+
+// A case, a statute and an email keep their title in a field of their own, and
+// legal items and patents their date.
+func TestLegalItemsKeepTheirTitleAndYear(t *testing.T) {
+	for _, tc := range []struct{ data, title, year string }{
+		{`"itemType":"case","caseName":"Roe v. Wade","dateDecided":"January 22, 1973"`, "Roe v. Wade", "1973"},
+		{`"itemType":"statute","nameOfAct":"Clean Air Act","dateEnacted":"1970"`, "Clean Air Act", "1970"},
+		{`"itemType":"patent","title":"Engine","issueDate":"1901-02-03"`, "Engine", "1901"},
+		{`"itemType":"email","subject":"Re: draft","date":"2020"`, "Re: draft", "2020"},
+	} {
+		raw := json.RawMessage(`{"key":"CASE2345","data":{"key":"CASE2345",` + tc.data + `}}`)
+		var item map[string]any
+		if err := json.Unmarshal(raw, &item); err != nil {
+			t.Fatal(err)
+		}
+		note, err := noteMetadataFromItem(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vault := vaultItemMeta(raw)
+		export := groupAnnotationRows([]annotationRow{{Owner: item}})[0]
+		for name, got := range map[string][2]string{
+			"note": {note.Title, note.Year}, "vault": {vault.Title, vault.Year}, "export": {export.Title, export.Year},
+		} {
+			if got != [2]string{tc.title, tc.year} {
+				t.Errorf("%s of %s = %q, want %q %q", name, tc.data, got, tc.title, tc.year)
+			}
+		}
+		if got := exportItemTitle(raw); got != tc.title {
+			t.Errorf("snapshot title of %s = %q, want %q", tc.data, got, tc.title)
 		}
 	}
 }

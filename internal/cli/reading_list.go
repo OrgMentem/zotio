@@ -80,7 +80,7 @@ func newReadingListCmd(flags *rootFlags) *cobra.Command {
 			for _, item := range items {
 				queue = append(queue, readingListItem{
 					Key:       zoteroString(item, "key"),
-					Title:     zoteroString(item, "title"),
+					Title:     zoteroItemTitle(item),
 					Author:    zoteroFirstAuthor(item),
 					Year:      zoteroItemYear(item),
 					DateAdded: zoteroString(item, "dateAdded"),

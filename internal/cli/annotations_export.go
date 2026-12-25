@@ -80,7 +80,7 @@ func groupAnnotationRows(rows []annotationRow) []annotationExportItem {
 		if !ok {
 			item := annotationExportItem{Key: key, Annotations: []annotationSummary{}}
 			if row.Owner != nil {
-				item.Title = zoteroString(row.Owner, "title")
+				item.Title = zoteroItemTitle(row.Owner)
 				item.Year = zoteroItemYear(row.Owner)
 				item.Authors = zoteroItemAuthors(row.Owner)
 				item.DOI = zoteroString(row.Owner, "DOI")
@@ -406,6 +406,22 @@ func zoteroString(item map[string]any, field string) string {
 	return strings.TrimSpace(jsonStringFieldFromMap(item, field))
 }
 
+// zoteroFirstString is the first non-blank value among fields.
+func zoteroFirstString(item map[string]any, fields []string) string {
+	for _, field := range fields {
+		if value := zoteroString(item, field); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// zoteroItemTitle reads the field that Zotero shows as the title: a case has a
+// caseName, a statute a nameOfAct and an email a subject.
+func zoteroItemTitle(item map[string]any) string {
+	return zoteroFirstString(item, savedSearchTextFields["title"])
+}
+
 func zoteroData(item map[string]any) map[string]any {
 	data, _ := item["data"].(map[string]any)
 	return data
@@ -434,27 +450,57 @@ func zoteroItemAuthors(item map[string]any) []string {
 	if data == nil {
 		return nil
 	}
-	creators, _ := data["creators"].([]any)
-	authors := make([]string, 0, len(creators))
-	fallback := make([]string, 0, len(creators))
-	for _, raw := range creators {
-		creator, _ := raw.(map[string]any)
-		if creator == nil {
-			continue
-		}
-		name := zoteroCreatorName(creator)
-		if name == "" {
-			continue
-		}
-		fallback = append(fallback, name)
-		if strings.EqualFold(strings.TrimSpace(fmt.Sprintf("%v", creator["creatorType"])), "author") {
+	var authors []string
+	for _, creator := range leadCreators(data["creators"]) {
+		if name := zoteroCreatorName(creator); name != "" {
 			authors = append(authors, name)
 		}
 	}
-	if len(authors) > 0 {
-		return authors
+	return authors
+}
+
+// primaryCreatorTypes are the roles that Zotero treats as the author of some
+// item type (creatorTypes with "primary" in its schema).
+var primaryCreatorTypes = map[string]bool{
+	"": true, "author": true, "artist": true, "cartographer": true, "creator": true,
+	"interviewee": true, "inventor": true, "performer": true, "podcaster": true,
+	"presenter": true, "programmer": true, "sponsor": true,
+}
+
+// leadCreators picks the creators an item is cited by: its authors, else its
+// directors, editors or other creators, in that order. A director leads a film,
+// but not a recording or podcast that names a creator or podcaster. The person who received a letter or asked
+// the questions did not make the item.
+func leadCreators(raw any) []map[string]any {
+	creators, _ := raw.([]any)
+	var primary, directors, editors, others []map[string]any
+	for _, entry := range creators {
+		creator, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		role, _ := stringValue(creator["creatorType"])
+		switch {
+		case primaryCreatorTypes[role]:
+			primary = append(primary, creator)
+		case role == "director":
+			directors = append(directors, creator)
+		case role == "editor":
+			editors = append(editors, creator)
+		case role != "recipient" && role != "interviewer":
+			others = append(others, creator)
+		}
 	}
-	return fallback
+	if len(primary) > 0 {
+		return primary
+	}
+	if len(directors) > 0 {
+		return directors
+	}
+	if len(editors) > 0 {
+		return editors
+	}
+	return others
 }
 
 func zoteroFirstAuthor(item map[string]any) string {
@@ -481,7 +527,7 @@ func zoteroCreatorName(creator map[string]any) string {
 }
 
 func zoteroItemYear(item map[string]any) string {
-	return firstFourDigitYear(zoteroString(item, "date"))
+	return firstFourDigitYear(zoteroFirstString(item, citationDateFields))
 }
 
 func firstFourDigitYear(value string) string {

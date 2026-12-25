@@ -380,7 +380,7 @@ func (r *annotationReader) itemRows(ctx context.Context, ci annotationCohortItem
 		return nil, err
 	}
 	summaries := annotationSummariesFromItems(annotations)
-	title := zoteroString(item, "title")
+	title := zoteroItemTitle(item)
 	rows := make([]annotationRow, 0, len(summaries))
 	for _, summary := range summaries {
 		summary.ItemKey = ci.Key
@@ -428,7 +428,7 @@ func (r *annotationReader) attachOwners(ctx context.Context, rows []annotationRo
 		}
 		rows[i].Owner = owner
 		rows[i].Summary.ItemKey = ownerKey
-		rows[i].Summary.ItemTitle = zoteroString(owner, "title")
+		rows[i].Summary.ItemTitle = zoteroItemTitle(owner)
 	}
 	return rows, nil
 }

@@ -977,19 +977,17 @@ func vaultItemMeta(raw json.RawMessage) vaultMeta {
 	// loss was not a blank field: notes fell back to the raw item key, which
 	// renames every note and collides items that share a fallback.
 	citekey := resolveCiteKey(jsonStringFieldFromMap(obj, "citationKey"), extra)
-	title, _ := stringValue(data["title"])
 	doi, _ := stringValue(data["DOI"])
 	url, _ := stringValue(data["url"])
 	abstract, _ := stringValue(data["abstractNote"])
 	itemType, _ := stringValue(data["itemType"])
-	date, _ := stringValue(data["date"])
 
 	return vaultMeta{
 		Key:         key,
 		CiteKey:     citekey,
-		Title:       title,
+		Title:       zoteroItemTitle(data),
 		Authors:     noteAuthors(data["creators"]),
-		Year:        yearFromDate(date),
+		Year:        yearFromDate(zoteroFirstString(data, citationDateFields)),
 		ItemType:    itemType,
 		DOI:         doi,
 		URL:         url,

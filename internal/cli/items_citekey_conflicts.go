@@ -35,7 +35,7 @@ type citekeyItem struct {
 var citekeyAuditQuery = `
 SELECT
 	id AS key,
-	json_extract(data,'$.data.title') AS title,
+	` + citationTextSQL(savedSearchTextFields["title"]) + ` AS title,
 	COALESCE(json_extract(data,'$.data.extra'),'') AS extra,
 	COALESCE(json_extract(data,'$.data.citationKey'),'') AS citation_key,
 	CASE WHEN json_extract(data,'$.data.relations."dc:replaces"') IS NOT NULL THEN data END AS replacing
