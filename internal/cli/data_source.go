@@ -319,6 +319,11 @@ func writeThroughCacheForPath(ctx context.Context, c *client.Client, resourceTyp
 	if resourceType == "schema" {
 		return
 	}
+	// Demo mode reads the user's own desktop when one runs, and its database
+	// holds the sample library only.
+	if demoActive() {
+		return
+	}
 	target := cacheTargetResource(resourceType, path)
 	// Only verified sync snapshots may publish Web tag rows. A cached
 	// or scoped read can return a removed tag or a scope-specific count.
