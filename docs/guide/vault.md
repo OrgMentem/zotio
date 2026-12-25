@@ -73,7 +73,7 @@ Each issue has a corresponding finding kind:
 | Issue code | Finding kind | Meaning |
 | --- | --- | --- |
 | `orphaned` | `vault_orphan` | The note's Zotero item no longer exists in the local store. |
-| `stale` | `vault_stale` | The note has fallen behind the local store. |
+| `stale` | `vault_stale` | The bound Zotero child note has a newer version in the local store than the vault note last recorded. Run `vault pull`; `vault sync` does not clear it. Title, metadata, and annotation changes are not compared. |
 | `needs_notes_boundary` | `vault_needs_notes_boundary` | The managed notes markers are absent or invalid. |
 | `upgradeable` | `vault_upgradeable` | The note has a recognized Zotero selection link but no `zotero_key` frontmatter. |
 | `unscoped_library` | `vault_unscoped_library` | The note names no library, and the vault also holds another library's notes. Add `zotero_library` to bind it. |
@@ -88,7 +88,7 @@ Run `vault audit` again after the round-trip.
 ## Recover from conflicts
 
 ```bash
-zotio vault conflicts                       # list unresolved artifacts
+zotio vault conflicts                       # list unresolved artifacts; a later push or pull that settles a note removes its artifact
 zotio vault resolve <citekey> --keep-vault --allow-destructive --yes  # republish vault copy over remote
 zotio vault resolve <citekey> --keep-remote --allow-destructive --yes # pull remote over the vault region
 zotio vault resolve <citekey> --recreate --yes    # re-create a note deleted in Zotero
