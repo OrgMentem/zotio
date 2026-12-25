@@ -710,7 +710,8 @@ func (s *writeContractServer) write(w http.ResponseWriter, r *http.Request, part
 			}
 			perObject = perObject && has && key != "" && int(version) == current
 		}
-		if !atLibrary && !perObject && !(creates && r.Header.Get("Zotero-Write-Token") != "") {
+		guardedCreate := creates && r.Header.Get("Zotero-Write-Token") != ""
+		if !atLibrary && !perObject && !guardedCreate {
 			refuse()
 			return
 		}
@@ -761,7 +762,9 @@ func (s *writeContractServer) write(w http.ResponseWriter, r *http.Request, part
 			}
 		}
 		inBody, hasBody := patch["version"].(float64)
-		if !(headerErr == nil && header == o.version) && !(hasBody && int(inBody) == o.version) {
+		headerMatches := headerErr == nil && header == o.version
+		bodyMatches := hasBody && int(inBody) == o.version
+		if !headerMatches && !bodyMatches {
 			refuse()
 			return
 		}

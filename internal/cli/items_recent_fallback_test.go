@@ -41,6 +41,9 @@ func TestFetchRecentItemsFallsBackToTheMirrorAsAWhole(t *testing.T) {
 	if _, _, err := db.UpsertBatch("items", rows); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.SaveSyncState("items", "", len(rows)); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
