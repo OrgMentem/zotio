@@ -2543,3 +2543,41 @@ func TestReadImportManifestAcceptsAByteOrderMark(t *testing.T) {
 		t.Fatalf("manifest = %+v, err = %v", m, err)
 	}
 }
+
+// Every parent exists before the first file goes out, so the entries of a
+// session share one read of the recent items. An entry that the shared read
+// does not hold reads again at once.
+func TestConfirmStoredConnectorKeysSharesTheRecentItems(t *testing.T) {
+	const sourceURL = "https://example.org/paper.pdf"
+	const wantMD5 = "d41d8cd98f00b204e9800998ecf8427e"
+	titles := []string{"Paper 2", "Paper 3", "Paper 4"}
+	reads, visible := 0, 2
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/items/top") {
+			reads++
+			top := []any{}
+			for _, title := range titles[:visible] {
+				top = append(top, map[string]any{"key": "PARENTX" + title[len(title)-1:], "title": title, "itemType": "book", "dateAdded": time.Now().UTC().Format(time.RFC3339)})
+			}
+			_ = json.NewEncoder(w).Encode(top)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"key":"ATTACHX2","data":{"itemType":"attachment","md5":"` + wantMD5 + `","url":"` + sourceURL + `"}}]`))
+	}))
+	t.Cleanup(srv.Close)
+	flags := confirmStoredKeysTestFlags(t, srv)
+	ctx := context.WithValue(context.Background(), recentParentsKey{}, &recentParentsCache{})
+	start := time.Now()
+	for i, wantReads := range []int{1, 1, 2} {
+		if i == 2 {
+			visible = 3
+		}
+		key, _, _, _, err := confirmStoredConnectorKeys(ctx, flags, map[string]any{"title": titles[i], "itemType": "book"}, time.Now().Add(-time.Minute), map[string]bool{}, sourceURL, wantMD5)
+		if err != nil || key != "PARENTX"+titles[i][6:] || reads != wantReads {
+			t.Fatalf("%s = %q, err = %v after %d reads; want its key after %d", titles[i], key, err, reads, wantReads)
+		}
+	}
+	if took := time.Since(start); took >= connectorReparentPollInterval {
+		t.Errorf("took %v, want no wait before the second read", took)
+	}
+}
