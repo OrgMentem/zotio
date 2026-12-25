@@ -686,6 +686,47 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   category applies only to a run over the whole library, as documented; it also cut
   `--scope`, `--collection`, `--keys` and `--keys-from`.
 
+- **A base URL that zotio cannot use is a configuration error** (exit 10), for example
+  `http://api.zotero.org` or a desktop on another host. zotio read the personal library
+  of the local desktop instead, and `sync --group` stored it in the mirror of the group.
+
+- **`journal undo` does not strand items that Zotero has not synced yet.** It refuses
+  before its first write, and `--continue-on-error` undoes the rest. An item erased since
+  the run is a no-op instead of a failure that closes the run.
+
+- **`items create` checks `--connector-target` before it saves**, files into the personal
+  library when a group is selected in Zotero, and no longer reports an earlier item of
+  the same title as the new one.
+
+- **Trashed items and collections stay out of more commands.** `items stale`,
+  `items unfiled`, `items venues` and `tags prune` skip items trashed since the last
+  sync, `items duplicates` and `library health` report live items only, and
+  `items file` by collection name ignores trashed collections.
+
+- **More commands refuse an unfinished or empty mirror** (exit 9): item counts in
+  `analytics`, and `tags prune`. Audits refuse a mirror that holds only the Zotero
+  schema; an empty library that was synced stays valid.
+
+- **Request bodies must be UTF-8.** `--stdin` and `--items` input in another encoding is
+  a usage error, and `collections create` refuses more than 50 collections in one input.
+
+- **An export that stopped halfway is not posted** to a `--deliver webhook:` sink.
+
+- **`items recent` uses one source for the whole result**, `items similar` refuses
+  `--data-source live`, and `items new` exits 4, 7 or 5 when the template request is
+  refused, limited or fails.
+
+- **`import pdf --on-duplicate attach` refusals name commands that work**, and an
+  attachment title with outer white space no longer breaks a retry.
+
+- **`profile save` works while `ZOTERO_PROFILE` names a profile that does not exist
+  yet**, and the error names the variable.
+
+- **Smaller command fixes.** `items stale` is fast on a large library. `items venues`
+  groups names that differ only in outer white space. `which` no longer answers "delete
+  a tag" with `items delete`. Ctrl-C ends a `--stdin` read. The desktop preview of a
+  permanent delete says that it does not count annotations.
+
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
   "database is locked". It now waits for the other writer.
