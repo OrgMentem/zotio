@@ -815,7 +815,7 @@ Exit codes & warnings:
 			//      items or items-trash refused    -> exit 4
 			//   5. nothing synced                   -> non-zero (preserves all-failed exits), 4 if all were refused
 			//   6. otherwise                        -> exit 0
-			if len(criticalFailed) == 0 && (len(refusedItems) > 0 || (successCount == 0 && warnCount > 0 && errCount == 0)) {
+			if len(criticalFailed) == 0 && (len(refusedItems) > 0 || (successCount == 0 && warnCount > 0 && errCount == 0 && len(deletionIncomplete) == 0)) {
 				// The schema resources answer everybody, so without this a key
 				// that lost its access would refresh nothing and exit 0.
 				remedy := "check that the API key may read this library (zotio doctor)"
