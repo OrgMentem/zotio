@@ -357,6 +357,11 @@ Providers, partial results and the lookup cache:
 			if wantsPDF && attachMode == "linked-file" && strings.TrimSpace(flagPDFDir) == "" {
 				return usageErr(fmt.Errorf("--pdf-dir is required with --attach-mode linked-file"))
 			}
+			if wantsPDF && attachMode == "linked-file" {
+				if err := refuseGroupLinkedFile(flags); err != nil {
+					return err
+				}
+			}
 			if flagStripProvenance && (flagValidate || flagMissingDOI || flagMissingAbstract || wantsPDF || flagMissingCitation || flagMissingSubjects || flagMissingMesh) {
 				return usageErr(fmt.Errorf("--strip-provenance runs on its own: it cannot be combined with a --missing-* mode, --repair-pdf or --validate"))
 			}

@@ -22,6 +22,7 @@ import (
 
 	"zotio/internal/client"
 	"zotio/internal/cliutil"
+	"zotio/internal/config"
 	"zotio/internal/connector"
 	"zotio/internal/mutation"
 	"zotio/internal/store"
@@ -117,6 +118,11 @@ names each create's destination.`,
 			}
 			if flags.via == "connector" && attachMode != "stored" && !fetchPDF && importApplyWritesThroughWeb(m, attachMode) {
 				return usageErr(fmt.Errorf("--via connector: import apply creates items without a stored file, and attaches linked files, through the Web API only; use --attach-mode stored or --fetch-pdf for the desktop connector, or --via web"))
+			}
+			if attachMode == "linked-file" && importApplyWritesThroughWeb(m, attachMode) {
+				if err := refuseGroupLinkedFile(flags); err != nil {
+					return err
+				}
 			}
 			defaultCollection := strings.TrimSpace(flagCollection)
 			if defaultCollection == "" {
@@ -996,6 +1002,9 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 							}
 							return "failed", nil, err
 						}
+						if res.Via == "web" && res.WebKey != "" {
+							landed = []mutation.Change{{Field: "item", Add: item}}
+						}
 						switch res.Via {
 						case "connector":
 							conn, err := flags.newConnector()
@@ -1057,6 +1066,9 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 							connectorCollectionKeyFromItem(item) != "" || strings.TrimSpace(flags.connectorTarget) != "",
 						)
 						resolverCreate = created
+						if created.Via == "web" && created.WebKey != "" {
+							landed = []mutation.Change{{Field: "item", Add: item}}
+						}
 						return singleItemCreateApplyResult(resolverCreate, createErr, entryTitle)
 					}
 					if writeClient == nil {
@@ -1069,7 +1081,13 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 					if err := validateItemFields(tmpl, item); err != nil {
 						return "failed", nil, err
 					}
-
+					if attachMode == "linked-file" && entryPath != "" {
+						// Checked first: a missing file must not leave an item
+						// without it, or an attachment that points nowhere.
+						if _, err := newLinkedFileRequest("", entryPath, ""); err != nil {
+							return "failed", nil, err
+						}
+					}
 					createdKey, conflict, err := postImportApplyParent(writeClient, flags, writeToken, entryNumber, entryTitle, item)
 					if err != nil {
 						if conflict != nil {
@@ -1077,7 +1095,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 						}
 						return "failed", nil, err
 					}
-					landed = append([]mutation.Change{{Field: "item", Add: item}}, changes[1:]...)
+					landed = []mutation.Change{{Field: "item", Add: item}}
 					// "key" is what the engine adopts as the journaled key, so
 					// `journal undo` can trash this item.
 					detail := map[string]any{"key": createdKey, "parent_key": createdKey}
@@ -1711,10 +1729,25 @@ func importApplyEntryTitle(entry importManifestEntry, item map[string]any) strin
 // carries a deterministic write token whose ambiguous or 412 answer is
 // reconciled against the parent's children. Re-applying a manifest therefore
 // never stacks a second child on the same file.
-func attachImportLinkedFile(c *client.Client, parentKey, absPath string, flags *rootFlags) (string, bool, error) {
-	return ensureLinkedAttachment(c, storedUploadRequest{
-		ParentKey: parentKey, Path: absPath, Title: filepath.Base(absPath), ContentType: "application/pdf",
-	}, flags)
+func attachImportLinkedFile(c *client.Client, parentKey, path string, flags *rootFlags) (string, bool, error) {
+	req, err := newLinkedFileRequest(parentKey, path, filepath.Base(path))
+	if err != nil {
+		return "", false, err
+	}
+	return ensureLinkedAttachment(c, req, flags)
+}
+
+// refuseGroupLinkedFile refuses a linked file for a group library, which
+// Zotero allows in My Library only.
+func refuseGroupLinkedFile(flags *rootFlags) error {
+	cfg, err := config.Load(flags.configPath)
+	if err != nil {
+		return configErr(err)
+	}
+	if writeGroupID(cfg, flags.group) != "" {
+		return usageErr(fmt.Errorf("--attach-mode linked-file: Zotero allows linked files in My Library only, not in a group library"))
+	}
+	return nil
 }
 
 // Extract the created item key from Zotero batch-create responses.
