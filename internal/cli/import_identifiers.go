@@ -499,7 +499,7 @@ func fetchOpenLibraryItem(cmd *cobra.Command, timeout time.Duration, isbn string
 // Convert an Open Library book record into a Zotero book map.
 func openLibraryItemFromData(rec map[string]any, isbn string) map[string]any {
 	item := map[string]any{"itemType": "book", "ISBN": isbn}
-	if title := importIdentifierString(rec["title"]); title != "" {
+	if title := joinSubtitle(importIdentifierString(rec["title"]), importIdentifierString(rec["subtitle"])); title != "" {
 		item["title"] = title
 	}
 	if creators := importIdentifierCreators(rec["authors"]); len(creators) > 0 {

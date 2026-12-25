@@ -74,6 +74,7 @@ const enrichArXivDOIPrefix = "10.48550/"
 //	10.48550   arXiv                              any suffix
 //	10.1101    bioRxiv/medRxiv, shared with       YYYY.MM.DD.NNNNNN or the older
 //	           Cold Spring Harbor journals        all-digit NNNNNN, optional vN
+//	10.64898   bioRxiv/medRxiv since 2025-12      as 10.1101
 //	10.31219   OSF Preprints                      any suffix
 //	10.31234   PsyArXiv (OSF)                     any suffix
 //	10.31235   SocArXiv (OSF)                     any suffix
@@ -90,6 +91,7 @@ var enrichPreprintDOIForms = []struct {
 }{
 	{enrichArXivDOIPrefix, nil},
 	{"10.1101/", regexp.MustCompile(`^(\d{4}\.\d{2}\.\d{2}\.\d{6,}|\d{6,})(v\d+)?$`)},
+	{"10.64898/", regexp.MustCompile(`^(\d{4}\.\d{2}\.\d{2}\.\d{6,}|\d{6,})(v\d+)?$`)},
 	{"10.31219/", nil},
 	{"10.31234/", nil},
 	{"10.31235/", nil},
@@ -116,13 +118,19 @@ func enrichIsPreprintDOI(doi string) bool {
 // The first author is either a structured family name (CrossRef) or a
 // single-field display name (OpenAlex, Semantic Scholar).
 type enrichCandidate struct {
-	DOI        string `json:"doi"`
-	Title      string `json:"title"`
-	Family     string `json:"family,omitempty"`
-	AuthorName string `json:"author_name,omitempty"`
-	Year       int    `json:"year,omitempty"`
-	WorkType   string `json:"work_type,omitempty"` // canonical; "" is unknown
-	RawType    string `json:"raw_type,omitempty"`  // the provider's own label, for messages
+	DOI        string   `json:"doi"`
+	Title      string   `json:"title"`
+	AltTitles  []string `json:"alt_titles,omitempty"` // translations, or the title with its subtitle
+	Family     string   `json:"family,omitempty"`
+	AuthorName string   `json:"author_name,omitempty"`
+	Year       int      `json:"year,omitempty"`
+	WorkType   string   `json:"work_type,omitempty"` // canonical; "" is unknown
+	RawType    string   `json:"raw_type,omitempty"`  // the provider's own label, for messages
+}
+
+// hasTitle reports whether one of the candidate's titles has the key want.
+func (c enrichCandidate) hasTitle(want string, key func(string) string) bool {
+	return key(c.Title) == want || slices.ContainsFunc(c.AltTitles, func(title string) bool { return key(title) == want })
 }
 
 // enrichPassing is a candidate that passed every guard. full reports that
@@ -203,7 +211,8 @@ var enrichTitleMarkupRE = regexp.MustCompile(`</?[A-Za-z][A-Za-z0-9:._-]*(\s[^<>
 // enrichPlainTitle is the text a title stands for: providers send markup tags
 // and HTML entities, and either side can hold decomposed (NFD) letters.
 func enrichPlainTitle(title string) string {
-	return norm.NFC.String(html.UnescapeString(enrichTitleMarkupRE.ReplaceAllString(title, "")))
+	// Some providers escape the markup too: "&lt;i&gt;Drosophila&lt;/i&gt;".
+	return norm.NFC.String(html.UnescapeString(enrichTitleMarkupRE.ReplaceAllString(html.UnescapeString(title), "")))
 }
 
 // enrichTitleWords splits a lowercased title on everything that is not a
@@ -248,7 +257,7 @@ func matchEnrichCandidates(data map[string]any, provider string, candidates []en
 		if c.DOI == "" {
 			continue
 		}
-		if got := enrichTitleKey(c.Title, mode); got != "" && got == want {
+		if c.hasTitle(want, func(title string) string { return enrichTitleKey(title, mode) }) {
 			titled = append(titled, c)
 		}
 	}
@@ -499,8 +508,18 @@ func enrichAllNameWords(name string) []string {
 		}
 	}
 	flush()
+	// "Smith, Jr." and "John Smith III": providers keep the suffix elsewhere.
+	if n := len(words); n > 1 && enrichNameSuffixes[words[n-1]] {
+		words = words[:n-1]
+	}
 	return words
 }
+
+// enrichDisplaySuffixRE is a suffix at the end of a display name, where its
+// comma does not follow a family name: "John Smith, Jr.".
+var enrichDisplaySuffixRE = regexp.MustCompile(`(?i),?\s+(?:jr|sr|iii|iv)\.?\s*$`)
+
+var enrichNameSuffixes = map[string]bool{"jr": true, "sr": true, "iii": true, "iv": true}
 
 // enrichFamilyWords is a structured family name's words. A one-character
 // structured family name (王, 李) is a name and counts as evidence.
@@ -529,6 +548,7 @@ func enrichIsHan(word string) bool {
 // initial in that place. A display name written in Han characters without
 // spaces ("王小明") carries the family at its start or end.
 func enrichDisplayHasFamily(display string, family []string) (known, agree bool) {
+	display = enrichDisplaySuffixRE.ReplaceAllString(display, "")
 	if before, _, found := strings.Cut(display, ","); found {
 		words := enrichNameWords(before)
 		if len(words) == 0 || enrichIsInitial(words) {
@@ -557,6 +577,7 @@ func enrichDisplayHasFamily(display string, family []string) (known, agree bool)
 // family words: the words after and before a comma, else all but the last
 // word and the last word. family is nil when there is none or only an initial.
 func enrichDisplayName(display string) (given, family []string) {
+	display = enrichDisplaySuffixRE.ReplaceAllString(display, "")
 	if before, after, found := strings.Cut(display, ","); found {
 		given, family = enrichNameWords(after), enrichNameWords(before)
 	} else if words := enrichNameWords(display); len(words) > 0 {
@@ -689,7 +710,7 @@ func enrichHasTitleMatch(data map[string]any, candidates []enrichCandidate) bool
 		return false
 	}
 	for _, c := range candidates {
-		if c.DOI != "" && normalizeTitleForMatch(c.Title) == want {
+		if c.DOI != "" && c.hasTitle(want, normalizeTitleForMatch) {
 			return true
 		}
 	}

@@ -378,3 +378,26 @@ func TestImportDiscoverDiscoverMixedDirectionFailuresCountDistinctItems(t *testi
 		t.Fatalf("sources=%+v, want three failed directions and one successful direction", report.Summary.Sources)
 	}
 }
+
+// A search that OpenAlex ended early is not cached, does not stop the paging,
+// and marks the source as truncated.
+func TestOpenAlexCitingWorksTimedOutPage(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.URL.Query().Get("cursor") == "*" {
+			_, _ = w.Write([]byte(`{"meta":{"timed_out":true,"next_cursor":"n"},"results":[{"id":"W1","doi":"10.1/a"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"meta":{},"results":[{"id":"W2","doi":"10.1/b"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	withBase(t, &enrichOpenAlexBase, srv.URL)
+	dois, truncated, err := fetchOpenAlexCitingWorkDOIs(context.Background(), srv.Client(), "W9", nil)
+	if err != nil || !truncated || len(dois) != 2 || requests != 2 {
+		t.Fatalf("dois = %v, truncated = %v, err = %v after %d requests; want both pages and truncated", dois, truncated, err, requests)
+	}
+	if page := (&openAlexWorksPageResponse{Meta: openAlexMeta{TimedOut: true}}); !page.incomplete() {
+		t.Error("a timed-out page may be cached")
+	}
+}
