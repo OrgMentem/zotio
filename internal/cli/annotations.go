@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -126,21 +127,32 @@ func (r *annotationReader) observe(prov DataProvenance) error {
 	}
 	// Reads that started before the pin can still disagree.
 	if prov.Source != r.prov.Source {
-		return preconditionErr(errors.New("Zotero's API became unreachable during the read, and the mirror does not continue it; rerun, or use --data-source local"))
+		return errSourceChanged()
 	}
 	return nil
 }
 
 // pinDataSource holds the later reads of one answer to the source that served
 // the first. Mirror rows and offsets do not continue live ones, so under
-// --data-source auto a later read must fail rather than fall back.
+// --data-source auto a mirror answer pins the mirror. A live one stays in auto,
+// which keeps refreshing the mirror, and the caller refuses a later fallback
+// (errSourceChanged).
 func pinDataSource(flags *rootFlags, source string) *rootFlags {
 	if flags.dataSource != "auto" {
 		return flags
 	}
 	pinned := *flags
-	pinned.dataSource = source
+	if source == "local" {
+		pinned.dataSource = source
+	} else {
+		// The fallback is refused, so its note would mislead.
+		pinned.quiet = true
+	}
 	return &pinned
+}
+
+func errSourceChanged() error {
+	return preconditionErr(errors.New("Zotero's API became unreachable during the read, and the mirror does not continue it; rerun, or use --data-source local"))
 }
 
 // provenance reports where the answer came from. A run that read nothing
@@ -164,12 +176,39 @@ func (r *annotationReader) get(ctx context.Context, resourceType, path string, p
 	return data, r.observe(prov)
 }
 
+// fetchAll reads a list page by page, up to maxItems (0 for all). A page from
+// another source than the run's first read is refused at once: its offsets do
+// not continue the earlier pages.
 func (r *annotationReader) fetchAll(ctx context.Context, path string, params map[string]string, maxItems int) ([]map[string]any, error) {
-	items, prov, err := fetchResolvedZoteroItems(ctx, r.c, r.current(), path, params, maxItems)
-	if err != nil {
-		return nil, err
+	all := make([]map[string]any, 0)
+	for maxItems == 0 || len(all) < maxItems {
+		pageSize := 100
+		if maxItems > 0 {
+			pageSize = min(pageSize, maxItems-len(all))
+		}
+		pageParams := cloneStringMap(params)
+		pageParams["limit"] = strconv.Itoa(pageSize)
+		pageParams["start"] = strconv.Itoa(len(all))
+		data, prov, err := resolveRead(ctx, r.c, r.current(), "items", false, path, pageParams, nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := r.observe(prov); err != nil {
+			return nil, err
+		}
+		items, err := decodeZoteroItems(data)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, items...)
+		if len(items) < pageSize {
+			break
+		}
 	}
-	return items, r.observe(prov)
+	if maxItems > 0 && len(all) > maxItems {
+		all = all[:maxItems]
+	}
+	return all, nil
 }
 
 func decodeZoteroItem(data json.RawMessage) (map[string]any, error) {

@@ -447,6 +447,19 @@ func TestAnnotationsExportCompactKeepsAnnotations(t *testing.T) {
 	}
 }
 
+// markItemsMirrorSynced records the completed items sync that local lists need.
+func markItemsMirrorSynced(t *testing.T) {
+	t.Helper()
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	err = db.SaveSyncState("items", "", 3)
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatalf("record items sync: %v / %v", err, closeErr)
+	}
+}
+
 // The mirror's meta.numChildren stays at its old value until the item itself
 // changes, so it must not decide whether the mirrored children are read.
 func TestAnnotationsExportLocalIgnoresStaleChildCount(t *testing.T) {
@@ -456,6 +469,7 @@ func TestAnnotationsExportLocalIgnoresStaleChildCount(t *testing.T) {
 		json.RawMessage(`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","contentType":"application/pdf","parentItem":"PAPR2345"}}`),
 		json.RawMessage(`{"key":"ANNA2345","data":{"key":"ANNA2345","itemType":"annotation","parentItem":"PDFA2345","annotationText":"new highlight"}}`),
 	})
+	markItemsMirrorSynced(t)
 	out, err := runAnnotationsExportTest(t, &rootFlags{asJSON: true, dataSource: "local"}, "--scope", "item:PAPR2345")
 	if err != nil {
 		t.Fatalf("annotations export: %v", err)
@@ -520,6 +534,7 @@ func TestAnnotationsExportQueryScopeSelectsTopLevelItems(t *testing.T) {
 		t.Fatalf("seed collections: %v / %v", err, closeErr)
 	}
 
+	markItemsMirrorSynced(t)
 	out, err := runAnnotationsExportTest(t, &rootFlags{asJSON: true, dataSource: "local"}, "--scope", "query:psychology")
 	if err != nil {
 		t.Fatalf("annotations export: %v", err)
@@ -737,5 +752,26 @@ func TestAnnotationsExportNamesTrashedOwner(t *testing.T) {
 	}
 	if !strings.Contains(out, "Trashed Paper") {
 		t.Fatalf("output = %s, want the trashed owner's title", out)
+	}
+}
+
+// Every live read under --data-source auto refreshes the mirror, which a later
+// local search reads; pinning the source must not stop that.
+func TestAnnotationsExportAutoRefreshesMirror(t *testing.T) {
+	annotationsExportTestServer(t)
+	seedAnnotationSearchStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"SEED2345","data":{"key":"SEED2345","itemType":"book"}}`),
+	})
+	if _, err := runAnnotationsExportTest(t, &rootFlags{asJSON: true, dataSource: "auto", noCache: true}, "--collection", "CDEF2345"); err != nil {
+		t.Fatalf("annotations export: %v", err)
+	}
+	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer db.Close()
+	// ANN1 arrives with the last read of the walk.
+	if _, err := db.GetContext(context.Background(), "items", "ANN1"); err != nil {
+		t.Fatalf("mirror lacks the exported annotation: %v", err)
 	}
 }
