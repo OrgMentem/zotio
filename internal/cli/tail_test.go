@@ -734,3 +734,33 @@ func TestTailRefusesDesktopTags(t *testing.T) {
 		t.Errorf("err = %v (exit %d), want exit 9", err, ExitCode(err))
 	}
 }
+
+// Zotero 10 counts versions from 0 again, so a cursor from an older Zotero
+// would hide every later change.
+func TestTailStartsAgainWhenTheVersionGoesBack(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Last-Modified-Version", "7")
+		if r.URL.Query().Get("since") != "" {
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
+		_, _ = io.WriteString(w, `[{"key":"ABCD2345","version":7}]`)
+	}))
+	defer srv.Close()
+	c := client.New(&config.Config{BaseURL: srv.URL}, 5*time.Second, 0)
+	c.NoCache = true
+	db := tailTestStore(t)
+	if err := db.SaveLibraryVersion("tail:items", srv.URL, 12705); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if _, err := emitChangesWithHook(context.Background(), c, db, "items", "/items", DeliverSink{Scheme: "stdout"}, &out, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "ABCD2345") {
+		t.Errorf("events = %q, want the current item", out.String())
+	}
+	if cursor, err := db.GetLibraryVersion("tail:items", srv.URL); err != nil || cursor != 7 {
+		t.Errorf("cursor = %d, %v; want 7", cursor, err)
+	}
+}
