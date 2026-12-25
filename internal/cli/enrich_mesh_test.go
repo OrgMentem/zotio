@@ -597,3 +597,31 @@ func TestItemsEnrichNamesWhatTheLimitLeftOut(t *testing.T) {
 		}
 	}
 }
+
+// The default limit is for a run over the whole library, not for a cohort that
+// the caller named.
+func TestItemsEnrichTakesANamedCohortWhole(t *testing.T) {
+	stub := newPubMedStub(t)
+	stub.efetch["111"] = meshArticleXML("111", "", "Humans")
+	var items, keys []string
+	for i := range 30 {
+		key := batchTestKey(i)
+		keys = append(keys, key)
+		items = append(items, fmt.Sprintf(`{"key":%q,"version":4,"data":{"key":%q,"itemType":"journalArticle","title":"T","PMID":"111","tags":[]}}`, key, key))
+	}
+	seedMeshStore(t, items...)
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{
+		{nil, 25},
+		{[]string{"--scope", "library"}, 25},
+		{[]string{"--keys", strings.Join(keys, ",")}, 30},
+		{[]string{"--keys", strings.Join(keys, ","), "--limit", "10"}, 10},
+	} {
+		env, err := runMeshEnrich(t, &rootFlags{asJSON: true, maxChanges: -1}, append([]string{"--missing-mesh"}, tc.args...)...)
+		if err != nil || len(env.Plan.Operations) != tc.want {
+			t.Errorf("%v: %d operations, err = %v; want %d", tc.args, len(env.Plan.Operations), err, tc.want)
+		}
+	}
+}
