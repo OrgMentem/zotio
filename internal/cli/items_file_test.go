@@ -158,7 +158,7 @@ func TestItemsFileTransientFailureSurfacesError(t *testing.T) {
 		p := r.URL.Path
 		switch {
 		case strings.HasSuffix(p, "/items/PARENT/file/view/url"):
-			http.Error(w, "not an attachment", http.StatusNotFound)
+			http.Error(w, "Not a file attachment: PARENT", http.StatusBadRequest)
 		case strings.HasSuffix(p, "/items/PARENT"):
 			_, _ = io.WriteString(w, `{"key":"PARENT"}`)
 		case strings.HasSuffix(p, "/items/PARENT/children"):
