@@ -145,7 +145,7 @@ func TestItemsCreateReportsBatchWriteFailures(t *testing.T) {
 	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
 
 	env, err := runKeyed(t, newItemsCreateCmd(&rootFlags{asJSON: true, yes: true, maxChanges: -1}), "",
-		"--items", `[{"title":"x"},{"title":"y"},{"title":"z"}]`)
+		"--items", `[{"itemType":"book","title":"x"},{"itemType":"book","title":"y"},{"itemType":"book","title":"z"}]`)
 	if err == nil || ExitCode(err) != 1 {
 		t.Fatalf("items create error = %v, exit=%d; want exit 1 after every item failed", err, ExitCode(err))
 	}
@@ -169,9 +169,9 @@ func TestItemsCreateReportsBatchWriteFailures(t *testing.T) {
 // be journaled, with an accurate applied/failed split.
 func TestItemsCreatePartialBatchIsJournaled(t *testing.T) {
 	runPartialBatchJournalingCase(t, "items create", newItemsCreateCmd,
-		[]string{"--items", `[{"itemType":"journalArticle","title":"a"},{"title":"b"},{"itemType":"journalArticle","title":"c"}]`},
+		[]string{"--items", `[{"itemType":"journalArticle","title":"a"},{"itemType":"bogus","title":"b"},{"itemType":"journalArticle","title":"c"}]`},
 		"",
-		`{"success":{"0":"K1","2":"K3"},"successful":{},"unchanged":{},"failed":{"1":{"code":400,"message":"itemType is required"}}}`)
+		`{"success":{"0":"K1","2":"K3"},"successful":{},"unchanged":{},"failed":{"1":{"code":400,"message":"not a valid item type"}}}`)
 }
 
 // TestItemsCreateReadsStdinFromCommandReader guards the MCP stdin-hijack fix:
