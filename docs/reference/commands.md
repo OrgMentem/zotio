@@ -2029,6 +2029,10 @@ Each switch between keyed and unkeyed items starts a request, so group keyed ite
 For a Zotero API object, this command uses the data object and requires any outer key to match data.key.
 Before creating items from an export, remove version fields from the data objects; only keyed items may specify numeric zero.
 
+Zotero stores the tags of an item saved through the desktop connector as
+automatic tags, and drops them when it is set not to tag items automatically.
+Use --via web to keep manual tags.
+
 This command shares one connector session across the invocation when routed
 through --via connector; the Zotero desktop surfaces its own progress UI and
 zotio cannot dismiss it — no connector endpoint closes or completes a save
@@ -2506,6 +2510,10 @@ Create a schema-validated item from Zotero's blank item template.
 Fields are checked against the item type's template before anything is sent.
 The item previews by default and is created only under --yes; --dry-run always
 wins over --yes.
+
+Zotero stores the tags of an item saved through the desktop connector as
+automatic tags, and drops them when it is set not to tag items automatically.
+Use --via web to keep manual tags.
 
 ```
 zotio items new --item-type <type> [flags]
@@ -2987,6 +2995,7 @@ Undo leaves a created item live if it has children that do not belong to the run
 
 What it reverses:
   - tag and collection additions and removals: each one is inverted
+  - tag renames: each item gets back the tags the rename changed
   - field changes whose previous value the run captured while it wrote (an
     enrichment's DOI or abstract, a line it appended to Extra): the field is
     restored, and a field you edited since is left as it is
@@ -2997,8 +3006,7 @@ What it reverses:
     items (items restore) are trashed again
 
 What it refuses, and reports in "refused": field overwrites with no captured
-previous value, merges, permanent deletes, renames that replace one tag or collection
-with another, and creates whose Zotero key was not recorded. A refusal changes
+previous value, merges, permanent deletes, creator renames, and creates whose Zotero key was not recorded. A refusal changes
 nothing, so review the entry with "journal show &lt;run-id&gt;" before you rely on a
 full reversal.
 
