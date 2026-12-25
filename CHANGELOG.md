@@ -865,8 +865,8 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **`items create` over Zotero desktop finds the keys of all items of a large batch.**
   Items past the 50 newest waited 30 seconds each and got no key.
 
-- **`items restore` warns when a restored note or attachment still lies under a parent
-  in the trash.**
+- **`items restore` and `journal undo` warn when a restored item still lies under a
+  parent in the trash**, because emptying the trash destroys it.
 
 - **The preprint checks use only an item's own arXiv ID**, not one that Extra mentions in
   a sentence. This holds for `items preprint-check`, its `fix` and the preprint watch.
@@ -875,8 +875,9 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   `tags delete` warn, `journal undo` leaves created items in place, and
   `items trash empty` refuses (exit 9).
 
-- **Nothing is filed into a collection in the trash.** `items move`, `items create` and
-  `items new` refuse it, and `items update` refuses a parent in the trash.
+- **Nothing is filed into a collection in the trash.** `items move`, `items create`,
+  `items new`, `items update`, `searches materialize` and the import commands refuse it.
+  `items update` also refuses a parent in the trash.
 
 - **`items duplicates resolve` keeps a tag manual** when either copy had it as a manual
   tag.
@@ -887,8 +888,8 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   tag that it left because someone changed it since the run, and says plainly that a
   merge that stopped part way cannot be undone.
 
-- **`items create` and `items new` warn about tags sent through Zotero desktop**, which
-  stores them as automatic tags or drops them.
+- **Creates warn about manual tags sent through Zotero desktop**, which stores them as
+  automatic tags or drops them: `items create`, `items new` and `import apply`.
 
 - **Smaller fixes.** `tags audit fix` plans with one read of the mirror.
   `creators rename` and `creators audit fix` accept a scope of more than 32,766 items.
