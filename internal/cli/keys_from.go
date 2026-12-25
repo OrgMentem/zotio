@@ -5,7 +5,9 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,7 +22,7 @@ func (e resolveKeysError) Error() string { return string(e) }
 // file or '-' for stdin; lines or JSON). Every key must have Zotero's key
 // shape; the first bad one is a usage error (exit 2) naming it, and for a line
 // file the line it sits on.
-func resolveKeys(args []string, keysFrom string, stdin io.Reader) ([]string, error) {
+func resolveKeys(ctx context.Context, args []string, keysFrom string, stdin io.Reader) ([]string, error) {
 	if len(args) > 0 && keysFrom != "" {
 		return nil, usageErr(resolveKeysError("--keys-from cannot be combined with positional keys"))
 	}
@@ -58,8 +60,11 @@ func resolveKeys(args []string, keysFrom string, stdin io.Reader) ([]string, err
 		return keys, nil
 	}
 
-	data, err := readKeysInput(keysFrom, stdin)
+	data, err := readKeysInput(ctx, keysFrom, stdin)
 	if err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return nil, err
+		}
 		return nil, usageErr(err)
 	}
 
@@ -80,14 +85,14 @@ func resolveKeys(args []string, keysFrom string, stdin io.Reader) ([]string, err
 	return keys, nil
 }
 
-func readKeysInput(keysFrom string, stdin io.Reader) ([]byte, error) {
+func readKeysInput(ctx context.Context, keysFrom string, stdin io.Reader) ([]byte, error) {
 	var data []byte
 	var err error
 	switch {
 	case keysFrom != "-":
 		data, err = os.ReadFile(keysFrom)
 	case stdin != nil:
-		data, err = io.ReadAll(stdin)
+		data, err = readAllContext(ctx, stdin)
 	}
 	// Windows PowerShell writes a UTF-8 byte order mark before the first key.
 	return bytes.TrimPrefix(data, []byte("\ufeff")), err
@@ -196,9 +201,9 @@ func addJSONKeyEntry(entry json.RawMessage, addKey func(string), allowMissing bo
 // has validated their shape before RunE, so they are taken as given and only
 // de-duplicated. --keys-from input, the mix with positionals and the empty list
 // still go through resolveKeys.
-func resolveTrashKeys(args []string, keysFrom string, stdin io.Reader) ([]string, error) {
+func resolveTrashKeys(ctx context.Context, args []string, keysFrom string, stdin io.Reader) ([]string, error) {
 	if keysFrom != "" || len(args) == 0 {
-		return resolveKeys(args, keysFrom, stdin)
+		return resolveKeys(ctx, args, keysFrom, stdin)
 	}
 	seen := make(map[string]struct{}, len(args))
 	keys := make([]string, 0, len(args))

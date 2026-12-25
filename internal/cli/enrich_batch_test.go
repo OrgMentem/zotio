@@ -300,7 +300,7 @@ func TestRepairPDFFindingsKeepsOnlyRepairs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, err := resolveKeys(nil, "-", bytes.NewReader(data))
+	keys, err := resolveKeys(t.Context(), nil, "-", bytes.NewReader(data))
 	if err != nil || !slices.Equal(keys, []string{"CCCCCCCC"}) {
 		t.Fatalf("keys = %v, err = %v; want only the repairable item", keys, err)
 	}

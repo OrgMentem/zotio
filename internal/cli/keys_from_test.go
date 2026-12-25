@@ -4,12 +4,16 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolveKeys(t *testing.T) {
@@ -126,7 +130,7 @@ func TestResolveKeys(t *testing.T) {
 				stdinPtr = tt.stdin
 			}
 
-			got, err := resolveKeys(tt.args, keysFrom, stdinPtr)
+			got, err := resolveKeys(context.Background(), tt.args, keysFrom, stdinPtr)
 			if tt.wantErr != "" {
 				if err == nil {
 					t.Fatalf("resolveKeys error = nil, want %q", tt.wantErr)
@@ -200,7 +204,7 @@ func TestResolveKeysFromJSONContracts(t *testing.T) {
 
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := resolveKeys(nil, "-", strings.NewReader(tt.input))
+			got, err := resolveKeys(context.Background(), nil, "-", strings.NewReader(tt.input))
 			if tt.wantErr != "" {
 				if err == nil {
 					t.Fatalf("resolveKeys error = nil, want %q", tt.wantErr)
@@ -253,12 +257,33 @@ func TestResolveKeysFromFindingsReportPipe(t *testing.T) {
 		t.Fatalf("unmarshal FindingsReport: %v", err)
 	}
 
-	got, err := resolveKeys(nil, "-", bytes.NewReader(data))
+	got, err := resolveKeys(context.Background(), nil, "-", bytes.NewReader(data))
 	if err != nil {
 		t.Fatalf("resolveKeys error = %v", err)
 	}
 	want := []string{"KEYAAAA2", "KEYAAAA3"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("resolveKeys = %#v, want %#v", got, want)
+	}
+}
+
+// --keys-from - typed without a pipe waits for input; Ctrl-C must end it.
+func TestResolveKeysStopsReadingOnCancel(t *testing.T) {
+	stdin, producer := io.Pipe()
+	defer producer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := resolveKeys(ctx, nil, "-", stdin)
+		done <- err
+	}()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("error = %v, want the cancellation", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still reading stdin after the cancellation")
 	}
 }

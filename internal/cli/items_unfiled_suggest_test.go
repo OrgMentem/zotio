@@ -153,7 +153,7 @@ func TestItemsUnfiledSuggestRanksAndExplainsCollections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, err := resolveKeys(nil, "-", bytes.NewReader(pipe))
+	keys, err := resolveKeys(context.Background(), nil, "-", bytes.NewReader(pipe))
 	if err != nil || !reflect.DeepEqual(keys, []string{"UAAA2345"}) {
 		t.Fatalf("move --keys-from pipe: %v, %v", keys, err)
 	}

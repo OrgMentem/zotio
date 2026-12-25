@@ -94,7 +94,7 @@ func readingListWriteAnnotations() map[string]string {
 }
 
 func runReadingListTransition(cmd *cobra.Command, flags *rootFlags, keysFrom string, args []string, transition readingListTransition) error {
-	keys, err := resolveKeys(args, keysFrom, cmd.InOrStdin())
+	keys, err := resolveKeys(commandContext(cmd), args, keysFrom, cmd.InOrStdin())
 	if err != nil {
 		return usageErr(err)
 	}
