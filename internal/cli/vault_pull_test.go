@@ -84,7 +84,7 @@ func TestPushPullKeepsCodeAsTyped(t *testing.T) {
 		"use `vector<int>` and ``a ` <b>`` here",
 		"```cpp\nif (a <b && c) x = \"&copy;\";\n\ny <z\n```\n\nprose &lt;i>",
 		"~~~\n<p>\n~~~",
-		"- item\n\n  ```\n  a <b\n  ```",
+		"- **a** (b): `<c>`, then `d <e`\n\n```\n  ``x``\n<f\n```",
 		"typed `&lt;` and\n\n```\n&amp;lt;\n```",
 	} {
 		got, err := htmlNoteToMarkdown(markdownToNoteHTML("k", md))
@@ -123,6 +123,19 @@ func TestHTMLNoteToMarkdownNeverExposesMarkupOutsideCode(t *testing.T) {
 		"[a](\n`) <img> `",
 		"[[a`]] <img> `",
 		"| a ` | ` <img> ` |",
+		"a `\n\u2003\nb ` <img> `",
+		"a `\n\u3000\nb ` <img> `",
+		"```\n```\u2003\n```\n<img>\n```",
+		"```\n  ```\n<img>\n```",
+		"[`]: /u\n\n[foo][`] `b` <img> `",
+		"[^`]: d\n\n[^`] `b` <img> `",
+		"https://a.b/` `b` <img> `",
+		"www.a.b` `b` <img> `",
+		"WWW.a`b` <img> `",
+		"$$ $ $$ $\n` $ ` $ `\n` <img> `",
+		"a@b.c` `b` <img> `",
+		"[a]:\n```\n<img>\n```",
+		"[^1]: \n~~~\n<img>\n~~~",
 	} {
 		escaped := html.EscapeString(md)
 		got, err := htmlNoteToMarkdown("<h1>Obsidian notes — k</h1><p>" + escaped + "</p>")
