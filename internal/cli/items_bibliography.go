@@ -376,11 +376,17 @@ func bibliographyStyleLabel(style string) string {
 	return style
 }
 
+// printRawTextOutput prints text as it is. Only a terminal gets it without the
+// control characters that library text could use to drive it.
 func printRawTextOutput(cmd *cobra.Command, flags *rootFlags, text string) error {
 	if flags != nil && flags.quiet {
 		return nil
 	}
-	_, err := fmt.Fprint(cmd.OutOrStdout(), text)
+	out := cmd.OutOrStdout()
+	if isTerminal(out) {
+		text = sanitizeErrorForTerminal(normalizeNewlines(text))
+	}
+	_, err := fmt.Fprint(out, text)
 	return err
 }
 

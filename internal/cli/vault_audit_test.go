@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"zotio/internal/store"
+
+	"github.com/spf13/cobra"
 )
 
 func seedVaultAuditStore(t *testing.T) {
@@ -160,6 +162,29 @@ func TestVaultAuditStaleComparesChildNoteVersion(t *testing.T) {
 	for _, f := range report.Findings {
 		if f.Evidence["issue"] == vaultAuditIssueStale && f.Title != "advanced.md" {
 			t.Fatalf("stale finding on %q, want advanced.md", f.Title)
+		}
+	}
+}
+
+// A shared vault can hold a file whose name carries terminal escapes.
+func TestVaultReportsNeutraliseFileNames(t *testing.T) {
+	const name = "a\x1b]0;x\a\nforged.md"
+	report := vaultAuditReport{Counts: newVaultAuditCounts()}
+	addVaultAuditIssue(&report, name, "ABCD2345", "orphaned")
+	for command, print := range map[string]func(*cobra.Command) error{
+		"audit": func(cmd *cobra.Command) error { return printVaultAuditReport(cmd, report, &rootFlags{}) },
+		"push": func(cmd *cobra.Command) error {
+			return printVaultWriteReport(cmd, []pushResult{{Status: "updated", File: name, Note: name}}, "v", &rootFlags{}, false, "Pushed", "Would push")
+		},
+	} {
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := print(cmd); err != nil {
+			t.Fatal(err)
+		}
+		if s := out.String(); strings.ContainsAny(s, "\x1b\a") || !strings.Contains(s, "forged.md") {
+			t.Errorf("%s printed the raw file name: %q", command, s)
 		}
 	}
 }

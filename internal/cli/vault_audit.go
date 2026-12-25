@@ -304,7 +304,7 @@ func printVaultAuditReport(cmd *cobra.Command, report vaultAuditReport, flags *r
 		if finding.ItemKey != "" {
 			line += " — " + finding.ItemKey
 		}
-		fmt.Fprintln(out, line)
+		fmt.Fprintln(out, sanitizeForTerminal(line))
 	}
 	return nil
 }
