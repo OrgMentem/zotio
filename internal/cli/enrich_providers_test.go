@@ -378,7 +378,8 @@ func TestItemsEnrichProvidersFlagValidation(t *testing.T) {
 		{"--missing-doi", "--providers", "openalex", "--no-openalex"},
 		{"--missing-subjects", "--no-openalex"},
 		{"--missing-doi", "--providers", "semantic_scholar", "--no-semantic-scholar"},
-		{"--validate", "--missing-doi", "--providers", "openalex"},
+		{"--validate", "--providers", "openalex"},
+		{"--validate", "--missing-doi"},
 	} {
 		cmd := newItemsEnrichCmd(&rootFlags{asJSON: true, maxChanges: -1})
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true

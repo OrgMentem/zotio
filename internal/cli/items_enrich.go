@@ -366,6 +366,9 @@ Providers, partial results and the lookup cache:
 			if flagStripProvenance && (flagValidate || flagMissingDOI || flagMissingAbstract || wantsPDF || flagMissingCitation || flagMissingSubjects || flagMissingMesh) {
 				return usageErr(fmt.Errorf("--strip-provenance runs on its own: it cannot be combined with a --missing-* mode, --repair-pdf or --validate"))
 			}
+			if flagValidate && (flagMissingDOI || flagMissingAbstract || wantsPDF || flagMissingCitation || flagMissingSubjects || flagMissingMesh) {
+				return usageErr(fmt.Errorf("--validate only reports: it cannot be combined with a --missing-* mode or --repair-pdf"))
+			}
 			if !flagStripProvenance && !flagValidate && !flagMissingDOI && !flagMissingAbstract && !wantsPDF && !flagMissingCitation && !flagMissingSubjects && !flagMissingMesh {
 				return usageErr(fmt.Errorf("specify at least one of --missing-doi, --missing-abstract, --missing-pdf, --repair-pdf, --missing-citation, --missing-subjects, --missing-mesh, --validate, or --strip-provenance"))
 			}
