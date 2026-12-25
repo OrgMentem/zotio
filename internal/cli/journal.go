@@ -758,8 +758,9 @@ What it reverses:
   - field changes whose previous value the run captured while it wrote (an
     enrichment's DOI or abstract, a line it appended to Extra): the field is
     restored, and a field you edited since is left as it is
-  - created items (items create, import): the recorded items are moved to the
-    Zotero trash, which is not a permanent delete; restore them from the trash
+  - created items (items create, import; not import pdf): the recorded items are
+    moved to the Zotero trash, which is not a permanent delete; restore them from
+    the trash. An item Zotero has not synced to the Web API yet stays live
   - trashed items (items delete) are restored from the trash, and restored
     items (items restore) are trashed again
 
@@ -879,6 +880,8 @@ entry it lists.`,
 						switch {
 						case errors.Is(err, errUndoChildCoverage):
 							detail = undoChildCoverageConflict(err)
+						case errors.Is(err, errUndoNotOnWritePlane):
+							detail = undoNotSyncedConflict(inv.Key)
 						case err != nil:
 							childrenNotChecked = append(childrenNotChecked, unchecked)
 						case len(blocking) > 0:
@@ -1145,6 +1148,11 @@ func (owned *journalChildOwnership) contains(parent, key string, child undoItemS
 var errUndoChildCoverage = errors.New("incomplete children scan")
 var errUndoChildUnavailable = errors.New("children read failed")
 
+// errUndoNotOnWritePlane marks a created item that this machine still mirrors
+// while the write plane does not have it: a connector create Zotero has not
+// synced yet. Undo must not call that item gone.
+var errUndoNotOnWritePlane = errors.New("the item is on this machine but not on the Zotero Web API yet; let Zotero sync, then undo the run again")
+
 // Inspect the parent and each child page on the plane that would receive the
 // inverse. A nil ownership check is only used when reversing an item restore.
 // A zero version means there is nothing to trash: the item is gone or already
@@ -1154,6 +1162,9 @@ func inspectUndoTrash(c *client.Client, path, key string, owned *journalChildOwn
 	if err != nil {
 		var apiErr *client.APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			if classifyWritePlaneAbsence(key) == absenceMirroredOnly {
+				return 0, nil, fmt.Errorf("%s: %w", key, errUndoNotOnWritePlane)
+			}
 			return 0, nil, nil
 		}
 		return 0, nil, err
@@ -1273,7 +1284,7 @@ func undoChildCoverageConflict(err error) map[string]any {
 // verified foreign child is named as such; "cannot verify" is kept for items
 // whose children could not all be read.
 func undoChildConflictSummary(conflicts []mutation.ResultItem) string {
-	var foreign []string
+	var foreign, notSynced []string
 	unverified := false
 	for _, conflict := range conflicts {
 		detail, _ := conflict.Reason.(map[string]any)
@@ -1281,11 +1292,18 @@ func undoChildConflictSummary(conflicts []mutation.ResultItem) string {
 			foreign = append(foreign, fmt.Sprintf("%s (children %s)", conflict.Key, strings.Join(keys, ", ")))
 			continue
 		}
+		if detail["code"] == undoNotSyncedCode {
+			notSynced = append(notSynced, conflict.Key)
+			continue
+		}
 		unverified = true
 	}
 	var parts []string
 	if len(foreign) > 0 {
 		parts = append(parts, "created items have children this run did not create: "+strings.Join(foreign, "; "))
+	}
+	if len(notSynced) > 0 {
+		parts = append(parts, strings.Join(notSynced, ", ")+": "+errUndoNotOnWritePlane.Error())
 	}
 	if unverified {
 		parts = append(parts, "cannot verify that all children of the created items belong to this run")
@@ -1306,18 +1324,27 @@ func patchJournalUndo(c *client.Client, path string, body map[string]any, versio
 // outcome. An unreadable or incomplete children scan is a conflict that leaves
 // the item live; any other read failure, a library redirect included, fails
 // the op.
-func undoInspectFailure(err error) (string, any, error) {
+func undoInspectFailure(key string, err error) (string, any, error) {
 	var redirect *client.LibraryRedirectError
 	if !errors.As(err, &redirect) && (errors.Is(err, errUndoChildCoverage) || errors.Is(err, errUndoChildUnavailable)) {
 		return "conflict", undoChildCoverageConflict(err), nil
 	}
+	if errors.Is(err, errUndoNotOnWritePlane) {
+		return "conflict", undoNotSyncedConflict(key), nil
+	}
 	return "failed", err.Error(), err
+}
+
+const undoNotSyncedCode = "not_on_write_plane"
+
+func undoNotSyncedConflict(key string) map[string]any {
+	return map[string]any{"code": undoNotSyncedCode, "message": fmt.Sprintf("%s: %v", key, errUndoNotOnWritePlane)}
 }
 
 func applyUndoTrash(c *client.Client, path, key string, owned *journalChildOwnership, reserve func() error) (string, any, error) {
 	version, blocking, err := inspectUndoTrash(c, path, key, owned)
 	if err != nil {
-		return undoInspectFailure(err)
+		return undoInspectFailure(key, err)
 	}
 	if version == 0 {
 		return "no_op", undoAlreadyTrashed(), nil
@@ -1455,6 +1482,8 @@ func (w *undoBatchWriter) inspect(chunk *undoBatchChunk) {
 		result := undoBatchResult{slot: -1}
 		row, found := rows[op.key]
 		switch {
+		case op.trash && !found && classifyWritePlaneAbsence(op.key) == absenceMirroredOnly:
+			result.status, result.detail = "conflict", undoNotSyncedConflict(op.key)
 		case op.trash && (!found || row.state.trashed()):
 			result.status, result.detail = "no_op", undoAlreadyTrashed()
 		case !found:
@@ -1475,7 +1504,7 @@ func (w *undoBatchWriter) inspect(chunk *undoBatchChunk) {
 				path := replacePathParam("/items/{itemKey}", "itemKey", op.key)
 				blocking, err := undoForeignChildren(w.c, path, op.key, row.state, op.owned)
 				if err != nil {
-					result.status, result.detail, result.err = undoInspectFailure(err)
+					result.status, result.detail, result.err = undoInspectFailure(op.key, err)
 					break
 				}
 				if len(blocking) > 0 {
