@@ -1115,7 +1115,7 @@ func finishScanReport(cmd *cobra.Command, results []scanResult, scanned int, dir
 	}
 	if !flags.asJSON {
 		for _, warning := range warnings {
-			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", sanitizeForTerminal(warning))
 		}
 	}
 	return degradedErr(fmt.Errorf("import scan: %d warnings; results incomplete", len(warnings)))
@@ -1140,7 +1140,7 @@ func printScanReport(cmd *cobra.Command, results []scanResult, scanned int, dir 
 		return printOutputWithFlags(cmd.OutOrStdout(), json.RawMessage(data), flags)
 	}
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "Scanned %d PDF(s) in %s: %s\n", scanned, dir, summarizeCounts(counts))
+	fmt.Fprintf(out, "Scanned %d PDF(s) in %s: %s\n", scanned, sanitizeForTerminal(dir), summarizeCounts(counts))
 	for _, r := range results {
 		line := fmt.Sprintf("  [%s] %s", r.Status, r.File)
 		switch r.Status {
@@ -1156,7 +1156,7 @@ func printScanReport(cmd *cobra.Command, results []scanResult, scanned int, dir 
 		case "unidentified":
 			line += "  (no DOI in filename or embedded metadata)"
 		}
-		fmt.Fprintln(out, line)
+		fmt.Fprintln(out, sanitizeForTerminal(line))
 	}
 	return nil
 }

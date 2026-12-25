@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"zotio/internal/store"
 )
 
@@ -942,5 +944,24 @@ func TestListPDFsSkipsAppleDoubleFiles(t *testing.T) {
 	pdfs, _, err := listPDFsLimited(dir, 0)
 	if err != nil || len(pdfs) != 1 || pdfs[0] != want {
 		t.Fatalf("pdfs = %v (err %v), want only %s", pdfs, err, want)
+	}
+}
+
+// A downloaded file chooses its own name, so the text report must not pass its
+// control bytes to the terminal.
+func TestPrintScanReportHidesControlBytes(t *testing.T) {
+	cmd := &cobra.Command{}
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	name := "a\x1b]52;c;eA==\x07\n  [new] forged.pdf"
+	err := finishScanReport(cmd, []scanResult{{File: name, Status: "new", DOI: "10.1/\x1b[2Kx"}}, 1, "/dir", []string{"reading PDF " + name}, &rootFlags{})
+	if err == nil {
+		t.Fatal("a warning must degrade the report")
+	}
+	for _, text := range []string{out.String(), errOut.String()} {
+		if strings.ContainsAny(text, "\x1b\x07") || strings.Contains(text, "\n  [new] forged") {
+			t.Fatalf("output passes control bytes: %q", text)
+		}
 	}
 }
