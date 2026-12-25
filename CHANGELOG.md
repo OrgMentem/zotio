@@ -6,6 +6,11 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ### Changed
 
+- **A `--batch` run that applied in part exits 13**, as documented, and not with the
+  class of the failed request (`items tags`, `tags delete`, `tags prune`,
+  `items enrich`, `journal undo`). A script that waits and retries on exit 7 must also
+  handle 13.
+
 - **MCP tools refuse argument names they do not read.** `command_run`,
   `workflow_submit` and `search` ignored them: a misplaced `dry-run` applied the
   workflow, and a misplaced scope widened a command to the library.
@@ -846,6 +851,19 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   in `library health` and `items audit`. A PDF without a parent item was left out, so the
   gate passed over its missing file. A `--fail-on` gate that passed before can fail, and
   `--fail-on-new` can report such a PDF as new once.
+
+- **`items create` over Zotero desktop finds the keys of all items of a large batch.**
+  Items past the 50 newest waited 30 seconds each and got no key.
+
+- **`items restore` warns when a restored note or attachment still lies under a parent
+  in the trash.**
+
+- **The preprint checks use only an item's own arXiv ID**, not one that Extra mentions in
+  a sentence. This holds for `items preprint-check`, its `fix` and the preprint watch.
+
+- **An API key that cannot read notes no longer hides them silently.** `tags rename` and
+  `tags delete` warn, `journal undo` leaves created items in place, and
+  `items trash empty` refuses (exit 9).
 
 - **A write waits for another zotio process.** A sync, a cache write or a
   permanent delete that overlapped another process's write failed at once with
