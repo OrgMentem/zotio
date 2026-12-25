@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 	"zotio/internal/store"
@@ -105,5 +106,28 @@ func TestItemsStaleCommandEnvelopeAndInvalidDays(t *testing.T) {
 	}
 	if len(envelope.Results) != 1 || envelope.Results[0].Key != "STALE_COMMAND" {
 		t.Errorf("stale command results = %v, want [STALE_COMMAND]", envelope.Results)
+	}
+}
+
+// Without statistics SQLite prefers the item-type index for a child lookup and
+// reads every attachment once per item, which is quadratic.
+func TestStaleItemsQueryLooksChildrenUpByParent(t *testing.T) {
+	db := seedStoreWithItems(t, nil)
+	query, args := staleItemsQuery(30, true, true, 0)
+	rows, err := db.QueryRaw("EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan strings.Builder
+	for _, row := range rows {
+		fmt.Fprintln(&plan, sqlStringValue(row["detail"]))
+	}
+	for _, alias := range []string{"a", "att"} {
+		if !strings.Contains(plan.String(), "SEARCH "+alias+" USING INDEX idx_resources_parent_key") {
+			t.Errorf("child %s is not looked up by parent_key:\n%s", alias, plan.String())
+		}
+	}
+	if strings.Contains(plan.String(), "idx_resources_item_type") {
+		t.Errorf("plan scans by item type:\n%s", plan.String())
 	}
 }
