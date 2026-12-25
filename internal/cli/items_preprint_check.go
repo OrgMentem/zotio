@@ -62,7 +62,11 @@ const (
 var (
 	arxivURLPattern   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])https?://(?:(?:www|export)\.)?arxiv\.org/(?:abs|pdf)/([a-z-]+/[0-9]{7}|[0-9]{4}\.[0-9]{4,5})(?:v[0-9]+)?(?:\.pdf)?(?:/?$|[?#\s\]\[(),;])`)
 	arxivExtraPattern = regexp.MustCompile(`(?i)(?:^|\s)arxiv\s*:\s*([a-z-]+/[0-9]{7}|[0-9]{4}\.[0-9]{4,5})(?:v[0-9]+)?(?:\.pdf)?(?:$|[\s\]\[(),;])`)
-	arxivVersionTail  = regexp.MustCompile(`(?i)v[0-9]+$`)
+	// arxivOwnLine is an Extra line that names the item's own record: it starts
+	// with "arXiv", plain or under a label Zotero and its translators write, or
+	// it is nothing but an arXiv link.
+	arxivOwnLine     = regexp.MustCompile(`(?i)^(?:(?:(?:number|report number|archive ?id|_?eprint|preprint)\s*:\s*)?arxiv\b|(?:url\s*:\s*)?https?://(?:(?:www|export)\.)?arxiv\.org/\S+$)`)
+	arxivVersionTail = regexp.MustCompile(`(?i)v[0-9]+$`)
 )
 
 func newItemsPreprintCheckCmd(flags *rootFlags) *cobra.Command {
@@ -94,7 +98,7 @@ func newItemsPreprintCheckCmd(flags *rootFlags) *cobra.Command {
 					if cmd.Context().Err() != nil {
 						return err
 					}
-					lookupErrors = append(lookupErrors, preprintLookupError{ItemKey: zoteroString(item, "key"), ArxivID: extractArxivID(item), Error: err.Error()})
+					lookupErrors = append(lookupErrors, preprintLookupError{ItemKey: zoteroString(item, "key"), ArxivID: ownArxivID(item), Error: err.Error()})
 					continue
 				}
 				results = append(results, result)
@@ -123,7 +127,7 @@ func newItemsPreprintCheckCmd(flags *rootFlags) *cobra.Command {
 // published-to-Finding path with a stub transport; the inter-item sleep stays
 // in the command.
 func checkPreprintCandidate(ctx context.Context, item map[string]any, httpClient *http.Client) (preprintCheckResult, error) {
-	arxivID := extractArxivID(item)
+	arxivID := ownArxivID(item)
 	result := preprintCheckResult{
 		Key:     zoteroString(item, "key"),
 		Title:   zoteroString(item, "title"),
@@ -191,7 +195,7 @@ func firstPreprintCandidates(cmd *cobra.Command, flags *rootFlags, fetch func(zo
 	}
 	checkable := 0
 	for _, item := range candidates {
-		if extractArxivID(item) != "" {
+		if ownArxivID(item) != "" {
 			checkable++
 		}
 	}
@@ -222,7 +226,7 @@ func fetchPreprintCheckFixCandidates(c zoteroGetter, limit int) ([]map[string]an
 // or it is exhausted; zero or negative means no cap.
 func fetchPreprintCheckCandidates(c zoteroGetter, limit int, requireArxivID bool) ([]map[string]any, error) {
 	const pageSize = 100
-	admit := func(item map[string]any) bool { return !requireArxivID || extractArxivID(item) != "" }
+	admit := func(item map[string]any) bool { return !requireArxivID || ownArxivID(item) != "" }
 	sources := []struct {
 		path   string
 		params map[string]string
@@ -263,7 +267,7 @@ func fetchPreprintCheckCandidates(c zoteroGetter, limit int, requireArxivID bool
 				}
 				seen[key] = true
 				candidates = append(candidates, item)
-				if extractArxivID(item) == "" {
+				if ownArxivID(item) == "" {
 					continue
 				}
 				if checkable++; checkable == limit {
@@ -278,17 +282,8 @@ func fetchPreprintCheckCandidates(c zoteroGetter, limit int, requireArxivID bool
 	return candidates, nil
 }
 
-// extractArxivID prefers an ID that names the item's own record over one that
-// Extra mentions in passing.
-func extractArxivID(item map[string]any) string {
-	if id := ownArxivID(item); id != "" {
-		return id
-	}
-	return extractArxivIDFromString(zoteroString(item, "extra"))
-}
-
-// ownArxivID returns the arXiv ID of the item itself: its URL, an Extra line
-// that starts with "arXiv:", or its archive fields. An ID inside a sentence of
+// ownArxivID returns the arXiv ID of the item itself: its URL, a line of Extra
+// that names its own record (arxivOwnLine), or its archive fields. An ID inside a sentence of
 // Extra ("Comment on arXiv:…") can belong to another paper.
 func ownArxivID(item map[string]any) string {
 	if id := extractArxivIDFromString(zoteroString(item, "url")); id != "" {
@@ -296,7 +291,7 @@ func ownArxivID(item map[string]any) string {
 	}
 	for _, line := range strings.Split(zoteroString(item, "extra"), "\n") {
 		line = strings.TrimSpace(line)
-		if len(line) > 5 && strings.EqualFold(line[:5], "arxiv") {
+		if arxivOwnLine.MatchString(line) {
 			if id := extractArxivIDFromString(line); id != "" {
 				return id
 			}

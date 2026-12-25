@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -541,5 +542,42 @@ func TestItemsPreprintCheckFixDefaultsToPreviewWithoutPatch(t *testing.T) {
 	}
 	if env.Plan.Operations[0].ExpectedVersion != 9 {
 		t.Fatalf("expected version = %d, want 9", env.Plan.Operations[0].ExpectedVersion)
+	}
+}
+
+// An ID that Extra only mentions belongs to another paper, whose DOI fix would
+// then write into this item.
+func TestOwnArxivIDIgnoresMentions(t *testing.T) {
+	for extra, want := range map[string]string{
+		"Comment on arXiv:2101.00001":                   "",
+		"Companion: https://arxiv.org/abs/2101.00001":   "",
+		"https://arxiv.org/abs/2101.00001 is the paper": "",
+		"https://arxiv.org/abs/2101.00001":              "2101.00001",
+		"arXiv: 2101.00001 [cs]":                        "2101.00001",
+		"Citation Key: x\nNumber: arXiv:2101.00001":     "2101.00001",
+		"_eprint: arXiv:2101.00001":                     "2101.00001",
+		"URL: https://arxiv.org/abs/2101.00001":         "2101.00001",
+		"See arXiv:2101.00001\narXiv:2101.00002 [stat]": "2101.00002",
+	} {
+		if got := ownArxivID(map[string]any{"itemType": "preprint", "extra": extra}); got != want {
+			t.Errorf("%q = %q, want %q", extra, got, want)
+		}
+	}
+}
+
+func TestPreprintCheckFixSkipsAMentionedPaper(t *testing.T) {
+	getter := preprintFixGetter{preprintItems: json.RawMessage(`[{
+		"key":"K0","version":1,
+		"data":{"key":"K0","title":"SSRN paper","itemType":"preprint","DOI":"","extra":"Comment on arXiv:2101.00001"}
+	}]`)}
+	withDefaultTransport(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Errorf("looked up %s", r.URL)
+		return nil, errors.New("no lookup expected")
+	}))
+	cmd := newItemsPreprintCheckFixCmd(&rootFlags{})
+	cmd.SetContext(context.Background())
+	ops, skipped, err := buildPreprintCheckFixOps(cmd, &rootFlags{timeout: time.Second}, getter, func() apiMutator { return nil }, 1)
+	if err != nil || len(ops) != 0 || len(skipped) != 1 || skipped[0].Reason != "no_arxiv_id" {
+		t.Fatalf("ops = %d, skipped = %+v, err = %v; want K0 skipped with no_arxiv_id", len(ops), skipped, err)
 	}
 }

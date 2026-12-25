@@ -352,7 +352,7 @@ func TestFetchArxivPreprintCandidatesSkipsMentionsAndPublishedItems(t *testing.T
 		if len(candidates) != 1 || zoteroString(candidates[0], "key") != "SELFDOI" {
 			t.Fatalf("%s: candidates = %v, want only SELFDOI", name, candidates)
 		}
-		if id := extractArxivID(candidates[0]); id != "2101.00002" {
+		if id := ownArxivID(candidates[0]); id != "2101.00002" {
 			t.Errorf("%s: arXiv ID = %q, want the item's own 2101.00002", name, id)
 		}
 	}

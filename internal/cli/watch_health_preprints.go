@@ -293,7 +293,7 @@ func watchPreprintCandidates(ctx context.Context, db *store.Store) ([]map[string
 		if err := json.Unmarshal(raw, &item); err != nil {
 			return nil, fmt.Errorf("parsing mirrored item: %w", err)
 		}
-		if extractArxivID(item) != "" {
+		if ownArxivID(item) != "" {
 			candidates = append(candidates, item)
 		}
 	}
@@ -357,7 +357,7 @@ func (p *watchPreprintMonitor) dueIDs(cohort []map[string]any, now time.Time) []
 	seen := map[string]bool{}
 	var due []string
 	for _, item := range cohort {
-		id := extractArxivID(item)
+		id := ownArxivID(item)
 		lower := strings.ToLower(id)
 		if seen[lower] {
 			continue
@@ -445,7 +445,7 @@ func (p *watchPreprintMonitor) check(ctx context.Context, db localQueryStore, fl
 
 	results := make([]preprintCheckResult, 0)
 	for _, item := range cohort {
-		id := extractArxivID(item)
+		id := ownArxivID(item)
 		entry, ok := p.cache.get(id)
 		if !ok || !entry.Published || watchPreprintRemediated(item, entry) {
 			continue
