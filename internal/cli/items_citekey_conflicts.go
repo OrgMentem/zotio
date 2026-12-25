@@ -24,6 +24,8 @@ type citekeyItem struct {
 	Key     string
 	Title   string
 	CiteKey string
+	// Replaces holds the keys of the items merged into this one.
+	Replaces []string
 }
 
 // citekeyAuditQuery selects every citeable item with its Better BibTeX citation
@@ -35,7 +37,8 @@ SELECT
 	id AS key,
 	json_extract(data,'$.data.title') AS title,
 	COALESCE(json_extract(data,'$.data.extra'),'') AS extra,
-	COALESCE(json_extract(data,'$.data.citationKey'),'') AS citation_key
+	COALESCE(json_extract(data,'$.data.citationKey'),'') AS citation_key,
+	CASE WHEN json_extract(data,'$.data.relations."dc:replaces"') IS NOT NULL THEN data END AS replacing
 FROM resources
 WHERE resource_type='items'
 	AND ` + store.ItemNotTrashedSQL("resources") + `
@@ -115,9 +118,36 @@ func buildCitekeyItems(rows []map[string]any) []citekeyItem {
 			Title:   sqlText(row["title"]),
 			CiteKey: resolveCiteKey(sqlText(row["citation_key"]), sqlText(row["extra"])),
 		}
+		if raw := sqlText(row["replacing"]); raw != "" {
+			item.Replaces = replacedItemKeys(json.RawMessage(raw))
+		}
 		items = append(items, item)
 	}
 	return items
+}
+
+// replacedItemKeys returns the keys that the dc:replaces links of a merged item
+// name in its own library. A merge carries older links over, so chains need no
+// walk.
+func replacedItemKeys(raw json.RawMessage) []string {
+	var item struct {
+		Data struct {
+			Relations map[string]any `json:"relations"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(raw, &item) != nil {
+		return nil
+	}
+	library := itemRelationLibrary(raw, activeGroupIDLocked())
+	var keys []string
+	for _, uri := range duplicateResolveRelationValues(item.Data.Relations["dc:replaces"]) {
+		// A library that never signed in has no ID in its rows and writes
+		// users/local/<id> into its links.
+		if ref, ok := parseZoteroItemURI(uri); ok && (ref.In(library) || library == "users/0" && strings.HasPrefix(ref.Library, "users/local/")) {
+			keys = append(keys, ref.Key)
+		}
+	}
+	return keys
 }
 
 // Keep Better BibTeX citekey resolution in one place. Better BibTeX exposes
