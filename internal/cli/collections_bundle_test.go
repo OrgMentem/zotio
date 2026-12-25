@@ -403,3 +403,10 @@ func TestCollectionsBundleUnknownCollectionIsNotFound(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectionsBundleBibliographyListsWorksOnly(t *testing.T) {
+	got := collectionBundleBibliography([]summarizeBundle{{Key: "NOTE2345", ItemType: "note"}, {Key: "FILE2345", ItemType: "attachment"}, {Key: "BOOK2345", ItemType: "book", Citation: "Doe"}})
+	if len(got) != 1 || got[0].Key != "BOOK2345" {
+		t.Fatalf("bibliography = %+v, want the book only", got)
+	}
+}
