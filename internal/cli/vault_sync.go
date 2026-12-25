@@ -1952,9 +1952,9 @@ func printVaultSyncReport(cmd *cobra.Command, results []vaultSyncResult, outDir,
 			if r.Status == "unchanged" && r.Note == "" {
 				continue
 			}
-			line := fmt.Sprintf("  [%s] %s", r.Status, r.File)
+			line := fmt.Sprintf("  [%s] %s", r.Status, sanitizeForTerminal(r.File))
 			if r.Note != "" {
-				line += " — " + r.Note
+				line += " — " + sanitizeErrorForTerminal(r.Note)
 			}
 			fmt.Fprintln(out, line)
 		}

@@ -715,7 +715,7 @@ func newVaultConflictsCmd(flags *rootFlags) *cobra.Command {
 			}
 			fmt.Fprintf(out, "%d conflict(s) in %s:\n", len(files), dir)
 			for _, f := range files {
-				fmt.Fprintf(out, "  %s\n", f)
+				fmt.Fprintln(out, "  "+sanitizeForTerminal(f))
 			}
 			return nil
 		},
@@ -876,7 +876,7 @@ against --max-changes.`,
 						}
 						return printOutputWithFlags(out, json.RawMessage(data), flags)
 					}
-					_, werr := fmt.Fprintln(out, text)
+					_, werr := fmt.Fprintln(out, sanitizeErrorForTerminal(text))
 					return werr
 				}
 				// gate evaluates --max-changes and --allow-destructive in
@@ -1959,14 +1959,14 @@ func printVaultWriteReport(cmd *cobra.Command, results []pushResult, outDir stri
 			if r.Status == "unchanged" {
 				continue
 			}
-			line := fmt.Sprintf("  [%s] %s", r.Status, r.File)
+			line := fmt.Sprintf("  [%s] %s", r.Status, sanitizeForTerminal(r.File))
 			if r.Note != "" {
-				line += " — " + r.Note
+				line += " — " + sanitizeErrorForTerminal(r.Note)
 			}
 			fmt.Fprintln(out, line)
 		}
 		for _, warning := range warnings {
-			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", sanitizeForTerminal(warning))
 		}
 	}
 	return markRendered(vaultReportExit(cmd.Name(), counts, len(warnings)))
