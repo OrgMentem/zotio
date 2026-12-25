@@ -342,6 +342,7 @@ func storedUploadDecision(ctx context.Context, flags *rootFlags, route storedUpl
 		// The reader hands back the paths it could not evaluate alongside the
 		// error, so a total read failure still names the files to go and fix.
 		return storedUploadVerdict{
+			route:  route,
 			reason: storedUploadReasonUnreadable,
 			detail: fmt.Sprintf(
 				"Zotero desktop's file-storage configuration could not be read, so this upload's destination cannot be established (%v)", err),
@@ -350,6 +351,7 @@ func storedUploadDecision(ctx context.Context, flags *rootFlags, route storedUpl
 	}
 	if fs.AnyUnreadableProfile() {
 		return storedUploadVerdict{
+			route:  route,
 			reason: storedUploadReasonUnreadable,
 			detail: fmt.Sprintf(
 				"Zotero desktop has %d profile(s) here whose configuration could not be read, so a WebDAV setting among them cannot be ruled out and this upload's destination is unproven",
@@ -363,6 +365,7 @@ func storedUploadDecision(ctx context.Context, flags *rootFlags, route storedUpl
 	if storedUploadTargetsGroup(flags) {
 		if fs.AnyGroupSyncDisabled() {
 			return storedUploadVerdict{
+				route:    route,
 				reason:   storedUploadReasonGroupSyncOff,
 				detail:   "Zotero desktop has group-library file syncing turned off (sync.storage.groups.enabled is false), so a stored attachment uploaded through the Zotero Web API would be billed against the group owner's storage plan and never downloaded by Zotero",
 				profiles: fs.GroupSyncDisabledProfiles(),
@@ -372,6 +375,7 @@ func storedUploadDecision(ctx context.Context, flags *rootFlags, route storedUpl
 		// which is the same footing as a decoded "off" for this decision.
 		if fs.AnyGroupSyncMalformed() {
 			return storedUploadVerdict{
+				route:    route,
 				reason:   storedUploadReasonGroupSyncMalformed,
 				detail:   "Zotero desktop's sync.storage.groups.enabled preference is present but is not a boolean, so whether group-library file syncing is on cannot be established and this upload's destination is unproven",
 				profiles: fs.GroupSyncMalformedProfiles(),
@@ -398,6 +402,7 @@ func storedUploadDecision(ctx context.Context, flags *rootFlags, route storedUpl
 		// A separate problem from the WebDAV mismatch: the destination is
 		// right, but Zotero will never download what is uploaded.
 		return storedUploadVerdict{
+			route:    route,
 			reason:   storedUploadReasonPersonalSyncOff,
 			detail:   "Zotero desktop has personal-library file syncing turned off (sync.storage.enabled is false), so a stored attachment uploaded through the Zotero Web API would consume the account's storage plan and never be downloaded by Zotero",
 			profiles: fs.PersonalSyncDisabledProfiles(),
@@ -406,6 +411,7 @@ func storedUploadDecision(ctx context.Context, flags *rootFlags, route storedUpl
 		// A protocol this package does not model. The destination is not
 		// Zotero's cloud by default; it is simply unknown.
 		return storedUploadVerdict{
+			route:    route,
 			reason:   storedUploadReasonUnevaluable,
 			detail:   "Zotero desktop is configured with a file-storage protocol this version of zotio does not recognise, so this upload's destination cannot be established",
 			profiles: fs.PersonalModeUnknownProfiles(),
@@ -415,6 +421,7 @@ func storedUploadDecision(ctx context.Context, flags *rootFlags, route storedUpl
 		// Saying the protocol is unrecognised would blame a setting the
 		// profile got right.
 		return storedUploadVerdict{
+			route:    route,
 			reason:   storedUploadReasonPersonalSyncMalformed,
 			detail:   "Zotero desktop's sync.storage.enabled preference is present but is not a boolean, so whether personal-library file syncing is on cannot be established and this upload's destination is unproven",
 			profiles: fs.PersonalSyncMalformedProfiles(),
@@ -620,11 +627,12 @@ func storedUploadRefusalSteps(v storedUploadVerdict) []string {
 // routes that preflight cannot decide in advance: import apply's per-entry
 // fallback to the Web route, and import pdf's retro-attach onto a duplicate.
 //
-// Those callers sit on both sides of the existing-item split, so this makes no
-// claim about alternatives; the preflight refusals, which know, do.
-func guardStoredUpload(ctx context.Context, flags *rootFlags) error {
+// Those callers sit on both sides of the existing-item split. A caller that
+// knows its route sets storedUploadRequest.Route; without one this makes no
+// claim about alternatives.
+func guardStoredUpload(ctx context.Context, flags *rootFlags, route storedUploadRoute) error {
 	refreshZoteroFileStorageForMutation()
-	verdict := storedUploadDecision(ctx, flags, storedUploadRouteUnknown)
+	verdict := storedUploadDecision(ctx, flags, route)
 	if !verdict.refused() {
 		return nil
 	}
