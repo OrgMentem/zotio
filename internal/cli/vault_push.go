@@ -2065,7 +2065,7 @@ func printVaultWriteReport(cmd *cobra.Command, results []pushResult, outDir stri
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", sanitizeForTerminal(warning))
 		}
 	}
-	return markRendered(vaultReportExit(cmd.Name(), counts, len(warnings)))
+	return markRendered(withCancelCause(cmd.Context(), vaultReportExit(cmd.Name(), counts, len(warnings))))
 }
 
 // vaultAppliedStatuses are the result words that mean a note write landed.

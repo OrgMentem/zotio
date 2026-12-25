@@ -1037,7 +1037,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 							if writeClient == nil {
 								return "failed", nil, fmt.Errorf("missing Web API write client")
 							}
-							createdKey, conflict, err := postImportApplyParent(writeClient, flags, writeToken, entryNumber, entryTitle, item)
+							createdKey, conflict, err := postImportApplyParent(writeClient, flags, writeToken, copies[payload] == 1, entryNumber, entryTitle, item)
 							if err != nil {
 								if conflict != nil {
 									return "conflict", conflict, err
@@ -1150,7 +1150,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 							return "failed", nil, err
 						}
 					}
-					createdKey, conflict, err := postImportApplyParent(writeClient, flags, writeToken, entryNumber, entryTitle, item)
+					createdKey, conflict, err := postImportApplyParent(writeClient, flags, writeToken, copies[payload] == 1, entryNumber, entryTitle, item)
 					if err != nil {
 						if conflict != nil {
 							return "conflict", conflict, err
@@ -1299,11 +1299,14 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 // rejected replay returns a committed-conflict detail with the refusal as its
 // error, never a clean failure that invites another replay. A nil detail with
 // an error is an ordinary failure.
-func postImportApplyParent(writeClient importApplyPoster, flags *rootFlags, writeToken string, entryNumber int, entryTitle string, item map[string]any) (string, map[string]any, error) {
+func postImportApplyParent(writeClient importApplyPoster, flags *rootFlags, writeToken string, onlyCopy bool, entryNumber int, entryTitle string, item map[string]any) (string, map[string]any, error) {
 	if err := refuseTrashedTargets(flags, true, importItemCollectionKeys(item)...); err != nil {
 		return "", nil, err
 	}
-	data, _, err := postCreateBatch(writeClient, "/items", []map[string]any{item}, writeToken)
+	// The token of a refused copy must stay spent. When the user deletes that
+	// entry, the copy Zotero accepted takes over its number, and a fresh token
+	// would create it a second time.
+	data, _, err := postRepeatableCreateBatch(writeClient, "/items", []map[string]any{item}, writeToken, onlyCopy)
 	if err != nil {
 		if isCommittedCreateConflict(err) {
 			refusal := ambiguousCreateRefusal("import apply", fmt.Sprintf("manifest entry %d %q", entryNumber, entryTitle), err)

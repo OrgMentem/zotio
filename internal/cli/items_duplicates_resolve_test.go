@@ -702,3 +702,21 @@ func TestDuplicateResolveVersionNormalPath(t *testing.T) {
 		})
 	}
 }
+
+// An unanswered trash request has its own class (exit 5), but the landed update
+// of the kept item still makes the run partial.
+func TestDuplicatesResolvePartialServerErrorExits13(t *testing.T) {
+	seedDuplicateResolveStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"K1","version":10,"data":{"key":"K1","itemType":"journalArticle","title":"Same","DOI":"10.1234/example","collections":["C1"]}}`),
+		json.RawMessage(`{"key":"K2","version":11,"data":{"key":"K2","itemType":"journalArticle","title":"Same","DOI":"10.1234/example","collections":["C2"]}}`),
+	})
+	srv := newDuplicateResolveTestServer(t, map[string]int{"K1": 10, "K2": 11}, map[string]map[string]any{
+		"K1": {"key": "K1", "itemType": "journalArticle", "title": "Same", "DOI": "10.1234/example", "collections": []any{"C1"}},
+		"K2": {"key": "K2", "itemType": "journalArticle", "title": "Same", "DOI": "10.1234/example", "collections": []any{"C2"}},
+	})
+	srv.trashHTTPStatus = http.StatusInternalServerError
+	_, _, err := dupExecResolve(t, srv, &rootFlags{asJSON: true, yes: true, maxChanges: -1, allowDestructive: true}, "resolve", "--doi")
+	if ExitCode(err) != 13 || srv.patchCounts["K1"] != 1 {
+		t.Fatalf("exit = %d (%v) after %d kept-item updates, want 13 after 1", ExitCode(err), err, srv.patchCounts["K1"])
+	}
+}
