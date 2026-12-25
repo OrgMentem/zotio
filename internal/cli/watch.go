@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -429,10 +430,60 @@ func runTriggeredWorkflowE(ctx context.Context, cmd *cobra.Command, source, spec
 		fmt.Fprintf(cmd.ErrOrStderr(), "[%s] %s workflow %s failed: %v\n", source, now, mode, err)
 		return err
 	}
+	if mode == workflowRunModePreview {
+		// This is the only place that shows what the workflow would do.
+		plan, err := json.Marshal(triggeredPreviewSteps(report.Steps))
+		if err != nil {
+			return err
+		}
+		settled := ""
+		if inv.RunID != "" {
+			settled = "; the changes that triggered it count as handled"
+		}
+		fmt.Fprintf(status, "[%s] %s workflow preview ok, nothing was applied (use --yes)%s; steps: %s\n", source, now, settled, plan)
+		return nil
+	}
 	if report.RunID != "" {
 		fmt.Fprintf(status, "[%s] %s workflow %s ok run_id=%s\n", source, now, mode, report.RunID)
 		return nil
 	}
 	fmt.Fprintf(status, "[%s] %s workflow %s ok\n", source, now, mode)
 	return nil
+}
+
+// triggeredPreviewPlanOps bounds the plan of one step in a preview line, which
+// watch and tail write on every cycle.
+const triggeredPreviewPlanOps = 20
+
+type triggeredPreviewStep struct {
+	Index  int           `json:"index"`
+	Step   string        `json:"step"`
+	Status string        `json:"status"`
+	Reason string        `json:"reason,omitempty"`
+	Ops    int           `json:"ops,omitempty"`
+	Plan   []mutation.Op `json:"plan,omitempty"`
+}
+
+// triggeredPreviewSteps drops the arguments and the output of each step: an
+// argument can hold a webhook URL or a token, and the line goes to a log.
+func triggeredPreviewSteps(steps []workflowRunStepReport) []triggeredPreviewStep {
+	out := make([]triggeredPreviewStep, 0, len(steps))
+	for _, step := range steps {
+		label := step.Name
+		if label == "" {
+			var words []string
+			for _, arg := range step.Args {
+				if len(words) == 2 || strings.HasPrefix(arg, "-") {
+					break
+				}
+				words = append(words, arg)
+			}
+			label = strings.Join(words, " ")
+		}
+		out = append(out, triggeredPreviewStep{
+			Index: step.Index, Step: label, Status: step.Status, Reason: step.Reason,
+			Ops: len(step.Plan), Plan: step.Plan[:min(len(step.Plan), triggeredPreviewPlanOps)],
+		})
+	}
+	return out
 }
