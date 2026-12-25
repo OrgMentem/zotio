@@ -254,8 +254,8 @@ func seedWrappedStore(t *testing.T) {
 	}
 	items := []json.RawMessage{
 		json.RawMessage(`{"key":"P1","version":1,"data":{"key":"P1","itemType":"journalArticle","title":"Escaping <Title> & Friends","dateAdded":"2026-02-03T10:00:00Z","publicationTitle":"Alpha & Beta <Journal>","creators":[{"lastName":"Zed"}]}}`),
-		json.RawMessage(`{"key":"P2","version":1,"data":{"key":"P2","itemType":"journalArticle","title":"P2","dateAdded":"2026-02-04T10:00:00Z","publicationTitle":"Journal B","creators":[{"lastName":"Adams"}]}}`),
-		json.RawMessage(`{"key":"P3","version":1,"data":{"key":"P3","itemType":"book","title":"P3","dateAdded":"2026-03-05T10:00:00Z","publicationTitle":"Journal B","creators":[{"lastName":"Adams"}]}}`),
+		json.RawMessage(`{"key":"P2","version":1,"data":{"key":"P2","itemType":"journalArticle","title":"P2","dateAdded":"2026-02-04T10:00:00Z","bookTitle":"Journal B","creators":[{"lastName":"Adams"}]}}`),
+		json.RawMessage(`{"key":"P3","version":1,"data":{"key":"P3","itemType":"book","title":"P3","dateAdded":"2026-03-05T10:00:00Z","publisher":"Journal B","creators":[{"lastName":"Adams"}]}}`),
 		json.RawMessage(`{"key":"P4","version":1,"data":{"key":"P4","itemType":"journalArticle","title":"P4","dateAdded":"2026-01-05T10:00:00Z","publicationTitle":"Alpha & Beta <Journal>","creators":[{"lastName":"Baker"}]}}`),
 		json.RawMessage(`{"key":"P5","version":1,"data":{"key":"P5","itemType":"journalArticle","title":"P5","dateAdded":"2026-01-06T10:00:00Z","publicationTitle":"Gamma","creators":[{"lastName":"Baker"}]}}`),
 		json.RawMessage(`{"key":"P6","version":1,"data":{"key":"P6","itemType":"journalArticle","title":"P6","dateAdded":"2026-04-06T10:00:00Z","publicationTitle":"Delta","creators":[{"lastName":"Clark"}]}}`),

@@ -264,13 +264,13 @@ ORDER BY count DESC, name ASC`, fmt.Sprintf("%04d", year))
 
 func queryLibraryWrappedTopVenues(db localQueryStore, year, limit int) ([]libraryWrappedRankedCount, error) {
 	rows, err := db.QueryRaw(`
-SELECT TRIM(json_extract(data,'$.data.publicationTitle')) AS name, COUNT(*) AS count
+SELECT `+itemVenueSQL+` AS name, COUNT(*) AS count
 FROM resources
 WHERE resource_type='items'
 	AND `+wrappedNotTrashed+`
 	AND COALESCE(NULLIF(item_type,''), json_extract(data,'$.data.itemType'), '') NOT IN ('attachment','note','annotation')
 	AND SUBSTR(COALESCE(json_extract(data,'$.data.dateAdded'),''), 1, 4) = ?
-	AND NULLIF(TRIM(json_extract(data,'$.data.publicationTitle')), '') IS NOT NULL
+	AND name IS NOT NULL
 GROUP BY name
 ORDER BY count DESC, name ASC
 LIMIT ?`, fmt.Sprintf("%04d", year), limit)
