@@ -15,8 +15,8 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 - **`tail items` reports an item that moves to the trash** as a `trash` event. Before,
   it stayed live for a consumer until the trash was emptied. A workflow that `tail`
-  starts gets the key in `trash_keys`. Zotero desktop does not list such items; use
-  the Web API for these events.
+  starts gets the key in `trash_keys`. Zotero desktop can leave trashed items out of its
+  answer; use the Web API for these events.
 
 - **`watch --workflow-on-change` also runs for changes that another zotio process
   synced** between two cycles: a manual `zotio sync`, an MCP client or `workflow archive`.
@@ -56,10 +56,11 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - **Every refused write exits with its HTTP class.** When nothing applied and every
   failure has the same class, the write commands exit 2 (rejected value), 3, 4, 5 or 7
   and print the refusal with its hint. `items move`, `items tags`, `tags delete`, `tags
-  rename` and others exited 1 with "mutation incomplete". A version conflict exits 1 in
-  every command; it was 5 in `items delete|restore|add-to-collection`, `items trash
-  empty` and `collections delete|move|update`. `import file` exits 13 only when some
-  records were created.
+  rename` and others exited 1 with "mutation incomplete". A version conflict exits 1; it
+  was 5 in `items delete|restore|add-to-collection`, `items trash empty` and
+  `collections delete|move|update`. Only a `--batch` request that Zotero refuses as a
+  whole for its version still exits 5. `import file` exits 13 only when some records
+  were created.
 
 - **Demo mode stays inside the sample library.** With `ZOTIO_DEMO` set, `--data-source
   auto` means local, so an open Zotero no longer answers. `--data-source live`, `sync`,
