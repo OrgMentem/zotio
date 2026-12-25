@@ -316,7 +316,7 @@ names each create's destination.`,
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "import.apply", ops, runOptions...)
 			env.Warnings = append(env.Warnings, libraryWarnings...)
-			if warning := importApplyUnresolvedWarning(m); warning != "" {
+			if warning := importApplyUnresolvedWarning(flags, m); warning != "" {
 				env.Warnings = append(env.Warnings, warning)
 			}
 			if (attachMode == "stored" || fetchPDF) && env.Result != nil && env.Result.Summary.Applied > 0 {
@@ -814,7 +814,7 @@ func importApplyUnresolved(entry importManifestEntry) bool {
 
 // importApplyUnresolvedWarning names the create entries that apply leaves out
 // because nobody fetched their metadata yet.
-func importApplyUnresolvedWarning(m importManifest) string {
+func importApplyUnresolvedWarning(flags *rootFlags, m importManifest) string {
 	const shown = 10
 	count := 0
 	var numbers []string
@@ -831,7 +831,7 @@ func importApplyUnresolvedWarning(m importManifest) string {
 	if count > shown {
 		numbers = append(numbers, "...")
 	}
-	return fmt.Sprintf("%d manifest create(s) are not imported because their metadata is not resolved (entry %s); run zotio import resolve on the manifest and apply its output, or set \"status\": \"resolved\" on an entry whose item you completed yourself", count, strings.Join(numbers, ", "))
+	return fmt.Sprintf("%d manifest create(s) are not imported because their metadata is not resolved (entry %s); run '%s' on the manifest and apply its output, or set \"status\": \"resolved\" on an entry whose item you completed yourself", count, strings.Join(numbers, ", "), libraryScopedCommand(flags, "zotio import resolve"))
 }
 
 // Build mutation ops without network or disk I/O.
@@ -1094,7 +1094,8 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 							detail["committed"] = true
 							detail["title"] = entryTitle
 							detail["attachment_error"] = err.Error()
-							detail["message"] = fmt.Sprintf("item %q was created (%s) but the linked file was not attached: %v; find it by key, then either attach the file by hand or delete the item and re-run", entryTitle, createdKey, err)
+							detail["message"] = fmt.Sprintf("item %q was created (%s) but the linked file was not attached: %v; attach it with: %s", entryTitle, createdKey, err,
+								renderFollowUpCommand(flags.group, shellQuotePath, commandText("attachments add "+createdKey), commandValue(entryPath), commandText("--attach-mode linked-file --yes")))
 							return "failed", detail, nil
 						}
 						detail["attachment_key"] = attachmentKey

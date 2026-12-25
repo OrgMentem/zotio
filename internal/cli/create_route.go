@@ -46,7 +46,7 @@ func isCommittedCreateConflict(err error) bool {
 // and must not label the request safely retryable: a blind retry mints a
 // duplicate for every committed record.
 func ambiguousCreateRefusal(operation, what string, cause error) error {
-	return fmt.Errorf("%s: refusing automatic retry of %s: %w; the request may already be committed in Zotero, so retrying could create duplicates: find the item(s) by title in Zotero, then either keep them or delete them and re-run with only the missing item(s)", operation, what, cause)
+	return fmt.Errorf("%s: refusing automatic retry of %s: %w; the request may already be committed in Zotero, so retrying could create duplicates: find the item(s) by title in Zotero and create only the missing one(s); Zotero refuses this exact request again for up to 12 hours, also after you delete them", operation, what, cause)
 }
 
 // createBatchWriteToken derives a stable Zotero write token for one batch of

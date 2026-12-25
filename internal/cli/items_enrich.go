@@ -131,7 +131,7 @@ func newEnrichIdentity(category string, data map[string]any) enrichIdentity {
 // enrichIdentityConflict reports a live item that no longer names the work the
 // lookup answered for: someone corrected its DOI, PMID or title since the last
 // sync, and the proposal holds the metadata of the other work.
-func enrichIdentityConflict(p *enrichProposal, liveData map[string]any) map[string]any {
+func enrichIdentityConflict(flags *rootFlags, p *enrichProposal, liveData map[string]any) map[string]any {
 	for _, field := range []struct{ name, planned, live string }{
 		{"DOI", p.identity.doi, enrichItemDOI(liveData)},
 		{"PMID", p.identity.pmid, pubmedIDFromItem(liveData)},
@@ -140,7 +140,7 @@ func enrichIdentityConflict(p *enrichProposal, liveData map[string]any) map[stri
 		if field.planned != "" && field.planned != field.live {
 			return map[string]any{
 				"code":    "identity_changed",
-				"message": fmt.Sprintf("the live item has another %s than the synced copy this metadata was looked up for; nothing written, run zotio sync and try again", field.name),
+				"message": fmt.Sprintf("the live item has another %s than the synced copy this metadata was looked up for; nothing written, run '%s' and try again", field.name, libraryScopedCommand(flags, "zotio sync")),
 			}
 		}
 	}
@@ -1792,7 +1792,7 @@ func applyEnrichProposalWithContext(ctx context.Context, downloader enrichPDFDow
 				return enrichErrorStatus(err)
 			}
 			_, liveData := enrichItemFields(raw)
-			if conflict := enrichIdentityConflict(p, liveData); conflict != nil {
+			if conflict := enrichIdentityConflict(flags, p, liveData); conflict != nil {
 				return "conflict", conflict, nil
 			}
 		}
@@ -1967,7 +1967,7 @@ func applyEnrichSubjectTags(ctx context.Context, c *client.Client, p *enrichProp
 		return "failed", err.Error(), err
 	}
 	_, liveData := enrichItemFields(currentData)
-	if conflict := enrichIdentityConflict(p, liveData); conflict != nil {
+	if conflict := enrichIdentityConflict(flags, p, liveData); conflict != nil {
 		return "conflict", conflict, nil
 	}
 	nextTags := copyItemTags(currentTags)
@@ -2124,7 +2124,7 @@ func applyEnrichFieldPatch(ctx context.Context, c apiMutator, p *enrichProposal,
 		liveData = inner
 	}
 
-	if conflict := enrichIdentityConflict(p, liveData); conflict != nil {
+	if conflict := enrichIdentityConflict(flags, p, liveData); conflict != nil {
 		return "conflict", conflict, nil
 	}
 	body := enrichFieldPatchBody(p, liveData)

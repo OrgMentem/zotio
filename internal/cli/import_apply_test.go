@@ -2506,3 +2506,10 @@ func TestImportApplyMirrorsAWebCreate(t *testing.T) {
 		t.Fatalf("mirror entry = %+v (err %v), want PARENTAB", li, err)
 	}
 }
+
+func TestImportApplyUnresolvedWarningKeepsTheGroup(t *testing.T) {
+	m := importManifest{Entries: []importManifestEntry{{Action: "create"}}}
+	if warning := importApplyUnresolvedWarning(&rootFlags{group: "5"}, m); !strings.Contains(warning, "zotio import resolve --group 5") {
+		t.Fatalf("warning = %q, want the group selector", warning)
+	}
+}

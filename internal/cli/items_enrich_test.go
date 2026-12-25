@@ -4233,13 +4233,13 @@ func TestApplyEnrichProposalRefusesAChangedIdentity(t *testing.T) {
 		}
 	}
 	mesh := enrichProposal{identity: newEnrichIdentity("missing_mesh", map[string]any{"extra": "PMID: 111"})}
-	if enrichIdentityConflict(&mesh, map[string]any{"PMID": "222"}) == nil {
+	if enrichIdentityConflict(nil, &mesh, map[string]any{"PMID": "222"}) == nil {
 		t.Error("another PMID = no conflict")
 	}
-	if conflict := enrichIdentityConflict(&mesh, map[string]any{"PMID": "111", "DOI": "10.1/filled-meanwhile"}); conflict != nil {
+	if conflict := enrichIdentityConflict(nil, &mesh, map[string]any{"PMID": "111", "DOI": "10.1/filled-meanwhile"}); conflict != nil {
 		t.Errorf("same PMID with a DOI filled meanwhile = %v, want no conflict", conflict)
 	}
-	if conflict := enrichIdentityConflict(&enrichProposal{identity: newEnrichIdentity("missing_abstract", map[string]any{"DOI": "https://doi.org/10.1/RIGHT"})}, map[string]any{"extra": "DOI: 10.1/right"}); conflict != nil {
+	if conflict := enrichIdentityConflict(nil, &enrichProposal{identity: newEnrichIdentity("missing_abstract", map[string]any{"DOI": "https://doi.org/10.1/RIGHT"})}, map[string]any{"extra": "DOI: 10.1/right"}); conflict != nil {
 		t.Errorf("same DOI in another form = %v, want no conflict", conflict)
 	}
 }
