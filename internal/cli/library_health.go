@@ -1599,7 +1599,7 @@ func brokenAttachmentFinding(a map[string]any, path, reason string, src FindingS
 		autofixable = true
 	case hasMD5:
 		reason = brokenAttachmentFileVanished
-		action = &RecommendedAction{Text: "Zotero has this file's checksum, so the original is recoverable: re-download it from your Zotero or WebDAV storage rather than fetching a different copy"}
+		action = &RecommendedAction{Text: "If you have a local backup, preview 'zotio attachments restore <attachment-key> <backup-file>' with the attachment key from this finding. Otherwise recover the original from Zotero or WebDAV storage"}
 	case hasDOI:
 		// A DOI proves the lookup is POSSIBLE, not that an open-access copy
 		// exists; Unpaywall reports that as a skip.

@@ -321,6 +321,29 @@ zotio attachments add <parent-key> <file> [flags]
 | `--attach-mode` | `string` | `stored` | Attachment handling: stored (synced) or linked-file (local path) |
 | `--title` | `string` |  | Attachment title (default: the file name) |
 
+### `zotio attachments restore`
+
+Restore a missing stored attachment from a local copy with the same checksum
+
+Use the attachment key from 'items audit --verify-files', not the parent key.
+Zotero desktop must report the original storage path and MD5 checksum. Supply a
+trusted local backup. Preview checks the copy without writing. Add --yes to copy
+it into the existing attachment folder. --dry-run always wins over --yes.
+
+This command never downloads files, replaces existing files, restores linked
+files or changes item records. It does not create a journal entry.
+
+```
+zotio attachments restore <attachment-key> <backup-file>
+```
+
+Examples:
+
+```bash
+zotio attachments restore ABCD2345 ~/backup/paper.pdf
+  zotio attachments restore ABCD2345 ~/backup/paper.pdf --yes
+```
+
 ### `zotio attachments strip-write-markers`
 
 Remove the zotio-write markers older zotio versions left in attachment URLs

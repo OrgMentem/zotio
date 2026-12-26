@@ -59,6 +59,7 @@ func newAttachmentsCmd(flags *rootFlags) *cobra.Command {
 		Short: "Attachment file operations",
 	}
 	cmd.AddCommand(newAttachmentsAddCmd(flags))
+	cmd.AddCommand(newAttachmentsRestoreCmd(flags))
 	cmd.AddCommand(newAttachmentsStripWriteMarkersCmd(flags))
 	return cmd
 }
@@ -553,8 +554,12 @@ func fileMD5(path string) (string, error) {
 		return "", err
 	}
 	defer func() { _ = file.Close() }()
-	digest := md5.New() //nolint:gosec // G401: Zotero's upload authorization is keyed by MD5.
-	if _, err := io.Copy(digest, file); err != nil {
+	return attachmentMD5(file)
+}
+
+func attachmentMD5(src io.Reader) (string, error) {
+	digest := md5.New() //nolint:gosec // G401: Zotero identifies stored files by MD5.
+	if _, err := io.Copy(digest, src); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil

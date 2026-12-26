@@ -340,6 +340,7 @@ var capabilityOverrides = map[string]capabilityEntry{
 			{Via: "connector", Requires: []string{preconditionWebAPIKey, preconditionDesktopConnector}},
 		},
 	},
+	"attachments restore":             {Operation: "write", WriteTarget: localFileWriteTarget, Requires: []string{preconditionLiveLocalAPI}},
 	"attachments strip-write-markers": {Operation: "write", WriteTarget: "web_api", Requires: []string{preconditionWebAPIKey}},
 	// vault push writes to Zotero; pull and sync write the local vault.
 	"vault push": {Operation: "write", WriteTarget: "web_api", Requires: []string{preconditionWebAPIKey}},

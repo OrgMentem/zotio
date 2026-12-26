@@ -4,6 +4,10 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Added
+
+- `attachments restore <attachment-key> <backup-file>` checks a local copy against Zotero's checksum. Add `--yes` to restore the missing file without a download.
+
 ## [0.36.0] — 2026-12-26
 
 ### Added

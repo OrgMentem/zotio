@@ -189,6 +189,7 @@ func TestMutableCapabilityOverridesHaveWriteMetadata(t *testing.T) {
 		target  string
 		require string
 	}{
+		"attachments restore":             {target: "local_file", require: preconditionLiveLocalAPI},
 		"attachments strip-write-markers": {target: "web_api", require: preconditionWebAPIKey},
 		"creators audit fix":              {target: "web_api", require: preconditionWebAPIKey},
 		"items preprint-check fix":        {target: "web_api", require: preconditionWebAPIKey},
@@ -538,6 +539,7 @@ var capabilityOfflineExempt = map[string]string{
 	"annotations search":              exemptLibraryRead,
 	"annotations timeline":            exemptLibraryRead,
 	"attachments add":                 exemptWrite,
+	"attachments restore":             exemptWrite,
 	"attachments strip-write-markers": exemptWrite,
 	"auth local":                      exemptLocalState,
 	"auth logout":                     exemptLocalState,
