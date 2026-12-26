@@ -4,6 +4,8 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+## [0.36.0] — 2026-12-26
+
 ### Added
 
 - **`--via local` edits the library through Zotero 10**, without a zotero.org key and
@@ -61,6 +63,15 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   `collections delete|move|update`. Only a `--batch` request that Zotero refuses as a
   whole for its version still exits 5. `import file` exits 13 only when some records
   were created.
+
+- **Creates through Zotero desktop check more before they write.** `items create` refuses
+  a field that the item type does not have (exit 2); the desktop moved it into Extra.
+  `--via connector` with Zotero closed exits 9; it was 1. `attachments add --via
+  connector` without any write access exits 9 before it stores the file.
+
+- **`items create` and `items new` can use the local route by themselves.** This happens
+  only after `zotio auth local`, and only for items with manual tags. The result then says
+  `"via": "local"`, and `journal undo` of that run needs `--via local`.
 
 - **Demo mode stays inside the sample library.** With `ZOTIO_DEMO` set, `--data-source
   auto` means local, so an open Zotero no longer answers. `--data-source live`, `sync`,
@@ -6666,7 +6677,8 @@ First tagged release: the trust-and-automation layer for Zotero.
 - **Onboarding** — `zotio init` guided setup (Zotero detection, local API, key, first sync, health check).
 - Release engineering: goreleaser builds for 6 platforms, cosign-signed checksums, SBOMs, Homebrew tap.
 
-[Unreleased]: https://github.com/OrgMentem/zotio/compare/v0.35.0...HEAD
+[Unreleased]: https://github.com/OrgMentem/zotio/compare/v0.36.0...HEAD
+[0.36.0]: https://github.com/OrgMentem/zotio/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/OrgMentem/zotio/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/OrgMentem/zotio/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/OrgMentem/zotio/compare/v0.32.0...v0.33.0
