@@ -57,6 +57,8 @@ type rootFlags struct {
 	// --agent from the same profile does not replace them with its defaults.
 	profileValues map[string]string
 	timeout       time.Duration
+	// timeoutChosen says that --timeout came from the user or a profile.
+	timeoutChosen bool
 	rateLimit     float64
 	dataSource    string
 	// creation write route; auto uses the desktop connector when local.
@@ -586,6 +588,8 @@ See README.md or the bundled SKILL.md for recipes.`,
 		if err := applySelectedProfile(cmd, flags); err != nil {
 			return err
 		}
+		_, stored := flags.profileValues["timeout"]
+		flags.timeoutChosen = stored || cmd.Flags().Changed("timeout")
 		// Readers must honor an explicit config path, including diagnostics and
 		// commands that do not otherwise load configuration.
 		switch path := commandRegistryPath(cmd); {

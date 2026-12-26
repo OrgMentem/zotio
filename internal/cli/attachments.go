@@ -86,7 +86,9 @@ attach to an item that already exists, so this creates a temporary parent and
 the file in one connector session — putting the bytes in whatever file store the
 desktop actually uses — then moves the attachment onto your item and trashes the
 temporary parent. Moving it relocates no bytes: every storage name derives from
-the attachment's own key, not its parent's. Requires Zotero desktop running.
+the attachment's own key, not its parent's. Requires Zotero desktop running,
+and write access for the move: a zotero.org key or, without one, the permission
+that 'zotio auth local' gets from Zotero 10.
 
 The route is opt-in and never chosen by --via auto, because it creates and
 trashes a temporary item in your library. Pass --allow-zotero-cloud instead to
@@ -141,14 +143,6 @@ By default this previews the planned attachment; apply with --yes.`,
 				return err
 			}
 
-			var c *client.Client
-			if resolveMutationMode(flags).Apply {
-				c, err = flags.newWriteClient()
-				if err != nil {
-					return err
-				}
-			}
-
 			// --via connector selects the local route: create a temporary parent
 			// plus the file in one connector session, move the attachment onto
 			// the real item, trash the temporary parent. It is never selected by
@@ -165,6 +159,20 @@ By default this previews the planned attachment; apply with --yes.`,
 				}
 				if strings.TrimSpace(flags.connectorTarget) != "" {
 					return usageErr(fmt.Errorf("attachments add --via connector files under the item you name; remove --connector-target"))
+				}
+				// The connector can store the file but cannot move it onto the
+				// item. Without a route for that edit nothing may start: the file
+				// would stay under a temporary parent.
+				if resolveMutationMode(flags).Apply && cfg.AuthHeader() == "" && !flags.takeLocalRoute(cmd.Context()) {
+					return preconditionErr(fmt.Errorf("attachments add --via connector saves the file through Zotero desktop and then moves it onto the item, and that edit needs write access; nothing was sent: run 'zotio auth local' once (Zotero 10 or later), or 'zotio auth set-token --stdin' for a zotero.org key"))
+				}
+			}
+
+			var c *client.Client
+			if resolveMutationMode(flags).Apply {
+				c, err = flags.newWriteClient()
+				if err != nil {
+					return err
 				}
 			}
 

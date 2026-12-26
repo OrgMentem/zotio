@@ -149,6 +149,13 @@ func routeCreateItemWithOptions(ctx context.Context, flags *rootFlags, webClient
 	if via == "connector" && flags.via != "connector" && connectorDropsCollections(flags, item) {
 		via = "web"
 	}
+	if via == "connector" && flags.takeLocalRouteForTags(ctx, item) {
+		c, err := flags.newClient()
+		if err != nil {
+			return itemCreateResult{}, err
+		}
+		via, webClient = localWriteVia, c
+	}
 	return routeCreateItemViaWithOptions(ctx, flags, via, webClient, item, sourceURI, collectionRequested, opt)
 }
 
@@ -247,7 +254,7 @@ func connectorTagWarning(items ...map[string]any) []string {
 		for _, raw := range tags {
 			tag, isObject := raw.(map[string]any)
 			if _, isName := raw.(string); isName || isObject && itemTagType(tag) == 0 && stringFromMap(tag, "tag") != "" {
-				return []string{"Zotero desktop stored the tags of the created items as automatic tags, or dropped them if it is set not to tag items automatically; use --via web to keep manual tags"}
+				return []string{"Zotero desktop stored the tags of the created items as automatic tags, or dropped them if it is set not to tag items automatically; to keep manual tags, use --via web, or run 'zotio auth local' once (Zotero 10 or later) and use --via auto or local"}
 			}
 		}
 	}
@@ -340,9 +347,9 @@ func singleItemCreateApplyResult(res itemCreateResult, err error, fallbackKey st
 				"message":         fmt.Sprintf("connector SaveItems reported an error in session %s and whether the item was created could not be confirmed: %v; inspect Zotero before retrying, do not blindly re-create", res.Session, err),
 			}, err
 		}
-		if res.Via == "web" && isCommittedCreateConflict(err) {
+		if res.Via != "connector" && isCommittedCreateConflict(err) {
 			return "conflict", map[string]any{
-				"via": "web", "committed": true, "outcome": "unknown",
+				"via": res.Via, "committed": true, "outcome": "unknown",
 				"message": ambiguousCreateRefusal("item create", "item", err).Error(),
 			}, err
 		}
@@ -370,37 +377,40 @@ func routeCreateItemVia(ctx context.Context, flags *rootFlags, via string, webCl
 }
 
 func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via string, webClient itemPoster, item map[string]any, sourceURI string, collectionRequested bool, opt routeCreateOptions) (itemCreateResult, error) {
-	if via == "web" {
+	if via == "web" || via == localWriteVia {
 		if err := refuseTrashedTargets(flags, true, importItemCollectionKeys(item)...); err != nil {
 			return itemCreateResult{}, err
 		}
 	}
 	switch via {
-	case "web":
+	case "web", localWriteVia:
 		if err := refuseConnectorTargetOnWebRoute(flags, via); err != nil {
 			return itemCreateResult{}, err
 		}
 		if webClient == nil {
-			return itemCreateResult{}, fmt.Errorf("missing Web API write client")
+			return itemCreateResult{}, fmt.Errorf("missing write client")
+		}
+		if via == localWriteVia {
+			item = connector.WithoutPlaceholderCreators([]map[string]any{item})[0]
 		}
 		data, _, err := postCreateBatch(webClient, "/items", []map[string]any{item}, createItemWriteToken(item))
 		if err != nil {
-			return itemCreateResult{Via: "web"}, classifyAPIError(err, flags)
+			return itemCreateResult{Via: via}, classifyAPIError(err, flags)
 		}
 		if envErr := checkBatchEnvelope(data, 1); envErr != nil {
-			return itemCreateResult{Via: "web"}, &client.AmbiguousWriteError{Method: http.MethodPost, Path: "/items", Attempts: 1, Err: envErr}
+			return itemCreateResult{Via: via}, &client.AmbiguousWriteError{Method: http.MethodPost, Path: "/items", Attempts: 1, Err: envErr}
 		}
 		if failure, rejected := decodeBatchWriteResponse(data).Failed["0"]; rejected && !failure.Malformed {
-			return itemCreateResult{Via: "web"}, batchRefusal(failure.detail("0"), failure.Code)
+			return itemCreateResult{Via: via}, batchRefusal(failure.detail("0"), failure.Code)
 		}
 		createdKey, ok := createdItemKey(data)
 		if !ok {
-			return itemCreateResult{Via: "web"}, &client.AmbiguousWriteError{
+			return itemCreateResult{Via: via}, &client.AmbiguousWriteError{
 				Method: http.MethodPost, Path: "/items", Attempts: 1,
 				Err: fmt.Errorf("could not read created item key from /items response"),
 			}
 		}
-		return itemCreateResult{Via: "web", WebKey: createdKey, WebData: data}, nil
+		return itemCreateResult{Via: via, WebKey: createdKey, WebData: data}, nil
 	case "connector":
 		conn, err := connectorForCreate(flags)
 		if err != nil {
@@ -588,7 +598,7 @@ func (m connectorSaveMark) confirmAll(ctx context.Context, flags *rootFlags, ite
 	c.SetContext(ctx)
 	type identity struct{ title, itemType string }
 	identify := func(title, itemType string) identity {
-		return identity{strings.ToLower(strings.TrimSpace(title)), itemType}
+		return identity{strings.ToLower(storedFieldText(title)), itemType}
 	}
 	waiting := make(map[identity]int, len(items)) // index of the one item with this identity
 	twins := make(map[identity]bool)

@@ -337,8 +337,8 @@ func TestItemsNewCarriesConnectorRouteWithTemplateKey(t *testing.T) {
 		if entry.Path != "items new" {
 			continue
 		}
-		if len(entry.Routes) != 2 {
-			t.Fatalf("items new routes = %+v, want default and connector", entry.Routes)
+		if len(entry.Routes) != 3 || entry.Routes[2].Via != localWriteVia {
+			t.Fatalf("items new routes = %+v, want default, connector and local", entry.Routes)
 		}
 		connector := entry.Routes[1]
 		if connector.Via != "connector" ||

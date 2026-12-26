@@ -5,10 +5,13 @@ package cli
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 
 	"zotio/internal/client"
 )
@@ -71,7 +74,7 @@ func findRecentlyAddedItemKeys(c *client.Client, title, itemType string, floor t
 
 	keys := make([]string, 0, len(top))
 	for _, entry := range top {
-		if !strings.EqualFold(strings.TrimSpace(jsonStringField(entry, "title")), strings.TrimSpace(title)) {
+		if !strings.EqualFold(storedFieldText(jsonStringField(entry, "title")), storedFieldText(title)) {
 			continue
 		}
 		if jsonStringField(entry, "itemType") != itemType {
@@ -83,4 +86,14 @@ func findRecentlyAddedItemKeys(c *client.Client, title, itemType string, floor t
 		keys = append(keys, jsonStringField(entry, "key"))
 	}
 	return keys, nil
+}
+
+var lineBreaks = regexp.MustCompile(`[\r\n]+`)
+
+// storedFieldText is value as Zotero stores a one-line field: composed Unicode
+// (NFC), no surrounding space, and a space for each run of line breaks. A title
+// from a PDF or a macOS file name often comes in decomposed form, and a
+// read-back that compares it as sent never finds the item.
+func storedFieldText(value string) string {
+	return strings.TrimSpace(lineBreaks.ReplaceAllString(norm.NFC.String(value), " "))
 }

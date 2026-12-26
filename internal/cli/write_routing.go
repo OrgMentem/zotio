@@ -69,6 +69,24 @@ func (f *rootFlags) newConnector() (*connector.Client, error) {
 	return c, nil
 }
 
+const (
+	// connectorRecordTime is what one record of a batch may take. Zotero 11
+	// needs 55 to 70 ms on a fast machine.
+	connectorRecordTime = 250 * time.Millisecond
+	// slowImportRecords is the size from which an import announces its wait.
+	slowImportRecords = 200
+)
+
+// allowConnectorTime extends the deadline of a connector client for a save of
+// many records. Zotero answers only after the last one, and giving up earlier
+// leaves every record with an unknown outcome while Zotero goes on saving. A
+// --timeout that the user chose stays.
+func (f *rootFlags) allowConnectorTime(c *connector.Client, records int) {
+	if !f.timeoutChosen {
+		c.HTTP.Timeout += time.Duration(records) * connectorRecordTime
+	}
+}
+
 // webRouteCause records WHY the Web API uploader was selected. It is captured
 // at the moment of the decision because the decision is not recoverable from
 // later state: re-probing the connector to explain an earlier routing choice
@@ -156,7 +174,7 @@ func (f *rootFlags) resolveCreateRoute(ctx context.Context, collectionRequested 
 			return createRoute{}, fmt.Errorf("--via connector requires a local Zotero base URL")
 		}
 		if err := connectorPing(ctx, conn); err != nil {
-			return createRoute{}, fmt.Errorf("--via connector set but desktop Zotero is not reachable on :23119: %w", err)
+			return createRoute{}, preconditionErr(fmt.Errorf("--via connector set but desktop Zotero is not reachable on :23119: %w", err))
 		}
 		return createRoute{via: "connector", cause: webRouteCauseNone}, nil
 	default:

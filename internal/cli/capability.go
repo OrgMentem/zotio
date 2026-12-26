@@ -324,6 +324,9 @@ var capabilityOverrides = map[string]capabilityEntry{
 	// the key and Zotero cloud storage; the connector route needs a running
 	// desktop and NOT Zotero cloud storage. The top-level Requires/WriteTarget
 	// describe the default route, preserving their pre-Routes meaning.
+	// The connector route also works without the key once `auth local` has granted
+	// local edits (ADR 0015); Requires cannot say "one of", so it names the key.
+	//
 	// Do NOT make WriteTarget conditional — two reviewers and the consumer all
 	// rejected it, because a scalar that sometimes means "default" and sometimes
 	// "one of several" cannot be read safely without knowing which release
