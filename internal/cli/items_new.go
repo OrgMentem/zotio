@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 
@@ -33,7 +34,9 @@ wins over --yes.
 
 Zotero stores the tags of an item saved through the desktop connector as
 automatic tags, and drops them when it is set not to tag items automatically.
-Use --via web to keep manual tags.`,
+Run 'zotio auth local' once to keep manual tags: an item that carries them then
+goes through the Zotero 10 local API instead, as with --via local. --via web
+keeps them too.`,
 		Annotations: map[string]string{"zotio:method": "POST", "zotio:path": "/items"},
 		Args:        cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -96,7 +99,7 @@ Use --via web to keep manual tags.`,
 			if err := refuseConnectorUnsavable(flags, items); err != nil {
 				return err
 			}
-			if _, reason := connectorUnsavable(items); reason != "" {
+			if _, reason := connectorUnsavable(items); reason != "" && !flags.localWrites {
 				flags.via = "web"
 			}
 			return runSingleItemCreate(cmd, flags, singleItemCreate{
@@ -126,6 +129,22 @@ func fetchItemTemplate(ctx context.Context, flags *rootFlags, itemType string) (
 	c, err := newSchemaClient(flags)
 	if err != nil {
 		return nil, err
+	}
+	if flags.localWrites {
+		// The desktop serves the schema, but no /items/new.
+		c.DryRun = false
+		data, _, err := buildLocalItemTemplate(ctx, c, flags, itemType)
+		if apiStatus(err) == http.StatusBadRequest {
+			return nil, usageErr(fmt.Errorf("invalid item type %q", itemType))
+		}
+		if err != nil {
+			return nil, classifyAPIError(err, flags)
+		}
+		var template map[string]any
+		if err := json.Unmarshal(data, &template); err != nil {
+			return nil, fmt.Errorf("reading the schema of %q: %w", itemType, err)
+		}
+		return template, nil
 	}
 	// The /items/new endpoint is global; the local API does not serve it. When
 	// the CLI is pointed at the local API, redirect this template fetch to the Web

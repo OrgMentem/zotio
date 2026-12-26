@@ -124,7 +124,7 @@ func (c *Client) SaveItems(ctx context.Context, sessionID, uri string, items []m
 	// --field creators=... failed on the default connector route. Bisected against
 	// /connector/saveItems: creators omitted -> 201, [] -> 201, both names empty
 	// -> 500, lastName only -> 201. Stripped here so every caller is covered.
-	items = withoutPlaceholderCreators(items)
+	items = WithoutPlaceholderCreators(items)
 	payload := map[string]any{
 		"sessionID": sessionID,
 		"uri":       uri,
@@ -143,13 +143,13 @@ func (c *Client) SaveItems(ctx context.Context, sessionID, uri string, items []m
 	return c.expectCreated(req, "saveItems")
 }
 
-// withoutPlaceholderCreators removes creator entries whose name fields are all
-// empty, dropping the "creators" key entirely when none survive.
+// WithoutPlaceholderCreators removes creator entries whose name fields are all
+// empty, which Zotero desktop also refuses on its local write API, dropping the "creators" key entirely when none survive.
 //
 // Zotero's ItemSaver 500s on such an entry. An empty list and an absent key are
 // both accepted, so removing them is safe for every item type; a creator with
 // any name content is left untouched.
-func withoutPlaceholderCreators(items []map[string]any) []map[string]any {
+func WithoutPlaceholderCreators(items []map[string]any) []map[string]any {
 	cleaned := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		raw, ok := item["creators"].([]any)

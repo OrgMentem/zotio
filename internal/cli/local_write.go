@@ -35,7 +35,7 @@ const (
 // run against Zotero 10; any other write command refuses the flag, because
 // ignoring it would send the edit to zotero.org.
 var localWriteCommands = []string{
-	"items create", "items update", "items move", "items add-to-collection",
+	"items create", "items new", "items update", "items move", "items add-to-collection",
 	"items delete", "items restore", "items trash empty",
 	"items tags add", "items tags remove",
 	"collections create", "collections update", "collections move", "collections delete",
@@ -101,6 +101,45 @@ func (f *rootFlags) selectLocalWriteRoute(cmd *cobra.Command) error {
 	}
 	f.localWrites = true
 	return nil
+}
+
+// takeLocalRoute switches a run to the --via local route if a person has run
+// auth local for the Zotero that is open now. It never asks for permission.
+// Without a stored key it makes no request.
+func (f *rootFlags) takeLocalRoute(ctx context.Context) bool {
+	if f.localWrites {
+		return true
+	}
+	if !localWriteKeysStored() {
+		return false
+	}
+	cfg, err := f.loadConfig()
+	if err != nil {
+		return false
+	}
+	root, err := localAPIRoot(cfg.BaseURL)
+	if err != nil {
+		return false
+	}
+	serverID, err := fetchLocalServerID(ctx, root, f.timeout, f)
+	if err != nil {
+		return false
+	}
+	keys, err := cliutil.LoadLocalWriteKeys()
+	if err != nil || keys[serverID] == "" {
+		return false
+	}
+	f.localWrites = true
+	f.localWriteTarget = &client.LocalWrite{ServerID: serverID, Key: keys[serverID]}
+	return true
+}
+
+// takeLocalRouteForTags moves a create from the connector to the local API
+// when an item carries a manual tag, which the connector stores as automatic or
+// drops. Only --via auto may do so, and only without a connector save target.
+func (f *rootFlags) takeLocalRouteForTags(ctx context.Context, items ...map[string]any) bool {
+	return (f.via == "" || f.via == "auto") && strings.TrimSpace(f.connectorTarget) == "" &&
+		len(connectorTagWarning(items...)) > 0 && f.takeLocalRoute(ctx)
 }
 
 // configureLocalWrites points a client's writes at the desktop it reads from.
@@ -194,6 +233,8 @@ func localWriteFailure(err error, flags *rootFlags) (classified error, handled b
 	case http.StatusPreconditionFailed:
 		return apiErr(fmt.Errorf("%w\nhint: the object changed in Zotero after this command read its version (version conflict)."+
 			"\n      Review the change, then run the command again; it reads the current version.", err)), true
+	case http.StatusBadRequest:
+		return usageErr(fmt.Errorf("%w\nhint: Zotero rejected a value in the request; check the arguments and flag values", err)), true
 	case http.StatusForbidden:
 		return authErr(fmt.Errorf("%w\nhint: Zotero does not let you edit this library; a group library can be read-only for your account.", err)), true
 	}

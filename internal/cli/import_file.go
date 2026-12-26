@@ -555,6 +555,10 @@ func (s *importFileConnectorSession) dispatch(cmd *cobra.Command, conn *connecto
 	}
 	s.pendingPath = pendingPath
 	defer invalidateAfterConnectorWrite(flags)
+	flags.allowConnectorTime(conn, s.records)
+	if s.records >= slowImportRecords && !flags.quiet {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Zotero is importing %d records; this can take some minutes\n", s.records)
+	}
 	items, err := conn.Import(cmd.Context(), sessionID, s.content, connectorImportContentType(s.format))
 	if err != nil {
 		if errors.Is(err, connector.ErrCommitted) || errors.Is(err, connector.ErrOutcomeUnknown) {

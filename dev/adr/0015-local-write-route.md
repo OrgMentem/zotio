@@ -1,6 +1,7 @@
 # ADR 0015 — `--via local`: edits through the Zotero 10 local API
 
-**Status:** Accepted (2026-12-25). Changes the routing contract behind ADR 0007,
+**Status:** Accepted (2026-12-25), amended 2026-12-26: `auto` selects the route
+in two cases (see "Amendment"). Changes the routing contract behind ADR 0007,
 0008 and 0013 for runs that use the new route. The default route is unchanged.
 
 ## Context
@@ -29,8 +30,8 @@ storage.
 
 ## Decision
 
-- `--via local` is opt-in. `auto` never selects it, and it never falls back to
-  the Web API.
+- `--via local` is opt-in. `auto` selects it only in the cases of the amendment,
+  and it never falls back to the Web API.
 - `zotio auth local` is the only command that opens the dialog. It stores the
   key only for "Always Allow". Keys are kept by server ID in
   `local-write-keys.toml`, not in `credentials.toml`, which an older zotio
@@ -77,4 +78,27 @@ storage.
 - They reach zotero.org when Zotero syncs. A conflict with an edit made elsewhere
   is then resolved in Zotero, not reported by zotio.
 - To add a command: run it against Zotero 10, then add it to
-  `localWriteCommands`. Making `auto` select this route is a separate decision.
+  `localWriteCommands`.
+
+## Amendment (2026-12-26): where the route replaces a connector write
+
+The connector cannot do two things that the local API can. Measured on Zotero
+11.0-beta.15:
+
+- It stores a manual tag as an automatic one, or drops it. `items create` and
+  `items new` with `--via auto` therefore take the local route when an item
+  carries a manual tag. Items without one stay on the connector, and so does a
+  run with `--connector-target`, `--fetch-pdf` or `--via connector`.
+- It cannot move a stored file onto an existing item. `attachments add --via
+  connector` does that with an edit, which takes the local route when no
+  zotero.org key is configured. With a key the edit still goes to the Web API.
+
+Both need a key that `auth local` stored for the database that is open; zotio
+never opens the dialog by itself. Without such a key the first case keeps the
+connector and warns, and the second refuses before it sends anything. Both
+routes write to the same desktop library, so neither choice changes where the
+item lands. The journal records the local identity, so an undo of such a run
+needs `--via local`.
+
+`import apply --attach-mode stored` keeps the connector, because the parent and
+its file must share one save session.

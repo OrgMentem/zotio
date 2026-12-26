@@ -760,7 +760,7 @@ func confirmStoredConnectorKeys(ctx context.Context, flags *rootFlags, item map[
 		parents := make([]string, 0, len(recent))
 		for _, candidate := range recent {
 			if priorParents[candidate.key] || candidate.itemType != itemType ||
-				!strings.EqualFold(strings.TrimSpace(candidate.title), strings.TrimSpace(title)) {
+				!strings.EqualFold(storedFieldText(candidate.title), storedFieldText(title)) {
 				continue
 			}
 			parents = append(parents, candidate.key)
@@ -1589,6 +1589,7 @@ func (s *importApplyConnectorSession) run() {
 		payload[i] = copied
 		results[i] = itemCreateResult{Via: "connector", Session: sessionID, ConnKey: connectorKey}
 	}
+	flags.allowConnectorTime(conn, len(batch))
 	createdAfter := time.Now().UTC().Add(-recentItemClockSkew)
 	for i := range results {
 		results[i].CreatedAfter = createdAfter

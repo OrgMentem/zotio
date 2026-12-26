@@ -921,7 +921,7 @@ func TestWithoutPlaceholderCreators(t *testing.T) {
 			// and the comparison below could never fail.
 			before := mustMarshalJSON(t, item)
 
-			cleaned := withoutPlaceholderCreators([]map[string]any{item})
+			cleaned := WithoutPlaceholderCreators([]map[string]any{item})
 			if len(cleaned) != 1 {
 				t.Fatalf("cleaned %d items, want 1", len(cleaned))
 			}

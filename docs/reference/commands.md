@@ -291,7 +291,9 @@ attach to an item that already exists, so this creates a temporary parent and
 the file in one connector session — putting the bytes in whatever file store the
 desktop actually uses — then moves the attachment onto your item and trashes the
 temporary parent. Moving it relocates no bytes: every storage name derives from
-the attachment's own key, not its parent's. Requires Zotero desktop running.
+the attachment's own key, not its parent's. Requires Zotero desktop running,
+and write access for the move: a zotero.org key or, without one, the permission
+that 'zotio auth local' gets from Zotero 10.
 
 The route is opt-in and never chosen by --via auto, because it creates and
 trashes a temporary item in your library. Pass --allow-zotero-cloud instead to
@@ -2061,7 +2063,9 @@ Before creating items from an export, remove version fields from the data object
 
 Zotero stores the tags of an item saved through the desktop connector as
 automatic tags, and drops them when it is set not to tag items automatically.
-Use --via web to keep manual tags.
+Run 'zotio auth local' once to keep manual tags: items that carry them then go
+through the Zotero 10 local API instead, as with --via local. --via web keeps
+them too.
 
 This command shares one connector session across the invocation when routed
 through --via connector; the Zotero desktop surfaces its own progress UI and
@@ -2546,7 +2550,9 @@ wins over --yes.
 
 Zotero stores the tags of an item saved through the desktop connector as
 automatic tags, and drops them when it is set not to tag items automatically.
-Use --via web to keep manual tags.
+Run 'zotio auth local' once to keep manual tags: an item that carries them then
+goes through the Zotero 10 local API instead, as with --via local. --via web
+keeps them too.
 
 ```
 zotio items new --item-type <type> [flags]

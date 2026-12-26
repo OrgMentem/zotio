@@ -44,6 +44,8 @@ type zotero10Fake struct {
 	dropWrites, dropped bool
 	// unlisted names an item that no list holds.
 	unlisted string
+	// connector lists the requests to the desktop connector, ping excluded.
+	connector []string
 }
 
 const localTestServerID = "SrvIDtest001"
@@ -151,6 +153,34 @@ func (f *zotero10Fake) handle(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "/":
 		return
+	case path == "/connector/ping":
+		return
+	case path == "/web/items/new": // zotero.org, for a test that points there
+		_, _ = io.WriteString(w, `{"itemType":"book","title":"","creators":[{"creatorType":"author","firstName":"","lastName":""}],"tags":[]}`)
+		return
+	case strings.HasPrefix(path, "/connector/"):
+		f.connector = append(f.connector, strings.TrimPrefix(path, "/connector/"))
+		if path == "/connector/getSelectedCollection" {
+			_, _ = io.WriteString(w, selectedCollectionJSON([]fakeConnectorTarget{{id: "L1", name: "My Library"}, {id: "C12", name: "Filed", level: 1}}))
+			return
+		}
+		if path != "/connector/updateSession" {
+			w.WriteHeader(http.StatusCreated)
+		}
+		return
+	case path == "/itemTypeFields":
+		if r.URL.Query().Get("itemType") != "book" {
+			refuse(http.StatusBadRequest, "Invalid or missing 'itemType' value")
+			return
+		}
+		_, _ = io.WriteString(w, `[{"field":"title"},{"field":"ISBN"},{"field":"extra"}]`)
+		return
+	case path == "/itemTypeCreatorTypes":
+		_, _ = io.WriteString(w, `[{"creatorType":"author"}]`)
+		return
+	case path == "/creatorFields":
+		_, _ = io.WriteString(w, `[{"field":"firstName"},{"field":"lastName"}]`)
+		return
 	case sent != "" && sent != f.serverID:
 		refuse(http.StatusPreconditionFailed, "Zotero-Server-ID does not match this server")
 		return
@@ -187,6 +217,12 @@ func (f *zotero10Fake) handle(w http.ResponseWriter, r *http.Request) {
 		var objects []map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&objects)
 		if len(objects) == 0 || objects[0]["key"] == nil {
+			if len(objects) > 0 {
+				if creators, _ := objects[0]["creators"].([]any); len(creators) > 0 && creators[0].(map[string]any)["lastName"] == "" {
+					_, _ = io.WriteString(w, `{"successful":{},"success":{},"unchanged":{},"failed":{"0":{"code":400,"message":"Creator names cannot be empty"}}}`)
+					return
+				}
+			}
 			f.writes = append(f.writes, "POST /items")
 			_, _ = io.WriteString(w, `{"successful":{"0":{"key":"NEWW2222"}},"success":{"0":"NEWW2222"},"unchanged":{},"failed":{}}`)
 			return

@@ -8,7 +8,7 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 - **`--via local` edits the library through Zotero 10**, without a zotero.org key and
   also offline. Run `zotio auth local` once and choose "Always Allow" in Zotero. It
-  covers `items create|update|move|add-to-collection|delete|restore`, `items trash
+  covers `items create|new|update|move|add-to-collection|delete|restore`, `items trash
   empty`, `items tags`, `collections create|update|move|delete`, `tags`, `creators`,
   `reading-list` and `journal undo`. Every other library write refuses the flag, and
   nothing falls back to zotero.org. `journal undo` needs the route of the run it undoes.
@@ -1011,8 +1011,29 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
   tag that it left because someone changed it since the run, and says plainly that a
   merge that stopped part way cannot be undone.
 
-- **Creates warn about manual tags sent through Zotero desktop**, which stores them as
-  automatic tags or drops them: `items create`, `items new` and `import apply`.
+- **Creates keep manual tags.** Zotero's connector stores them as automatic tags or drops
+  them. After `zotio auth local`, `items create` and `items new` send items with manual
+  tags through the Zotero 10 local API instead; undo such a run with `--via local`. In the
+  other cases, `import apply` included, a warning says what happened to the tags.
+
+- **`attachments add --via connector` leaves no stray file without a key.** It stored the
+  file under a temporary item and only then found that it could not move it. It now exits 9
+  before anything is sent, or uses the permission from `zotio auth local`.
+
+- **`import file --via connector` waits for large files.** zotio gave up after 30 seconds,
+  which is about 450 records, and reported every record as unknown while Zotero went on
+  importing. The limit now grows with the number of records, also for `items create` and
+  `import apply`, unless you set `--timeout`.
+
+- **Creates through Zotero desktop find items with decomposed accents.** Zotero stores a
+  title from a PDF or a macOS file name in composed form, so zotio waited 30 seconds and
+  gave no key for `journal undo`.
+
+- **`items create` refuses a field that the item type does not have** (exit 2). Zotero
+  desktop moved it into Extra and zotio reported success.
+
+- **`--via connector` with Zotero closed exits 9**, as `--via local` does; it was 1. A
+  value that Zotero rejects under `--via local` exits 2 and no longer asks for an API key.
 
 - **Smaller fixes.** `tags audit fix` plans with one read of the mirror.
   `creators rename` and `creators audit fix` accept a scope of more than 32,766 items.

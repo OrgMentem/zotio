@@ -43,7 +43,9 @@ Before creating items from an export, remove version fields from the data object
 
 Zotero stores the tags of an item saved through the desktop connector as
 automatic tags, and drops them when it is set not to tag items automatically.
-Use --via web to keep manual tags.
+Run 'zotio auth local' once to keep manual tags: items that carry them then go
+through the Zotero 10 local API instead, as with --via local. --via web keeps
+them too.
 
 This command shares one connector session across the invocation when routed
 through --via connector; the Zotero desktop surfaces its own progress UI and
@@ -90,6 +92,11 @@ governs only Web API requests and does not pace connector calls.`,
 			// journaled count are always the same N.
 			ops := itemsCreatePreflightOps(body)
 			gated := mutation.CheckGates(mutationOptions(flags), ops) != nil
+			if !gated && !keyedAuto { // keyed items go to the Web API, which checks them
+				if err := refuseUnknownItemFields(cmd.Context(), flags, body); err != nil {
+					return err
+				}
+			}
 			// A connector target means nothing to the Web API, so a web route
 			// would file the items elsewhere and still exit 0.
 			var route createRoute
@@ -149,6 +156,9 @@ governs only Web API requests and does not pace connector calls.`,
 			if err != nil {
 				return err
 			}
+			if connectorItems != nil && flags.takeLocalRouteForTags(cmd.Context(), connectorItems...) {
+				connectorItems = nil
+			}
 			var batch itemsCreateBatch
 			var opts []func(*mutation.Options)
 			if connectorItems != nil {
@@ -179,6 +189,9 @@ governs only Web API requests and does not pace connector calls.`,
 					return err
 				}
 				c.OnRateLimitRetry = func() { batch.rateLimited = true }
+				if flags.localWrites {
+					body = connector.WithoutPlaceholderCreators(body)
+				}
 				batch.attachWeb(flags, c, path, body, ops)
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "items.create", ops, opts...)
@@ -654,6 +667,7 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 			copied["id"] = connectorKey
 			payload[i] = copied
 		}
+		flags.allowConnectorTime(conn, len(items))
 		mark := markConnectorSave(ctx, flags)
 		sent = true
 		defer invalidateAfterConnectorWrite(flags)

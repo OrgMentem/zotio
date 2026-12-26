@@ -82,7 +82,7 @@ The machine-readable registry classifies each command by operation, write target
 | `items list` | read |  |  |  |  |
 | `items missing-pdf` | read |  |  | `synced_store` |  |
 | `items move` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`local`: `live_local_api`, `local_write_key` |
-| `items new` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`connector`: `web_api_key`, `desktop_connector` |
+| `items new` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`connector`: `web_api_key`, `desktop_connector`<br>`local`: `live_local_api`, `local_write_key` |
 | `items note-template` | read |  |  |  | `default`: <br>`local`: `synced_store`<br>`live`: `live_local_api` |
 | `items open` | other |  |  |  |  |
 | `items preprint-check` | read |  |  |  |  |
