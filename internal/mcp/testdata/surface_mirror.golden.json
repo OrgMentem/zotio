@@ -224,6 +224,54 @@
     }
   },
   {
+    "name": "attachments_restore",
+    "description": "Use the attachment key from 'items audit --verify-files', not the parent key.\nZotero desktop must report the original storage path and MD5 checksum. Supply a\ntrusted local backup. Preview checks the copy without writing. Add --yes to copy\nit into the existing attachment folder. --dry-run always wins over --yes.\n\nThis command never downloads files, replaces existing files, restores linked\nfiles or changes item records. It does not create a journal entry.",
+    "inputSchema": {
+      "properties": {
+        "allow-destructive": {
+          "description": "Allow irreversible operations (merge, permanent delete, collection delete, creators rename/audit fix, vault resolve) to apply (default: false)",
+          "type": "boolean"
+        },
+        "allow-zotero-cloud": {
+          "description": "Allow stored attachment uploads into Zotero's cloud storage even when Zotero desktop keeps files elsewhere (for example WebDAV) (default: false)",
+          "type": "boolean"
+        },
+        "args": {
+          "description": "Additional positional arguments to append to the command. Raw CLI flags are rejected. Shell quoting applies: write \"Alzheimer's\" with the double quotes.",
+          "type": "string"
+        },
+        "continue-on-error": {
+          "description": "On bulk mutations, continue past per-item failures/conflicts instead of stopping at the first (default: false)",
+          "type": "boolean"
+        },
+        "dry-run": {
+          "description": "Preview writes without sending them; read requests still run (default: false)",
+          "type": "boolean"
+        },
+        "max-changes": {
+          "description": "Max write operations a single mutation may apply before refusing (0 refuses all writes; -1 = default: 500, or 50 under --agent; values below -1 are invalid) (default: -1)",
+          "type": "integer"
+        },
+        "max-failures": {
+          "description": "With --continue-on-error, stop after this many failures (0 = unlimited; negative values are invalid) (default: 0)",
+          "type": "integer"
+        },
+        "yes": {
+          "description": "Apply writes instead of previewing them (no prompt exists; mutating commands preview by default) (default: false)",
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    }
+  },
+  {
     "name": "attachments_strip_write_markers",
     "description": "Older zotio versions appended a \"#zotio-write-\u003cid\u003e\" marker to the URL of\neach PDF that import apply stored through Zotero desktop. This command finds\nevery attachment whose URL still carries such a marker, including attachments\nin the trash, and removes only that marker. Any other \"#...\" fragment of the\nURL stays unchanged. The scan reads the library the change is written to, so a\ndesktop that has not synced yet cannot hide an attachment.\n\nBy default this previews the attachments it would change; apply with --yes.\nEach change is journaled, so journal undo restores the old URL.",
     "inputSchema": {
