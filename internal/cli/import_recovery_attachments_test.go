@@ -153,6 +153,25 @@ func TestImportApplyConnectorIntentRetiresOnlyAfterJournalAttachments(t *testing
 	}
 }
 
+func TestImportApplyStoredRefusesUnreadableIntentDirectory(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := writeUploadFixture(t, "paper.pdf", []byte(uploadFixturePDF))
+	journal, err := journalDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(journal), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A regular file makes both enumeration and exact lookup fail, even as root.
+	if err := os.WriteFile(journal+".import-pending", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareStoredCreate(1, path); err == nil || !strings.Contains(err.Error(), "reading import intent record") {
+		t.Fatalf("expected replay guard lookup failure before parent creation, got %v", err)
+	}
+}
+
 func TestImportApplyMissingFileCannotShrinkReplayGuardAttachments(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	manifest := importManifest{SchemaVersion: importManifestSchemaVersion}

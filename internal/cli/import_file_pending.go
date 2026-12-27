@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -93,15 +94,21 @@ func retireImportIntent(path string) error {
 	return syncDirectory(filepath.Dir(path))
 }
 
-// importIntentsExist reports whether any connector import is unconfirmed. It
-// keeps the guards of the other routes from hashing files for nothing.
+// importIntentsExist lets other routes skip hashing only when the directory
+// is absent or empty. On a probe error, check the exact record instead:
+// a directory can allow lookup by name even when listing it fails.
 func importIntentsExist() bool {
 	dir, err := journalDir()
 	if err != nil {
-		return false
+		return true
 	}
-	entries, err := os.ReadDir(dir + ".import-pending")
-	return err == nil && len(entries) > 0
+	f, err := os.Open(dir + ".import-pending")
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	defer f.Close()
+	_, err = f.Readdirnames(1)
+	return err != io.EOF
 }
 
 // refuseUnconfirmedPDFImport refuses a stored create for a PDF that import pdf
