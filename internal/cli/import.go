@@ -316,6 +316,7 @@ wins over --yes. Every record that would be sent counts against --max-changes.`,
 	cmd.AddCommand(newImportDiscoverCmd(flags))
 	cmd.AddCommand(newImportMonitorCmd(flags))
 	cmd.AddCommand(newImportApplyCmd(flags))
+	cmd.AddCommand(newImportReconcileCmd(flags))
 	// Connector-backed PDF recognition and diagnostics.
 	cmd.AddCommand(newImportPDFCmd(flags))
 	cmd.AddCommand(newImportTargetsCmd(flags))

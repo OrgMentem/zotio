@@ -287,6 +287,7 @@ var capabilityOverrides = map[string]capabilityEntry{
 	"import discover":      {Operation: "read", Requires: []string{preconditionSyncedStore}},
 	"import monitor":       {Operation: "read", Requires: []string{preconditionSyncedStore}},
 	"import pdf":           {Operation: "write", WriteTarget: "desktop_connector", Requires: []string{preconditionDesktopConnector}},
+	"import reconcile":     {Operation: "read", Requires: []string{preconditionLiveLocalAPI}},
 	"import targets":       {Operation: "read", Requires: []string{preconditionDesktopConnector}},
 	"import translators":   {Operation: "read", Requires: []string{preconditionDesktopConnector}},
 	// `import scan` classifies every PDF against the mirror; without one each

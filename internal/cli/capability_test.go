@@ -442,6 +442,7 @@ var capabilityOfflineProbes = map[string]capabilityOfflineProbe{
 	"schema new-item-template": {args: []string{"schema", "new-item-template", "--item-type", "journalArticle"}, planeErr: map[string]string{"default": "Zotero API unreachable"}},
 	// The connector commands refuse on the base URL before any request, in
 	// their own wording rather than through the shared envelope.
+	"import reconcile":   {args: []string{"import", "reconcile", "-"}, planeErr: map[string]string{"default": "local Zotero base URL"}},
 	"import targets":     {args: []string{"import", "targets"}, planeErr: map[string]string{"default": "local Zotero base URL"}},
 	"import translators": {args: []string{"import", "translators", "https://example.org/paper"}, planeErr: map[string]string{"default": "local Zotero base URL"}},
 	// collections export renders live and enumerates local, which is exactly

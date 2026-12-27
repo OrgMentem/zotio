@@ -16,6 +16,12 @@ import (
 // return an error. An unsigned save has no account ID: both permanent keys,
 // their relationship and the file digest together identify it instead.
 func storedReplayPresent(c *client.Client, library, parentKey, attachmentKey, md5 string) (bool, error) {
+	return checkStoredPair(c, library, parentKey, attachmentKey, md5, false)
+}
+
+// Blocking a replay may err on the side of caution. Reporting success needs
+// explicit library evidence even when the receipt has no numeric account ID.
+func checkStoredPair(c *client.Client, library, parentKey, attachmentKey, md5 string, reconcile bool) (bool, error) {
 	if library != "" && (!strings.HasPrefix(library, "users/") || !snapshotLibraryPattern.MatchString(library)) {
 		return false, fmt.Errorf("invalid stored import library %q", library)
 	}
@@ -41,6 +47,9 @@ func storedReplayPresent(c *client.Client, library, parentKey, attachmentKey, md
 	child, err := storedReplayItem(c, attachmentKey)
 	if err != nil || child == nil {
 		return false, err
+	}
+	if reconcile && (parent.Library == nil || child.Library == nil || parent.library != library) {
+		return false, fmt.Errorf("cannot establish the original desktop library for this pair")
 	}
 	if child.library != parent.library {
 		return false, fmt.Errorf("desktop items %s and %s report different libraries", parentKey, attachmentKey)

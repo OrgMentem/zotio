@@ -21,6 +21,7 @@ import (
 // that the recorded pair still exists. An unsigned desktop has no numeric ID.
 type storedImportReceipt struct {
 	RunID         string `json:"run_id"`
+	Session       string `json:"session,omitempty"`
 	Library       string `json:"library,omitempty"`
 	ParentKey     string `json:"parent_key"`
 	AttachmentKey string `json:"attachment_key"`
@@ -61,6 +62,13 @@ func readStoredImportHistory(dir, fingerprint string) (*storedImportHistory, err
 		}
 	}
 	return h, nil
+}
+
+func storedImportReplayErr(err error) error {
+	return &cliError{code: 9, err: err, fields: map[string]any{
+		"precondition": "stored_import_replay",
+		"hint":         "Check the original manifest with zotio import reconcile <manifest> --agent before considering another create.",
+	}}
 }
 
 // preflight runs before any op, including earlier entries in another session.
@@ -122,7 +130,7 @@ func (s *importApplyIntentScope) preflight(cmd *cobra.Command, flags *rootFlags,
 				return preconditionErr(fmt.Errorf("cannot confirm earlier stored import %s (item %s, attachment %s); reconcile before retrying: %w", r.RunID, r.ParentKey, r.AttachmentKey, err))
 			}
 			if present {
-				return preconditionErr(fmt.Errorf("manifest entry %d: run %s already created item %s with attachment %s for this PDF; check the library and use --reimport only if you intend another copy", entry.number, r.RunID, r.ParentKey, r.AttachmentKey))
+				return storedImportReplayErr(fmt.Errorf("manifest entry %d: run %s already created item %s with attachment %s for this PDF; check the library and use --reimport only if you intend another copy", entry.number, r.RunID, r.ParentKey, r.AttachmentKey))
 			}
 			checked[r] = true
 		}

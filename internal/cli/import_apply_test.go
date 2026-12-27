@@ -1015,7 +1015,8 @@ type importApplySessionFake struct {
 	libraryID int
 	itemReads int
 	// onAttach runs inside saveAttachment for the named parent title.
-	onAttach func(title string)
+	onAttach               func(title string)
+	loseAttachmentResponse bool
 	// standalone lists the sessions saveStandaloneAttachment opened; calls
 	// orders recognition and filing requests as "<endpoint> <session>".
 	standalone []string
@@ -1148,6 +1149,9 @@ func startImportApplySessionFake(t *testing.T, failTitle string, md5ByTitle map[
 				return
 			}
 			fake.created = append(fake.created, fake.newSessionParent(title, metadata.URL))
+			if fake.loseAttachmentResponse {
+				panic(http.ErrAbortHandler)
+			}
 			w.WriteHeader(http.StatusCreated)
 		case r.URL.Path == "/api/users/0/items":
 			w.Header().Set("Last-Modified-Version", "1")
@@ -1158,8 +1162,7 @@ func startImportApplySessionFake(t *testing.T, failTitle string, md5ByTitle map[
 			for i := len(fake.created) - 1; i >= 0; i-- {
 				p := fake.created[i]
 				top = append(top, map[string]any{
-					"key": p.key, "title": p.title,
-					"itemType": "journalArticle", "dateAdded": added,
+					"key": p.key, "data": map[string]any{"title": p.title, "itemType": "journalArticle", "dateAdded": added},
 					"library": map[string]any{"type": "user", "id": fake.libraryID},
 				})
 			}
@@ -1168,9 +1171,13 @@ func startImportApplySessionFake(t *testing.T, failTitle string, md5ByTitle map[
 			children := []any{}
 			for _, p := range fake.created {
 				if r.URL.Path == "/api/users/0/items/"+p.key+"/children" {
-					children = append(children, map[string]any{"key": p.child, "data": map[string]any{
-						"itemType": "attachment", "md5": md5ByTitle[p.title], "url": p.url,
-					}})
+					children = append(children, map[string]any{
+						"key": p.child, "library": map[string]any{"type": "user", "id": fake.libraryID},
+						"data": map[string]any{
+							"itemType": "attachment", "md5": md5ByTitle[p.title], "url": p.url,
+							"parentItem": p.key, "linkMode": "imported_url", "dateAdded": time.Now().UTC().Format(time.RFC3339),
+						},
+					})
 				}
 			}
 			_ = json.NewEncoder(w).Encode(children)

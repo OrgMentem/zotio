@@ -1654,6 +1654,28 @@ zotio import pmid <pmid> [flags]
 | `--fetch-pdf` | `bool` | `false` | Attach an open-access PDF via Zotero's desktop resolver (requires --via connector) |
 | `--to` | `string` |  | Destination collection key to add the item to |
 
+### `zotio import reconcile`
+
+Check stored connector imports against Zotero desktop without creating another copy
+
+Check the original resolved create manifest and its PDF files after an
+interrupted import apply --attach-mode stored. Use - to read the manifest from stdin.
+This command never creates items, clears pending records or repairs the journal.
+
+With --agent, inspect each results row by its one-based entry number. Only
+status confirmed identifies a live key and attachment_key. Exit 0 means the
+report is available. An unconfirmed row never means that a retry is safe.
+
+A pending record needs the original numeric library and a unique matching
+parent and stored attachment. Older records can lack that evidence. On an
+unsigned desktop, only a completed receipt with both permanent keys can
+confirm delivery. The check compares Zotero's file digest with the source PDF;
+it does not download the stored file or verify collection membership.
+
+```
+zotio import reconcile <manifest>
+```
+
 ### `zotio import resolve`
 
 Resolve PDFs into an editable import manifest

@@ -54,6 +54,7 @@ The machine-readable registry classifies each command by operation, write target
 | `import monitor` | read | `local_file` |  | `synced_store` |  |
 | `import pdf` | write | `desktop_connector` |  | `desktop_connector` |  |
 | `import pmid` | write | `web_api` |  | `web_api_key` | `default`: `web_api_key`<br>`connector`: `desktop_connector` |
+| `import reconcile` | read |  |  | `live_local_api` |  |
 | `import resolve` | read |  |  | `synced_store` | `default`: `synced_store`<br>`manifest`:  |
 | `import scan` | read |  |  | `synced_store` |  |
 | `import snapshot` | write | `web_api` | yes | `web_api_key` |  |

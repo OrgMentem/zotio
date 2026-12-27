@@ -688,6 +688,10 @@ type recentTopItem struct {
 // snapshot and the after-save recovery both read through this one query, so
 // no item inside the window can sit in a gap between the two reads.
 func recentTopItemsSince(c *client.Client, floor time.Time) ([]recentTopItem, error) {
+	return readRecentTopItems(c, floor, nil)
+}
+
+func readRecentTopItems(c *client.Client, floor time.Time, snapshot *recentParentsCache) ([]recentTopItem, error) {
 	// The items were created seconds ago; a cached list would not contain them.
 	c.NoCache = true
 	var items []recentTopItem
@@ -704,6 +708,12 @@ func recentTopItemsSince(c *client.Client, floor time.Time) ([]recentTopItem, er
 		var page []json.RawMessage
 		if err := json.Unmarshal(data, &page); err != nil {
 			return nil, err
+		}
+		// Even a row older than the snapshot window can identify the desktop.
+		if snapshot != nil && start == 0 && len(page) != 0 && isLocalZoteroAPI(c.BaseURL) {
+			if library := rowLibraryIdentity(page[0]); strings.HasPrefix(library, "users/") {
+				snapshot.library = library
+			}
 		}
 		for _, entry := range page {
 			if !addedAfter(entry, floor) {
@@ -727,7 +737,10 @@ func recentTopItemsSince(c *client.Client, floor time.Time) ([]recentTopItem, er
 // reading them again for each entry costs a session of 1,000 PDFs hours.
 type (
 	recentParentsKey   struct{}
-	recentParentsCache struct{ items []recentTopItem }
+	recentParentsCache struct {
+		items   []recentTopItem
+		library string
+	}
 )
 
 // snapshotRecentParents records, just before a connector save, every
@@ -740,7 +753,8 @@ var snapshotRecentParents = func(ctx context.Context, flags *rootFlags, floor ti
 	if err != nil {
 		return nil, err
 	}
-	items, err := recentTopItemsSince(local, floor)
+	cache, _ := ctx.Value(recentParentsKey{}).(*recentParentsCache)
+	items, err := readRecentTopItems(local, floor, cache)
 	if err != nil {
 		return nil, fmt.Errorf("reading the items added before the connector save, which tell this write from an earlier identical import: %w", err)
 	}
@@ -867,6 +881,7 @@ func storedConnectorCreateResult(ctx context.Context, flags *rootFlags, entry *i
 		}
 		return "conflict", detail, nil
 	}
+	receipt.Session = res.Session
 	entry.receipt = receipt
 	detail["key"] = receipt.ParentKey
 	detail["parent_key"] = receipt.ParentKey
@@ -920,6 +935,12 @@ func importApplyUnresolvedWarning(flags *rootFlags, m importManifest) string {
 	return fmt.Sprintf("%d manifest create(s) are not imported because their metadata is not resolved (entry %s); run '%s' on the manifest and apply its output, or set \"status\": \"resolved\" on an entry whose item you completed yourself", count, strings.Join(numbers, ", "), libraryScopedCommand(flags, "zotio import resolve"))
 }
 
+func storedEntryIdentity(item map[string]any, sources map[string]int) (fingerprint, source string) {
+	fingerprint = createBatchWriteToken("", "", item)
+	sources[fingerprint]++
+	return fingerprint, fingerprint + ":" + strconv.Itoa(sources[fingerprint])
+}
+
 // Build mutation ops without network or disk I/O.
 func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Client, storedClient *client.Client, m importManifest, attachMode string, fetchPDF bool, defaultCollection string) []mutation.Op {
 	ops := make([]mutation.Op, 0, len(m.Entries))
@@ -952,8 +973,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 			writeToken := createBatchWriteToken("zotio.import.apply", strconv.Itoa(copies[payload]), item)
 			// The replay guard names the record alone: a rerun may choose
 			// another route or destination, or edit other entries.
-			source := createBatchWriteToken("", "", entry.Item)
-			sources[source]++
+			fingerprint, source := storedEntryIdentity(entry.Item, sources)
 			var resolverCreate itemCreateResult
 			// landed is the item a Web create sent, for the mirror and the
 			// journal; the plan names only its title. Zotero desktop serves a
@@ -962,7 +982,7 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 			storedEntry := &importApplyStoredEntry{
 				number: entryNumber, title: entryTitle, path: entryPath,
 				sourceURL: importEntrySourceURL(entry, item), item: item,
-				source: source + ":" + strconv.Itoa(sources[source]), fingerprint: source,
+				source: source, fingerprint: fingerprint,
 			}
 			if scope != nil {
 				scope.entries = append(scope.entries, storedEntry)
@@ -1437,6 +1457,7 @@ type importApplyConnectorSession struct {
 	// A nil value means this session created the guard. Otherwise retain
 	// the exact bytes --reimport replaced, including any unknown fields.
 	priorIntents map[string][]byte
+	parents      recentParentsCache
 
 	done     bool
 	via      string
@@ -1452,9 +1473,13 @@ type importApplyIntentScope struct {
 
 type importApplyPending struct {
 	importFilePending
-	ConnectorKeys []string `json:"connector_keys"`
-	FileMD5       string   `json:"file_md5"`
-	EntryNumber   int      `json:"entry_number"`
+	ConnectorKeys []string        `json:"connector_keys"`
+	FileMD5       string          `json:"file_md5"`
+	EntryNumber   int             `json:"entry_number"`
+	Library       string          `json:"library"`
+	PriorParents  map[string]bool `json:"prior_parents"`
+	SourceURL     string          `json:"source_url"`
+	CreatedAfter  time.Time       `json:"created_after"`
 }
 
 // checkIntents checks every entry before file preflight can shrink the batch.
@@ -1475,14 +1500,14 @@ func (s *importApplyConnectorSession) checkIntents() error {
 
 func checkStoredImportIntents(dir string, entries []*importApplyStoredEntry, reimport bool) error {
 	for _, entry := range entries {
-		path, identity := importFilePendingPathIn(dir, []byte(entry.source), "import.apply.stored.entry")
+		path, identity := importFilePendingPathIn(dir, []byte(entry.source), storedEntryIntentFormat)
 		entry.intentPath, entry.intentIdentity = path, identity
 		prior, err := readImportFilePending(path)
 		if err != nil {
 			return err
 		}
 		if prior != nil && !reimport {
-			return preconditionErr(fmt.Errorf("an earlier stored import (session %s, started %s) may already have created manifest entry %d; refusing automatic replay: reconcile its item and attachment using %s, then use --reimport only if another create is intended", prior.Session, prior.StartedAt, entry.number, path))
+			return storedImportReplayErr(fmt.Errorf("an earlier stored import (session %s, started %s) may already have created manifest entry %d; refusing automatic replay: reconcile its item and attachment using %s, then use --reimport only if another create is intended", prior.Session, prior.StartedAt, entry.number, path))
 		}
 	}
 	return nil
@@ -1501,10 +1526,19 @@ func (s *importApplyConnectorSession) recordIntent(batch []*importApplyStoredEnt
 				return errors.Join(fmt.Errorf("reading prior import intent: %w", err), s.clearIntents())
 			}
 		}
+		sourceURL, err := entry.connectorSourceURL()
+		if err != nil {
+			return errors.Join(err, s.clearIntents())
+		}
 		record := importApplyPending{
-			importFilePending: newImportFilePending(results[i].Session, entry.intentIdentity, "import.apply.stored.entry", 1, target),
+			importFilePending: newImportFilePending(results[i].Session, entry.intentIdentity, storedEntryIntentFormat, 1, target),
 			ConnectorKeys:     []string{results[i].ConnKey},
-			FileMD5:           requests[i].MD5, EntryNumber: entry.number,
+			FileMD5:           requests[i].MD5,
+			EntryNumber:       entry.number,
+			Library:           s.parents.library,
+			PriorParents:      entry.priorParents,
+			SourceURL:         sourceURL,
+			CreatedAfter:      results[i].CreatedAfter,
 		}
 		raw, err := json.Marshal(record)
 		if err == nil {
@@ -1667,6 +1701,7 @@ func (s *importApplyConnectorSession) run() {
 		failAll(err)
 		return
 	}
+	ctx = context.WithValue(ctx, recentParentsKey{}, &s.parents)
 	prior, err := snapshotRecentParents(ctx, flags, createdAfter)
 	if err != nil {
 		failAll(err)
@@ -1711,7 +1746,6 @@ func (s *importApplyConnectorSession) run() {
 			return
 		}
 	}
-	ctx = context.WithValue(ctx, recentParentsKey{}, &recentParentsCache{})
 	for i, entry := range batch {
 		source, err := openVerifiedAttachmentSource(requests[i])
 		if err != nil {
@@ -1729,10 +1763,7 @@ func (s *importApplyConnectorSession) run() {
 	}
 }
 
-// saveStoredConnectorAttachment attaches the manifest file to a parent the
-// connector already committed in res.Session, then resolves both permanent
-// keys against the file's MD5 and the exact source URL.
-func saveStoredConnectorAttachment(ctx context.Context, flags *rootFlags, conn *connector.Client, res itemCreateResult, entry *importApplyStoredEntry, req storedUploadRequest, source io.ReadCloser) (string, map[string]any, error) {
+func (entry *importApplyStoredEntry) connectorSourceURL() (string, error) {
 	// Zotero's importFromNetworkStream hard-rejects an empty url ("'url' not
 	// provided"), which the connector surfaces as an opaque HTTP 500 AFTER the
 	// parent item was already created. A locally scanned PDF has no DOI or web
@@ -1741,7 +1772,14 @@ func saveStoredConnectorAttachment(ctx context.Context, flags *rootFlags, conn *
 	if strings.TrimSpace(attachmentURL) == "" {
 		attachmentURL = localFileURL(entry.path)
 	}
-	sourceURL, err := connectorAttachmentURL(attachmentURL)
+	return connectorAttachmentURL(attachmentURL)
+}
+
+// saveStoredConnectorAttachment attaches the manifest file to a parent the
+// connector already committed in res.Session, then resolves both permanent
+// keys against the file's MD5 and the exact source URL.
+func saveStoredConnectorAttachment(ctx context.Context, flags *rootFlags, conn *connector.Client, res itemCreateResult, entry *importApplyStoredEntry, req storedUploadRequest, source io.ReadCloser) (string, map[string]any, error) {
+	sourceURL, err := entry.connectorSourceURL()
 	if err != nil {
 		return "conflict", orphanedConnectorParentDetail(res, entry.title, err), err
 	}
