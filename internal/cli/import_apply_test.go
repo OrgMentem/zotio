@@ -1011,6 +1011,9 @@ type importApplySessionFake struct {
 	created   []importApplySessionParent
 	failTitle string
 	targets   []string
+	// Exact item reads verify the permanent keys of a previous save.
+	libraryID int
+	itemReads int
 	// onAttach runs inside saveAttachment for the named parent title.
 	onAttach func(title string)
 	// standalone lists the sessions saveStandaloneAttachment opened; calls
@@ -1157,6 +1160,7 @@ func startImportApplySessionFake(t *testing.T, failTitle string, md5ByTitle map[
 				top = append(top, map[string]any{
 					"key": p.key, "title": p.title,
 					"itemType": "journalArticle", "dateAdded": added,
+					"library": map[string]any{"type": "user", "id": fake.libraryID},
 				})
 			}
 			_ = json.NewEncoder(w).Encode(top)
@@ -1170,6 +1174,27 @@ func startImportApplySessionFake(t *testing.T, failTitle string, md5ByTitle map[
 				}
 			}
 			_ = json.NewEncoder(w).Encode(children)
+		case strings.HasPrefix(r.URL.Path, "/api/users/0/items/"):
+			fake.itemReads++
+			key := strings.TrimPrefix(r.URL.Path, "/api/users/0/items/")
+			for _, p := range fake.created {
+				var data map[string]any
+				switch key {
+				case p.key:
+					data = map[string]any{"itemType": "journalArticle", "title": p.title}
+				case p.child:
+					data = map[string]any{
+						"itemType": "attachment", "parentItem": p.key, "md5": md5ByTitle[p.title], "linkMode": "imported_url",
+					}
+				default:
+					continue
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"key": key, "library": map[string]any{"type": "user", "id": fake.libraryID}, "data": data,
+				})
+				return
+			}
+			http.NotFound(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1411,10 +1436,11 @@ func TestStoredConnectorCreateResultPropagatesCancellation(t *testing.T) {
 	status, detail, err := storedConnectorCreateResult(
 		ctx,
 		&rootFlags{},
-		map[string]any{"itemType": "journalArticle", "title": "Cancelled Paper"},
+		&importApplyStoredEntry{
+			item:  map[string]any{"itemType": "journalArticle", "title": "Cancelled Paper"},
+			title: "Cancelled Paper", priorParents: map[string]bool{},
+		},
 		itemCreateResult{Via: "connector", Session: "session-1", ConnKey: "connector-1", CreatedAfter: time.Now()},
-		map[string]bool{},
-		"Cancelled Paper",
 		"file:///papers/cancelled.pdf",
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 	)
@@ -1622,13 +1648,13 @@ func TestConfirmStoredConnectorKeysBindsMD5AndSourceURL(t *testing.T) {
 	flags := confirmStoredKeysTestFlags(t, srv)
 	item := map[string]any{"title": "Marked Paper", "itemType": "journalArticle"}
 
-	parentKey, attachmentKey, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
+	receipt, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
 		context.Background(), flags, item, time.Now().Add(-time.Minute), map[string]bool{}, sourceURL, wantMD5)
 	if err != nil {
 		t.Fatalf("confirmStoredConnectorKeys: %v", err)
 	}
-	if parentKey != "PARENTX2" || attachmentKey != "ATTACHX2" {
-		t.Fatalf("keys = %q/%q, want PARENTX2/ATTACHX2", parentKey, attachmentKey)
+	if receipt.ParentKey != "PARENTX2" || receipt.AttachmentKey != "ATTACHX2" || receipt.FileMD5 != wantMD5 {
+		t.Fatalf("receipt = %+v, want PARENTX2/ATTACHX2 with the original PDF digest", receipt)
 	}
 	if parentMatches != 1 || fileMatches != 1 {
 		t.Fatalf("matches = %d/%d, want 1/1: the stale title match and all decoys must not count", parentMatches, fileMatches)
@@ -1658,7 +1684,7 @@ func TestConfirmStoredConnectorKeysRefusesAmbiguousMatch(t *testing.T) {
 	flags := confirmStoredKeysTestFlags(t, srv)
 	item := map[string]any{"title": "Marked Paper", "itemType": "journalArticle"}
 
-	_, _, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
+	_, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
 		context.Background(), flags, item, time.Now().Add(-time.Minute), map[string]bool{}, sourceURL, wantMD5)
 	if err == nil || !strings.Contains(err.Error(), "refusing to guess") {
 		t.Fatalf("err = %v, want the refusing-to-guess conflict", err)
@@ -1699,7 +1725,7 @@ func TestConfirmStoredConnectorKeysTimesOut(t *testing.T) {
 	flags := confirmStoredKeysTestFlags(t, srv)
 	item := map[string]any{"title": "Marked Paper", "itemType": "journalArticle"}
 
-	_, _, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
+	_, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
 		context.Background(), flags, item, time.Now().Add(-time.Minute), map[string]bool{}, sourceURL, wantMD5)
 	if err == nil || !strings.Contains(err.Error(), "did not appear") {
 		t.Fatalf("err = %v, want the source-URL PDF timeout", err)
@@ -1739,19 +1765,19 @@ func TestConfirmStoredConnectorKeysIgnoresEarlierIdenticalImport(t *testing.T) {
 		t.Fatalf("snapshot = %v, %v; want the earlier import recorded", prior, err)
 	}
 
-	parentKey, attachmentKey, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
+	receipt, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
 		context.Background(), flags, item, floor, prior, sourceURL, wantMD5)
-	if err == nil || parentKey != "" || attachmentKey != "" {
-		t.Fatalf("keys = %q/%q err = %v, want no keys and a conflict", parentKey, attachmentKey, err)
+	if err == nil || receipt != (storedImportReceipt{}) {
+		t.Fatalf("receipt = %+v err = %v, want no keys and a conflict", receipt, err)
 	}
 	if parentMatches != 0 || fileMatches != 0 {
 		t.Fatalf("matches = %d/%d, want 0/0: the earlier import is not a candidate", parentMatches, fileMatches)
 	}
 	// Without a before-save snapshot nothing tells the earlier import from
 	// this write, so recovery records no keys at all.
-	if parentKey, attachmentKey, _, _, err := confirmStoredConnectorKeys(
-		context.Background(), flags, item, floor, nil, sourceURL, wantMD5); err == nil || parentKey != "" || attachmentKey != "" {
-		t.Fatalf("without a snapshot: keys = %q/%q err = %v, want no keys and a conflict", parentKey, attachmentKey, err)
+	if receipt, _, _, err := confirmStoredConnectorKeys(
+		context.Background(), flags, item, floor, nil, sourceURL, wantMD5); err == nil || receipt != (storedImportReceipt{}) {
+		t.Fatalf("without a snapshot: receipt = %+v err = %v, want no keys and a conflict", receipt, err)
 	}
 }
 
@@ -1871,13 +1897,13 @@ func TestConfirmStoredConnectorKeysReportsChildReadError(t *testing.T) {
 	flags := confirmStoredKeysTestFlags(t, srv)
 	item := map[string]any{"title": "Marked Paper", "itemType": "journalArticle"}
 
-	parentKey, attachmentKey, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
+	receipt, parentMatches, fileMatches, err := confirmStoredConnectorKeys(
 		context.Background(), flags, item, time.Now().Add(-time.Minute), map[string]bool{}, "https://example.org/paper.pdf", "d41d8cd98f00b204e9800998ecf8427e")
 	if err == nil || !strings.Contains(err.Error(), "listing children of PARENTX2") {
 		t.Fatalf("err = %v, want the child read error", err)
 	}
-	if parentKey != "" || attachmentKey != "" || parentMatches != 1 || fileMatches != 0 {
-		t.Fatalf("keys=%q/%q matches=%d/%d, want no keys and 1/0 matches", parentKey, attachmentKey, parentMatches, fileMatches)
+	if receipt != (storedImportReceipt{}) || parentMatches != 1 || fileMatches != 0 {
+		t.Fatalf("receipt=%+v matches=%d/%d, want no keys and 1/0 matches", receipt, parentMatches, fileMatches)
 	}
 }
 
@@ -2606,9 +2632,9 @@ func TestConfirmStoredConnectorKeysSharesTheRecentItems(t *testing.T) {
 		if i == 2 {
 			visible = 3
 		}
-		key, _, _, _, err := confirmStoredConnectorKeys(ctx, flags, map[string]any{"title": titles[i], "itemType": "book"}, time.Now().Add(-time.Minute), map[string]bool{}, sourceURL, wantMD5)
-		if err != nil || key != "PARENTX"+titles[i][6:] || reads != wantReads {
-			t.Fatalf("%s = %q, err = %v after %d reads; want its key after %d", titles[i], key, err, reads, wantReads)
+		receipt, _, _, err := confirmStoredConnectorKeys(ctx, flags, map[string]any{"title": titles[i], "itemType": "book"}, time.Now().Add(-time.Minute), map[string]bool{}, sourceURL, wantMD5)
+		if err != nil || receipt.ParentKey != "PARENTX"+titles[i][6:] || reads != wantReads {
+			t.Fatalf("%s = %q, err = %v after %d reads; want its key after %d", titles[i], receipt.ParentKey, err, reads, wantReads)
 		}
 	}
 	if took := time.Since(start); took >= connectorReparentPollInterval {

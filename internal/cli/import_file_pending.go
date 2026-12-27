@@ -39,12 +39,17 @@ func importFilePendingPath(content []byte, format string) (path, identity string
 	if err != nil {
 		return "", "", err
 	}
+	path, identity = importFilePendingPathIn(dir, content, format)
+	return path, identity, nil
+}
+
+func importFilePendingPathIn(dir string, content []byte, format string) (path, identity string) {
 	sum := sha256.New()
 	sum.Write([]byte(format))
 	sum.Write([]byte{0})
 	sum.Write(content)
 	identity = hex.EncodeToString(sum.Sum(nil))
-	return filepath.Join(dir+".import-pending", identity[:32]+".json"), identity, nil
+	return filepath.Join(dir+".import-pending", identity[:32]+".json"), identity
 }
 
 // readImportFilePending returns the unreconciled record at path, or nil.

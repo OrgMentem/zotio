@@ -1417,9 +1417,12 @@ a canceled run still reports every entry the session already saved, and
 invocation with many records. --rate-limit governs only Web API requests and
 does not pace connector calls; pace your own invocations.
 
-A durable intent record protects stored connector creates before dispatch.
-An interrupted run refuses to recreate the same batch. Check the existing items
-and their attachment URLs first; use --reimport only after reconciling the library.
+Zotio records each stored connector create before it sends the item. If a run
+stops before it confirms the write, Zotio blocks a repeat. After a successful
+run, preview and apply check the recorded item and attachment in Zotero when
+the same item data and PDF appear again. If both still match, Zotio reports
+their keys and stops. Check the library before you use --reimport to create
+another copy.
 
 --to KEY files every created item into that collection. It overrides
 the manifest's "collection" default for this run; an entry's own "collection"
@@ -1897,7 +1900,7 @@ zotio items audit [flags]
 | `--missing-pdf` | `bool` | `false` | List items that should have an attached PDF but do not |
 | `--missing-tags` | `bool` | `false` | List items with no tags |
 | `--scope` | `string` |  | Item cohort: library \| collection:KEY \| tag:NAME \| item:KEY \| query:TEXT \| saved-search:KEY; combine arms with AND to intersect, e.g. collection:KEY AND tag:NAME (default: the whole library) |
-| `--verify-files` | `bool` | `false` | Verify each PDF attachment's file exists on disk (one local-API lookup per attachment) |
+| `--verify-files` | `bool` | `false` | Check each local PDF attachment for a readable PDF header (one local-API lookup per attachment) |
 
 ### `zotio items authors`
 
