@@ -715,14 +715,19 @@ func TestItemsAuditCmd(t *testing.T) {
 			}
 		})
 
-		t.Run("verify_files_real_file_no_finding", func(t *testing.T) {
+		t.Run("verify_files_local_headers", func(t *testing.T) {
 			dir := t.TempDir()
-			realPath := filepath.Join(dir, "real.pdf")
-			if err := os.WriteFile(realPath, []byte("pdf"), 0o600); err != nil {
-				t.Fatalf("write real.pdf: %v", err)
-			}
-			fileMap := map[string]string{
-				"GOOD1": "file://" + realPath,
+			fileMap := map[string]string{"DIR1": "file://" + dir}
+			for key, body := range map[string]string{
+				"GOOD1":  "\n%PDF-1.7\n%%EOF\n",
+				"EMPTY1": "",
+				"HTML1":  "<html>Sign in</html>",
+			} {
+				path := filepath.Join(dir, key+".pdf")
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				fileMap[key] = "file://" + path
 			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/items") {
@@ -745,9 +750,11 @@ func TestItemsAuditCmd(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			auditIsolateEnv(t, "http://localhost:23119/api/users/0")
-			auditSeedDB(t, []json.RawMessage{
-				json.RawMessage(`{"key":"GOOD1","version":1,"data":{"key":"GOOD1","itemType":"attachment","parentItem":"P1","contentType":"application/pdf","linkMode":"imported_file","filename":"real.pdf"}}`),
-			})
+			var rows []json.RawMessage
+			for key := range fileMap {
+				rows = append(rows, json.RawMessage(fmt.Sprintf(`{"key":%[1]q,"version":1,"data":{"key":%[1]q,"itemType":"attachment","parentItem":"P1","contentType":"application/pdf","linkMode":"imported_file"}}`, key)))
+			}
+			auditSeedDB(t, rows)
 			flags := &rootFlags{asJSON: true, timeout: 2 * time.Second}
 			c, clientErr := flags.newClient()
 			if clientErr != nil {
@@ -766,14 +773,16 @@ func TestItemsAuditCmd(t *testing.T) {
 			if err := json.Unmarshal([]byte(out), &payload); err != nil {
 				t.Fatalf("decode verify-files %q: %v", out, err)
 			}
-			if payload.Checked != 1 {
-				t.Fatalf("checked = %d, want 1", payload.Checked)
+			want := map[string]string{"DIR1": "not-a-file", "EMPTY1": "empty", "HTML1": "not-a-pdf"}
+			if payload.Checked != len(fileMap) || len(payload.Broken) != len(want) || len(payload.Findings) != len(want) {
+				t.Fatalf("unexpected verification report: %s", out)
 			}
-			if len(payload.Broken) != 0 {
-				t.Fatalf("broken = %d, want 0: %+v", len(payload.Broken), payload.Broken)
-			}
-			if len(payload.Findings) != 0 {
-				t.Fatalf("findings = %d, want 0: %+v", len(payload.Findings), payload.Findings)
+			for _, row := range payload.Broken {
+				key := sqlStringValue(row["key"])
+				if reason, ok := want[key]; !ok || row["reason"] != reason {
+					t.Fatalf("unexpected broken attachment: %+v", row)
+				}
+				delete(want, key)
 			}
 		})
 	})

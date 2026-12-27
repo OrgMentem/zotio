@@ -346,8 +346,21 @@ func TestQueryPDFAttachments(t *testing.T) {
 	}
 }
 
-// Three classes of unreadable file, three remedies. Measured on a real
-// 4,912-item library: 175 attachments never had a file, and 4 were
+// A file that exists but fails verification needs inspection, not an
+// automatic replacement, even if a parent DOI makes a lookup possible.
+func TestBrokenAttachmentUnusableFileAvoidsRepair(t *testing.T) {
+	for _, reason := range []string{"not-a-file", "empty", "not-a-pdf", "unreadable"} {
+		for _, md5 := range []string{"", "abc123"} {
+			row := map[string]any{"key": "AT1", "parent": "P1", "parent_doi": "10.1/x", "md5": md5}
+			f := brokenAttachmentFinding(row, "/tmp/paper.pdf", reason, FindingSource{Kind: "local"})
+			if f.Evidence["reason"] != reason || f.Autofixable || f.RecommendedAction == nil || f.RecommendedAction.Command != "" || f.RecommendedAction.Text == "" {
+				t.Errorf("reason %q, md5 %q: expected manual inspection, got %+v", reason, md5, f)
+			}
+		}
+	}
+}
+
+// In a 4,912-item library, 175 attachments never had a file, and 4 were
 // unresolvable because the mirror still held rows the desktop had deleted.
 // Both once reported "missing" and the same repair command, which
 // re-attaches nothing for a row whose item is gone.

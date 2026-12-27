@@ -1597,6 +1597,10 @@ func brokenAttachmentFinding(a map[string]any, path, reason string, src FindingS
 		reason = brokenAttachmentStaleMirror
 		action = &RecommendedAction{Command: "zotio sync"}
 		autofixable = true
+	case reason != "missing":
+		// Only absence warrants inferring download history from the checksum.
+		// Do not send an existing or inaccessible file to --repair-pdf.
+		action = &RecommendedAction{Text: "Check the attachment path and file access in Zotero. If the file is empty or invalid, recover the original PDF from storage or a backup."}
 	case hasMD5:
 		reason = brokenAttachmentFileVanished
 		action = &RecommendedAction{Text: "If you have a local backup, preview 'zotio attachments restore <attachment-key> <backup-file>' with the attachment key from this finding. Otherwise recover the original from Zotero or WebDAV storage"}

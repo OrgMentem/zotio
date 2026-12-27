@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -356,7 +357,7 @@ func newItemsAuditCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&flagMissingTags, "missing-tags", false, "List items with no tags")
 	cmd.Flags().BoolVar(&flagCitations, "missing-citation", false, "List citeable items missing core citation fields (creators, title, date, venue)")
 	cmd.Flags().IntVar(&flagLimit, "limit", 0, "Maximum number of items per category (0 = no limit)")
-	cmd.Flags().BoolVar(&flagVerifyFiles, "verify-files", false, "Verify each PDF attachment's file exists on disk (one local-API lookup per attachment)")
+	cmd.Flags().BoolVar(&flagVerifyFiles, "verify-files", false, "Check each local PDF attachment for a readable PDF header (one local-API lookup per attachment)")
 	cmd.Flags().BoolVar(&flagDuplicateAttachmentBytes, "duplicate-attachment-bytes", false, "List groups of stored attachments that share a Zotero-registered MD5 (candidate duplicates; never deletes)")
 	cmd.Flags().StringVar(&flagScope, "scope", scopeFlagDefaultUnset, scopeFlagUsageDefaultLibrary)
 
@@ -959,8 +960,8 @@ func citationMissingFields(r map[string]any) []string {
 	return missing
 }
 
-// runVerifyAttachmentFiles checks that every PDF attachment's file is present on
-// disk, resolving each path via the local API and stat-ing it.
+// runVerifyAttachmentFiles resolves each PDF path via the local API and
+// checks the file header without parsing the entire document.
 //
 // --scope narrows this to the PDF children of the cohort's items and to the PDFs
 // the cohort holds themselves. Ignoring the cohort here would silently stat
@@ -1040,7 +1041,7 @@ func runVerifyAttachmentFilesWithClient(cmd *cobra.Command, db localQueryStore, 
 		}
 		return printOutputWithFlags(out, json.RawMessage(data), flags)
 	}
-	fmt.Fprintf(out, "Checked %d PDF attachment(s); %d missing on disk.\n", len(attachments), len(broken))
+	fmt.Fprintf(out, "Checked %d PDF attachment(s); %d missing or unusable on disk.\n", len(attachments), len(broken))
 	for _, b := range broken {
 		fmt.Fprintf(out, "  [%s] %s — %s (%s)\n", sqlStringValue(b["reason"]), sqlStringValue(b["key"]), sanitizeForTerminal(sqlStringValue(b["name"])), sanitizeForTerminal(sqlStringValue(b["path"])))
 	}
@@ -1097,13 +1098,25 @@ func attachmentFileStatusWithError(c *client.Client, key string) (path, reason s
 	path = fileURLToPath(fileURL)
 	info, err := os.Stat(path)
 	switch {
-	case err != nil:
+	case errors.Is(err, os.ErrNotExist):
 		return path, "missing", nil
-	case info.IsDir():
+	case err != nil:
+		return path, "unreadable", nil
+	case !info.Mode().IsRegular():
+		// In particular, do not block opening a named pipe.
 		return path, "not-a-file", nil
-	default:
-		return path, "", nil
+	case info.Size() == 0:
+		return path, "empty", nil
 	}
+	// Match import pdf: allow leading bytes before the PDF signature.
+	head, err := readFileHead(path, 1024)
+	if err != nil {
+		return path, "unreadable", nil
+	}
+	if !bytes.Contains(head, []byte("%PDF-")) {
+		return path, "not-a-pdf", nil
+	}
+	return path, "", nil
 }
 
 // queryPDFAttachments lists PDF attachments that should have a local file
