@@ -147,6 +147,11 @@ names each create's destination.`,
 				if err := validateStoredCreateTitles(m); err != nil {
 					return err
 				}
+				if flags.via == "connector" {
+					if err := validateStoredConnectorSources(m); err != nil {
+						return err
+					}
+				}
 			}
 			// The create route is probed at most once and pinned in the
 			// command context for the save session and every entry, so no
@@ -253,6 +258,11 @@ names each create's destination.`,
 					}
 					storedCreateVia = storedCreateRoute.via
 					if storedCreateVia == "connector" {
+						if flags.via != "connector" {
+							if err := validateStoredConnectorSources(m); err != nil {
+								return err
+							}
+						}
 						if err := refuseImportApplySplitSession(flags, m, defaultCollection); err != nil {
 							return err
 						}
@@ -582,6 +592,24 @@ func validateStoredCreateTitles(m importManifest) error {
 	return nil
 }
 
+// SaveItems commits the entire batch before SaveAttachment sees its URL.
+// Reject malformed sources before even the first parent can land.
+func validateStoredConnectorSources(m importManifest) error {
+	for i, entry := range m.Entries {
+		if !importApplyCreates(entry) {
+			continue
+		}
+		source := importEntrySourceURL(entry, entry.Item)
+		if source == "" {
+			continue // SaveAttachment uses the local file URI.
+		}
+		if _, err := connectorAttachmentURL(source); err != nil {
+			return usageErr(fmt.Errorf("manifest entry %d: %w", i+1, err))
+		}
+	}
+	return nil
+}
+
 // manifestHasAttachEntries reports whether any entry attaches to an existing item.
 func manifestHasAttachEntries(m importManifest) bool {
 	for _, entry := range m.Entries {
@@ -780,7 +808,10 @@ func confirmStoredConnectorKeys(ctx context.Context, flags *rootFlags, item map[
 				continue
 			}
 			for _, row := range rows {
-				if row.Data.ItemType != "attachment" || !isZoteroObjectKey(row.Key) ||
+				if row.Data.ItemType != "attachment" || row.Data.Deleted != 0 ||
+					(row.Data.ParentItem != "" && row.Data.ParentItem != candidate) ||
+					row.Data.LinkMode == "linked_file" || row.Data.LinkMode == "linked_url" ||
+					!isZoteroObjectKey(row.Key) ||
 					!strings.EqualFold(strings.TrimSpace(row.Data.MD5), wantMD5) ||
 					!attachmentURLMatches(row.Data.URL, sourceURL) {
 					continue

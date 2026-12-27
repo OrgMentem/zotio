@@ -1375,6 +1375,26 @@ func TestImportApplyFetchPDFPlansCreateAndResolverSeparately(t *testing.T) {
 	}
 }
 
+func TestImportApplyStoredConnectorRejectsBadSourceBeforeSave(t *testing.T) {
+	for _, tc := range []struct {
+		via string
+		yes bool
+	}{{"connector", false}, {"connector", true}, {"auto", true}} {
+		t.Run(fmt.Sprintf("%s/apply=%t", tc.via, tc.yes), func(t *testing.T) {
+			m := importApplyCollectionManifest("")
+			m.Collection = ""
+			m.Entries[1].Item = map[string]any{"itemType": "journalArticle", "title": "Paper B", "url": "relative.pdf"}
+			m.Entries[1].IdentifierType = ""
+			flags := importApplyConnectorTestFlags(t)
+			flags.via, flags.yes = tc.via, tc.yes
+			fake, _, err := runImportApplyConnectorRun(t, context.Background(), m, flags, nil, "--attach-mode", "stored")
+			if ExitCode(err) != 2 || !strings.Contains(err.Error(), "manifest entry 2: connector attachment URL") || fake.saveItems != 0 {
+				t.Fatalf("saveItems=%d err=%v, want a source error before any create", fake.saveItems, err)
+			}
+		})
+	}
+}
+
 func TestImportApplyStoredRejectsMissingTitleBeforeRoute(t *testing.T) {
 	manifest := importApplyTestManifest()
 	manifest.Entries[0].Item["title"] = ""
@@ -1571,6 +1591,18 @@ func TestConfirmStoredConnectorKeysBindsMD5AndSourceURL(t *testing.T) {
 					"itemType": "attachment", "filename": "paper.pdf",
 					"md5": wantMD5,
 					"url": sourceURL + "#page=2",
+				}},
+				map[string]any{"key": "DECOYXX5", "data": map[string]any{
+					"itemType": "attachment", "md5": wantMD5, "url": sourceURL, "deleted": 1,
+				}},
+				map[string]any{"key": "DECOYXX6", "data": map[string]any{
+					"itemType": "attachment", "md5": wantMD5, "url": sourceURL, "parentItem": "OTHERXX2",
+				}},
+				map[string]any{"key": "DECOYXX7", "data": map[string]any{
+					"itemType": "attachment", "md5": wantMD5, "url": sourceURL, "linkMode": "linked_file",
+				}},
+				map[string]any{"key": "DECOYXX8", "data": map[string]any{
+					"itemType": "attachment", "md5": wantMD5, "url": sourceURL, "linkMode": "linked_url",
 				}},
 				// Right bytes and URL, but not a Zotero key (0, 1 and lower
 				// case are outside Zotero's alphabet): never recorded.
