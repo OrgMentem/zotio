@@ -143,7 +143,11 @@ func reconcileUniqueAttachment(c *client.Client, pair storedImportReceipt) error
 }
 
 type reconcileRow struct {
-	Key   string         `json:"key"`
+	Key     string `json:"key"`
+	Library struct {
+		Type string `json:"type"`
+		ID   *int64 `json:"id"`
+	} `json:"library"`
 	Data  map[string]any `json:"data"`
 	added time.Time
 }
