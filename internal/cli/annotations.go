@@ -221,6 +221,9 @@ func decodeZoteroItem(data json.RawMessage) (map[string]any, error) {
 	if err := json.Unmarshal(data, &item); err != nil {
 		return nil, fmt.Errorf("expected a Zotero item object: %w", err)
 	}
+	if item == nil {
+		return nil, fmt.Errorf("expected a Zotero item object, got null")
+	}
 	return item, nil
 }
 

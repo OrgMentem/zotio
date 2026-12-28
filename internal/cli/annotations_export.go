@@ -388,22 +388,28 @@ func cloneStringMap(in map[string]string) map[string]string {
 }
 
 func decodeZoteroItems(data json.RawMessage) ([]map[string]any, error) {
-	var items []map[string]any
-	if err := json.Unmarshal(data, &items); err == nil {
-		return items, nil
-	}
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(data, &envelope); err != nil {
-		return nil, fmt.Errorf("expected Zotero item array: %w", err)
-	}
-	for _, key := range []string{"data", "items", "results"} {
-		if raw, ok := envelope[key]; ok {
-			if err := json.Unmarshal(raw, &items); err == nil {
-				return items, nil
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+		var envelope map[string]json.RawMessage
+		if err := json.Unmarshal(data, &envelope); err != nil {
+			return nil, fmt.Errorf("expected Zotero item array: %w", err)
+		}
+		for _, key := range []string{"data", "items", "results"} {
+			if raw := envelope[key]; bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
+				data = raw
+				break
 			}
 		}
 	}
-	return nil, fmt.Errorf("expected Zotero item array")
+	items, err := decodeListPage[map[string]any](data, "Zotero items")
+	if err != nil {
+		return nil, err
+	}
+	for i, item := range items {
+		if item == nil {
+			return nil, fmt.Errorf("expected a Zotero item object at index %d, got null", i)
+		}
+	}
+	return items, nil
 }
 
 func annotationSummariesFromItems(items []map[string]any) []annotationSummary {

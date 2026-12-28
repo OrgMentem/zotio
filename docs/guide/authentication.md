@@ -1,6 +1,6 @@
 # Authentication
 
-`zotio` is keyless for the common case and only needs a Zotero Web API key when a write can't go through the local desktop connector, or for the few reads that only the Web API serves, such as `items bibliography`.
+You need a Zotero Web API key for Web API writes and Web-only reads such as `items bibliography`. Desktop reads, personal connector imports and supported local edits on Zotero 10 do not need a Web API key.
 
 ## Reads — no key for local reads
 
@@ -24,7 +24,8 @@ zotio items tags add ABCD2345 --tag read --via local --yes
 The edit goes to the desktop app, works offline, and is visible to the next read. Zotero sends it to zotero.org when it syncs.
 
 - `--via local` works with `items create`, `new`, `update`, `move`, `add-to-collection`, `delete`, `restore` and `trash empty`, `items tags add` and `remove`, `collections` create, update, move and delete, `tags rename`, `delete`, `prune` and `audit fix`, `creators rename` and `audit fix`, `reading-list`, and `journal undo`. Every other library write refuses it with exit 2, and nothing is sent to zotero.org instead.
-- Two commands use this permission without the flag. `items create` and `items new` do so for items with manual tags, which the desktop connector would make automatic. `attachments add --via connector` does so when you have no Web API key.
+- With `--via auto`, `items create` and `items new` use this permission for items with manual tags. The connector can change or drop those tags. An explicit connector target or `--fetch-pdf` keeps the connector route.
+- `attachments add --via connector` uses this permission to move the attachment when you have no Web API key.
 - "Allow" grants a single write, so zotio does not keep that answer.
 - The local key is stored in `local-write-keys.toml` in the data directory, one per Zotero database. Revoke it in Zotero with **Settings → Advanced → "Clear Write Authorizations"**.
 - Undo a run on the route it used: `zotio journal undo <run-id> --via local`.

@@ -17,6 +17,8 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - Snapshot recovery checks the data against its manifest before publication. JSON exports preserve large integers.
 - Workflow cancellation stops later steps. The journal keeps earlier writes when operation IDs repeat.
 - Copied vault notes keep separate conflict records. A late field update no longer restores a permanently deleted item in local search.
+- Full-text sync no longer treats a copy from another source as proof that a missing document is available. Annotation reads reject null items instead of reporting missing annotations.
+- `desktop wait` preserves a timeout or interruption during a connector check. The MCP `sql` tool rejects unsupported arguments instead of ignoring them.
 
 ## [0.36.0] — 2026-12-26
 

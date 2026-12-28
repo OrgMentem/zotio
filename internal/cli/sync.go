@@ -1099,9 +1099,19 @@ func syncFulltext(ctx context.Context, c *client.Client, db *store.Store, full b
 				// keep the stored copy instead of failing every run.
 				var apiErr *client.APIError
 				if changed[e.Source] == 0 && errors.As(e.Err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-					_, found, err := db.Fulltext(e.Source)
+					// A copy from another plane cannot stand in for this
+					// document. Check its provenance without loading PDF text.
+					var found bool
+					err := db.QueryRowContext(ctx, `SELECT EXISTS (
+						SELECT 1 FROM resources m JOIN resources d
+						ON d.resource_type = 'fulltext' AND d.id = m.id
+						WHERE m.resource_type = 'fulltext-versions' AND m.id = ?
+						AND json_extract(m.data, '$.source') = ?
+						AND NOT EXISTS (SELECT 1 FROM pending_writes p WHERE p.id = m.id
+							AND p.resource_type IN ('items', 'items-trash') AND p.deleted = 1)
+					)`, e.Source, c.BaseURL).Scan(&found)
 					if err != nil {
-						return fmt.Errorf("reading stored fulltext: %w", err)
+						return fmt.Errorf("checking stored fulltext source: %w", err)
 					}
 					if found {
 						continue

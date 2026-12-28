@@ -136,6 +136,26 @@ func TestWaitReturnsAtOnceWhenTheConnectorAlreadyAnswers(t *testing.T) {
 	}
 }
 
+func TestWaitCancellationTakesPrecedenceOverProbeOutcome(t *testing.T) {
+	cause := errors.New("supervisor stopped")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	calls := 0
+	opts := WaitOptions{Prober: &Prober{Ping: func(context.Context) error {
+		calls++
+		cancel(cause)
+		return context.Canceled
+	}}}
+	for range 2 {
+		if _, err := Wait(ctx, opts); !errors.Is(err, cause) {
+			t.Fatalf("Wait returned %v, want cancellation cause", err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("got %d probes, want only the first call to probe", calls)
+	}
+}
+
 func TestWaitWithNoProfileAndNoConnectorFailsWithErrNoProfile(t *testing.T) {
 	conn := &fakeConnector{}
 	st, err := Wait(t.Context(), WaitOptions{Prober: &Prober{Ping: conn.ping}})

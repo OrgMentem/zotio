@@ -119,6 +119,9 @@ func Wait(ctx context.Context, opts WaitOptions) (Status, error) {
 	if opts.Prober == nil {
 		return Status{}, errors.New("desktop.Wait: nil Prober")
 	}
+	if err := context.Cause(ctx); err != nil {
+		return Status{}, err
+	}
 	o := opts.withDefaults()
 
 	// Subscribe before the first probe: a Zotero that starts between the
@@ -171,6 +174,10 @@ func Wait(ctx context.Context, opts WaitOptions) (Status, error) {
 	}
 	// settled reports whether st ends the wait, and how.
 	settled := func(st Status) (bool, error) {
+		// A timeout during a probe is not a failed connector check.
+		if err := context.Cause(ctx); err != nil {
+			return true, err
+		}
 		switch {
 		case st.ConnectorReachable:
 			return true, nil

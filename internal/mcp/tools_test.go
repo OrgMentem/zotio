@@ -202,6 +202,15 @@ func TestStripLeadingSQLNoise(t *testing.T) {
 	}
 }
 
+func TestHandleSQLRefusesIgnoredLibrarySelector(t *testing.T) {
+	req := mcplib.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"query": "SELECT 1", "group": "42"}
+	res, err := (nativeLibrary{}).handleSQL(t.Context(), req)
+	if err != nil || res == nil || !res.IsError || !strings.Contains(toolResultText(t, res), `does not take "group"`) {
+		t.Fatalf("expected group refusal, got %+v, %v", res, err)
+	}
+}
+
 func TestHandleSQLNormalizesTextAndPreservesJSONTypes(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ZOTERO_DATA_DIR", t.TempDir())

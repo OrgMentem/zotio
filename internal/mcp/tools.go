@@ -313,6 +313,9 @@ type sqlResultEnvelope struct {
 
 func (l nativeLibrary) handleSQL(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
 	args := req.GetArguments()
+	if err := cobratree.RefuseUnknownArguments("sql", args, "query"); err != nil {
+		return mcplib.NewToolResultError(err.Error()), nil
+	}
 	query, ok := args["query"].(string)
 	if !ok || query == "" {
 		return mcplib.NewToolResultError("query is required"), nil
@@ -352,6 +355,11 @@ func (l nativeLibrary) handleSQL(ctx context.Context, req mcplib.CallToolRequest
 	}
 	results := make([]map[string]any, 0)
 	truncated := false
+	values := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range values {
+		ptrs[i] = &values[i]
+	}
 	for rows.Next() {
 		if len(results) >= sqlRowLimit {
 			// The iterator keeps stepping past the row limit (see
@@ -364,15 +372,10 @@ func (l nativeLibrary) handleSQL(ctx context.Context, req mcplib.CallToolRequest
 			truncated = true
 			continue
 		}
-		values := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range values {
-			ptrs[i] = &values[i]
-		}
 		if err := rows.Scan(ptrs...); err != nil {
 			return mcplib.NewToolResultError(fmt.Sprintf("scanning row: %v", err)), nil
 		}
-		row := make(map[string]any)
+		row := make(map[string]any, len(cols))
 		for i, col := range cols {
 			row[col] = normalizeSQLValue(values[i])
 		}

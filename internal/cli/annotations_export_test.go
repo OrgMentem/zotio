@@ -20,6 +20,21 @@ import (
 	"zotio/internal/store"
 )
 
+func TestAnnotationReadsRejectNullItems(t *testing.T) {
+	if _, err := decodeZoteroItem(json.RawMessage(`null`)); err == nil {
+		t.Fatal("null owner accepted as a childless item")
+	}
+	for _, body := range []string{`null`, `{"items":null}`, `[null]`, `{"results":[{"key":"A"},null]}`} {
+		if _, err := decodeZoteroItems(json.RawMessage(body)); err == nil {
+			t.Errorf("accepted an incomplete annotation page: %s", body)
+		}
+	}
+	items, err := decodeZoteroItems(json.RawMessage(`{"data":null,"results":[{"key":"A"}]}`))
+	if err != nil || len(items) != 1 || items[0]["key"] != "A" {
+		t.Fatalf("lost annotation results: %v, %v", items, err)
+	}
+}
+
 // TestZoteroItemHasChildren pins the prefetch eligibility gate consulted by
 // `annotations export` and `annotations timeline` before either fetches
 // /items/<key>/children. A regression here makes both commands skip every

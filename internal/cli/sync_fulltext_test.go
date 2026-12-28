@@ -377,6 +377,16 @@ func TestSyncFulltextKeepsCopyOfMissingUnsyncedDocument(t *testing.T) {
 	if err := syncFulltext(context.Background(), c, db, false); err == nil {
 		t.Fatal("pass over forbidden text succeeded")
 	}
+	status.Store(http.StatusNotFound)
+	other := httptest.NewServer(mux)
+	defer other.Close()
+	otherClient := client.New(&config.Config{BaseURL: other.URL}, 5*time.Second, 0)
+	otherClient.NoCache = true
+	for _, full := range []bool{false, true} {
+		if err := syncFulltext(t.Context(), otherClient, db, full); err == nil {
+			t.Fatalf("accepted another source's text for a missing document (full=%v)", full)
+		}
+	}
 }
 
 // A 200 that is not a full-text document must not be stored as the text, nor
