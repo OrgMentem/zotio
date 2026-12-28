@@ -6,12 +6,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
 
 func TestImportReconcile(t *testing.T) {
-	for _, scenario := range []string{"receipt", "unsigned receipt", "lost response", "publication interrupted", "retirement interrupted", "ambiguous receipts", "unsigned pending", "wrong library", "stale", "changed PDF", "bad receipt", "bad intent", "missing record", "same parent twice"} {
+	for _, scenario := range []string{
+		"receipt", "unsigned receipt", "lost response", "publication interrupted", "retirement interrupted",
+		"ambiguous receipts", "unsigned pending", "wrong library", "stale", "changed PDF", "bad receipt",
+		"bad intent", "missing record", "same parent twice", "duplicate sibling", "lost reimport response",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			fake, m, flags := storedReplayFixture(t)
 			dir, err := journalDir()
@@ -53,6 +58,15 @@ func TestImportReconcile(t *testing.T) {
 			}
 			history := filepath.Join(dir+".import-completed", createBatchWriteToken("", "", m.Entries[0].Item)+".json")
 			switch scenario {
+			case "duplicate sibling":
+				copy := fake.created[len(fake.created)-1]
+				copy.child, copy.url = "ATTACHZZ", "https://example.org/copy.pdf"
+				fake.created = append(fake.created, copy)
+			case "lost reimport response":
+				fake.loseAttachmentResponse = true
+				if _, _, err := runImportApplyTestCmdWithFlags(t, flags, append(args, "--reimport")); err == nil {
+					t.Fatal("expected an uncertain reimport")
+				}
 			case "ambiguous receipts":
 				if _, _, err := runImportApplyTestCmdWithFlags(t, flags, append(args, "--reimport")); err != nil {
 					t.Fatal(err)
@@ -77,7 +91,7 @@ func TestImportReconcile(t *testing.T) {
 			case "same parent twice":
 				m.Entries = append(m.Entries, m.Entries[0])
 			}
-			saves := fake.saveItems
+			saves, children := fake.saveItems, len(fake.created)
 			flags.yes, flags.agent = false, true
 			out, err := runSemanticsCmd(RootCmd(), "", "import", "reconcile", writeImportApplyTestManifest(t, m), "--agent", "--config", flags.configPath)
 			var report struct{ Results []importReconciliation }
@@ -106,8 +120,19 @@ func TestImportReconcile(t *testing.T) {
 					}
 				}
 			}
-			if fake.saveItems != saves {
-				t.Fatal("reconciliation created another item")
+			if fake.saveItems != saves || len(fake.created) != children {
+				t.Fatal("reconciliation or retry created another item or attachment")
+			}
+			if scenario == "lost response" {
+				cmd := exec.Command(os.Args[0], "-test.run=^TestStoredRetryAfterRestart$")
+				cmd.Env = append(os.Environ(), "ZOTIO_TEST_RETRY_HOME="+os.Getenv("HOME"),
+					"ZOTIO_TEST_RETRY_CONFIG="+flags.configPath, "ZOTIO_TEST_RETRY_MANIFEST="+args[2])
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("restart: %v: %s", err, out)
+				}
+			}
+			if scenario == "lost response" && (saves != 1 || children != 2 || fake.created[1].child != "ATTACHAA") {
+				t.Fatal("expected only the pre-existing fixture and one delivered attachment")
 			}
 			if fake.loseAttachmentResponse || scenario == "publication interrupted" || scenario == "retirement interrupted" {
 				if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, intent) {
@@ -115,5 +140,23 @@ func TestImportReconcile(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The child process has no connector session or in-memory mutation state.
+// TestMain blocks desktop connections while the parent owns the fixture port.
+func TestStoredRetryAfterRestart(t *testing.T) {
+	home := os.Getenv("ZOTIO_TEST_RETRY_HOME")
+	if home == "" {
+		t.Skip("runs in the lost-response subprocess")
+	}
+	t.Setenv("HOME", home)
+	flags := importApplyConnectorTestFlags(t)
+	flags.configPath = os.Getenv("ZOTIO_TEST_RETRY_CONFIG")
+	flags.yes = false // Preview must catch the pending write even offline.
+	args := []string{"--attach-mode", "stored", os.Getenv("ZOTIO_TEST_RETRY_MANIFEST")}
+	_, _, err := runImportApplyTestCmdWithFlags(t, flags, args)
+	if ExitCode(err) != 9 || errorJSONObject(err)["precondition"] != "stored_import_replay" {
+		t.Fatalf("expected durable replay refusal, got %v", err)
 	}
 }

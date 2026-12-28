@@ -62,6 +62,7 @@ it does not download the stored file or verify collection membership.`,
 			if err != nil {
 				return err
 			}
+			c.NoCache = true
 			results := make([]importReconciliation, len(m.Entries))
 			sources := make(map[string]int)
 			owners := make(map[string]int)
@@ -167,6 +168,26 @@ func reconcileStoredEntry(c *client.Client, dir, library string, entry *importAp
 	}
 	if match.ParentKey == "" {
 		return match, fmt.Errorf("no live pair matches this file and library")
+	}
+	// A pending session must prove its own delivery first. Older receipts
+	// cannot prove it, but a second live copy still defeats uniqueness.
+	if pending != nil {
+		for _, r := range h.Receipts {
+			if r.Library != match.Library || !strings.EqualFold(r.FileMD5, req.MD5) ||
+				(r.ParentKey == match.ParentKey && r.AttachmentKey == match.AttachmentKey) {
+				continue
+			}
+			present, err := checkStoredPair(c, r.Library, r.ParentKey, r.AttachmentKey, req.MD5, true)
+			if err != nil {
+				return storedImportReceipt{}, err
+			}
+			if present {
+				return storedImportReceipt{}, fmt.Errorf("an earlier import also has a live copy of this file")
+			}
+		}
+	}
+	if err := reconcileUniqueAttachment(c, match); err != nil {
+		return storedImportReceipt{}, err
 	}
 	return match, nil
 }

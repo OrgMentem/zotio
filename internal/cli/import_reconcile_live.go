@@ -105,6 +105,43 @@ func reconcileMetadata(want, got map[string]any) bool {
 	return true
 }
 
+// Keys identify the saved child, not its siblings. Check the current set
+// without a dispatch window: a later copy can have a different source URL.
+func reconcileUniqueAttachment(c *client.Client, pair storedImportReceipt) error {
+	found := false
+	err := reconcileRows(c, "/items/"+pair.ParentKey+"/children", pair.Library, time.Time{}, time.Time{}, func(row reconcileRow) error {
+		d := row.Data
+		if d["itemType"] != "attachment" || d["parentItem"] != pair.ParentKey || row.Key == pair.ParentKey {
+			return fmt.Errorf("cannot confirm attachment ownership under %s", pair.ParentKey)
+		}
+		switch d["linkMode"] {
+		case "linked_url", "linked_file":
+			return nil
+		case "imported_url", "imported_file":
+		default:
+			return fmt.Errorf("unknown attachment mode on %s", row.Key)
+		}
+		digest, _ := d["md5"].(string)
+		if !intentHexID(strings.ToLower(digest)) {
+			return fmt.Errorf("cannot verify stored attachment %s", row.Key)
+		}
+		if strings.EqualFold(digest, pair.FileMD5) {
+			if row.Key != pair.AttachmentKey {
+				return fmt.Errorf("another stored attachment under %s matches this file", pair.ParentKey)
+			}
+			found = true
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("cannot confirm attachment %s in the current children", pair.AttachmentKey)
+	}
+	return nil
+}
+
 type reconcileRow struct {
 	Key   string         `json:"key"`
 	Data  map[string]any `json:"data"`
@@ -129,16 +166,17 @@ func reconcileRows(c *client.Client, path, library string, floor, end time.Time,
 		if err != nil {
 			return err
 		}
-		var rows []json.RawMessage
+		var rows []reconcileRow
 		if err := json.Unmarshal(body, &rows); err != nil || rows == nil || len(rows) > recentItemLookupLimit {
 			return fmt.Errorf("invalid stored import listing at %s", path)
 		}
 		if err := totals.observe(total, start, len(rows)); err != nil {
 			return err
 		}
-		for _, raw := range rows {
-			var row reconcileRow
-			if json.Unmarshal(raw, &row) != nil || !isZoteroObjectKey(row.Key) || seen[row.Key] || rowLibraryIdentity(raw) != library {
+		for _, row := range rows {
+			lib := row.Library
+			if !isZoteroObjectKey(row.Key) || seen[row.Key] || lib.Type != "user" || lib.ID == nil ||
+				(*lib.ID == 0 && library != "") || (*lib.ID != 0 && "users/"+strconv.FormatInt(*lib.ID, 10) != library) {
 				return fmt.Errorf("invalid, repeated or wrong-library item at %s", path)
 			}
 			seen[row.Key] = true
@@ -148,7 +186,7 @@ func reconcileRows(c *client.Client, path, library string, floor, end time.Time,
 				return fmt.Errorf("invalid or out-of-order dateAdded on %s", row.Key)
 			}
 			previous = row.added
-			if row.added.Before(floor) || row.added.After(end) {
+			if row.added.Before(floor) || (!end.IsZero() && row.added.After(end)) {
 				continue
 			}
 			if key, ok := row.Data["key"]; ok && key != row.Key {
