@@ -312,7 +312,7 @@ func TestTagsDeleteJournalUndoRestoresTagAndMirror(t *testing.T) {
 	}
 }
 
-func seedPruneMirror(t *testing.T) {
+func seedPruneMirror(t *testing.T, completed bool) {
 	t.Helper()
 	db, err := store.OpenWithContext(context.Background(), helpersTestDefaultDBPath(t, "zotio"))
 	if err != nil {
@@ -328,11 +328,28 @@ func seedPruneMirror(t *testing.T) {
 			t.Fatalf("seed: %v", err)
 		}
 	}
+	if completed {
+		if err := db.SaveSyncState("items", "", len(items)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTagsPruneRefusesCachedItemsWithoutSync(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	seedPruneMirror(t, false)
+	for _, apply := range []bool{false, true} {
+		flags := &rootFlags{asJSON: true, yes: apply, maxChanges: -1}
+		_, out, err := runTagsTestCmd(t, flags, "http://127.0.0.1:1", "prune", "--automatic")
+		if ExitCode(err) != 9 || strings.Contains(out, "auto-one") {
+			t.Fatalf("apply=%t: expected sync precondition, got %v, %s", apply, err, out)
+		}
+	}
 }
 
 func TestTagsPruneListsLowCountAutomaticTagsFromMirrorWithoutNetwork(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	seedPruneMirror(t)
+	seedPruneMirror(t, true)
 	var hits int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
@@ -358,7 +375,7 @@ func TestTagsPruneListsLowCountAutomaticTagsFromMirrorWithoutNetwork(t *testing.
 
 func TestTagsPruneApplyRemovesOnlyThePlannedTag(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	seedPruneMirror(t)
+	seedPruneMirror(t, true)
 	p := newTagDeletePlane(t, map[string][]map[string]any{
 		"AAAAAAA1": {tagObj("auto-one", 1), tagObj("auto-two", 1), tagObj("manual-one", 0)},
 		"AAAAAAA2": {tagObj("auto-two", 1)},

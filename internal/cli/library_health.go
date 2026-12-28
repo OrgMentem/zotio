@@ -333,8 +333,7 @@ func printHealthBadge(cmd *cobra.Command, badge healthBadge) error {
 }
 
 // healthContext threads per-run state (provenance, limit, live-check opt-in) and
-// memoizes the shared citekey scan so it runs once even when both citekey checks
-// are in the preset.
+// memoizes the citekey and DOI scans shared by several checks in a preset.
 type healthContext struct {
 	src              FindingSource
 	preset           string
@@ -345,6 +344,7 @@ type healthContext struct {
 	requireFresh     time.Duration
 	citekeyRows      []citekeyConflictRow
 	citekeyLoaded    bool
+	doiScan          *doiFieldScan
 	// scopeKeys is the health run's cohort (nil = whole library); network
 	// checks use it to skip out-of-scope items before any request.
 	scopeKeys map[string]bool
@@ -1268,8 +1268,21 @@ func runCitekeyMissing(ctx context.Context, db localQueryStore, hc *healthContex
 	return findings, nil, nil
 }
 
+// All three DOI checks must classify the same library rows, even when a
+// concurrent sync changes a title between checks. Scope filtering comes later.
+func (hc *healthContext) loadDOIScan(ctx context.Context, db localQueryStore) (*doiFieldScan, error) {
+	if hc.doiScan == nil {
+		scan, err := scanDOIFields(ctx, db)
+		if err != nil {
+			return nil, err
+		}
+		hc.doiScan = &scan
+	}
+	return hc.doiScan, nil
+}
+
 func runDuplicateCandidates(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
-	doiRows, err := queryDuplicateDOIs(ctx, db)
+	scan, err := hc.loadDOIScan(ctx, db)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1277,7 +1290,7 @@ func runDuplicateCandidates(ctx context.Context, db localQueryStore, hc *healthC
 	if err != nil {
 		return nil, nil, err
 	}
-	rows := normalizeDuplicateRows(append(doiRows, titleRows...))
+	rows := normalizeDuplicateRows(append(scan.duplicates, titleRows...))
 	itemTypes, err := duplicateTitleItemTypes(ctx, db, rows)
 	if err != nil {
 		return nil, nil, err
@@ -1346,7 +1359,7 @@ WHERE resource_type = 'items' AND id IN (SELECT value FROM json_each(?))`, strin
 // finding a chapter carrying its book's DOI would vanish from the report.
 // Info severity: a --fail-on high gate does not change, and only `all` runs it.
 func runDOITitleMismatch(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
-	scan, err := scanDOIFields(ctx, db)
+	scan, err := hc.loadDOIScan(ctx, db)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1373,7 +1386,7 @@ func runDOITitleMismatch(ctx context.Context, db localQueryStore, hc *healthCont
 // Such a value groups with nothing (scanDOIFields), and missing_doi skips the
 // item because the field is not empty, so it would otherwise reach no check.
 func runDOIInvalid(ctx context.Context, db localQueryStore, hc *healthContext) ([]Finding, *healthSkip, error) {
-	scan, err := scanDOIFields(ctx, db)
+	scan, err := hc.loadDOIScan(ctx, db)
 	if err != nil {
 		return nil, nil, err
 	}

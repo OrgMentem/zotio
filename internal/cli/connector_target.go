@@ -249,7 +249,7 @@ func resolveConnectorTarget(ctx context.Context, flags *rootFlags, conn *connect
 	if group {
 		return "", fmt.Errorf("cannot map group library collection %s to a desktop connector target; use --via web or --connector-target C<n>", collectionKey)
 	}
-	apiPath, err := apiCollectionPath(flags, collectionKey)
+	apiPath, err := apiCollectionPath(ctx, flags, collectionKey)
 	if err != nil {
 		return "", err
 	}
@@ -280,7 +280,7 @@ func resolveConnectorTarget(ctx context.Context, flags *rootFlags, conn *connect
 	}
 }
 
-func apiCollectionPath(flags *rootFlags, collectionKey string) (string, error) {
+func apiCollectionPath(ctx context.Context, flags *rootFlags, collectionKey string) (string, error) {
 	c, err := flags.newClient()
 	if err != nil {
 		return "", err
@@ -288,7 +288,7 @@ func apiCollectionPath(flags *rootFlags, collectionKey string) (string, error) {
 	c.NoCache = true
 	var rows []apiCollectionRow
 	for start := 0; ; start += 100 {
-		data, err := c.Get("/collections", map[string]string{"limit": "100", "start": fmt.Sprintf("%d", start)})
+		data, err := c.GetContext(ctx, "/collections", map[string]string{"limit": "100", "start": fmt.Sprintf("%d", start)})
 		if err != nil {
 			return "", classifyAPIError(err, flags)
 		}
@@ -302,9 +302,12 @@ func apiCollectionPath(flags *rootFlags, collectionKey string) (string, error) {
 		}
 	}
 	paths := apiCollectionPaths(rows)
-	path := paths[collectionKey]
-	if path == "" {
+	path, found := paths[collectionKey]
+	if !found {
 		return "", fmt.Errorf("collection key %s was not found in the live Zotero collection list", collectionKey)
+	}
+	if path == "" {
+		return "", fmt.Errorf("cannot resolve the full path of collection %s; check its name and parent collections", collectionKey)
 	}
 	return path, nil
 }
@@ -322,35 +325,30 @@ func apiCollectionPaths(rows []apiCollectionRow) map[string]string {
 		}
 	}
 	paths := make(map[string]string, len(rows))
-	visiting := make(map[string]bool, len(rows))
 	var build func(string) string
 	build = func(key string) string {
-		if path := paths[key]; path != "" {
+		if path, seen := paths[key]; seen {
 			return path
 		}
 		row, ok := byKey[key]
 		if !ok {
 			return ""
 		}
-		if visiting[key] {
-			paths[key] = strings.TrimSpace(row.Data.Name)
-			return paths[key]
-		}
-		visiting[key] = true
-		defer delete(visiting, key)
+		// An unresolved ancestor must never turn a nested destination into
+		// a same-named root collection. An empty entry also breaks cycles.
+		paths[key] = ""
 		name := strings.TrimSpace(row.Data.Name)
+		if name == "" {
+			return ""
+		}
 		parent := collectionParentKey(row.Data.ParentCollection)
 		if parent == "" {
 			paths[key] = name
 			return name
 		}
 		parentPath := build(parent)
-		if path := paths[key]; path != "" {
-			return path
-		}
 		if parentPath == "" {
-			paths[key] = name
-			return name
+			return ""
 		}
 		paths[key] = parentPath + "/" + name
 		return paths[key]
@@ -362,14 +360,10 @@ func apiCollectionPaths(rows []apiCollectionRow) map[string]string {
 }
 
 func collectionParentKey(raw any) string {
-	switch parent := raw.(type) {
-	case string:
-		return strings.TrimSpace(parent)
-	case nil:
+	if raw == nil || raw == false {
 		return ""
-	default:
-		return strings.TrimSpace(fmt.Sprint(parent))
 	}
+	return strings.TrimSpace(fmt.Sprint(raw))
 }
 
 func connectorTargetPaths(selected connector.SelectedCollection) []connectorTargetInfo {

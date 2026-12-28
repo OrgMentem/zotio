@@ -479,6 +479,10 @@ func TestSearchLocalUnsyncedMirrorEmptyAnswerIsAPrecondition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	// One cached live read does not establish that the library was searched.
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{json.RawMessage(`{"key":"CACHED22","data":{"title":"unrelated"}}`)}); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}

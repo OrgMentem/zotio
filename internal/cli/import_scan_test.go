@@ -1023,6 +1023,12 @@ func TestScanFindsAStoredFileWithoutADOI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	renamed := writeScanFile(t, dir, "10.1234%2Fbook.pdf", "a book")
+	idx.byDOI["10.1234/book"] = libItem{key: "BOOK2345", hasPDF: true}
+	match, err := classifyPDFWithErr(context.Background(), renamed, idx, nil)
+	if err != nil || !match.sameFile || match.ItemKey != "BOOK2345" || match.Status != "duplicate" {
+		t.Fatalf("stored PDF with known DOI = %+v, %v; want exact duplicate", match, err)
+	}
 	for path, want := range map[string]scanResult{
 		child: {Status: "duplicate", ItemKey: "BOOK2345", Title: "The Book"},
 		alone: {Status: "duplicate", ItemKey: "ALNE2345", Title: "scan.pdf"},

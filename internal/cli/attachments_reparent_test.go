@@ -926,6 +926,25 @@ func TestConnectorReparentKeepsParentWhenMoveFails(t *testing.T) {
 	}
 }
 
+func TestConnectorReparentRefusesDuplicateOnTrashedTarget(t *testing.T) {
+	req := reparentRequest(t, "TARGET01")
+	f := &reparentFake{
+		targetItem: map[string]any{"itemType": "journalArticle", "deleted": 1},
+		childrenOfTarget: []map[string]any{{
+			"key": "EXISTING1", "data": map[string]any{"itemType": "attachment", "md5": req.MD5},
+		}},
+	}
+	flags := reparentFlags(t, f.server(t))
+	c, err := flags.newWriteClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, _, err := applyConnectorReparentUpload(context.Background(), reparentCmd(t), flags, c, req)
+	if status != "failed" || err == nil || !strings.Contains(err.Error(), "in the trash") {
+		t.Fatalf("status = %s, err = %v; want trash refusal", status, err)
+	}
+}
+
 // TestConnectorReparentNoOpsWhenAlreadyAttached pins retry-safety against the
 // TARGET, not the temporary parent. A re-run must not leave a second throwaway
 // item and a duplicate file behind.

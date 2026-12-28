@@ -58,7 +58,7 @@ func completedSnapshotManifest(ctx context.Context, flags *rootFlags, output, ch
 		}
 		return nil, preconditionErr(fmt.Errorf("cannot clear the completed checkpoint: %w", err))
 	}
-	if err := checkPendingSnapshotTarget(ctx, flags, r, lf, checkpoint); err != nil {
+	if err := checkPendingSnapshotTarget(ctx, flags, r, lf, cp); err != nil {
 		return nil, err
 	}
 	return &lf, nil
@@ -68,7 +68,7 @@ func validateCompletedSnapshotPair(output, checkpoint string, lf exportLockfile,
 	var items []json.RawMessage
 	var err error
 	if lf.Format == "jsonl" {
-		if cp.DataBytes != nil {
+		if cp != nil && cp.DataBytes != nil {
 			info, err := os.Stat(output)
 			if err != nil {
 				return err
@@ -99,7 +99,7 @@ func validateCompletedSnapshotPair(output, checkpoint string, lf exportLockfile,
 		return fmt.Errorf("published snapshot data does not match its manifest")
 	}
 	if lf.Source != nil {
-		if cp.LibraryVersion != "" && snapshotReportedVersion(cp.LibraryVersion) != lf.Source.LibraryVersion {
+		if cp != nil && cp.LibraryVersion != "" && snapshotReportedVersion(cp.LibraryVersion) != lf.Source.LibraryVersion {
 			return fmt.Errorf("published snapshot library version does not match the completed checkpoint")
 		}
 		library := lf.Source.Library

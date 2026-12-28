@@ -36,6 +36,7 @@ type storedImportHistory struct {
 	Receipts    []storedImportReceipt `json:"receipts"`
 	path        string
 	pending     []string
+	unresolved  bool
 }
 
 func readStoredImportHistory(dir, fingerprint string) (*storedImportHistory, error) {
@@ -148,19 +149,25 @@ func (e *importApplyStoredEntry) prepare() (storedUploadRequest, error) {
 // The installation writer lock spans preflight through completion. Publish
 // each payload's receipts durably before retiring any of its pending intents.
 // A failed publication leaves the stricter interrupted-run guard in place.
-func (s *importApplyIntentScope) complete(runID string) error {
+func (s *importApplyIntentScope) publishReceipts(runID string, retire bool) error {
 	for _, entry := range s.entries {
-		if !entry.dispatched || entry.status != "applied" {
+		if !entry.dispatched {
 			continue
 		}
 		h := s.history[entry.fingerprint]
+		if entry.status != "applied" {
+			// Reconciliation matches a pending copy by session and digest.
+			// Never let a sibling's receipt stand in for an uncertain copy.
+			h.unresolved = true
+			continue
+		}
 		entry.receipt.RunID = runID
 		h.Receipts = append(h.Receipts, entry.receipt)
 		h.pending = append(h.pending, entry.intentPath)
 	}
 	var errs []error
 	for _, h := range s.history {
-		if len(h.pending) == 0 {
+		if len(h.pending) == 0 || h.unresolved {
 			continue
 		}
 		raw, err := json.Marshal(h)
@@ -169,6 +176,9 @@ func (s *importApplyIntentScope) complete(runID string) error {
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("saving %s; keeping pending intents: %w", h.path, err))
+			continue
+		}
+		if !retire {
 			continue
 		}
 		for _, path := range h.pending {

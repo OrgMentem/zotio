@@ -235,6 +235,11 @@ func applyConnectorReparentUpload(ctx context.Context, cmd *cobra.Command, flags
 		return reaped
 	}
 	if existing != "" {
+		// Trashing a parent does not trash its children. A matching child
+		// alone cannot establish that the file is available on a live item.
+		if _, err := verifyReparentTarget(routeCtx, webClient, req.ParentKey); err != nil {
+			return "failed", nil, err
+		}
 		detail := map[string]any{
 			"attachment_key": existing,
 			"item_key":       existing,
@@ -414,6 +419,7 @@ func runConnectorReparent(ctx context.Context, cmd *cobra.Command, flags *rootFl
 	// parent. This is the step the Web API cannot perform against an item that
 	// already exists.
 	var attachKey string
+	res.WebKey = out.TempParentKey // Only the nonce-verified key belongs in recovery instructions.
 	if saveErr := saveConnectorAttachment(ctx, flags, res, req, source); saveErr != nil {
 		// The connector protocol has no endpoint that closes a save session, so a
 		// reply lost AFTER the desktop committed the child is indistinguishable
@@ -457,7 +463,7 @@ func finishConnectorReparent(ctx context.Context, cmd *cobra.Command, webClient 
 	// for the write plane to actually see it rather than assuming it does. The
 	// same read confirms the attachment is still where we left it, so the
 	// guarded write cannot move somebody else's file.
-	version, err := awaitWritePlaneAttachment(ctx, webClient, out.AttachmentKey, out.TempParentKey)
+	version, err := awaitWritePlaneAttachment(ctx, webClient, out.AttachmentKey, out.TempParentKey, req.MD5)
 	if err != nil {
 		return out, err
 	}
@@ -509,8 +515,8 @@ func finishConnectorReparent(ctx context.Context, cmd *cobra.Command, webClient 
 		// clean this one up.
 		fmt.Fprintf(cmd.ErrOrStderr(),
 			"warning: attachment moved to %s, but the temporary parent %s could not be trashed: %v\n"+
-				"         delete it by hand: zotio items delete %s --yes\n",
-			req.ParentKey, out.TempParentKey, err, out.TempParentKey)
+				"         inspect the item in Zotero; trash it only if it is the temporary parent and is empty\n",
+			req.ParentKey, out.TempParentKey, err)
 		return out, nil
 	}
 	out.TempTrashed = true
@@ -574,9 +580,9 @@ func abandonToWinner(ctx context.Context, cmd *cobra.Command, webClient *client.
 	}
 	if trashErr := trashRedundantAttachment(ctx, webClient, ours, out.TempParentKey, req.MD5); trashErr != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(),
-			"warning: another run attached this file first; our redundant copy %s could not be trashed: %v\n"+
-				"         delete it by hand: zotio items delete %s --yes\n",
-			ours, trashErr, ours)
+			"warning: another run attached this file first; attachment %s could not be trashed: %v\n"+
+				"         check both copies in Zotero before removing either one\n",
+			ours, trashErr)
 		// The temporary parent deliberately stays: trashTemporaryParent refuses
 		// while a live child remains, and reporting that refusal on top of the
 		// warning above would only repeat it.
@@ -591,8 +597,8 @@ func abandonToWinner(ctx context.Context, cmd *cobra.Command, webClient *client.
 	} else {
 		fmt.Fprintf(cmd.ErrOrStderr(),
 			"warning: another run attached this file first; the temporary parent %s could not be trashed: %v\n"+
-				"         delete it by hand: zotio items delete %s --yes\n",
-			out.TempParentKey, trashErr, out.TempParentKey)
+				"         inspect the item in Zotero; trash it only if it is the temporary parent and is empty\n",
+			out.TempParentKey, trashErr)
 	}
 	return out, nil
 }
@@ -663,12 +669,9 @@ func attachmentIsLiveWithHash(c *client.Client, key, wantParent, md5hex string) 
 	if wantParent != "" && !strings.EqualFold(row.Data.ParentItem, wantParent) {
 		return false, nil
 	}
-	// An unregistered hash is not a mismatch: the desktop writes md5 a moment
-	// after the file is stored, exactly as it does for this run's own copy.
-	if md5hex != "" && row.Data.MD5 != "" && !strings.EqualFold(row.Data.MD5, md5hex) {
-		return false, nil
-	}
-	return true, nil
+	// The winner already had this hash at discovery. If it has disappeared,
+	// we no longer have proof that it can replace our copy.
+	return md5hex != "" && strings.EqualFold(row.Data.MD5, md5hex), nil
 }
 
 // tempParentKeyAfterCreateError recovers the temporary parent's key after the
@@ -1126,24 +1129,15 @@ func childRows(c *client.Client, parentKey, itemType string) ([]childRow, error)
 //
 // The parent check matters: the version guard proves nobody else changed THIS
 // item, but it cannot prove the key names the item this route created.
-func awaitWritePlaneAttachment(ctx context.Context, c *client.Client, key, wantParent string) (int, error) {
+func awaitWritePlaneAttachment(ctx context.Context, c *client.Client, key, wantParent, md5hex string) (int, error) {
 	deadline := pollDeadline(ctx)
 	for {
 		body, version, err := c.GetWithVersion("/items/"+key, nil)
 		switch {
 		case err == nil && version > 0:
-			var envelope struct {
-				Data struct {
-					ItemType   string `json:"itemType"`
-					ParentItem string `json:"parentItem"`
-				} `json:"data"`
-			}
-			if err := json.Unmarshal(body, &envelope); err != nil {
-				return 0, fmt.Errorf("decoding attachment %s: %w", key, err)
-			}
-			if envelope.Data.ItemType != "attachment" {
-				return 0, fmt.Errorf("item %s is a %q, not an attachment; refusing to move it",
-					key, envelope.Data.ItemType)
+			envelope, err := movableAttachment(body, key, md5hex)
+			if err != nil {
+				return 0, err
 			}
 			if envelope.Data.ParentItem != wantParent {
 				return 0, fmt.Errorf("attachment %s is a child of %s, not of the temporary parent %s; "+
@@ -1203,30 +1197,40 @@ func (e *reparentRaceLostError) Error() string {
 	return fmt.Sprintf("another run attached identical content to the target first, as attachment %s", e.winner)
 }
 
-// attachmentParentVersion reads an attachment's current parent, trashed state,
+// The desktop can register the hash after the initial save. A missing hash
+// is expected, but a different registered hash invalidates the move.
+func movableAttachment(body json.RawMessage, key, md5hex string) (childRow, error) {
+	var row childRow
+	if err := json.Unmarshal(body, &row); err != nil {
+		return row, fmt.Errorf("decoding attachment %s: %w", key, err)
+	}
+	switch {
+	case row.Data.ItemType != "attachment":
+		return row, fmt.Errorf("item %s is a %q, not an attachment; refusing to move it", key, row.Data.ItemType)
+	case row.Data.Deleted != 0:
+		return row, fmt.Errorf("attachment %s is in the trash; refusing to move it", key)
+	case md5hex != "" && row.Data.MD5 != "" && !strings.EqualFold(row.Data.MD5, md5hex):
+		return row, fmt.Errorf("attachment %s has different content; refusing to move it", key)
+	}
+	return row, nil
+}
+
+// attachmentParentVersion reads a live attachment's current parent
 // and version in one request. The 412 retry path needs to tell four states
 // apart: already moved (the PATCH landed and its response was lost), still under
 // the temporary parent (safe to retry), sitting somewhere else entirely
 // (abandon), or trashed (abandon — another actor's cleanup deliberately removed
 // it, and replaying the move would resurrect it onto the target).
-func attachmentParentVersion(c *client.Client, key string) (parent string, version int, trashed bool, err error) {
+func attachmentParentVersion(c *client.Client, key, md5hex string) (parent string, version int, err error) {
 	body, version, err := c.GetWithVersion("/items/"+key, nil)
 	if err != nil {
-		return "", 0, false, err
+		return "", 0, err
 	}
 	if version <= 0 {
-		return "", 0, false, fmt.Errorf("attachment %s was read without a version", key)
+		return "", 0, fmt.Errorf("attachment %s was read without a version", key)
 	}
-	var envelope struct {
-		Data struct {
-			ParentItem string `json:"parentItem"`
-			Deleted    int    `json:"deleted"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return "", 0, false, fmt.Errorf("decoding attachment %s: %w", key, err)
-	}
-	return envelope.Data.ParentItem, version, envelope.Data.Deleted != 0, nil
+	row, err := movableAttachment(body, key, md5hex)
+	return row.Data.ParentItem, version, err
 }
 
 // connectorReparentConflictRetries bounds the re-reads after a 412 on the
@@ -1279,15 +1283,9 @@ func reparentAttachment(c *client.Client, attachKey, newParentKey, tempParentKey
 		}
 		// Every branch below returns the ORIGINAL 412 rather than a read error,
 		// so the operator sees the conflict that actually stopped the route.
-		currentParent, fresh, trashed, readErr := attachmentParentVersion(c, attachKey)
+		currentParent, fresh, readErr := attachmentParentVersion(c, attachKey, md5hex)
 		switch {
 		case readErr != nil:
-			return err
-		case trashed:
-			// Checked BEFORE the on-target case, deliberately. An attachment that
-			// reached the target and was then trashed by another actor must not be
-			// reported as a success: the operator's item does not have a live copy,
-			// and only the temporary parent gets cleaned up afterwards.
 			return err
 		case currentParent == newParentKey:
 			// The PATCH did land; only its response was lost.
@@ -1374,9 +1372,22 @@ func trashMarkedTemporaryParent(ctx context.Context, c *client.Client, key, nonc
 			// parent another actor trashed while a child still hung beneath it is
 			// exactly the orphan this guard exists to prevent, and returning "done"
 			// there would report success over the broken state.
-			live, liveErr := liveAttachmentChildren(c, key)
+			// Inspect every child in the same listing. A second, notes-only
+			// pass used to ignore attachments that appeared between reads.
+			rows, liveErr := allChildRows(c, key)
 			if liveErr != nil {
 				return nil, fmt.Errorf("cannot confirm temporary parent %s holds no live child, so refusing to trash it: %w", key, liveErr)
+			}
+			var live, orphaned []string
+			for _, row := range rows {
+				if row.Data.Deleted != 0 {
+					continue
+				}
+				if row.Data.ItemType == "attachment" {
+					live = append(live, row.Key)
+				} else {
+					orphaned = append(orphaned, row.Key)
+				}
 			}
 			if len(live) > 0 {
 				return nil, fmt.Errorf("refusing to trash temporary parent %s: it still holds %d live attachment(s) (%s), "+
@@ -1391,10 +1402,6 @@ func trashMarkedTemporaryParent(ctx context.Context, c *client.Client, key, nonc
 			// would trade a theoretical orphan for guaranteed litter on every
 			// run - this route must always be able to clean up after itself.
 			// Naming it is what keeps the orphan from being silent.
-			orphaned, orphanErr := liveNonAttachmentChildren(c, key)
-			if orphanErr != nil {
-				return nil, fmt.Errorf("cannot confirm what temporary parent %s still holds, so refusing to trash it: %w", key, orphanErr)
-			}
 			if refuseAnyLiveChild && len(orphaned) > 0 {
 				return nil, fmt.Errorf("refusing to trash temporary parent %s: it now holds %d live child item(s) (%s) "+
 					"that zotio did not put there", key, len(orphaned), strings.Join(orphaned, ", "))
@@ -1440,33 +1447,6 @@ func liveAttachmentChildren(c *client.Client, parentKey string) ([]string, error
 	var live []string
 	for _, row := range rows {
 		if row.Data.ItemType == "attachment" && row.Data.Deleted == 0 {
-			live = append(live, row.Key)
-		}
-	}
-	return live, nil
-}
-
-// liveNonAttachmentChildren returns the keys of live children of parentKey that
-// are NOT attachments - in practice notes, which Zotero permits beneath a
-// regular document.
-//
-// These do not block trashing the parent. The refusal in trashTemporaryParent
-// guards stored bytes: an attachment stranded under a trashed parent leaves a
-// file the operator may be paying WebDAV to host. A note carries no bytes, and
-// refusing on one would mean any note a plugin or the operator adds to this
-// route's temporary parent permanently blocks the route's own cleanup, trading a
-// rare orphan for certain litter on every run. So they are named, not obeyed:
-// the caller reports them, and nothing is orphaned silently. The one exception
-// is the reaper (trashEmptyTemporaryParent), which cleans up a parent no run of
-// its own owns and so refuses on any live child.
-func liveNonAttachmentChildren(c *client.Client, parentKey string) ([]string, error) {
-	rows, err := allChildRows(c, parentKey)
-	if err != nil {
-		return nil, err
-	}
-	var live []string
-	for _, row := range rows {
-		if row.Data.ItemType != "attachment" && row.Data.Deleted == 0 {
 			live = append(live, row.Key)
 		}
 	}

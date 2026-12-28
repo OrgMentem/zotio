@@ -114,11 +114,7 @@ func (s *snapshotLiveSource) checkResume(ctx context.Context, r snapshotRequest,
 	return nil
 }
 
-func checkPendingSnapshotTarget(ctx context.Context, flags *rootFlags, r snapshotRequest, lf exportLockfile, checkpointFile string) error {
-	cp, err := snapshotResumeCheckpoint(checkpointFile, true)
-	if err != nil {
-		return err
-	}
+func checkPendingSnapshotTarget(ctx context.Context, flags *rootFlags, r snapshotRequest, lf exportLockfile, cp *exportCheckpoint) error {
 	var recordedPlane, recordedLibrary string
 	if lf.Source != nil {
 		recordedPlane, recordedLibrary = lf.Source.Plane, lf.Source.Library
@@ -239,8 +235,11 @@ func (s *snapshotJSONLStage) append(page []json.RawMessage) error {
 			return err
 		}
 	}
-	// Flush each page before advancing the checkpoint.
-	return s.writer.Flush()
+	// The synced checkpoint must never get ahead of the data it names.
+	if err := s.writer.Flush(); err != nil {
+		return err
+	}
+	return s.file.Sync()
 }
 
 func (s *snapshotJSONLStage) close() error {
@@ -288,6 +287,9 @@ func captureLiveSnapshotJSONL(ctx context.Context, r snapshotRequest, live *snap
 	items, err := readJSONLItems(partial)
 	if err != nil {
 		return exportLockfile{}, true, err
+	}
+	if len(items) != cp.Fetched {
+		return exportLockfile{}, true, preconditionErr(fmt.Errorf("snapshot contains %d items but the checkpoint records %d; rerun without --resume", len(items), cp.Fetched))
 	}
 	if saved != nil {
 		if err := observeSnapshotLibrary(&live.library, items); err != nil {

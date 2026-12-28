@@ -1610,11 +1610,19 @@ func TestConflictCleanupKeepsTheRecordOfACopiedNote(t *testing.T) {
 	for _, n := range set.notes {
 		byFile[filepath.Base(n.path)] = n
 	}
+	byFile["a.md"].region = "- Vault note: [[a copy]]"
 	open, err := writeConflictArtifact(outDir, byFile["a.md"], 7, "<p>remote</p>")
 	if err != nil {
 		t.Fatal(err)
 	}
+	copyRecord, err := writeConflictArtifact(outDir, byFile["a copy.md"], 7, "<p>remote</p>")
+	if err != nil {
+		t.Fatal(err)
+	}
 	removeConflictArtifacts(outDir, byFile["a copy.md"])
+	if _, err := os.Stat(copyRecord); !os.IsNotExist(err) {
+		t.Fatalf("cleanup left the copy's conflict record: %v", err)
+	}
 	if _, err := os.Stat(open); err != nil {
 		t.Fatalf("cleanup of the copy removed the record of a.md: %v", err)
 	}
@@ -1632,6 +1640,7 @@ func TestConflictCleanupFollowsRenamedAndRecreatedNotes(t *testing.T) {
 	n.state.NoteKey = "NTKEYAAA"
 	other := *n
 	other.state.NoteKey = "NTKEYBBB"
+	other.citekey = "work--NTKEYAAA--users-42--remote-v7"
 	var paths []string
 	for _, note := range []*pushNote{n, &other} {
 		path, err := writeConflictArtifact(outDir, note, 7, "<p>remote</p>")

@@ -344,7 +344,7 @@ func RunObserved(o Options, operation string, ops []Op, onOutcome func(op Op, it
 				status = "applied"
 			}
 		}
-		if err != nil && status == "applied" {
+		if err != nil && (status == "applied" || status == "no_op" || status == "skipped") {
 			status = "failed"
 		}
 		item.Status = status

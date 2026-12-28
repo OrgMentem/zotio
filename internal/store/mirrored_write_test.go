@@ -10,6 +10,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -202,6 +203,16 @@ func TestPendingWritesAccumulateAcrossWritesToOneRow(t *testing.T) {
 			}
 			if mark := pending["K1"]; !mark.Deleted || string(mark.Changes) != "[]" {
 				t.Fatalf("%s: marker = %+v, want the deletion marker untouched", name, mark)
+			}
+			if _, err := s.Get("items", "K1"); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("%s: reaped item returned %v, want ErrNotFound", name, err)
+			}
+			var indexed bool
+			if err := s.QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM resources_fts WHERE rowid = ?)`, ftsRowID("items", "K1")).Scan(&indexed); err != nil {
+				t.Fatal(err)
+			}
+			if indexed {
+				t.Fatalf("%s: reaped item returned to the search index", name)
 			}
 		}
 	})

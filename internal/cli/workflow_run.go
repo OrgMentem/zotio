@@ -1628,6 +1628,12 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 			Status:      "not_attempted",
 			Destructive: workflowRunStepDeclaresDestructive(step.Args),
 		}
+		// Cancellation stops the whole workflow, even with continue_on_error.
+		// Do not checkpoint a step as in_progress if it never starts.
+		if !stopped && ctx.Err() != nil {
+			stopped = true
+			executionErr = ctx.Err()
+		}
 		if stopped {
 			report.OK = false
 			report.Steps = append(report.Steps, stepReport)

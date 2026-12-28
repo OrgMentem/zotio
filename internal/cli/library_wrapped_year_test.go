@@ -116,10 +116,15 @@ func TestLibraryWrappedTimestampForms(t *testing.T) {
 		wrappedZoneItem("OFFSET", "2026-02-01T06:00:00+02:00"), // 31 January 23:00
 		wrappedZoneItem("SPACE", "2026-03-01 04:00:00"),        // UTC: 28 February 23:00
 		wrappedZoneItem("BROKEN", "2026-04-01Tnoon"),           // unreadable time: the day counts
+		wrappedZoneItem("PARTIAL", "2026"),
+		wrappedZoneItem("INVALID", "2026-02-29"),
 		wrappedZoneItem("EMPTY", ""),
 	)
 	if got := wrappedMonthCounts(r.Items.ByMonth); r.Items.Total != 4 || got[1] != 2 || got[2] != 1 || got[4] != 1 {
 		t.Errorf("total = %d, months = %v, want Jan 2, Feb 1, Apr 1", r.Items.Total, got)
+	}
+	if r.PDFCoverage == nil || r.PDFCoverage.Total != r.Items.Total {
+		t.Errorf("PDF coverage = %+v, want denominator %d", r.PDFCoverage, r.Items.Total)
 	}
 	if got := wrappedRankCounts(r.Items.ByItemType); len(got) != 1 || got[0] != r.Items.Total {
 		t.Errorf("type counts = %v, want the total %d", got, r.Items.Total)

@@ -27,7 +27,18 @@ func TestImportResolveDirectoryBuildsManifest(t *testing.T) {
 		t.Fatalf("write pdf: %v", err)
 	}
 
-	srv := importResolveCrossRefWorkServer(t, "Resolved DOI Title", "10.1234/demo")
+	// A second lookup could fail after the registry already returned a
+	// complete record, leaving a title but no item to apply.
+	served := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case served <- struct{}{}:
+			_, _ = w.Write([]byte(`{"message":{"type":"journal-article","title":["Resolved DOI Title"],"DOI":"10.1234/demo"}}`))
+		default:
+			http.Error(w, "registry unavailable", http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(srv.Close)
 	withBase(t, &enrichCrossRefBase, srv.URL)
 	iprSeedSyncedLibrary(t)
 
@@ -69,7 +80,7 @@ func TestImportResolveDirectoryBuildsManifest(t *testing.T) {
 	if entry.IdentifierType != "doi" || entry.Identifier != "10.1234/demo" {
 		t.Fatalf("entry identifier = %q:%q", entry.IdentifierType, entry.Identifier)
 	}
-	if entry.Item == nil || entry.Item["title"] != "Resolved DOI Title" {
+	if entry.Title != "Resolved DOI Title" || entry.Item["title"] != entry.Title {
 		t.Fatalf("entry item = %#v, want title", entry.Item)
 	}
 }
@@ -478,6 +489,10 @@ func TestImportResolveManifestReclassifiesEditedCreateAgainstLibrary(t *testing.
 		}, {
 			// An earlier apply handed this file to the recognizer.
 			Path: book, Classification: "unidentified", Action: "recognize", Status: "unresolved",
+		}, {
+			Path: book, Classification: "new", Action: "create", Status: "resolved",
+			IdentifierType: "doi", Identifier: "10.1234/book",
+			Item: map[string]any{"itemType": "book", "title": "Book", "DOI": "10.1234/book"},
 		}},
 	}); err != nil {
 		t.Fatalf("encode manifest: %v", err)
@@ -507,6 +522,9 @@ func TestImportResolveManifestReclassifiesEditedCreateAgainstLibrary(t *testing.
 	}
 	if stored := got.Entries[2]; stored.Action != "skip" || stored.MatchedKey != "BKPDF222" {
 		t.Fatalf("recognized file = %+v, want it skipped as the stored BKPDF222", stored)
+	}
+	if stored := got.Entries[3]; stored.Action != "skip" || stored.MatchedKey != "BKPDF222" || stored.Item != nil {
+		t.Fatalf("create for stored file = %+v, want a skipped duplicate of BKPDF222", stored)
 	}
 }
 

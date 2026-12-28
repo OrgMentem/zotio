@@ -348,10 +348,11 @@ names each create's destination.`,
 			renderErr := renderImportPDFMutationResult(cmd, flags, env, runErr)
 			journal, _ := env.Journal.(map[string]any)
 			runID, _ := journal["run_id"].(string)
-			// Retain replay guards until refresh and output finish without
-			// cancellation, and the successful run has a durable journal ID.
-			if runErr == nil && renderErr == nil && cmd.Context().Err() == nil && runID != "" {
-				if err := intents.complete(runID); err != nil {
+			// A partial run can still prove individual deliveries. Keep every
+			// pending guard until the entire run finishes successfully.
+			if runID != "" {
+				retire := runErr == nil && renderErr == nil && cmd.Context().Err() == nil
+				if err := intents.publishReceipts(runID, retire); err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "warning: cannot finalize stored connector replay protection: %v\n", err)
 				}
 			}

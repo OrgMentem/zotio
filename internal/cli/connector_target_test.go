@@ -55,19 +55,23 @@ func TestAPICollectionPaths(t *testing.T) {
 	}
 }
 
-func TestAPICollectionPathsCyclicParents(t *testing.T) {
+func TestAPICollectionPathsUnresolvedParents(t *testing.T) {
 	rows := []apiCollectionRow{
 		collectionRow("SELF", "Self", "SELF"),
 		collectionRow("A", "A", "B"),
 		collectionRow("B", "B", "A"),
+		collectionRow("CHILD", "Reading", "MISSING"),
+		collectionRow("ROOT", "Reading", false),
 	}
 
 	got := apiCollectionPaths(rows)
-	if got["SELF"] != "Self" {
-		t.Errorf("self-referencing path = %q, want %q", got["SELF"], "Self")
+	for _, key := range []string{"SELF", "A", "B", "CHILD"} {
+		if got[key] != "" {
+			t.Errorf("collection %s has no valid ancestry but maps to %q", key, got[key])
+		}
 	}
-	if got["A"] == "" || got["B"] == "" {
-		t.Errorf("cyclic paths = %#v, want paths for both collections", got)
+	if got["ROOT"] != "Reading" {
+		t.Errorf("root path = %q, want Reading", got["ROOT"])
 	}
 }
 
@@ -253,7 +257,7 @@ func TestAPICollectionPathPaginatesCollections(t *testing.T) {
 		{apiCollectionRowJSON("CHILDKEY", "Child", "TOPKEY")},
 	}
 
-	got, err := apiCollectionPath(fake.flags(t, ""), "CHILDKEY")
+	got, err := apiCollectionPath(t.Context(), fake.flags(t, ""), "CHILDKEY")
 	if err != nil {
 		t.Fatalf("apiCollectionPath returned error %v, want path %q", err, "Top/Child")
 	}
@@ -305,7 +309,7 @@ func TestAPICollectionPathFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := newConnectorTargetFake(t)
 			tc.setup(fake)
-			got, err := apiCollectionPath(fake.flags(t, ""), tc.key)
+			got, err := apiCollectionPath(t.Context(), fake.flags(t, ""), tc.key)
 			if err == nil {
 				t.Fatalf("apiCollectionPath = %q, want error containing %q", got, tc.wantErr)
 			}

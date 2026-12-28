@@ -368,7 +368,7 @@ func TestConnectorSaveAttachmentRequest(t *testing.T) {
 			http.Error(w, "invalid metadata", http.StatusBadRequest)
 			return
 		}
-		if meta.SessionID != "session" || meta.ParentItemID != "connector-key" || meta.Title != "Café PDF" || meta.URL != "https://example.test/source.pdf" {
+		if meta.SessionID != "session" || meta.ParentItemID != "connector-key" || meta.Title != "Café\x7f PDF" || meta.URL != "https://example.test/source.pdf" {
 			t.Errorf("metadata = %+v", meta)
 			http.Error(w, "unexpected metadata", http.StatusBadRequest)
 			return
@@ -395,7 +395,7 @@ func TestConnectorSaveAttachmentRequest(t *testing.T) {
 
 	c := New(server.URL+"/connector", time.Second)
 	body := &trackedReadCloser{Reader: strings.NewReader("%PDF-1.4")}
-	if err := c.SaveAttachment(context.Background(), "session", "connector-key", "Café PDF", "https://example.test/source.pdf", "application/pdf", body, int64(len("%PDF-1.4"))); err != nil {
+	if err := c.SaveAttachment(context.Background(), "session", "connector-key", "Café\x7f PDF", "https://example.test/source.pdf", "application/pdf", body, int64(len("%PDF-1.4"))); err != nil {
 		t.Fatalf("SaveAttachment returned error: %v", err)
 	}
 	if !body.closed.Load() {
@@ -579,6 +579,19 @@ func TestConnectorAttachmentResolvers(t *testing.T) {
 	}
 	if len(paths) != 2 {
 		t.Fatalf("paths = %v", paths)
+	}
+}
+
+func TestConnectorMalformedResolverReplyIsNotAbsence(t *testing.T) {
+	for _, reply := range []string{"null", "", "tru"} {
+		c := New("http://connector.test", time.Second)
+		c.HTTP.Transport = stubRoundTripper{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(reply)),
+		}}
+		if ok, err := c.HasAttachmentResolvers(context.Background(), "s", "k"); ok || err == nil {
+			t.Errorf("reply %q: got %v, %v; want a resolver error", reply, ok, err)
+		}
 	}
 }
 

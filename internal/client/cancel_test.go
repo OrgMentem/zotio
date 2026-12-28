@@ -160,6 +160,23 @@ func TestGetWithHeadersContextCancelsInFlightRequest(t *testing.T) {
 	}
 }
 
+func TestGetPreCanceledContextRejectsWarmCache(t *testing.T) {
+	c := clientTestNewClient(t, "http://example.test")
+	c.cacheDir = t.TempDir()
+	gen, err := c.cacheGenerationSnapshot("items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.writeCacheAtGeneration(gen, "/items", nil, nil, []byte(`[{"key":"ABCDEFGH"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if body, err := c.GetContext(ctx, "/items", nil); !errors.Is(err, context.Canceled) || body != nil {
+		t.Fatalf("canceled cache hit = %s, %v; want nil, context.Canceled", body, err)
+	}
+}
+
 func TestGetPreCanceledContextReturnsPromptly(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()

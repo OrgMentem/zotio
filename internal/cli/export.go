@@ -60,6 +60,9 @@ func writeJSONLRecord(writer io.Writer, record []byte) error {
 }
 
 func writeExport(writer io.Writer, format string, data []byte, limit int) (int, error) {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return 0, apiErr(fmt.Errorf("export returned JSON null instead of a resource"))
+	}
 	switch format {
 	case "jsonl":
 		var items []json.RawMessage
@@ -82,20 +85,27 @@ func writeExport(writer io.Writer, format string, data []byte, limit int) (int, 
 		}
 		return count, nil
 	default:
-		var parsed any
-		if err := json.Unmarshal(data, &parsed); err != nil {
-			return 0, err
-		}
-		count := 1
-		if list, ok := parsed.([]any); ok {
-			count = len(list)
-		}
+		// Keep numbers as written. A round trip through any rounds large
+		// integers to the nearest float64 before the encoder sees them.
 		enc := json.NewEncoder(writer)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(parsed); err != nil {
+		if bytes.HasPrefix(bytes.TrimSpace(data), []byte("[")) {
+			var items []json.RawMessage
+			if err := json.Unmarshal(data, &items); err != nil {
+				return 0, err
+			}
+			if limit > 0 && len(items) > limit {
+				items = items[:limit]
+			}
+			if err := enc.Encode(items); err != nil {
+				return 0, err
+			}
+			return len(items), nil
+		}
+		if err := enc.Encode(json.RawMessage(data)); err != nil {
 			return 0, err
 		}
-		return count, nil
+		return 1, nil
 	}
 }
 
@@ -179,7 +189,7 @@ backwards-compatible resource exports.`,
 					return writeExport(writer, format, data, limit)
 				}
 				if len(args) > 1 {
-					data, getErr := c.Get(path, nil)
+					data, getErr := c.GetContext(cmd.Context(), path, nil)
 					if getErr != nil {
 						return 0, classifyAPIError(getErr, flags)
 					}
@@ -211,15 +221,9 @@ backwards-compatible resource exports.`,
 					return fetched, fetchErr
 				}
 				if format != "jsonl" {
-					data, marshalErr := json.Marshal(items)
-					if marshalErr != nil {
-						return fetched, marshalErr
-					}
-					// The reported count stays the fetched count; writeExport
-					// would re-count the same records it is rendering.
-					if _, writeErr := writeExport(writer, format, data, 0); writeErr != nil {
-						return fetched, writeErr
-					}
+					enc := json.NewEncoder(writer)
+					enc.SetIndent("", "  ")
+					return fetched, enc.Encode(items)
 				}
 				return fetched, nil
 			}

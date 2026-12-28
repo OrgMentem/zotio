@@ -94,6 +94,9 @@ func exportTranslatorSnapshot(cmd *cobra.Command, flags *rootFlags, live *snapsh
 			if err := metadataWriter.Flush(); err != nil {
 				return err
 			}
+			if err := metadata.Sync(); err != nil {
+				return err
+			}
 			if n > 0 {
 				if err := appendSnapshotPage(output, data, format, entries > 0); err != nil {
 					return err
@@ -218,6 +221,9 @@ func snapshotPageBytes(page []json.RawMessage, format string, citationKeys map[s
 			text = deduplicateBibTeXCitationKeys(text, citationKeys)
 		}
 		buf.WriteString(text)
+		if format == "ris" && !strings.HasSuffix(text, "\n") {
+			buf.WriteByte('\n')
+		}
 		entries++
 	}
 	return buf.Bytes(), entries, skipped, nil

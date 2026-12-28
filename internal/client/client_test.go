@@ -331,6 +331,11 @@ func TestCacheKeyNoCollisionAcrossParamBoundaries(t *testing.T) {
 	if k1 == k2 {
 		t.Fatalf("cache keys collide: %q vs %q", k1, k2)
 	}
+	literal := c.cacheKey("/items", map[string]string{"q": "birds|param:start=50"}, nil)
+	page := c.cacheKey("/items", map[string]string{"q": "birds", "start": "50"}, nil)
+	if literal == page {
+		t.Fatal("a literal search term aliases another query's second page")
+	}
 	// A config path must participate in the key: two clients reading the same
 	// path with the same params but different config files must not share a
 	// cache entry.
@@ -340,6 +345,26 @@ func TestCacheKeyNoCollisionAcrossParamBoundaries(t *testing.T) {
 	p2 := c2.cacheKey("/items", map[string]string{"a": "b"}, nil)
 	if p1 == p2 {
 		t.Fatalf("config-path keys collide: %q vs %q", p1, p2)
+	}
+}
+
+func TestCacheKeySeparatesReadVariants(t *testing.T) {
+	c := clientTestNewClient(t, "http://example.test")
+	params := map[string]string{"itemKey": "ABCDEFGH", "includeTrashed": "1"}
+	plain := c.cacheKey("/items", params, nil)
+	c.Config.Headers = map[string]string{"Zotero-API-Version": "3"}
+	configured := c.cacheKey("/items", params, nil)
+	if configured == plain {
+		t.Fatal("configured headers reused an unconfigured response")
+	}
+	c.LocalWrite = &LocalWrite{ServerID: "one"}
+	first := c.cacheKey("/items", params, nil)
+	if first == configured {
+		t.Fatal("local item completion reused a raw list")
+	}
+	c.LocalWrite.ServerID = "two"
+	if first == c.cacheKey("/items", params, nil) {
+		t.Fatal("different desktop databases shared a response")
 	}
 }
 

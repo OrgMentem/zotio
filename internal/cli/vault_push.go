@@ -1289,7 +1289,13 @@ func writeConflictArtifact(outDir string, n *pushNote, liveVer int, liveHTML str
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return "", err
 	}
-	name := vaultConflictRecordPrefix(n.citekey, n.state.NoteKey, n.runLibrary) + strconv.Itoa(liveVer) + ".md"
+	label := n.citekey
+	if n.sharedItemKey {
+		// Copies can share the citekey, child key and remote version but
+		// contain different local edits. Keep the file identity before any cut.
+		label = sha256hex(filepath.Base(n.path))[:16] + "--" + label
+	}
+	name := vaultConflictRecordPrefix(label, n.state.NoteKey, n.runLibrary) + strconv.Itoa(liveVer) + ".md"
 	path := filepath.Join(dir, name)
 
 	var b strings.Builder
@@ -1428,16 +1434,31 @@ func removeConflictArtifacts(outDir string, n *pushNote, replaced ...string) []s
 	var kept []string
 	for _, e := range entries {
 		name := e.Name()
+		stem, ok := strings.CutSuffix(name, ".md")
+		if !ok || !e.Type().IsRegular() {
+			continue
+		}
+		// Only the final version marker identifies a record. A citation key
+		// can itself contain a different note's complete record prefix.
+		const marker = "--remote-v"
+		i := strings.LastIndex(stem, marker)
+		if i < 0 {
+			continue
+		}
+		prefix := stem[:i+len(marker)]
+		if _, err := strconv.ParseUint(stem[len(prefix):], 10, 64); err != nil {
+			continue
+		}
 		path := filepath.Join(dir, name)
 		switch {
-		case slices.ContainsFunc(own, func(suffix string) bool { return strings.Contains(name, suffix) }):
+		case slices.ContainsFunc(own, func(suffix string) bool { return strings.HasSuffix(prefix, suffix) }):
 			if n.sharedItemKey {
 				if _, file := conflictRecordSubject(path); file != "" && file != conflictRecordFile(n) {
 					continue
 				}
 			}
 			_ = os.Remove(path)
-		case strings.HasPrefix(name, legacy):
+		case prefix == legacy:
 			owned, unclear := legacyConflictRecordOwner(path, n)
 			switch {
 			case owned:
@@ -1458,7 +1479,10 @@ func conflictRecordSubject(path string) (library, file string) {
 	if err != nil {
 		return "", ""
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if strings.HasPrefix(line, "## ") {
+			break // The quoted note bodies can contain the same labels.
+		}
 		if link, ok := strings.CutPrefix(line, "- Zotero note: "); ok {
 			library = libraryFromZoteroSelect(strings.TrimSpace(link))
 		}

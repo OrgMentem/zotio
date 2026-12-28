@@ -63,6 +63,37 @@ func TestJournalUnknownWriteSurvivesCheckpointAndRefusesUndo(t *testing.T) {
 	}
 }
 
+func TestJournalRepeatedIDPreservesEarlierWrite(t *testing.T) {
+	env := appliedEnvelope()
+	env.Plan.Operations[1].ID = env.Plan.Operations[0].ID
+	env.Result.Items[1].OpID = env.Result.Items[0].OpID
+	entry, ok := BuildJournalEntry(env, time.Now())
+	if !ok {
+		t.Fatal("missing journal entry")
+	}
+	inverse, refused := InverseOps(entry)
+	if len(inverse) != 1 || inverse[0].Key != "K1" || len(refused) != 0 {
+		t.Fatalf("inverse = %+v, refused = %+v", inverse, refused)
+	}
+}
+
+func TestRunDoesNotHideApplyErrorBehindNonWriteStatus(t *testing.T) {
+	for _, status := range []string{"no_op", "skipped"} {
+		t.Run(status, func(t *testing.T) {
+			ops := []Op{
+				{ID: "first", Changes: []Change{{Field: "tags", Add: "x"}}, Apply: func() (string, any, error) {
+					return status, nil, errors.New("read failed")
+				}},
+				{ID: "second", Changes: []Change{{Field: "tags", Add: "y"}}},
+			}
+			env, err := Run(Options{Yes: true, MaxChanges: -1}, "items.tags.add", ops)
+			if !errors.Is(err, ErrIncomplete) || env.OK || env.Result.Summary.Failed != 1 || env.Result.Summary.NotAttempted != 1 {
+				t.Fatalf("result = %+v, err = %v", env.Result, err)
+			}
+		})
+	}
+}
+
 func TestRunObservedIncludesAttemptedNoOp(t *testing.T) {
 	ops := []Op{
 		{ID: "planned-no-op"},

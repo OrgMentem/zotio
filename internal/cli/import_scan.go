@@ -402,22 +402,21 @@ func classifyPDFWithErr(ctx context.Context, path string, idx libraryDOIIndex, h
 	if err != nil {
 		return res, err
 	}
-	li, known := idx.byDOI[strings.ToLower(res.DOI)]
-	if !known {
-		same, err := idx.storedFile(path)
-		if err != nil {
-			return res, err
-		}
-		if same.key != "" {
-			res.Status, res.ItemKey, res.Title, res.sameFile = "duplicate", same.key, same.title, true
-			return res, nil
-		}
+	// A DOI match alone cannot tell --on-duplicate attach whether this is
+	// another document or the very file the library already stores.
+	same, err := idx.storedFile(path)
+	if err != nil {
+		return res, err
+	}
+	if same.key != "" {
+		res.Status, res.ItemKey, res.Title, res.sameFile = "duplicate", same.key, same.title, true
+		return res, nil
 	}
 	if res.DOI == "" {
 		res.Status = "unidentified"
 		return res, nil
 	}
-	if known {
+	if li, known := idx.byDOI[strings.ToLower(res.DOI)]; known {
 		res.ItemKey = li.key
 		res.Title = li.title
 		if li.hasPDF {
@@ -433,12 +432,7 @@ func classifyPDFWithErr(ctx context.Context, path string, idx libraryDOIIndex, h
 		// scan and the manifest it produces agree on an arXiv PDF's title
 		// instead of resolving the item but showing no title for it.
 		if item, err := fetchDOIItemWithCache(ctx, httpClient, res.DOI, nil); err == nil {
-			// crossRefItemFromWork falls back to the DOI when a record carries
-			// no title. A DOI is not a title, so do not display one as if it
-			// were.
-			if t, _ := stringValue(item["title"]); t != "" && !strings.EqualFold(t, res.DOI) {
-				res.Title = t
-			}
+			res.Title = importDOITitle(item, res.DOI)
 		}
 	}
 	return res, nil

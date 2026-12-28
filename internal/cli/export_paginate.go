@@ -266,6 +266,12 @@ func walkExportPages(ctx context.Context, c *client.Client, flags *rootFlags, pa
 			}
 			done = next >= total
 		}
+		// Some sources return a full page even for a smaller final request.
+		// Only commit the requested prefix to the data and its checkpoint.
+		if capped && len(page) > limit-cp.Fetched {
+			page = page[:limit-cp.Fetched]
+			next = start + len(page)
+		}
 		cp.Fetched += len(page)
 		cp.NextStart = next
 		cp.Done = done || capped

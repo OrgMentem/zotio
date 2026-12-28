@@ -690,20 +690,36 @@ func duplicateResolveMaster(items []duplicateResolveItem, plannedDupes map[strin
 	return candidates[0], true
 }
 
+// Mirrored child items can carry a boolean instead of the API's integer.
+// Reject other shapes rather than treating an unknown deletion state as live.
+type duplicateChildDeleted int
+
+func (d *duplicateChildDeleted) UnmarshalJSON(raw []byte) error {
+	switch string(raw) {
+	case "true":
+		*d = 1
+	case "false":
+		*d = 0
+	default:
+		return json.Unmarshal(raw, (*int)(d))
+	}
+	return nil
+}
+
 type duplicateResolveChild struct {
 	Key     string `json:"key"`
 	Version int    `json:"version"`
 	Data    struct {
-		ParentItem  string `json:"parentItem"`
-		ItemType    string `json:"itemType"`
-		ContentType string `json:"contentType"`
-		LinkMode    string `json:"linkMode"`
-		Filename    string `json:"filename"`
-		URL         string `json:"url"`
-		Path        string `json:"path"`
-		MD5         string `json:"md5"`
-		Note        string `json:"note"`
-		Deleted     int    `json:"deleted"`
+		ParentItem  string                `json:"parentItem"`
+		ItemType    string                `json:"itemType"`
+		ContentType string                `json:"contentType"`
+		LinkMode    string                `json:"linkMode"`
+		Filename    string                `json:"filename"`
+		URL         string                `json:"url"`
+		Path        string                `json:"path"`
+		MD5         string                `json:"md5"`
+		Note        string                `json:"note"`
+		Deleted     duplicateChildDeleted `json:"deleted"`
 	} `json:"data"`
 	ReadingCount int  `json:"-"`
 	NotesChecked bool `json:"-"`

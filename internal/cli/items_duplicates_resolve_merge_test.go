@@ -15,6 +15,23 @@ import (
 	"zotio/internal/mutation"
 )
 
+func TestDuplicateMergeSkipsTrashedBooleanChild(t *testing.T) {
+	var children []duplicateResolveChild
+	if err := json.Unmarshal([]byte(`[
+		{"key":"CHNTE222","data":{"parentItem":"MASTER22","itemType":"note","deleted":true}},
+		{"key":"CHNTE223","data":{"parentItem":"MASTER22","itemType":"note","deleted":false}}
+	]`), &children); err != nil {
+		t.Fatal(err)
+	}
+	item := duplicateResolveItem{Key: resolveKept}
+	err := item.readChildren(func(string, bool) ([]duplicateResolveChild, error) {
+		return children, nil
+	}, duplicateResolveMirrorChildren)
+	if err != nil || len(item.Children) != 1 || item.Children[0].Key != resolveSecondNote || item.ReadingCount != 1 {
+		t.Fatalf("merge children = %+v, error = %v", item, err)
+	}
+}
+
 const (
 	resolveKept       = "MASTER22"
 	resolveSource     = "SURCE223"

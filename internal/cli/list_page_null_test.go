@@ -293,7 +293,7 @@ func TestConnectorTargetRefusesNullCollectionsPage(t *testing.T) {
 		return fmt.Sprintf(`{"key":"CO%06d","data":{"key":"CO%06d","name":"c%d"}}`, i, i, i)
 	}))
 	flags := &rootFlags{configPath: testConfigFile(t, c.BaseURL)}
-	_, err := apiCollectionPath(flags, "CO999999")
+	_, err := apiCollectionPath(t.Context(), flags, "CO999999")
 	requireNullRefusal(t, err)
 }
 

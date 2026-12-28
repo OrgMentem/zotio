@@ -412,6 +412,43 @@ func TestTrashTemporaryParentIgnoresATrashedNote(t *testing.T) {
 	}
 }
 
+func TestConnectorReparentKeepsBothCopiesWhenWinnerLosesHash(t *testing.T) {
+	f := &cleanupFake{
+		items: map[string]map[string]any{
+			"WINNER01": {"itemType": "attachment", "parentItem": "TARGET01"},
+			"ATTACH01": {"itemType": "attachment", "parentItem": "TEMP0001", "md5": "deadbeef"},
+		},
+	}
+	c := f.client(t, f.start(t))
+	req := storedUploadRequest{ParentKey: "TARGET01", MD5: "deadbeef"}
+	own := connectorReparentResult{AttachmentKey: "ATTACH01", TempParentKey: "TEMP0001"}
+	got, err := abandonToWinner(context.Background(), reparentCmd(t), c, req, own, cleanupNonce, "WINNER01")
+	if err == nil || got.AttachmentKey != own.AttachmentKey || len(f.patched) != 0 {
+		t.Fatalf("result = %+v, error = %v, writes = %v; want refusal without trash", got, err, f.patched)
+	}
+}
+
+func TestConnectorReparentRefusesChangedChild(t *testing.T) {
+	for name, data := range map[string]map[string]any{
+		"trashed":  {"itemType": "attachment", "parentItem": "TEMP0001", "deleted": 1},
+		"replaced": {"itemType": "attachment", "parentItem": "TEMP0001", "md5": "different"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &cleanupFake{
+				items:    map[string]map[string]any{"ATTACH01": data},
+				children: map[string][]map[string]any{"TARGET01": {}},
+			}
+			c := f.client(t, f.start(t))
+			req := storedUploadRequest{ParentKey: "TARGET01", MD5: "deadbeef"}
+			own := connectorReparentResult{AttachmentKey: "ATTACH01", TempParentKey: "TEMP0001"}
+			_, err := finishConnectorReparent(context.Background(), reparentCmd(t), c, req, own, cleanupNonce)
+			if err == nil || len(f.patched) != 0 {
+				t.Fatalf("error = %v, writes = %v; want refusal without move", err, f.patched)
+			}
+		})
+	}
+}
+
 // TestFinishConnectorReparentStopsWhenFinalReconciliationFails pins the
 // duplicate-prevention boundary: an incomplete read never permits the move.
 func TestFinishConnectorReparentStopsWhenFinalReconciliationFails(t *testing.T) {

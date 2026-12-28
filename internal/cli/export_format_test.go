@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -46,6 +47,39 @@ func TestExportRejectsUnknownFormatBeforeFetching(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Errorf("stdout = %q, want empty", out.String())
+	}
+}
+
+func TestWriteExportRejectsNullResource(t *testing.T) {
+	for _, format := range []string{"json", "jsonl"} {
+		var out bytes.Buffer
+		if _, err := writeExport(&out, format, []byte("null\n"), 0); err == nil || out.Len() != 0 {
+			t.Fatalf("%s exported a missing resource: %q, err=%v", format, out.String(), err)
+		}
+	}
+}
+
+func TestExportLimitBoundsOversizedPage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"key":"K1"},{"key":"K2"}]`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	cmd := newExportCmd(&rootFlags{dataSource: "live", noCache: true})
+	cmd.SetArgs([]string{"items", "--limit", "1"})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := cmd.Execute(); err != nil || out.String() != "{\"key\":\"K1\"}\n" {
+		t.Fatalf("limited export = %q, err=%v", out.String(), err)
+	}
+}
+
+func TestWriteExportJSONPreservesLargeNumbersAndLimit(t *testing.T) {
+	var out bytes.Buffer
+	count, err := writeExport(&out, "json", []byte(`[{"id":9007199254740993},{"id":2}]`), 1)
+	if err != nil || count != 1 || !strings.Contains(out.String(), "9007199254740993") || strings.Contains(out.String(), `"id": 2`) {
+		t.Fatalf("JSON export: count=%d output=%q err=%v", count, out.String(), err)
 	}
 }
 

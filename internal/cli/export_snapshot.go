@@ -322,8 +322,23 @@ func recoverPendingSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, di
 	if lf.Scope != r.scope || lf.Format != r.format {
 		return true, fmt.Errorf("pending snapshot publication is for scope %q format %q, not scope %q format %q; rerun with matching arguments or remove the .partial files", lf.Scope, lf.Format, r.scope, r.format)
 	}
-	if err := checkPendingSnapshotTarget(cmd.Context(), flags, r, lf, checkpointFile); err != nil {
+	cp, err := snapshotResumeCheckpoint(checkpointFile, true)
+	if err != nil {
 		return true, err
+	}
+	if err := checkPendingSnapshotTarget(cmd.Context(), flags, r, lf, cp); err != nil {
+		return true, err
+	}
+	// The interruption may precede or follow the data rename. In either
+	// case, prove the bytes still match before replacing either file.
+	data := snapshotPartialPath(outputFile)
+	if exists, err := checkAtomicOutputTarget(data); err != nil {
+		return true, err
+	} else if !exists {
+		data = outputFile
+	}
+	if err := validateCompletedSnapshotPair(data, checkpointFile, lf, cp); err != nil {
+		return true, preconditionErr(fmt.Errorf("cannot publish the pending snapshot: %w", err))
 	}
 	if preview {
 		return true, nil
@@ -335,7 +350,11 @@ func recoverPendingSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, di
 }
 
 func finishSnapshotRecovery(cmd *cobra.Command, flags *rootFlags, displayOutput, checkpointFile string, lf exportLockfile) error {
-	for _, sidecar := range []string{checkpointFile, checkpointFile + ".items.jsonl"} {
+	sidecars := []string{checkpointFile}
+	if lf.Format != "jsonl" {
+		sidecars = append(sidecars, checkpointFile+".items.jsonl")
+	}
+	for _, sidecar := range sidecars {
 		if err := os.Remove(sidecar); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("removing completed snapshot sidecar %s: %w", sidecar, err)
 		}

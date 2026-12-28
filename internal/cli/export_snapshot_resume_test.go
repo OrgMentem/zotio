@@ -193,6 +193,32 @@ func snapshotPublicationTestServer(t *testing.T, requests *int) {
 	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
 }
 
+func TestExportSnapshotRecoveryRejectsMismatchedData(t *testing.T) {
+	for _, suffix := range []string{".partial", ""} {
+		output := filepath.Join(t.TempDir(), "library.jsonl")
+		lf, err := buildExportLockfile("library", "jsonl", []json.RawMessage{json.RawMessage(`{"key":"A"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lf.SchemaVersion = 2
+		if err := stageSnapshotManifest(output, lf); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(output+suffix, []byte("{\"key\":\"B\"}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := runSnapshotFormat(output, "jsonl", true); err == nil || ExitCode(err) != 9 {
+			t.Fatalf("recovery of mismatched data %q: %v", suffix, err)
+		}
+		if _, err := os.Stat(snapshotManifestPath(output)); !os.IsNotExist(err) {
+			t.Fatalf("published mismatched manifest: %v", err)
+		}
+		if _, err := os.Stat(output + suffix); err != nil {
+			t.Fatalf("moved data before validation: %v", err)
+		}
+	}
+}
+
 // The data file and the manifest are one generation. A run that dies between
 // the two renames leaves new data beside the old manifest; --resume must finish
 // publishing the staged manifest without refetching, and a run without

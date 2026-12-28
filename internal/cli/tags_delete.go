@@ -253,6 +253,15 @@ func newTagsPruneCmd(flags *rootFlags) *cobra.Command {
 				return errUnsyncedStoreFor(cmd, flags)
 			}
 			defer rawDB.Close()
+			// A cached item or a partial first sync can make a common tag
+			// look rare enough to delete.
+			ready, err := ItemsMirrorReady(cmd.Context(), rawDB)
+			if err != nil {
+				return err
+			}
+			if !ready {
+				return errUnsyncedStoreFor(cmd, flags)
+			}
 			rows, err := localQueryStore{rawDB}.QueryRaw(`
 SELECT i.id AS item_key, t.value AS tag_json
 FROM resources i, json_each(json_extract(i.data,'$.data.tags')) AS t
@@ -276,7 +285,7 @@ WHERE i.resource_type='items'
 				if err != nil {
 					return err
 				}
-				return printMirrorRows(cmd, flags, json.RawMessage(data), localProvenance(rawDB, "tags", "local_only"))
+				return printMirrorRows(cmd, flags, json.RawMessage(data), localProvenance(rawDB, "items", "local_only"))
 			}
 			if len(candidates) == 0 {
 				return noCarriersRun(cmd, flags, "tags.prune", []string{"(automatic tags under --min-items)"}, map[string]any{

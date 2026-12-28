@@ -16,6 +16,17 @@ import (
 	"testing"
 )
 
+func TestSnapshotRISSeparatesUnterminatedRecords(t *testing.T) {
+	page := []json.RawMessage{
+		json.RawMessage(`{"key":"A","data":{},"ris":"TY  - BOOK\nER  -"}`),
+		json.RawMessage(`{"key":"B","data":{},"ris":"TY  - JOUR\nER  -\n"}`),
+	}
+	got, _, _, err := snapshotPageBytes(page, "ris", nil)
+	if err != nil || string(got) != "TY  - BOOK\nER  -\nTY  - JOUR\nER  -\n" {
+		t.Fatalf("RIS export = %q, err=%v", got, err)
+	}
+}
+
 func TestExportSnapshotTranslatorPagesAndManifest(t *testing.T) {
 	const count = 5
 	for _, format := range []string{"bibtex", "ris", "csljson"} {

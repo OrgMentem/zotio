@@ -517,6 +517,9 @@ func (c *Client) getWithHeadersContext(ctx context.Context, path string, params 
 	if ctx == nil {
 		ctx = c.baseCtx()
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// A path whose resource type this build does not recognize is deliberately
 	// uncacheable. Invalidation is per resource type now, so an unclassified
 	// entry could only ever be dropped by the unclassified-write full clear; a
@@ -575,35 +578,37 @@ func (c *Client) ProbeGetContext(ctx context.Context, path string) (int, error) 
 }
 
 func (c *Client) cacheKey(path string, params map[string]string, headers map[string]string) string {
-	key := path
-	key += "|base_url=" + c.BaseURL
+	// Quote each field independently: a search term can itself contain
+	// "|param:start=50", which must not alias the second page of a query.
+	key := strconv.AppendQuote(nil, path)
+	key = strconv.AppendQuote(key, c.BaseURL)
+	appendFields := func(fields map[string]string) {
+		key = append(key, '{')
+		keys := make([]string, 0, len(fields))
+		for k := range fields {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			key = strconv.AppendQuote(key, k)
+			key = strconv.AppendQuote(key, fields[k])
+		}
+		key = append(key, '}')
+	}
 	if c.Config != nil {
-		key += "|auth_source=" + c.Config.AuthSource
-		if authHeader := c.Config.AuthHeader(); authHeader != "" {
-			authHash := sha256.Sum256([]byte(c.Config.AuthHeader()))
-			key += "|auth=" + hex.EncodeToString(authHash[:8])
-		}
-		if c.Config.Path != "" {
-			key += "|config_path=" + c.Config.Path
-		}
+		key = strconv.AppendQuote(key, c.Config.AuthSource)
+		key = strconv.AppendQuote(key, c.Config.AuthHeader())
+		key = strconv.AppendQuote(key, c.Config.Path)
+		appendFields(c.Config.Headers)
 	}
-	paramKeys := make([]string, 0, len(params))
-	for k := range params {
-		paramKeys = append(paramKeys, k)
+	// Local writes bind reads to one desktop database and change how
+	// keyed item lists are completed, even at the same loopback URL.
+	if c.LocalWrite != nil {
+		key = strconv.AppendQuote(key, c.LocalWrite.ServerID)
 	}
-	sort.Strings(paramKeys)
-	for _, k := range paramKeys {
-		key += "|param:" + k + "=" + params[k]
-	}
-	headerKeys := make([]string, 0, len(headers))
-	for k := range headers {
-		headerKeys = append(headerKeys, k)
-	}
-	sort.Strings(headerKeys)
-	for _, k := range headerKeys {
-		key += "|header:" + k + "=" + headers[k]
-	}
-	h := sha256.Sum256([]byte(key))
+	appendFields(params)
+	appendFields(headers)
+	h := sha256.Sum256(key)
 	return hex.EncodeToString(h[:8])
 }
 

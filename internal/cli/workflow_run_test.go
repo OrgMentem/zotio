@@ -173,6 +173,24 @@ func TestWorkflowRunStopsAfterFailureByDefault(t *testing.T) {
 	}
 }
 
+func TestWorkflowCancellationStopsBeforeDispatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	spec := workflowRunSpec{
+		ContinueOnError: true,
+		Steps:           []workflowRunStepSpec{{Args: []string{"version"}}, {Args: []string{"--help"}}},
+	}
+	report, err := executeWorkflowRunSpecWithRootFactory(ctx, spec, workflowRunExecution{Mode: workflowRunModePreview}, RootCmd)
+	if !errors.Is(err, context.Canceled) || report.OK || len(report.Steps) != 2 {
+		t.Fatalf("cancelled workflow: %+v, %v", report, err)
+	}
+	for _, step := range report.Steps {
+		if step.Status != "not_attempted" {
+			t.Fatalf("workflow dispatched a step after cancellation: %+v", step)
+		}
+	}
+}
+
 func TestWorkflowRunContinueOnErrorRunsLaterSteps(t *testing.T) {
 	report, _, err := runWorkflowRunTestCmd(t, workflowRunSpec{
 		ContinueOnError: true,

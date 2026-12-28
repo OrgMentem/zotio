@@ -13,6 +13,7 @@
 # must travel with it.
 import json
 import os
+import shutil
 import sys
 import zipfile
 
@@ -41,8 +42,8 @@ def main() -> None:
         info = zipfile.ZipInfo(f"bin/zotio-mcp{exe}")
         info.external_attr = 0o755 << 16  # executable bit survives extraction
         info.compress_type = zipfile.ZIP_DEFLATED
-        with open(binary_path, "rb") as bf:
-            zf.writestr(info, bf.read())
+        with open(binary_path, "rb") as bf, zf.open(info, "w") as dest:
+            shutil.copyfileobj(bf, dest)
         for extra in ("LICENSE", "THIRD_PARTY_LICENSES.txt"):
             zf.write(extra, extra)
 

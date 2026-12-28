@@ -119,7 +119,7 @@ func newEnrichIdentity(category string, data map[string]any) enrichIdentity {
 	case enrichCategoryStripProvenance:
 		return enrichIdentity{} // asks no provider
 	case "missing_doi":
-		return enrichIdentity{title: normalizeTitleForMatch(stringFromMap(data, "title"))}
+		return enrichIdentity{title: enrichTitleKey(stringFromMap(data, "title"), enrichMatchGuarded)}
 	case "missing_mesh":
 		// PubMed is asked by PMID, and by DOI only without one.
 		if pmid := pubmedIDFromItem(data); pmid != "" {
@@ -136,7 +136,7 @@ func enrichIdentityConflict(flags *rootFlags, p *enrichProposal, liveData map[st
 	for _, field := range []struct{ name, planned, live string }{
 		{"DOI", p.identity.doi, enrichItemDOI(liveData)},
 		{"PMID", p.identity.pmid, pubmedIDFromItem(liveData)},
-		{"title", p.identity.title, normalizeTitleForMatch(stringFromMap(liveData, "title"))},
+		{"title", p.identity.title, enrichTitleKey(stringFromMap(liveData, "title"), enrichMatchGuarded)},
 	} {
 		if field.planned != "" && field.planned != field.live {
 			return map[string]any{
@@ -600,6 +600,9 @@ Providers, partial results and the lookup cache:
 					queueKeys = repairFilter
 				}
 				p, s, buildErr := buildEnrichProposals(cmd.Context(), db, run, category.name, flagLimit, flagCollection, queueKeys, flagEmail, useOpenAlex, useSemanticScholar, category.attachMode, category.pdfDir)
+				if err := cmd.Context().Err(); err != nil {
+					return err
+				}
 				proposals, skipped = append(proposals, p...), append(skipped, s...)
 				if buildErr != nil {
 					proposalErrs = append(proposalErrs, buildErr)
@@ -2807,7 +2810,7 @@ func lookupCrossRefWork(ctx context.Context, s *enrichSession, doi, field string
 	rawURL := enrichCrossRefBase + "/works/" + url.PathEscape(doi)
 	key := enrichQueryKey(providerCrossRef, "work/"+field, rawURL)
 	var work crossRefWork
-	if found, hit := s.cached(providerCrossRef, key, &work); hit {
+	if found, hit := s.cached(providerCrossRef, key, &work); hit && enrichWorkDOIAgrees(doi, work.DOI) {
 		return work, found, nil
 	}
 	if s.email != "" {
@@ -2821,6 +2824,8 @@ func lookupCrossRefWork(ctx context.Context, s *enrichSession, doi, field string
 	found := status >= 200 && status < 300
 	if !found {
 		resp.Message = crossRefWork{}
+	} else if !enrichWorkDOIAgrees(doi, resp.Message.DOI) {
+		return crossRefWork{}, false, errors.New("CrossRef: work lookup returned a different DOI")
 	}
 	// Enrichment never reads the reference list; leave it out of the cache.
 	resp.Message.Reference = nil
@@ -3215,6 +3220,12 @@ func openAlexCandidates(works []openAlexWork) []enrichCandidate {
 	return candidates
 }
 
+// A direct lookup may omit its DOI, but an explicit contradiction must
+// never supply metadata, including from a previously cached response.
+func enrichWorkDOIAgrees(requested, returned string) bool {
+	return returned == "" || strings.EqualFold(normalizeDOI(returned), normalizeDOI(requested))
+}
+
 // lookupOpenAlexWork fetches OpenAlex's work for a DOI. field names what the
 // caller reads and has whether a work carries it, which decides the cache
 // lifetime (a work without the field is a negative answer for that field).
@@ -3222,7 +3233,7 @@ func lookupOpenAlexWork(ctx context.Context, s *enrichSession, doi, email, field
 	u := openAlexWorksURL(openAlexDOIFilter(doi), email)
 	key := enrichQueryKey(providerOpenAlex, "work/"+field, u)
 	var work openAlexWork
-	if found, hit := s.cached(providerOpenAlex, key, &work); hit {
+	if found, hit := s.cached(providerOpenAlex, key, &work); hit && enrichWorkDOIAgrees(doi, work.DOI) {
 		return work, found, nil
 	}
 	var resp openAlexSearchResponse
@@ -3232,8 +3243,16 @@ func lookupOpenAlexWork(ctx context.Context, s *enrichSession, doi, email, field
 	}
 	found := status >= 200 && status < 300 && len(resp.Results) > 0
 	if found {
-		first := resp.Results[0]
-		work = openAlexWork{ID: first.ID, DOI: first.DOI, Title: first.Title, AbstractInvertedIndex: first.AbstractInvertedIndex, Concepts: first.Concepts}
+		i := slices.IndexFunc(resp.Results, func(candidate openAlexWork) bool {
+			return (len(resp.Results) == 1 || candidate.DOI != "") && enrichWorkDOIAgrees(doi, candidate.DOI)
+		})
+		if i < 0 {
+			return openAlexWork{}, false, errors.New("OpenAlex: work lookup returned no matching DOI")
+		}
+		match := resp.Results[i]
+		work = openAlexWork{ID: match.ID, DOI: match.DOI, Title: match.Title, AbstractInvertedIndex: match.AbstractInvertedIndex, Concepts: match.Concepts}
+	} else {
+		work = openAlexWork{}
 	}
 	s.remember(key, found, found && has(work), work)
 	return work, found, nil

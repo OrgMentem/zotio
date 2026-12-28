@@ -350,7 +350,14 @@ func (c *Client) HasAttachmentResolvers(ctx context.Context, sessionID, itemID s
 	if err != nil {
 		return false, err
 	}
-	return strings.TrimSpace(string(respBody)) == "true", nil
+	switch string(bytes.TrimSpace(respBody)) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("decoding connector hasAttachmentResolvers response: expected a boolean")
+	}
 }
 
 // SaveAttachmentFromResolver asks Zotero to download and attach a resolver-found
@@ -544,7 +551,7 @@ func metadataHeaderJSON(v any) (string, error) {
 	var b strings.Builder
 	b.Grow(len(data))
 	for _, r := range string(data) {
-		if r < utf8.RuneSelf {
+		if r < utf8.RuneSelf-1 { // DEL is valid JSON but invalid in an HTTP header.
 			b.WriteByte(byte(r)) //nolint:gosec // G115: guarded by r < utf8.RuneSelf, so r fits in a byte.
 			continue
 		}

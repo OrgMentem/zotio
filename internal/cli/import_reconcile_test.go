@@ -143,6 +143,41 @@ func TestImportReconcile(t *testing.T) {
 	}
 }
 
+func TestImportReconcilePartialUnsignedBatch(t *testing.T) {
+	fake, m, flags := storedReplayFixture(t)
+	fake.libraryID = 0 // No account ID for a pending search.
+	fake.failTitle = "Paper B"
+	m.Entries = append(m.Entries, importManifestEntry{
+		Action: "create", Status: "resolved", Title: "Paper B", Path: m.Entries[0].Path,
+		Item: map[string]any{"title": "Paper B", "itemType": "journalArticle"},
+	})
+	path := writeImportApplyTestManifest(t, m)
+	args := []string{"--attach-mode", "stored", path}
+	env, _, err := runImportApplyTestCmdWithFlags(t, flags, args)
+	if err == nil || env.Result == nil || env.Result.Summary.Applied != 1 {
+		t.Fatalf("expected a partial import: %+v, %v", env.Result, err)
+	}
+	out, err := runSemanticsCmd(RootCmd(), "", "import", "reconcile", path, "--agent", "--config", flags.configPath)
+	var report struct{ Results []importReconciliation }
+	if err != nil || json.Unmarshal([]byte(out), &report) != nil || len(report.Results) != 2 {
+		t.Fatalf("reconcile: %v, %s", err, out)
+	}
+	a, b := report.Results[0], report.Results[1]
+	if a.Status != "confirmed" || a.Key != "PARENTAA" || a.AttachmentKey != "ATTACHAA" ||
+		b.Status != "unconfirmed" || b.Key != "" || b.AttachmentKey != "" {
+		t.Fatalf("wrong partial delivery evidence: %s", out)
+	}
+	// Even a missing live pair must not lift the interrupted-run guard.
+	fake.mu.Lock()
+	fake.created = nil
+	fake.mu.Unlock()
+	m.Entries = m.Entries[:1]
+	args[2] = writeImportApplyTestManifest(t, m)
+	if _, _, err := runImportApplyTestCmdWithFlags(t, flags, args); ExitCode(err) != 9 || fake.saveItems != 1 {
+		t.Fatalf("lost partial-run guard: %v, saves=%d", err, fake.saveItems)
+	}
+}
+
 // The child process has no connector session or in-memory mutation state.
 // TestMain blocks desktop connections while the parent owns the fixture port.
 func TestStoredRetryAfterRestart(t *testing.T) {

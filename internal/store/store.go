@@ -1667,12 +1667,11 @@ func (s *Store) upsertGenericResourceTx(ctx context.Context, tx *sql.Tx, resourc
 		return false, fmt.Errorf("fts index cleanup for %s/%s: %w", resourceType, id, err)
 	}
 
-	searchDocument := buildSearchDocument(resourceType, data)
+	var searchDocument string
 	if obj != nil {
-		// reuse the already
-		// unmarshaled batch object when constructing the FTS document instead of
-		// parsing every synced item a second time while the SQLite write lock is held.
 		searchDocument = buildSearchDocumentFromObj(resourceType, data, obj)
+	} else {
+		searchDocument = buildSearchDocument(resourceType, data)
 	}
 	if _, err = tx.ExecContext(ctx,
 		`INSERT INTO resources_fts (rowid, id, resource_type, content)
@@ -2713,7 +2712,7 @@ func (s *Store) RecordPendingWrite(resourceType, id string, changes []byte) erro
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := recordPendingWriteTx(ctx, tx, resourceType, id, changes, false); err != nil {
+	if _, err := recordPendingWriteTx(ctx, tx, resourceType, id, changes, false); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -2742,12 +2741,12 @@ func (s *Store) RecordPendingWrite(resourceType, id string, changes []byte) erro
 // earlier marker entry it did not send (a field the user corrected since) is
 // exactly what must not be replayed over that state.
 //
-// A deletion marker is left alone in both modes: it outranks any field change
-// (see RecordPendingWrite).
-func recordPendingWriteTx(ctx context.Context, tx *sql.Tx, resourceType, id string, changes []byte, replace bool) error {
+// A deletion marker outranks any field change. Report it to the caller so
+// the mirrored row and its search document stay absent too.
+func recordPendingWriteTx(ctx context.Context, tx *sql.Tx, resourceType, id string, changes []byte, replace bool) (suppressed bool, err error) {
 	var existing string
 	var deleted int
-	err := tx.QueryRowContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		`SELECT changes, deleted FROM pending_writes WHERE resource_type = ? AND id = ?`,
 		resourceType, id,
 	).Scan(&existing, &deleted)
@@ -2755,9 +2754,12 @@ func recordPendingWriteTx(ctx context.Context, tx *sql.Tx, resourceType, id stri
 	case errors.Is(err, sql.ErrNoRows):
 		existing = ""
 	case err != nil:
-		return fmt.Errorf("reading pending write for %s/%s: %w", resourceType, id, err)
+		return false, fmt.Errorf("reading pending write for %s/%s: %w", resourceType, id, err)
 	case deleted != 0:
-		return nil
+		return true, nil
+	}
+	if len(changes) == 0 {
+		return false, nil
 	}
 	merged := changes
 	if existing != "" && !replace {
@@ -2771,7 +2773,7 @@ func recordPendingWriteTx(ctx context.Context, tx *sql.Tx, resourceType, id stri
 		 WHERE pending_writes.deleted = 0`,
 		resourceType, id, string(merged),
 	)
-	return err
+	return false, err
 }
 
 // mergePendingChanges appends next to the change list prior already holds and
@@ -2999,13 +3001,15 @@ func (s *Store) upsertMirroredWrite(resourceType, id string, data json.RawMessag
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	suppressed, err := recordPendingWriteTx(ctx, tx, resourceType, id, changes, replace)
+	if err != nil {
+		return fmt.Errorf("recording pending write for %s/%s: %w", resourceType, id, err)
+	}
+	if suppressed {
+		return nil
+	}
 	if _, err := s.upsertGenericResourceTx(ctx, tx, resourceType, id, data, nil); err != nil {
 		return fmt.Errorf("upserting %s/%s: %w", resourceType, id, err)
-	}
-	if len(changes) > 0 {
-		if err := recordPendingWriteTx(ctx, tx, resourceType, id, changes, replace); err != nil {
-			return fmt.Errorf("recording pending write for %s/%s: %w", resourceType, id, err)
-		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err

@@ -30,7 +30,10 @@ func startOfLocalDay(year int, month time.Month, day int) time.Time {
 // the local calendar year. It takes the arguments of wrappedYearArgs. A value
 // without a readable time of day names no instant, so its written date counts.
 func wrappedInYearSQL(dateAdded string) string {
-	return fmt.Sprintf(`COALESCE(CASE WHEN LENGTH(%[1]s) > 10 THEN unixepoch(%[1]s) END BETWEEN ? AND ?, SUBSTR(%[1]s, 1, 4) = ?)`, dateAdded)
+	// The fallback must name a real day that wrappedAddedAt can parse.
+	// A year prefix alone would inflate rankings and PDF coverage only.
+	return fmt.Sprintf(`COALESCE(CASE WHEN LENGTH(%[1]s) > 10 THEN unixepoch(%[1]s) END BETWEEN ? AND ?,
+		SUBSTR(%[1]s, 1, 4) = ? AND date(SUBSTR(%[1]s, 1, 10), '+0 days') = SUBSTR(%[1]s, 1, 10))`, dateAdded)
 }
 
 func wrappedYearArgs(year int) []any {

@@ -238,7 +238,8 @@ type importManifestEntryResolution struct {
 }
 
 func resolveImportManifestEntry(ctx context.Context, path string, idx libraryDOIIndex, httpClient *http.Client) (importManifestEntryResolution, error) {
-	res, classifyErr := classifyPDFWithErr(ctx, path, idx, httpClient)
+	// Resolve the title and item from one registry response below.
+	res, classifyErr := classifyPDFWithErr(ctx, path, idx, nil)
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return importManifestEntryResolution{}, fmt.Errorf("resolving absolute path for %q: %w", path, err)
@@ -283,6 +284,7 @@ func resolveImportManifestEntry(ctx context.Context, path string, idx libraryDOI
 		// reached after the empty-DOI case returns "unidentified".
 		if item, fetchErr := fetchDOIItemWithCache(ctx, httpClient, res.DOI, nil); fetchErr == nil {
 			entry.Item = item
+			entry.Title = importDOITitle(item, res.DOI)
 		} else {
 			entry.Status = "unresolved"
 			entry.Note = fetchErr.Error()
@@ -300,6 +302,15 @@ func resolveImportManifestEntry(ctx context.Context, path string, idx libraryDOI
 			"import apply hands this file to Zotero's PDF recognizer"
 	}
 	return importManifestEntryResolution{Entry: entry, Err: resolveErr}, nil
+}
+
+// Registry conversions use the DOI as a fallback, not a display title.
+func importDOITitle(item map[string]any, doi string) string {
+	title, _ := stringValue(item["title"])
+	if strings.EqualFold(title, doi) {
+		return ""
+	}
+	return title
 }
 
 const importStoredFileNote = "the library already stores this file"
@@ -331,14 +342,15 @@ func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m import
 	sources := make([]importManifestRefreshSource, 0, len(m.Entries))
 	for i := range m.Entries {
 		entry := &m.Entries[i]
-		if entry.Action == "recognize" && entry.Path != "" {
+		if (entry.Action == "recognize" || entry.Action == "create") && entry.Path != "" {
 			// An apply since then may have stored it. A file that cannot be
 			// read fails there with its own reason.
 			if same, err := idx.storedFile(entry.Path); err == nil && same.key != "" {
 				entry.Classification, entry.Action, entry.Status = "duplicate", manifestActionForStatus("duplicate"), "resolved"
 				entry.MatchedKey, entry.Title, entry.Note = same.key, same.title, importStoredFileNote
+				entry.Item = nil
+				continue
 			}
-			continue
 		}
 		if entry.Action != "create" || entry.Identifier == "" {
 			continue
@@ -396,12 +408,8 @@ func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m import
 		// The title the manifest carried came from the old metadata unless
 		// the user wrote their own; apply names the entry by it. A record
 		// without a title falls back to the DOI, which is not a title.
-		newTitle, _ := stringValue(result.Value.Item["title"])
-		if newTitle == "" || strings.EqualFold(newTitle, normalizeDOI(entry.Identifier)) {
-			newTitle = ""
-		}
 		if oldTitle, _ := stringValue(entry.Item["title"]); entry.Title == "" || entry.Title == oldTitle {
-			entry.Title = newTitle
+			entry.Title = importDOITitle(result.Value.Item, normalizeDOI(entry.Identifier))
 		}
 		// Filing the reviewer chose belongs to the entry, not to the old
 		// metadata, so it survives the replacement.

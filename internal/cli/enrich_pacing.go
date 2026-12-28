@@ -604,6 +604,9 @@ func (s *enrichSession) openAlexBudgetSpent(h http.Header, retryAfter time.Durat
 // every wake.
 func (s *enrichSession) waitTurn(ctx context.Context, p *enrichProvider, op string) error {
 	for {
+		if err := ctx.Err(); err != nil {
+			return p.lookupErr(0, enrichTransportError(op, err))
+		}
 		wait, freed, err := p.acquire(s.now())
 		if err != nil {
 			return err

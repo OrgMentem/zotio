@@ -327,11 +327,15 @@ Items in the trash are not results on any data source, as in the live API.`,
 			// resource) is as unsearched as an absent one. Rows found prove
 			// the mirror holds data, so only an empty answer is checked.
 			if len(results) == 0 {
-				if hydrateErr := requireLocalResourceHydrated(cmd.Context(), db, "items"); hydrateErr != nil {
+				ready, readyErr := ItemsMirrorReady(cmd.Context(), db)
+				if readyErr != nil {
+					return readyErr
+				}
+				if !ready {
 					if liveErr != nil {
-						return preconditionErr(fmt.Errorf("Zotero API unreachable and the local mirror cannot answer (%w). Run '%s' to enable offline access.\n\nOriginal error: %w", hydrateErr, syncCommandFor("zotio sync"), liveErr))
+						return preconditionErr(fmt.Errorf("Zotero API unreachable and the local mirror has no completed items sync. Run '%s' to enable offline access.\n\nOriginal error: %w", syncCommandFor("zotio sync"), liveErr))
 					}
-					return preconditionErr(fmt.Errorf("the local mirror cannot answer (%w), so nothing was searched", hydrateErr))
+					return preconditionErr(fmt.Errorf("the local mirror has no completed items sync. Run '%s' before relying on an empty search", syncCommandFor("zotio sync")))
 				}
 			}
 

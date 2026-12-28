@@ -106,13 +106,31 @@ func BuildJournalEntry(env Envelope, now time.Time) (JournalEntry, bool) {
 	if env.Result == nil {
 		return JournalEntry{}, false
 	}
-	results := make(map[string]ResultItem, len(env.Result.Items))
-	for _, item := range env.Result.Items {
-		results[item.OpID] = item
-	}
+	// RunObserved emits one result per plan slot, even after a failure.
+	// Joining by ID alone would let a later occurrence erase an earlier write.
+	items := env.Result.Items
 	ops := make([]JournalOp, 0, len(env.Plan.Operations))
-	for _, op := range env.Plan.Operations {
-		ops = append(ops, journalOp(op, results[op.ID]))
+	var byID map[string][]int
+	for i, op := range env.Plan.Operations {
+		if byID == nil && i < len(items) && items[i].OpID == op.ID {
+			ops = append(ops, journalOp(op, items[i]))
+			continue
+		}
+		// A caller can also supply a sparse or reordered result. Match the
+		// remaining occurrences in order without reusing any result.
+		if byID == nil {
+			byID = make(map[string][]int)
+			for j := i; j < len(items); j++ {
+				id := items[j].OpID
+				byID[id] = append(byID[id], j)
+			}
+		}
+		var item ResultItem
+		if indices := byID[op.ID]; len(indices) > 0 {
+			item = items[indices[0]]
+			byID[op.ID] = indices[1:]
+		}
+		ops = append(ops, journalOp(op, item))
 	}
 	runID := env.RunID
 	if runID == "" {
@@ -523,6 +541,7 @@ func foldPartialRuns(entries []JournalEntry) []JournalEntry {
 			at, seen := merged[entry.RunID]
 			if !seen {
 				entry.OK = false
+				entry.Summary = ResultSummary{}
 				entry.Ops = append([]JournalOp(nil), entry.Ops...)
 				merged[entry.RunID] = len(out)
 				out = append(out, entry)
@@ -546,8 +565,7 @@ func foldPartialRuns(entries []JournalEntry) []JournalEntry {
 				run.Ops = append(run.Ops, entry.Ops...)
 			}
 			recount := &out[at]
-			recount.Summary = ResultSummary{}
-			for _, op := range recount.Ops {
+			for _, op := range entry.Ops {
 				recount.Summary.Attempted++
 				switch op.Status {
 				case "applied":

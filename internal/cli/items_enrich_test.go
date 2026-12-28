@@ -2975,6 +2975,28 @@ func TestReconstructAbstractRejectsTooManyPositions(t *testing.T) {
 	}
 }
 
+func TestEnrichAbstractRejectsContradictoryDOI(t *testing.T) {
+	srv := openAlexWorkServer(t, `{"message":{"DOI":"10.1/other","abstract":"Wrong"},"results":[{"doi":"10.1/other","abstract_inverted_index":{"Wrong":[0]}}]}`)
+	withBase(t, &enrichCrossRefBase, srv.URL)
+	withBase(t, &enrichOpenAlexBase, srv.URL)
+	s := testEnrichSession(srv.Client())
+	if text, found, err := resolveAbstractViaCrossRef(t.Context(), s, "10.1/x"); err == nil || found || text != "" {
+		t.Errorf("CrossRef mismatch: text=%q found=%v err=%v", text, found, err)
+	}
+	if text, found, err := resolveAbstractViaOpenAlex(t.Context(), s, "10.1/x", ""); err == nil || found || text != "" {
+		t.Errorf("OpenAlex mismatch: text=%q found=%v err=%v", text, found, err)
+	}
+}
+
+func TestEnrichOpenAlexSelectsMatchingDOI(t *testing.T) {
+	srv := openAlexWorkServer(t, `{"results":[{"doi":"10.1/other","abstract_inverted_index":{"Wrong":[0]}},{"doi":"https://doi.org/10.1/X","abstract_inverted_index":{"Right":[0]}}]}`)
+	withBase(t, &enrichOpenAlexBase, srv.URL)
+	text, found, err := resolveAbstractViaOpenAlex(t.Context(), testEnrichSession(srv.Client()), "10.1/x", "")
+	if err != nil || !found || text != "Right" {
+		t.Fatalf("text=%q found=%v err=%v", text, found, err)
+	}
+}
+
 func TestResolveAbstractViaOpenAlex(t *testing.T) {
 	srv := openAlexWorkServer(t, `{"results":[{"doi":"https://doi.org/10.1/x","title":"T","abstract_inverted_index":{"We":[0],"propose":[1],"Transformer":[2]}}]}`)
 	withBase(t, &enrichOpenAlexBase, srv.URL)
@@ -4231,6 +4253,10 @@ func TestApplyEnrichProposalRefusesAChangedIdentity(t *testing.T) {
 		if detail, _ := reason.(map[string]any); status != "conflict" || detail["code"] != "identity_changed" || writes.Load() != 0 {
 			t.Errorf("%s %v = %q, %v after %d writes; want an identity conflict", p.Action, p.identity, status, reason, writes.Load())
 		}
+	}
+	doi := enrichProposal{identity: newEnrichIdentity("missing_doi", map[string]any{"title": "Re-sign"})}
+	if enrichIdentityConflict(nil, &doi, map[string]any{"title": "Resign"}) == nil {
+		t.Error("changed title word boundaries did not block DOI apply")
 	}
 	mesh := enrichProposal{identity: newEnrichIdentity("missing_mesh", map[string]any{"extra": "PMID: 111"})}
 	if enrichIdentityConflict(nil, &mesh, map[string]any{"PMID": "222"}) == nil {
