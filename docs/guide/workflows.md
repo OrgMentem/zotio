@@ -9,7 +9,7 @@ A **workflow** chains several `zotio` steps into one reviewed run with one previ
 ```json
 { "steps": [
   { "name": "diagnose", "args": ["library", "health", "--for", "all", "--json"] },
-  { "name": "fix", "args": ["items", "enrich", "--missing-doi", "--scope", "collection:ABCD1234"] }
+  { "name": "fix", "args": ["items", "enrich", "--missing-doi", "--scope", "collection:ABCD2345"] }
 ]}
 ```
 ```bash
@@ -42,8 +42,8 @@ zotio watch --workflow nightly-hygiene.json --workflow-on-change
 **Combine cohorts with AND.** Join two or more `--scope` arms with ` AND ` (capital letters, a space on each side) to select only the items that match every arm. It works wherever `--scope` works, including `library health`, `items audit`, `items enrich`, `items summarize`, `items bibliography`, and `vault sync`:
 
 ```bash
-zotio library health --scope 'collection:ABCD1234 AND tag:include' --fail-on high
-zotio items enrich --missing-doi --scope 'collection:ABCD1234 AND tag:include'
+zotio library health --scope 'collection:ABCD2345 AND tag:include' --fail-on high
+zotio items enrich --missing-doi --scope 'collection:ABCD2345 AND tag:include'
 ```
 
 The text splits only where ` AND ` is followed by another arm (`collection:`, `tag:`, `item:`, `query:`, `saved-search:`). So `query:trust AND safety` stays one query, and lowercase `and` never splits. `library` cannot be an arm (exit 2). A saved-search arm that cannot be evaluated refuses with exit 9; it never counts as empty.
@@ -53,8 +53,8 @@ The text splits only where ` AND ` is followed by another arm (`collection:`, `t
 **Tag biomedical items with MeSH terms.** `items enrich --missing-mesh` reads an item's PMID (the PMID field or a `PMID:` line in Extra), or looks up its DOI in PubMed, and proposes the record's MeSH descriptors as automatic `mesh/<descriptor>` tags, for example `mesh/Neoplasms`. A DOI match is accepted only when the PubMed record lists the same DOI. Items that already carry a `mesh/` tag are skipped, and so are records PubMed has not indexed yet. It previews by default and writes only with `--yes`. `--email` (or `UNPAYWALL_EMAIL`) is optional here; it gives NCBI a contact address. If PubMed is down or rate-limits, the command exits with an error. The items whose lookup failed get no MeSH terms; with `--yes`, the items whose lookup succeeded are still tagged.
 
 ```bash
-zotio items enrich --missing-mesh --scope collection:ABCD1234 --email you@example.org          # preview
-zotio items enrich --missing-mesh --scope collection:ABCD1234 --email you@example.org --yes    # apply
+zotio items enrich --missing-mesh --scope collection:ABCD2345 --email you@example.org          # preview
+zotio items enrich --missing-mesh --scope collection:ABCD2345 --email you@example.org --yes    # apply
 ```
 
 **Watch for preprints that get published.** `zotio watch --health --health-check-preprints` also watches the arXiv preprints in the library. Each cycle it looks up in arXiv and CrossRef the preprints whose last answer is older than `--health-preprint-recheck` (default `7d`; accepts `168h`, `7d`, or `2w`; at least `1h`). When a preprint gains a published record, the watch output and the `--health-webhook` payload carry one new `preprint_published` finding, once. The finding points at `zotio items preprint-check fix`, which previews the update before it writes. `--health-check-preprints` requires `--health`, and `--health-preprint-recheck` requires `--health-check-preprints` (exit 2 otherwise). `--health-scope` limits the preprints that are checked. Answers are cached in the state directory (`watch-preprints.json`). A provider failure is a logged skip that keeps the last known answer. Each cycle makes at most 50 lookups, so a large library is covered over several cycles.
@@ -111,11 +111,11 @@ zotio journal undo <run-id> --yes     # apply it, as with any write
 
 The workflow ID is not an undo handle: `journal undo` and `journal show` take the `run_id` of one entry, so undo each listed entry in turn. `journal undo` reverses only the reversible operations and reports the rest as refused, so review the run's journal entries before assuming everything came back.
 
-Each journal entry records the numeric Zotero library its writes went to. `journal undo` refuses another library (exit 2), for example a restored copy that holds items with the same keys, and refuses a library it cannot confirm (exit 9). An entry written by an older version keeps the label check and prints a warning. Undo of a create leaves an item live, and reports a conflict that names the children, when the item now has notes or attachments that the run did not create. To undo a large import faster, add `--batch`: it trashes or restores up to 50 items per request, each item still reports its own status, and the undo continues past a failure.
+Undo checks the recorded library identity. Web writes use the numeric Zotero library. Local API writes use the desktop database and library, and undo needs `--via local`. For a single recorded library, undo exits 2 on a mismatch and 9 if it cannot confirm the library. For a run with mixed library evidence, undo checks each change it would reverse. It exits 9 if any such change lacks a verified library or belongs to another library. For a run with no library evidence, undo checks the label and warns you to confirm the account. Undo of a create leaves an item live, and reports a conflict that names the children, when the item now has notes or attachments that the run did not create. To undo a large import faster, add `--batch`: it trashes or restores up to 50 items per request, each item still reports its own status, and the undo continues past a failure.
 
 !!! note "Rules the runner enforces"
-    - `--dry-run` always wins — even alongside `--yes`, the run previews.
-    - The workflow owns approval: steps that embed their own `--yes`/`--dry-run` are rejected.
+    - `--dry-run` wins over `--yes` for a new run. `--resume` requires `--yes` without `--dry-run`.
+    - The workflow owns approval: steps that embed their own `--yes`, `--dry-run`, or `--resume` are rejected.
     - A step's `--allow-destructive` declaration requires `--allow-destructive` on `workflow run` itself before apply.
     - Steps inherit `--group`, `--config`, `--max-changes`, `--agent`, and `--no-input`. `workflow run` refuses `--data-source`, `--via`, `--connector-target`, `--timeout`, `--rate-limit`, `--no-cache`, `--continue-on-error`, `--max-failures`, `--ignore-missing`, and `--allow-zotero-cloud` (exit 2), because the steps do not get them: put them in the `args` of each step that needs them. `watch --workflow` and `tail --workflow` refuse them too, except `--timeout` and `--rate-limit`, which apply to their own requests and not to the steps, and `watch --data-source` with `--health-scope`.
     - A `${...}` placeholder is *data* — it fills a flag's value but can't build a flag name or redirect a step to another command.
@@ -211,7 +211,7 @@ zotio tail items --workflow workflow.json     # once after a poll cycle that emi
 
 `tail` follows `collections`, `items`, `searches`, or `tags`; any other name exits 2. Use the Web API for a complete feed: set `ZOTERO_BASE_URL=https://api.zotero.org/users/<id>` and an API key. Zotero desktop reports no deletions, and `tail tags` refuses it (exit 9). On Zotero 7 to 9, each poll reads the whole listing, because a filtered one leaves out local changes that Zotero has not uploaded. `tail` rejects `--dry-run`, because each poll delivers its events and moves the cursor.
 
-`watch --workflow` fires after each successful sync; `tail --workflow` fires only on cycles that saw events, or that still owe a failed run (quiet otherwise). Triggered runs follow the same contract: they **preview unless the `watch`/`tail` invocation itself carries `--yes`**. With `watch`, a trigger failure is logged and the loop continues. With `tail`, the events are delivered and the cursor advances before the workflow runs, and the events the workflow has not run for are recorded next to the local database. A failed trigger is retried on the next poll, alone and together with any newer events, without delivering the earlier events again; without `--follow`, `tail` exits with an error and the next run retries it. Workflows must be idempotent: a crash after a successful run can repeat it. A failed *applied* trigger leaves its checkpoint (in either command) — later applied triggers refuse until you resume or delete it (`zotio workflow run workflow.json --yes --resume`).
+`watch --workflow` fires after each successful sync; `tail --workflow` fires only on cycles that saw events, or that still owe a failed run (quiet otherwise). Triggered runs follow the same contract: they **preview unless the `watch`/`tail` invocation itself carries `--yes`**. With `watch`, a trigger failure is logged and the loop continues. After a complete `tail` poll, zotio delivers the events and advances the cursor before the workflow runs, and the events the workflow has not run for are recorded next to the local database. A failed trigger is retried on the next poll, alone and together with any newer events, without delivering the earlier events again; with `--follow=false`, `tail` exits with an error and the next run retries it. Workflows must be idempotent: a crash after a successful run can repeat it. A failed *applied* trigger leaves its checkpoint (in either command) — later applied triggers refuse until you resume or delete it (`zotio workflow run workflow.json --yes --resume`).
 
 Add `--workflow-on-change` (it requires `--workflow`) to run the workflow only after a cycle that changed the local mirror. A change is a row that sync stored, rewrote with different content, or reaped because the object is gone upstream (an erased collection or a purged trash row). Tags and schema rows that come back unchanged are not changes. Changes to the watched resources that another zotio process synced since the last cycle (a manual `zotio sync`, an MCP client, `workflow archive`) count too, also across a restart of `watch`. The first cycle of a workflow has no earlier cycle to compare with, so it counts only its own changes. These do not count: local writes that no sync brought in, full text from `sync --fulltext`, a sync into another `--db`, and a sync that the workflow itself runs. An unchanged cycle logs `workflow skipped: library unchanged`. A cycle whose sync failed, or in which any resource failed, never runs the workflow; its changes wait for the next complete cycle.
 
@@ -221,10 +221,10 @@ A workflow that `tail` starts can read the change batch of that poll cycle. The 
 
 ```json
 { "source": "tail", "resource": "items",
-  "events": [ { "event": "upsert", "resource": "items", "key": "AAAA1111" },
+  "events": [ { "event": "upsert", "resource": "items", "key": "AAAA2222" },
               { "event": "trash", "resource": "items", "key": "TTTT2222" },
               { "event": "delete", "resource": "items", "key": "DDDD4444" } ],
-  "upsert_keys": ["AAAA1111"],
+  "upsert_keys": ["AAAA2222"],
   "trash_keys": ["TTTT2222"],
   "delete_keys": ["DDDD4444"] }
 ```

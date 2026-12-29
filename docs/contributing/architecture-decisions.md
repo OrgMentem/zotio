@@ -28,7 +28,7 @@ Full record: [ADR 0002 — Local read parity subsystem](https://github.com/OrgMe
 
 ## Single-writer concurrency
 
-zotio is **multi-reader, single-writer**. Any number of reads, `--dry-run` previews, and unapplied `--agent` invocations run concurrently, but only one process at a time may apply writes to an installation — or to one independent output artifact, such as an export snapshot, collection bundle, or vault directory. Writers **fail fast rather than wait**: a second writer exits 9 immediately with retry guidance, because a queued writer would silently apply against state it read before the wait. Atomic file replacement, which the code previously relied on, prevents a torn file but is not concurrency control; a writer now holds its lock across the whole load-mutate-publish transaction.
+zotio is **multi-reader, single-writer**. Ordinary reads and previews run concurrently. Only one process at a time may write to an installation or to an independent output, such as an export snapshot, collection bundle, or vault directory. `--deliver file:<path>` still locks the target during a read or `--dry-run`. Writers **fail fast rather than wait**: a second writer exits 9 immediately with retry guidance, because a queued writer would silently apply against state it read before the wait. Atomic file replacement, which the code previously relied on, prevents a torn file but is not concurrency control; a writer now holds its lock across the whole load-mutate-publish transaction.
 
 **What this means for you:** serialize applies and parallelize reads. Scheduled jobs and agent hosts that fire overlapping writes should treat a busy-lock exit 9 as "retry shortly", not as a failure. An exit 9 whose warning says the journal could not record a landed write is not contention: the run held back its later writes, and the writes it lists as applied landed, so read them before retrying. Selecting a different config file or data directory (`--config`, `ZOTERO_CONFIG`, `ZOTERO_DATA_DIR`) does **not** buy you a second writer, because the profile store remains shared per user home.
 
@@ -36,7 +36,7 @@ Full record: [ADR 0005 — Single-writer concurrency contract](https://github.co
 
 ## Permanent-delete tombstones
 
-A permanent delete removes the mirrored item and records a deletion marker in the same transaction. Sync reconciliation suppresses stale desktop rows with that marker while Zotero sync catches up.
+A permanent delete through the Web API removes the mirrored item and records a deletion marker in the same transaction. Sync reconciliation suppresses stale desktop rows with that marker while Zotero sync catches up. With `--via local`, the desktop has already erased the item, so zotio leaves no marker for its key.
 
 **What this means for you:** a sync during the desktop's delay does not restore a permanently deleted item to the local mirror. If the desktop continues to list it, check that Zotero is running and syncing.
 

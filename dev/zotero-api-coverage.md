@@ -143,11 +143,12 @@ of coverage now.
   surface**. New Zotero releases (fast cycle: 8 → 9 → 10 …, every 6–10 weeks) almost
   always add *fields/data*, rarely endpoints. Use `schema drift` to catch field/type
   deltas after an upgrade.
-- **`Zotero-Schema-Version` response header** is returned on every local-API response
-  and reflects the install's schema version (verified `42` on Zotero 10.0-beta). It's
-  a cheap one-request schema-change signal: `schema drift` uses it as a fast path —
-  when the live version matches the baseline's, it reports no drift after a single
-  `/itemTypes` request instead of fetching every list (a big win under `--deep`).
+- **`Zotero-Schema-Version` response header** reports the installed schema version
+  (verified `42` on Zotero 10.0-beta). Without `--deep` or `--update`, `schema drift`
+  stops after one `/itemTypes` request if the reported version and item types match
+  the baseline. With `--deep`, it reads all three global lists from Zotero and
+  compares the fields and creator types for each item type. It reads those per-type
+  lists from Zotero unless `--db` supplies a verified cache.
 - The local API must be enabled in Zotero: Settings → Advanced → "Allow other
   applications on this computer to communicate with Zotero" (else `403`). Pass user
   ID `0` or the real numeric ID; any other ID returns `400`.

@@ -9,31 +9,32 @@ flowchart LR
     U[zotio command] --> K{read or write?}
     K -->|read| L[Local API<br/>localhost:23119<br/>· no key ·]
     K -->|new item| C[Desktop connector<br/>localhost:23119<br/>· no key ·]
-    K -->|edit / delete / enrich / tags / move| W[Zotero Web API<br/>api.zotero.org<br/>· key required ·]
+    K -->|edits by default / enrich| W[Zotero Web API<br/>api.zotero.org<br/>· key required ·]
+    K -->|supported edits with local permission| L
     L --> M[(local SQLite mirror)]
     W -. syncs down to .-> D[Zotero desktop]
 ```
 
 - **Reads** are served locally and are **keyless**, except Web-only reads such as `items bibliography`, which need a key. `zotio` also keeps a synced SQLite mirror so reads can run offline — see [Local read parity](local-read-parity.md).
-- **New items** (with attachments/PDFs) prefer the keyless local desktop connector. `items new` always needs a Web API key, including on the connector route, because it fetches its template from the Web-only `/items/new` endpoint. `import apply` creates items through the Web API and needs a key, except for `recognize` entries, `--fetch-pdf` and `--attach-mode stored`, which can use the connector.
-- **Other writes** — field edits, deletes, enrichment, tag ops, collection changes, note write-back — use the Zotero **Web API** and need a key. `attachments add --via connector` saves bytes through the desktop, then uses the Web API to move the attachment to an existing item. See [Authentication](../guide/authentication.md).
+- **New items** in a personal library generally prefer the keyless desktop connector. `items new` needs a Web API key for `/items/new` even on the connector route. With `--via local` it builds the template from the desktop schema instead. `import file` uses the Web API unless you pass `--via connector`. `import apply` creates items through the Web API except for `recognize` entries, `--fetch-pdf` and `--attach-mode stored`, which can use the connector.
+- **Other writes** use the Zotero **Web API** by default. Enrichment and vault note write-back always need a Web API key.
 
-## By default zotio only reads through the local API
+## Edits through the local API
 
-Zotero 10 and later also accept writes on the local API, after you allow them in Zotero. zotio uses that only with `--via local`; otherwise it sends edits to the Web API. See [Authentication](../guide/authentication.md#editing-without-a-key-zotero-10).
+Zotero 10 and later accept supported edits with `--via local` after you run `zotio auth local`. With that permission, `items create` and `items new` can switch from the connector to the local API under `--via auto` to preserve manual tags. `attachments add --via connector` saves bytes through the desktop, then moves the attachment to an existing item. The move uses the Web API if you have a Web API key, or the local permission otherwise. See [Authentication](../guide/authentication.md#editing-without-a-key-zotero-10).
 
-- With a Web API key configured, mutating commands **auto-route** their writes to `api.zotero.org` (ordinary library reads stay local; `vault push` reads its managed note from the Web write target). A one-time notice on stderr names the target. Web API writes sync back down to your desktop.
+- With a Web API key configured, edits **auto-route** by default to `api.zotero.org` (ordinary library reads stay local; `vault push` reads its managed note from the Web write target). A one-time notice on stderr names the target. Web API writes sync back down to your desktop.
 - With **no** key, a Web API apply that needs to write fails with an exit-9 precondition naming `ZOTERO_API_KEY` and `zotio auth set-token --stdin`. Keyless previews still read the local plane, and no-op applies can succeed. A new-item create that qualifies for the keyless desktop connector route above still applies locally.
 
-!!! tip "Check writability"
-    `zotio doctor` reports a `writes:` line — whether write-back is available (key present) or read-only.
+!!! tip "Check write setup"
+    `zotio doctor` reports the Web API key status under `writes:`. This does not confirm write permission. With the desktop API, `local_writes:` reports the setup for `--via local`.
 
 !!! warning "Version conflicts"
-    `items update --yes` reads the item from the Web API, builds its plan, and sends the version it read, so an edit made after that read is a conflict, not an overwrite. A preview reserves nothing: the later `--yes` run reads the item again. To protect the version you previewed, pass its `expected_version` as `version` in the `--stdin` body. A `412` means an intervening write won the race or the request supplied an outdated explicit version, so review the current remote state and retry. `sync` refreshes the local mirror but does not clear the precondition by itself.
+    `items update --yes` reads the item from the write target, builds its plan, and sends the version it read. An edit after that read causes a conflict, not an overwrite. A preview reserves nothing: the later `--yes` run reads the item again. To protect the version you previewed, pass its `expected_version` as `version` in the `--stdin` body. A version conflict (`412`) means an intervening write won the race or the request supplied an outdated explicit version. Review the current item and retry. `sync` refreshes the local mirror but does not clear the precondition by itself.
 
 ## Enable the local API
 
-Reads require the local API; keyless item creation uses it to confirm the new item. Turn it on once:
+Desktop reads require the local API; keyless item creation uses it to confirm the new item. Turn it on once:
 
 **Zotero → Settings → Advanced → "Allow other applications on this computer to communicate with Zotero."**
 

@@ -1,8 +1,8 @@
 # zotio — feature map
 
 Grouping = backend / data routing. **`*` = added or changed in the write-safety platform work.**
-Core architecture: **reads stay local; writes auto-route to the Zotero Web API** (hybrid routing —
-the version precondition is read from the Web API, where the write goes, and only with an `api_key`).
+Core architecture: **most reads stay local; edits use the Web API by default**.
+Item updates read the version from the write target. `--via local` uses Zotero 10 or later after `zotio auth local`.
 
 ```mermaid
 flowchart TB
@@ -14,22 +14,23 @@ flowchart TB
     misspdf["items missing-pdf"]
     stale["items stale / unfiled / venues"]
     summ["items summarize = synthesis"]
-    rlv["reading-list (view)"]
     taud["tags audit / inventory"]
     stats["library stats"]
     srch["search (local fallback)"]
   end
 
-  subgraph LAPI["Local Zotero API :23119 (READ)"]
-    iget["items get / list / children"]
+  subgraph LAPI["Desktop API :23119 - reads with mirror fallback where supported"]
+    rlv["reading-list (view)"]
+    note["items note-template"]
+    iget["items get / list / children / trash"]
     itl["items tags list"]
     cget["collections get / items / list"]
     sget["searches get / list / run"]
     ann["annotations / fulltext / file"]
   end
 
-  subgraph WEB["Zotero Web API (WRITE - auto-routed; preview by default, --yes to apply)"]
-    icrud["items create / update / delete / trash / restore"]
+  subgraph WEB["Library writes - Web API by default for edits; preview unless --yes"]
+    icrud["items create / update / delete / trash empty / restore"]
     imove["items move (+ --from / bulk) *"]
     itw["items tags add / remove *"]
     tren["tags rename"]
@@ -42,23 +43,28 @@ flowchart TB
     imp["import doi / url / file"]
   end
 
+  CON["Desktop connector - eligible personal creates"]
+  LOC["Local API - supported edits and creates"]
+  icrud -.-> CON
+  imp -.-> CON
+  WEB -. "supported commands with local permission" .-> LOC
+
   subgraph EXT["External APIs (READ)"]
     cr["CrossRef"]
     oa["OpenAlex"]
     up["Unpaywall"]
   end
 
-  subgraph LOCAL["Local only - files / desktop / introspection"]
-    bun["collections bundle *"]
+  subgraph LOCAL["Files / desktop / dispatch / diagnostics"]
+    bun["collections bundle (from mirror) *"]
     wf["workflow run *"]
     vault["vault sync"]
-    note["items note-template"]
     open["items open (desktop)"]
     intro["doctor / agent-context / which / version"]
   end
 
   subgraph GLOB["Global schema endpoints"]
-    sch["schema item-types / fields / drift"]
+    sch["schema item-types / item-fields / drift"]
   end
 
   CLI --> DB
@@ -69,7 +75,7 @@ flowchart TB
 
   enr -. "lookups" .-> EXT
   imp -. "lookups" .-> EXT
-  WEB -. "hybrid: local reads; version and write on the Web API" .-> LAPI
+  WEB -. "default: desktop reads, Web versions and edits" .-> LAPI
   wf -. "dispatches commands in-process" .-> CLI
 
   classDef new fill:#d6f5e3,stroke:#0a7,stroke-width:2px,color:#000;
@@ -78,11 +84,11 @@ flowchart TB
   classDef ext fill:#fdf3d8,stroke:#b8860b,color:#000;
   classDef local fill:#eeeeee,stroke:#666666,color:#000;
 
-  class audit,dupd,misspdf,stale,summ,rlv,taud,stats,srch,iget,itl,cget,sget,ann read;
-  class icrud,tren,enr,ccrud,imp write;
+  class audit,dupd,misspdf,stale,summ,rlv,taud,stats,srch,iget,itl,cget,sget,ann,note read;
+  class icrud,tren,enr,ccrud,imp,CON,LOC write;
   class imove,itw,tfix,dres,rls,smat,bun,wf new;
   class cr,oa,up ext;
-  class vault,note,open,intro,sch local;
+  class vault,open,intro,sch local;
 ```
 
 ## Legend
@@ -90,17 +96,18 @@ flowchart TB
 | Group | Backend | Direction |
 |---|---|---|
 | **Local SQLite mirror** | synced `data.db` (`sync` first) | read |
-| **Local Zotero API** | `localhost:23119` desktop API (local-store fallback) | read |
-| **Zotero Web API** | cloud — auto-routed for all mutations | **write** (preview → `--yes`) |
+| **Local Zotero API** | `localhost:23119` desktop API (local-store fallback for supported reads) | read; supported writes with local permission |
+| **Desktop connector** | eligible new items in personal libraries | write |
+| **Zotero Web API** | cloud — default for edits; also used for Web-only reads | read / **write** (preview → `--yes`) |
 | **External APIs** | CrossRef / OpenAlex / Unpaywall (+ import services) | read |
-| **Local only** | files, desktop launch, in-process dispatch, introspection | local |
+| **Files / desktop / dispatch / diagnostics** | files, desktop launch, in-process dispatch, introspection and probes | varies by command |
 | **Global schema** | un-prefixed `/itemTypes` etc. | read |
 
-Color coding: **green = new (`*`)**, **red = write**, **blue = read**, **yellow = external**, **grey = local-only**.
+Color coding: **green = new (`*`)**, **red = write**, **blue = read**, **yellow = external**, **grey = utilities and schema**.
 
 **Write-safety platform (`*` + the `WEB` group):** one mutation state machine (`apply = --yes && !--dry-run`,
 `--dry-run` wins), split plan/result JSON envelope, write gates (`--max-changes` 500 / 50 under `--agent`,
-`--allow-destructive` only for truly-irreversible ops), `--keys-from` bulk selection, fail-fast bulk, and
+`--allow-destructive` for destructive operations), `--keys-from` bulk selection, fail-fast bulk by default except for shared batches, and
 per-command MCP safety annotations. `--agent` no longer implies `--yes`.
 
 **Validated by:** `gofmt` / `go build` / `go vet` / `go test` (unit tests over `httptest` mock Zotero + real local

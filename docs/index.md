@@ -6,7 +6,7 @@ template: home.html
 
 ## How it works
 
-Reads stay on your machine, except the few that render server-side and need a Web API key: `items bibliography` and `items cite` with a custom `--style`. Writes split by intent: **creating a new item** (with its attachments/PDFs) prefers the local desktop connector (`localhost:23119`, no key — the same channel the browser "Save to Zotero" button uses), while **field edits, deletes, enrichment, tag ops, moves, and `collections` create/update** route to the Zotero Web API and need a configured key. `attachments add --via connector` is an opt-in desktop route for an existing item; it still needs a key to re-parent the attachment through the Web API. Writes are preview-first. Item updates read their version precondition from the Web API at apply time, and supported applied changes update an existing local mirror.
+Most reads stay on your machine. `items bibliography` and `items cite` with a custom `--style` need a Web API key for server-side rendering. **Creating a new item** in a personal library generally prefers the local desktop connector (`localhost:23119`, no key). **Edits** use the Web API by default. On Zotero 10 or later, `zotio auth local` lets you make supported edits with `--via local`. `attachments add --via connector` moves the attachment to an existing item with a Web API key or, without one, that local permission. Writes are preview-first. Item updates read their version from the write target at apply time, and supported changes update an existing local mirror.
 
 <div class="zotio-diagram-wrap">
 --8<-- "docs/assets/architecture.svg"
@@ -15,14 +15,14 @@ Reads stay on your machine, except the few that render server-side and need a We
 | Plane | Backend | Needs a key? |
 |---|---|---|
 | **Read** | Local Zotero API (`localhost:23119`) + synced SQLite mirror | No (Web API-only reads such as `items bibliography` need one) |
-| **Write — new item** | Local desktop connector when personal + desktop up; else Web API | No on the connector path; `items new` and most `import apply` creates need one |
-| **Write — everything else** | Zotero Web API (`api.zotero.org`) — edits, deletes, enrich, tags, moves | Yes — configured once |
+| **Write — new item** | Desktop connector for eligible personal creates; Web API or Zotero 10 local API otherwise | `items new` needs a Web API key unless you pass `--via local`. Most `import apply` creates need one. |
+| **Write — edits** | Zotero Web API (`api.zotero.org`) by default | Yes, except for [supported local edits](guide/authentication.md#editing-without-a-key-zotero-10) |
 | **External** | CrossRef · OpenAlex · Semantic Scholar · Unpaywall · OpenCitations | No (feeds enrich/import) |
 | **Local-only** | Files, desktop launch, vault file sync, introspection | No |
 | **Vault push / resolve --keep-vault** | Zotero Web API note write-back | Yes — configured once |
 | **Vault pull / resolve --keep-remote** | Local vault file writes; Web API note reads | Yes — configured once |
 
-Run [`zotio doctor`](reference/commands.md) any time to see connectivity, cache freshness, and a `writes:` line telling you whether write-back is available.
+Run [`zotio doctor`](reference/commands.md) to check connectivity and cache freshness. The `writes:` line reports Web API key status, not write permission.
 
 ## Quickstart
 
@@ -35,7 +35,7 @@ zotio items bibcheck paper.tex --fail-on-unknown     # every \cite{} resolves? (
 zotio search 'automation trust' --data-source local --json
 ```
 
-**No Zotero yet?** `zotio demo` seeds a bundled sample library — 34 classic papers, one genuinely retracted. Local checks (`retract-check`, `library health`, `bibcheck`, `search`) then run with no desktop app and no API key under `ZOTIO_DEMO=1`, which keeps every command inside the sample library; `sync` and library writes need your own. `ZOTIO_DEMO=1 zotio items retract-check` catches the retracted paper on the spot:
+**No Zotero yet?** `zotio demo` seeds a bundled sample library — 34 classic papers, one genuinely retracted. `library health`, `items bibcheck`, `search`, and `items retract-check` run with no desktop app and no API key under `ZOTIO_DEMO=1`. `sync` and library writes need your own library. `ZOTIO_DEMO=1 zotio items retract-check` queries Crossref over the network to find the retracted paper:
 
 ![zotio demo tour](assets/demos/demo-tour.gif)
 

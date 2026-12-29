@@ -10,7 +10,7 @@ The rationale and trade-offs are summarized in [Architecture decisions › MCP c
 
 ### Switching surfaces
 
-Set `ZOTIO_MCP_SURFACE=mirror` to expose each MCP-eligible CLI command as one lean tool (global flags stripped). Framework commands match by full path, so `annotations search` is a mirrored tool. Every command that writes local files exposes `--dry-run`. Tool hints follow the capability registry: `destructiveHint` is `true` only for registry-destructive commands and local file writers, additive writes report `destructiveHint:false`, and commands that read only the local mirror report `openWorldHint:false`. Commands annotated `mcp:hidden`, including the arbitrary-argument local-file `workflow run` runner, remain CLI-only — agents run multi-step workflows through the validated `workflow_submit` tool instead (see [Workflows & triggers](workflows.md)). The retired spec-derived typed endpoint tools (`collections_*`, `items_*`, `schema_*`, `tags_*`, …) are no longer part of either surface; use `command_run` or the mirror for those workflows.
+Set `ZOTIO_MCP_SURFACE=mirror` to expose each MCP-eligible CLI command as one lean tool (most global flags stripped; supported write gates and route selectors remain). Framework commands match by full path, so `annotations search` is a mirrored tool. Every command that writes local files exposes `--dry-run`. Tool hints follow the capability registry: `destructiveHint` is `true` only for registry-destructive commands and local file writers, additive writes report `destructiveHint:false`, and commands that read only the local mirror report `openWorldHint:false`. Commands annotated `mcp:hidden`, including the arbitrary-argument local-file `workflow run` runner, remain CLI-only — agents run multi-step workflows through the validated `workflow_submit` tool instead (see [Workflows & triggers](workflows.md)). The retired spec-derived typed endpoint tools (`collections_*`, `items_*`, `schema_*`, `tags_*`, …) are no longer part of either surface; use `command_run` or the mirror for those workflows.
 
 `command_run` splits a string of `args` with shell quoting and refuses an unclosed quote. `sql` refuses a result with repeated column names; name them with `AS`.
 
@@ -19,7 +19,7 @@ Set `ZOTIO_MCP_SURFACE=mirror` to expose each MCP-eligible CLI command as one le
 Beyond tools, the server serves live Zotero context as MCP **resources**:
 
 - `zotero://context` · `zotero://agent-context` — CLI + library introspection
-- `zotero://status` · `zotero://freshness` — connectivity and cache state
+- `zotero://status` · `zotero://freshness` — local sync status and mirror freshness
 - `zotero://schema` — local SQLite cache DDL, for writing queries with the `sql` tool
 - `zotero://capabilities` — the read/write trust registry ([reference](../reference/capabilities.md))
 
@@ -31,7 +31,7 @@ These templates return library content as untrusted data:
 | --- | --- |
 | `zotero://collections/{key}` | Collection metadata and an item manifest from the local store. |
 | `zotero://items/{key}` | Item metadata and annotations from the local store. |
-| `zotero://health/{scope}` | Ranked library-health findings for `library`, `collection:KEY`, `tag:NAME`, `query:TEXT`, or `item:KEY`. |
+| `zotero://health/{+scope}` | Ranked library-health findings for `library`, `collection:KEY`, `tag:NAME`, `query:TEXT`, or `item:KEY`. |
 | `zotero://collections/{key}/tree` | The collection and nested subcollections, with depth and node limits. |
 | `zotero://items/{key}/children` | Child notes and attachments, with bounded results. |
 | `zotero://items/{key}/attachments` | Attachment keys, titles, content types, and link modes. |
@@ -74,7 +74,7 @@ This transport token is separate from the Zotero API key.
 
 ## Authentication
 
-The `ZOTERO_API_KEY` env var is optional for reads and new items through the desktop app. Set it to edit items, to write to group libraries, and for Web-only reads such as `items bibliography` — see [Authentication](authentication.md).
+Desktop reads and eligible connector creates need no Web API key. Set `ZOTERO_API_KEY` for Web API edits and Web-only reads such as `items bibliography`. On Zotero 10 or later, run `zotio auth local` in the CLI to allow supported edits with `--via local`, including edits to writable groups. `items new` needs a Web API key unless you use `--via local`. See [Authentication](authentication.md).
 
 ```bash
 claude mcp add zotero zotio-mcp -e ZOTERO_API_KEY=<your-key>
@@ -82,7 +82,7 @@ claude mcp add zotero zotio-mcp -e ZOTERO_API_KEY=<your-key>
 
 ## Concurrent access
 
-Only one zotio writer may update an installation or independent output at a time. Installation writers use the host-user lock `~/.zotio/.writer.lock`: `--config`, `ZOTERO_CONFIG`, and `ZOTERO_DATA_DIR` do not make concurrent writer scopes because profiles remain shared at `~/.zotio/profiles.json`. A concurrent write fails immediately with exit code 9 and is safe to retry after the active writer finishes; read-only commands and dry-run previews remain available.
+Only one zotio writer may update an installation or independent output at a time. Installation writers use the host-user lock `~/.zotio/.writer.lock`: `--config`, `ZOTERO_CONFIG`, and `ZOTERO_DATA_DIR` do not make concurrent writer scopes because profiles remain shared at `~/.zotio/profiles.json`. A concurrent write fails immediately with exit code 9 and is safe to retry after the active writer finishes. Ordinary reads and dry-run previews do not take the installation lock. A command that writes a file still needs its output lock.
 
 `watch` and `tail` take the installation writer lock for each cycle or poll, then release it between cycles.
 

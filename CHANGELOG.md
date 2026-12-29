@@ -19,6 +19,20 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - Copied vault notes keep separate conflict records. A late field update no longer restores a permanently deleted item in local search.
 - Full-text sync no longer treats a copy from another source as proof that a missing document is available. Annotation reads reject null items instead of reporting missing annotations.
 - `desktop wait` preserves a timeout or interruption during a connector check. The MCP `sql` tool rejects unsupported arguments instead of ignoring them.
+- Lists that span several pages refuse repeated, incomplete or changed pages instead of returning a partial result. This covers `--group all`, `items recent`, annotations, `items bibliography` and collection exports.
+- `sync` no longer reports success after an incomplete pass. A failed `items-top` pass now exits 13. A change of library during a sync stops all cleanup.
+- `tail` no longer reports a restored item as deleted. It keeps its position when a page or a deletion list is incomplete.
+- `items trash empty --older-than` refuses an age that is too large, which could select the whole trash. It deletes nothing when the trash list is incomplete.
+- `collections delete` stops when the library changes while it lists the subcollections. Commands that file items refuse a collection below a trashed one.
+- Batch writes check that each answer from Zotero belongs to the item that was sent, and record unchanged items as unchanged.
+- `items bibcheck` reads citations after TeX spaces and escaped commands, and reports Zotero citations in Word files that are cut off. An empty CrossRef answer no longer counts as "not retracted".
+- `items children` and annotation commands no longer show files of other items when Zotero no longer has the parent.
+- `items file` tries the next PDF when the first one is missing. `items summarize` leaves out trashed items and names a text that it cannot read.
+- `schema drift --deep` compares the live schema even when the cached version number is the same.
+- `annotations search` gives an exit 9 with advice to sync when a tag, collection or query scope needs a mirror that is not complete.
+- `doctor` judges the Web API key only from an authenticated request.
+- `--deliver` accepts long file names. Profile names and output formats combine as documented. Tables align text with combining accents.
+- `library stats`, `analytics`, `items stale` and similar commands stop at once when you interrupt them.
 
 ## [0.36.0] — 2026-12-26
 

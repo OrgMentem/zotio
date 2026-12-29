@@ -102,8 +102,8 @@ Zotero's GUI is great for reading and citing. It is painful the moment you need 
 `zotio` provides that glue with these properties:
 
 - **Most reads are local.** Point `zotio` at your running desktop app for keyless reads, or use a synced mirror offline. Web-only reads such as every `items bibliography` format need a Web API key.
-- **Writes are preview-first.** Every mutation shows a plan before it touches anything. Gates cap blast radius; irreversible ops require an explicit opt-in; an append-only journal lets you undo the reversible ones.
-- **Context is bounded and provenance-tagged.** Every result says where it came from and how fresh it is, so a human or an agent knows whether to trust it. `zotio` **never calls an LLM**; it assembles and budgets the context, then hands it to the model.
+- **Library and vault writes are preview-first.** Without `--yes`, they show a plan instead of applying it. Gates cap blast radius; irreversible ops require an explicit opt-in; an append-only journal lets you undo the reversible ones.
+- **Context is bounded and provenance-tagged.** The `{meta, results}` provenance envelope reports the source in `meta.source` and includes freshness when available. `zotio` **never calls an LLM**; it assembles and budgets the context, then hands it to the model.
 
 It is the tool you reach for when the GUI gets too manual: **find the problems that bite downstream, fix them safely, ingest with review, and give agents a surface they can trust.**
 
@@ -111,19 +111,21 @@ It is the tool you reach for when the GUI gets too manual: **find the problems t
 
 ## How it works
 
-Most reads stay on your machine; Web-only reads such as `items bibliography` need a Web API key. Writes split by intent: **creating a new item (with its attachments/PDFs) prefers the local desktop connector** (`localhost:23119`, no key — the same channel the browser "Save to Zotero" button uses), while **field edits, deletes, enrichment, tag ops, moves, and `collections` create/update route to the Zotero Web API** and need a configured key. `items new` always needs a key to fetch its Web-only template, even on the connector route. `import apply` also creates through the Web API, except for `recognize` entries, `--fetch-pdf` and `--attach-mode stored`. The connector path is a preference: `--via auto` uses it only on a personal library with the desktop running, and falls back to the Web API otherwise (group libraries always go to the cloud). For `attachments add` on an existing item, `--via connector` is an explicit desktop route that still needs a Web API key to move the file to its target. Writes are preview-first; item update reads its version from the Web write target at apply time. Supported applied changes update an existing local mirror so a follow-up read can see them without another sync.
+Most reads stay on your machine; Web-only reads such as `items bibliography` need a Web API key. **Eligible new personal-library items prefer the desktop connector** (`localhost:23119`, no key). `items new` needs a Web API key for its template even on the connector route, but `--via local` uses the desktop schema instead. `import file` uses the Web API unless you pass `--via connector`. `import apply` also creates through the Web API, except for `recognize` entries, `--fetch-pdf` and `--attach-mode stored`, which can use the connector.
+
+**Edits use the Web API by default.** On Zotero 10 or later, run `zotio auth local` once to enable supported edits with `--via local`, including edits to writable groups. With that permission, `items create` and `items new` can switch from the connector to the local API under `--via auto` to keep manual tags. Library writes preview by default. `items update` reads its version from the write target at apply time. Supported changes update an existing local mirror without another sync.
 
 ![zotio hybrid routing architecture](docs/assets/architecture.svg)
 
 | Plane | Backend | Needs a key? |
 |---|---|---|
 | **Read** | Local Zotero API (`localhost:23119`) + synced SQLite mirror; Web API for Web-only reads such as `items bibliography` | No, except Web-only reads |
-| **Write — new item** | Local desktop connector (`localhost:23119`) when personal + desktop up; else Web API. New items, attachments, PDFs. | No on the connector path; `items new` and most `import apply` creates always need a Web API key |
-| **Write — other items and vault notes** | Zotero Web API (`api.zotero.org`) — edits, deletes, enrich, tags, moves, `collections` create/update, vault write-back | Yes — configured once |
+| **Write — new item** | Desktop connector for eligible personal creates; Web API or Zotero 10 local API otherwise | `items new` needs a Web API key unless you use `--via local`. Most `import apply` creates need one. |
+| **Write — edits and vault notes** | Zotero Web API (`api.zotero.org`) by default | Yes, except for [supported local edits](docs/guide/authentication.md#editing-without-a-key-zotero-10) |
 | **External** | CrossRef · OpenAlex · Semantic Scholar · Unpaywall · OpenCitations | No (feeds enrich/import) |
 | **Local-only** | Files, desktop launch, vault file sync, introspection | No |
 
-Run `zotio doctor` any time to see connectivity, cache freshness, and a `writes:` line telling you whether write-back is available or read-only.
+Run `zotio doctor` to check connectivity and cache freshness. The `writes:` line reports Web API key status, not write permission.
 
 ---
 
@@ -194,12 +196,12 @@ Mutation-envelope writes — `items enrich`, `tags audit fix`, `items duplicates
 ![preview-first write lifecycle with journal and undo](docs/assets/write-safety.svg)
 
 - **Preview is the default.** You get a plan/result envelope with zero changes. `--yes` applies; `--dry-run` always wins.
-- **A preview predicts the apply.** It runs the same reads and evaluates the same gates (`--max-changes`, `--allow-destructive`, local input checks) as `--yes`. A preview that apply would refuse prints `ok:false` with `error:{code,message}` and exits with the code apply would use. A destructive preview shows `ok:true` only with `--allow-destructive`; a conflict exits `1` in preview and apply alike.
+- **A preview checks the plan.** It evaluates `--max-changes`, `--allow-destructive` and local input checks. A failed mutation gate prints `ok:false` with `error:{code,message}` in JSON and exits with the gate error. A successful preview does not guarantee write access. The apply can still fail, for example if a Web API key is missing or the item changed.
 - **`--dry-run` suppresses command writes.** No Zotero write, command output file or its `.lock` sibling, config save, or mirror write-through. Reads still run. Delivery is separate: `--deliver file:<path>` still locks and writes its target, and webhook delivery still sends the output, except in the steps of a `workflow run` preview. `sync`, `workflow archive`, `watch`, `tail`, and `init` cannot preview and reject `--dry-run` with exit 2.
-- **`--agent` does *not* auto-apply.** Agent mode sets JSON + non-interactive defaults, but a write still needs an explicit `--yes`.
+- **`--agent` does *not* auto-apply.** Agent mode sets JSON + non-interactive defaults, but a library or vault write still needs an explicit `--yes`.
 - **Gates cap the blast radius.** `--max-changes` defaults to 500 (50 under `--agent`); irreversible ops (merge, permanent delete, collection delete, `import snapshot` updates, `creators rename`, `creators audit fix`, `vault resolve --keep-vault|--keep-remote`) refuse to run without `--allow-destructive`.
 - **Read-your-writes.** Supported mutation-envelope writes update an existing local mirror when they apply; a follow-up mirror read can see the change without another `sync`.
-- **Journaled + reversible.** Each applied mutation-envelope run is recorded append-only (`journal list` / `journal show`) with the numeric Zotero library it wrote to; `journal undo` refuses another library. `journal undo <run-id>` reverses the reversible ops (tag renames, collection membership, `items enrich` DOI/abstract/citation-field/tag writes — which also takes out a provenance line the run added to Extra — and creates, reversed by trashing the created item unless it now has children the run did not create; `items delete` trashes and `items restore` runs are reversed by the opposite toggle) and **loudly refuses** the rest (merges, permanent deletes, other field overwrites) rather than guessing. `--batch` trashes or restores up to 50 items per request, for a large import. Vault writes use the same `--yes` approval gate but have a separate per-note report and no journal entry.
+- **Journaled + reversible.** Each applied mutation-envelope run is recorded append-only (`journal list` / `journal show`) in the journal. `journal undo` checks the recorded library identity and refuses a mismatch. Local API writes identify the desktop database and library, and undo needs `--via local`. `journal undo <run-id>` reverses the reversible ops (individual tag and collection membership changes, supported tag renames, URL repairs by `attachments strip-write-markers`, `items enrich` DOI/abstract/citation-field/tag writes — which also takes out a provenance line the run added to Extra — and supported item creates with recorded keys (not `import pdf`), reversed by trashing the created item unless it now has children the run did not create; `items delete` trashes and `items restore` runs are reversed by the opposite toggle) and **loudly refuses** the rest (merges, permanent deletes, whole-list replacements by `items update`, other field overwrites) rather than guessing. `--batch` trashes or restores up to 50 items per request, for a large import. Vault writes use the same `--yes` approval gate but have a separate per-note report and no journal entry.
 - **Local-state commands.** Commands that destroy local state preview by default and apply with `--yes`: `auth logout` and `profile delete`. Commands that only create local state apply directly: `auth set-token` and `profile save`.
 
 ---
@@ -263,14 +265,14 @@ format = "obsidian"      # or "logseq"
 
 - **`items retract-check`** — check every DOI against **Crossref's Retraction Watch data**: retractions, expressions of concern, and corrections, with notice DOIs and dates. Opt into the `library health` gate with `--check-retractions`. *(This one reads the network.)*
 - **`collections gaps`** — citation-graph gap analysis: rank the papers your collection cites most that are **missing from your library** (OpenCitations + Semantic Scholar), then `import doi` them. *(Network too.)*
-- **`items bibcheck <manuscript>`** — parse `\cite{}`/`@citekey` from `.tex` or pandoc Markdown, or read the Zotero citation fields in `.docx` and `.odt` files, and resolve every key against your library — unknown and ambiguous keys flagged, and an unknown key carries the closest keys in your library as an advisory suggestion when one is close enough to name, so a one-character typo is a named fix rather than a hand-grep of the `.bib`. `--fail-on-unknown` exits 11 for CI. `--check-retractions` also looks up the DOI of each cited item at CrossRef (network) and reports retractions (critical) and expressions of concern (high) at the citing line; a lookup that fails is reported as skipped and exits 9 under `--fail-on`.
-- **`tags audit`** — group tags that differ only by case or variant, with item counts and **ready-to-run merge commands**. On a real 840-tag library it surfaced 53 duplicate groups in one pass.
+- **`items bibcheck <manuscript>`** — parse `\cite{}`/`@citekey` from `.tex` or pandoc Markdown, or read the Zotero citation fields in `.docx` and `.odt` files, and resolve every key against your library — unknown and ambiguous keys flagged, and an unknown key carries the closest keys in your library as an advisory suggestion when one is close enough to name, so a one-character typo is a named fix rather than a hand-grep of the `.bib`. `--fail-on-unknown` exits 11 for CI. `--check-retractions` also looks up the DOI of each cited item at CrossRef (network) and reports retractions (critical) and expressions of concern (high) at the citing line; a failed lookup counts as skipped. With a severity gate, a skip exits 9 unless a finding already fails the gate (exit 11).
+- **`tags audit`** — group tags that differ only by case or whitespace, with item counts and **ready-to-run merge commands**. On a real 840-tag library it surfaced 53 duplicate groups in one pass.
 - **`library stats`** — a one-command dashboard: items by type and year, top venues, PDF coverage, and optional intake buckets with `--added-by month|year`.
 - **`items audit`** — count and list items missing PDFs, abstracts, DOIs, tags, or citation-core fields; `--verify-files` checks PDFs actually exist on disk.
 - **`attachments restore <attachment-key> <backup-file>`** — preview recovery of a missing stored file. Use the attachment key from `items audit --verify-files`, not the parent key. Zotero desktop must supply the path and a matching MD5 checksum. Add `--yes` to copy the file into its existing folder. This never replaces a file or edits metadata.
-- **`items duplicates`** — detect likely duplicates by DOI or title (attachments/notes excluded), then `duplicates resolve` to merge them. A merge fills the kept item's empty fields, adds the duplicate's collections, tags, and `dc:relation` and `dc:replaces` links (the preview names other links, which stay with the duplicate), records the duplicate under `dc:replaces` so citations of it keep resolving, moves its notes and attachments to the kept item, and trashes the duplicate last. Every merge needs `--allow-destructive`, a Zotero library ID, and an API key that can read notes.
+- **`items duplicates`** — detect likely duplicates by DOI or title (attachments and notes excluded). `items duplicates resolve` acts on all eligible groups, with no key selector. By default it requires a valid matching DOI and the same normalized title. `--title` matches equal titles and can group different works. The merge fills empty fields only for items of the same type. It adds tags and collections, keeps related-item links outside the group, and records the duplicate under `dc:replaces`. It moves notes and attachments, except matching attachment copies it verifies have no notes or annotations. It trashes the duplicate last. Every merge needs `--allow-destructive`, a Zotero library ID, and an API key that can read notes.
 - **`items citekey-conflicts`** — find missing or duplicate Better BibTeX keys before they break a LaTeX build.
-- **`items find`** — resolve a DOI, ISBN, PMID, arXiv ID, citation key, URL, OpenAlex work ID, or exact title against the local mirror before importing a duplicate. A title matches whatever its case, whitespace, quote and dash styling, or trailing full stop, so a title pasted from a reference list resolves. When the lookup as a whole matches nothing, the closest titles or keys in the library are listed separately with a score, so a typo is distinguishable from an absent paper; they are suggestions to confirm, never matches. The selectors are OR-ed, so a run that matched on another selector reports no near rows for the one that missed.
+- **`items find`** — resolve a DOI, ISBN, PMID, arXiv ID, citation key, URL, OpenAlex work ID, or exact title against the local mirror before importing a duplicate. A title matches whatever its case, whitespace, quote and dash styling, or trailing full stop, so a title pasted from a reference list resolves. If no selector matches, the command lists any close titles or citation keys it finds separately with a score. These are suggestions, not matches. The title search ranks up to 50 candidates, so no suggestions does not prove the paper is absent. The selectors are OR-ed, so a run that matched on another selector reports no near rows for the one that missed.
 
 ### Reading & synthesis
 
@@ -287,7 +289,7 @@ format = "obsidian"      # or "logseq"
 
 ### Enrichment (reads external APIs, writes Zotero)
 
-- **`items enrich`** — fill missing DOIs and abstracts from **CrossRef → OpenAlex → Semantic Scholar**; fill missing citation fields from **CrossRef**; attach open-access PDFs from **Unpaywall**. The run journal records the fields written, the provider and the date for each item (`zotio journal show <run-id>`); nothing goes into Extra unless you pass `--provenance extra`, because Zotero exports an Extra line as the `note` of BibTeX and CSL JSON. `--strip-provenance` removes the provenance lines that older versions wrote. Each provider is paced for the whole run, and answers are cached for up to 30 days, so the apply after a preview asks nothing new; `--refresh` asks again, and `--providers crossref` limits a run to the providers you name. `--missing-citation` fills only blank fields supported by the item type, including provider-backed volume, issue, and pages. `--missing-mesh` proposes PubMed MeSH descriptors as automatic `mesh/<descriptor>` tags for items with a PMID or a DOI that PubMed knows, previews by default, and reports a PubMed outage as an error. `--validate` reports title, year, and render-field discrepancies against CrossRef, plus DOI registration failures from OpenCitations, without writing.
+- **`items enrich`** — fill missing DOIs and abstracts from **CrossRef → OpenAlex → Semantic Scholar**; fill missing citation fields from **CrossRef**; attach open-access PDFs from **Unpaywall**. The run journal records the fields written, the provider and the date for each item (`zotio journal show <run-id>`); nothing goes into Extra unless you pass `--provenance extra`, because Zotero exports an Extra line as the `note` of BibTeX and CSL JSON. `--strip-provenance` removes the provenance lines that older versions wrote. Each provider is paced for the whole run, and answers are cached for up to 30 days, so apply can reuse answers from a plain preview. An explicit `--dry-run` reads the cache without filling it. `--refresh` asks again, and `--providers crossref` limits a run to the providers you name. `--missing-citation` fills only blank fields supported by the item type, including provider-backed volume, issue, and pages. `--missing-mesh` proposes PubMed MeSH descriptors as automatic `mesh/<descriptor>` tags for items with a PMID or a DOI that PubMed knows, previews by default, and reports a PubMed outage as an error. `--validate` reports title, year, and render-field discrepancies against CrossRef, plus DOI registration failures from OpenCitations, without writing.
 - **`items preprint-check`** — find arXiv preprints that now have a published CrossRef record; `preprint-check fix` upgrades them with the journal DOI — preview-first, journaled, and it never overwrites a conflicting DOI.
 
 ### Export & reproducibility
@@ -308,7 +310,7 @@ format = "obsidian"      # or "logseq"
 
 `zotio` publishes a machine-readable trust model so an MCP host, CI job, or shell script can discover what's safe, fresh, and writable *before* it acts.
 
-- **`--agent`** on any command: JSON + compact + non-interactive + no color, in one flag. (It never auto-applies writes.) Under `--json`/`--agent` a typed error prints one flat JSON object `{kind, code, message, hint?}` on stdout; a failed mutation keeps its `ok:false` envelope, and a `which` miss prints `{"matches":[]}` and exits 2.
+- **`--agent`** on any command: JSON + compact + non-interactive + no color, in one flag. (It never auto-applies writes.) Under `--json`/`--agent` a typed error without a command result or report prints one flat JSON object `{kind, code, message, hint?}` on stdout; a failed mutation keeps its `ok:false` envelope, and a `which` miss prints `{"matches":[]}` and exits 2.
 - **`capabilities`** — the full command registry, each tagged with `operation`, `data_sources`, `write_target`, `destructive`, and `requires` preconditions. Commands with several write routes also list each route's target and preconditions.
 - **`agent-context`** — a structured description of the whole CLI, embedding the registry and discovery hints, the `exit_codes` table, the `global_flags` (listed once, not per command), and `annotation_semantics`, which explains the three-state `mcp:read-only` annotation.
 - **`which "<capability in your words>"`** — resolve a natural-language query to the command that does it.
@@ -321,7 +323,7 @@ collection:KEY   tag:NAME   query:TEXT   item:KEY   saved-search:KEY
 <arm> AND <arm>   # intersection, e.g. collection:KEY AND tag:NAME
 ```
 
-Join arms with ` AND ` (capital letters, a space on each side) to select only the items that match every arm, for example `zotio items enrich --missing-doi --scope 'collection:ABCD1234 AND tag:include'`. The text splits only where ` AND ` is followed by another arm, so `query:trust AND safety` stays one query. `library` cannot be an arm of an intersection (exit 2). A saved-search arm that cannot be evaluated refuses with exit 9 instead of counting as empty.
+Join arms with ` AND ` (capital letters, a space on each side) to select only the items that match every arm, for example `zotio items enrich --missing-doi --scope 'collection:ABCD2345 AND tag:include'`. The text splits only where ` AND ` is followed by another arm, so `query:trust AND safety` stays one query. `library` cannot be an arm of an intersection (exit 2). A saved-search arm that cannot be evaluated refuses with exit 9 instead of counting as empty.
 
 `saved-search:KEY` is evaluated by Zotero desktop when it answers. When the desktop is not reachable or refuses local API access, zotio evaluates the synced search definition against the local mirror and prints a `notice:` line; `--data-source live` turns the fallback off. The local evaluator supports text fields, creator, tag, collection, item type, and date conditions with any/all join and the child-item flags. A search that uses any other condition (full text, notes, nested searches) exits 9 naming the condition.
 
@@ -435,17 +437,17 @@ Install the `zotio-mcp` binary and add to `~/Library/Application Support/Claude/
 
 </details>
 
-The `ZOTERO_API_KEY` is optional for reads and new items through the desktop app; set it to edit items, to write to group libraries, and for Web-only reads such as `items bibliography`.
+Desktop reads and eligible connector creates need no Web API key. Set `ZOTERO_API_KEY` for Web API edits and Web-only reads such as `items bibliography`. On Zotero 10 or later, run `zotio auth local` in the CLI to allow supported edits with `--via local`, including edits to writable groups. `items new` needs a Web API key unless you use `--via local`.
 
 ---
 
 ## Authentication
 
-**Reads** go to your Zotero desktop app at `localhost:23119` — no API key required while Zotero is running. First enable the local API in Zotero: **Settings → Advanced → "Allow other applications to communicate with Zotero."**
+**Desktop reads** go to your Zotero desktop app at `localhost:23119` — no API key required while Zotero is running. First enable the local API in Zotero: **Settings → Advanced → "Allow other applications to communicate with Zotero."**
 
-**Creating** a new personal-library item and saving its attachments together can work keyless through the local desktop connector. `attachments add` on an existing item needs a Web API key, even with `--via connector`: that route moves the new attachment to its target through the Web API.
+**Creating** a new personal-library item and saving its attachments together can work keyless through the local desktop connector. `attachments add --via connector` saves the file through the desktop, then moves it to an existing item. The move uses a Web API key if configured, or the permission from `zotio auth local` otherwise.
 
-**Editing writes** (`items update`/`delete`/`move`, `items enrich`, `tags` mutations, `vault push`/`pull`/`resolve`, most of `import apply`) route to the Zotero Web API and need a key. Configure it once:
+**Editing writes** (`items update`/`delete`/`move`, `tags` mutations) use the Web API by default. `items enrich` writes and most `import apply` creates need a Web API key. Writing a vault note to Zotero needs a Web API key. With a local base and no key, `vault push` previews, `vault pull`, and `vault resolve --keep-remote` can read notes from the desktop. For notes with `zotero_library: users/<id>`, zotio must know the matching user ID (`ZOTERO_USER_ID`). Otherwise `push` and `pull` skip those notes, and `resolve` exits 9. Configure the Web API key once:
 
 ```bash
 printf %s "$ZOTERO_API_KEY" | zotio auth set-token --stdin     # or export ZOTERO_API_KEY=<key>
@@ -453,7 +455,7 @@ printf %s "$ZOTERO_API_KEY" | zotio auth set-token --stdin     # or export ZOTER
 
 With Zotero 10 or later you can edit without a zotero.org key, also offline: run `zotio auth local` once, choose "Always Allow" in Zotero, and add `--via local` to the write command. See [Authentication](docs/guide/authentication.md) for the commands that support it.
 
-Generate a key at <https://www.zotero.org/settings/keys>. The first Web API write prints a one-time stderr notice naming the target. To read while the desktop app is closed, set a key and `ZOTERO_BASE_URL=https://api.zotero.org/users/<id>`. Supported `--data-source local` reads use a synced mirror without the desktop app or a key. Run `zotio doctor` to see a `writes:` line reporting whether write-back is available.
+Generate a key at <https://www.zotero.org/settings/keys>. The first Web API write prints a one-time stderr notice naming the target. To read while the desktop app is closed, set a key and `ZOTERO_BASE_URL=https://api.zotero.org/users/<id>`. Supported `--data-source local` reads use a synced mirror without the desktop app or a key. Run `zotio doctor` to see `writes:` for Web API key status and `local_writes:` for the desktop setup. A configured key does not prove write permission.
 
 ---
 
@@ -501,14 +503,14 @@ zotio collections list --dry-run             # no write of any kind; reads like 
 zotio collections list --agent               # JSON + compact + non-interactive + no color
 ```
 
-Also available: `--csv`, `--plain` (`annotations export` and reports such as `library health` reject both with exit 2), `--quiet` (print nothing on stdout; the exit code is the answer, errors stay on stderr), `--compact`, and `--deliver stdout|file:<path>|webhook:<url>`. `--deliver` routes the command's output, also under `--dry-run`. `--select` exits 2 when none of its names match a field.
+Also available: `--csv`, `--plain` (`annotations export` and reports such as `library health` reject both with exit 2), `--quiet` (print nothing on stdout; the exit code is the answer, the CLI suppresses its usual error line too), `--compact`, and `--deliver stdout|file:<path>|webhook:<url>`. `--deliver` routes the command's output, also under `--dry-run`. `--select` exits 2 when none of its names match a field in a nonempty set of records. An empty result is not an error.
 
 ---
 
 ## Health check & troubleshooting
 
 ```bash
-zotio doctor            # config, credentials, connectivity, cache freshness, writability
+zotio doctor            # config, credentials, connectivity, cache freshness, write setup
 zotio desktop status    # is Zotero desktop running, and does its connector accept imports?
 ```
 
@@ -516,7 +518,7 @@ zotio desktop status    # is Zotero desktop running, and does its connector acce
 - **`items missing-pdf` / analytics / any mirror reader fail with exit 9** — the local mirror is not synced. Run `zotio sync` first; the `synced_store` precondition envelope says so.
 - **`annotations export` outputs empty sections** — PDF annotations must be made in Zotero's built-in PDF reader, not an external app.
 - **`citekey-conflicts` finds no keys** — install the Better BibTeX extension. zotio reads its `citationKey` field through the local API, then falls back to pinned keys in `Citation Key:` lines in Extra.
-- **Authentication errors (exit 4)** — `zotio doctor` to check credentials; verify `echo $ZOTERO_API_KEY`.
+- **Authentication errors (exit 4)** — Check the credential source with `zotio auth status`. Check the key and its permissions at <https://www.zotero.org/settings/keys>.
 
 ---
 

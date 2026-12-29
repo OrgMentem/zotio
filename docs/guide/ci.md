@@ -74,7 +74,7 @@ The library gate catches bad references; `items bibcheck` catches the reverse �
       # --fail-on critical|high|info|any|none gates on finding severity instead, and also flags incomplete citations
 ```
 
-To publish the bibliography the manuscript actually cites, export it with `--manuscript` instead of a scope. It uses the same parser and citekey resolution, keeps each item once in first-citation order, and writes nothing when a citekey is unknown or ambiguous: it names the file and line and exits 11. `--manuscript` and `--scope` cannot be combined (exit 2). Add `--follow-includes` to read chapters pulled in with `\input{…}` or `\include{…}`, exactly as bibcheck does; a missing or cyclic include also writes nothing and exits 11:
+To publish the bibliography the manuscript actually cites, export it with `--manuscript` instead of a scope. It uses the same parser and citekey resolution, keeps each item once (first-citation order for export formats, style order for `bib`), and writes nothing when a citekey is unknown or ambiguous: it names the file and line and exits 11. `--manuscript` and `--scope` cannot be combined (exit 2). Add `--follow-includes` to read chapters pulled in with `\input{…}` or `\include{…}`, exactly as bibcheck does; a missing or cyclic include also writes nothing and exits 11:
 
 ```yaml
       - run: zotio items bibliography --manuscript thesis.tex --follow-includes --format biblatex > references.bib
@@ -127,7 +127,7 @@ The check uses the network, so it is off unless you pass the flag. If CrossRef c
 `export snapshot` writes your data plus a sidecar manifest (`<output>.manifest.json`) that pins each item by key and a normalized content hash. The manifest (version 3) also records the source library by its numeric ID, the plane the data came from (Web API, Zotero desktop, or the local mirror), and the library version or sync time. A JSONL snapshot also holds the collections and saved searches in scope, each set with its own count and digest. Commit that manifest next to a curated reading list or systematic-review corpus, and CI can fail when the live library diverges from the pinned set:
 
 ```bash
-zotio export snapshot collection:ABCD1234 --output corpus.jsonl      # regenerate and commit intentionally
+zotio export snapshot collection:ABCD2345 --output corpus.jsonl      # regenerate and commit intentionally
 zotio export snapshot verify corpus.jsonl.manifest.json --fail-on-drift  # exit 11 on added/removed/changed items, collections, or saved searches
 ```
 
@@ -142,7 +142,7 @@ Because `verify` compares content hashes rather than Zotero version integers, an
 A JSONL snapshot is also a backup: `zotio import snapshot` restores it, or copies it into another library. See [Back up, restore, or copy a library](workflows.md#back-up-restore-or-copy-a-library).
 
 !!! tip "Systematic-review corpora"
-    For a screening corpus, `zotio library prisma --scope collection:KEY` reports PRISMA 2020 identification-stage counts — records identified (broken down per source database), duplicate records removed, and records after deduplication — the numbers that drop straight into a flow diagram.
+    For a screening corpus, `zotio library prisma --scope collection:KEY` reports PRISMA 2020 identification-stage counts by source database. It estimates how many records deduplication would remove and how many would remain. It does not remove records or count past merges.
 
 !!! note "Attachment storage checks"
     `--for all` also reports two attachment-storage findings from the local mirror, both at `info` severity, so a `--fail-on high` gate does not change. `nonportable_attachment` names each PDF child stored as a linked file: its bytes stay on one computer and other devices or group members see only the path. zotio does not upload the file; convert it to a stored file in Zotero desktop if others need it. `duplicate_attachment_bytes` groups stored attachments that share a Zotero-registered MD5, marks each group `same_parent` or `cross_parent`, and gives reclaimable bytes when Zotero reported the size. A shared MD5 is evidence, not proof, and zotio never deletes by hash. Run the same report alone with `zotio items audit --duplicate-attachment-bytes [--scope EXPR]`. No other preset runs these checks.
@@ -158,7 +158,7 @@ A JSONL snapshot is also a backup: `zotio import snapshot` restores it, or copie
 ![bibliography](https://img.shields.io/endpoint?url=https://<you>.github.io/<repo>/badge.json)
 ```
 
-This site does exactly that: the zotio README badge is regenerated from the maintainer's real library on every docs deploy.
+The docs workflow publishes `bibliography-badge.json` from `zotio library health --for quick --badge`. The README links to the badge.
 
 ## Exit codes
 

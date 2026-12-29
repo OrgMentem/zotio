@@ -120,13 +120,13 @@ claude mcp add zotero zotio-mcp -e ZOTERO_API_KEY=<your-key>
 
 For Claude Desktop, every [release](https://github.com/OrgMentem/zotio/releases) ships per-platform [MCPB](https://github.com/modelcontextprotocol/mcpb) bundles — download the `.mcpb` for your platform, double-click it, and Claude Desktop walks you through the install.
 
-The `ZOTERO_API_KEY` is optional for reads and new items through the desktop app; set it to edit items, to write to group libraries, and for Web-only reads such as `items bibliography`. Full details in [MCP server](mcp-server.md).
+Desktop reads and eligible connector creates need no Web API key. Set `ZOTERO_API_KEY` for Web API edits and Web-only reads such as `items bibliography`. On Zotero 10 or later, run `zotio auth local` in the CLI to allow supported edits with `--via local`, including edits to writable groups. `items new` needs a Web API key unless you use `--via local`. Full details in [MCP server](mcp-server.md).
 
 ## Verify
 
 ```bash
 zotio version
-zotio doctor      # config, credentials, connectivity, cache freshness, writability
+zotio doctor      # config, credentials, connectivity, cache freshness, write setup
 ```
 
 Next: gate a paper or thesis repo on library health in [CI](ci.md).

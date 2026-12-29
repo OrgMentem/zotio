@@ -6,14 +6,14 @@
 
 Every read command takes `--data-source`:
 
-- `auto` (default) — live API with local fallback (annotation search is the exception: it is local-first, see [Freshness](#freshness))
+- `auto` (default) — normally the live API with local fallback. `annotations search` prefers the mirror, and `items trash` combines live and mirrored rows. Mirror-only commands such as `library health` and `search --fulltext` use the mirror.
 - `live` — API only
 - `local` — synced mirror only
 
 Populate and refresh the mirror with `sync` and `watch`. `tail` is a change-event feed: it streams changes and keeps its own cursor, but it does not update the mirrored rows, so run `sync` or `watch` to refresh offline data:
 
 ```bash
-zotio sync                                   # full sync to local SQLite
+zotio sync                                   # initial sync, then incremental updates
 zotio search 'automation trust' --data-source local --json
 zotio watch                                  # keep the mirror fresh
 ```
@@ -41,7 +41,7 @@ The synced mirror supports these resource-specific reads:
 - Tag lists, including collection tags, with name search and pagination; individual tags by name.
 - A collection's direct subcollections, with pagination.
 - Trash lists, with pagination.
-- `schema` commands (except `schema drift`, which reads live) and `items template`. A plain sync mirrors the item types and the general field lists. The fields and creator types of each item type need one explicit `zotio sync --resources schema-item-type-fields,schema-item-type-creator-types`. A request the mirror cannot answer exits 9 and names the sync command.
+- Schema lists. A plain sync mirrors the item types and the general field lists. The fields and creator types of each item type need one explicit `zotio sync --resources schema-item-type-fields,schema-item-type-creator-types`. `schema new-item-template` can then build a template offline from the item type’s fields and creator types, plus the general creator fields. A missing schema list exits 9 and names the sync command. `schema drift` reads live.
 - Collections, saved searches, and tags by name, through `search`. A mirror synced by an older version needs `zotio sync --full` once for this.
 - Saved-search results through `searches run` and `--scope saved-search:KEY`, within the supported condition subset. This includes text fields, creators, tags, collections, item types, dates, and selected parent/child flags. Unsupported conditions refuse the whole search.
 

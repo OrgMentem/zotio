@@ -10,7 +10,9 @@ Local reads go to your Zotero desktop app at `localhost:23119`. No API key is re
 
 ## Connector creates
 
-Creating new items in a personal library can run without a key through the local desktop connector (the channel the browser "Save to Zotero" button uses). With your personal library selected in Zotero, the commands whose connector route needs only a running Zotero desktop are `items create`, the `import` commands (`import doi`, `import url`, `import file`, `import pmid`, `import arxiv`, `import isbn`), `import pdf` (without `--to`, `--collection-name` or `--on-duplicate attach`), and, within `import apply`, `recognize` entries, `--fetch-pdf` and `--attach-mode stored`. Other `import apply` creates go to the Web API. An `items create` object that carries its own `key` goes to the Web API, because the connector cannot keep a caller's key. `items create` and `items new` also send child items, attachments, annotations, and items with relations to the Web API, and refuse them with `--via connector` or `--connector-target`. Zotero desktop stores the tags of a connector create as automatic tags, or drops them if it is set not to tag items automatically; use `--via web`, or `zotio auth local` (see below), to keep manual tags. `items new` needs a Web API key for the `/items/new` template, except with `--via local`. `attachments add` needs a Web API key. Only `--via connector`, which ends with an edit that moves the attachment to its parent, also accepts the permission from `zotio auth local`.
+Creating new items in a personal library can run without a key through the local desktop connector (the channel the browser "Save to Zotero" button uses). Select your personal library in Zotero. The connector can create items without a Web API key for `items create`, `import doi`, `import url`, `import pmid`, `import arxiv`, `import isbn`, and `import file --via connector`. Without `--via connector`, `import file` uses the Web API. `import pdf` can file a new item in an existing collection by key (`--to`) or name (`--collection-name`) without a Web API key. Creating a missing collection or attaching to an existing item with `--on-duplicate attach` needs a Web API key.
+
+Within `import apply`, `recognize` entries, `--fetch-pdf` and `--attach-mode stored` can use the connector for creates. Other creates go to the Web API. Under `--via auto`, `items create` uses the Web API if any item supplies its own `key`. Nonempty `collections` also select the Web API unless `--connector-target` overrides them. An empty `collections` list does not change the route. `items create` and `items new` also send child items, attachments, annotations, and items with relations to the Web API by default, and refuse them with `--via connector` or `--connector-target`. Zotero desktop stores the tags of a connector create as automatic tags, or drops them if it is set not to tag items automatically; use `--via web`, or `zotio auth local` (see below), to keep manual tags. `items new` needs a Web API key for the `/items/new` template, except with `--via local`. `attachments add` needs a Web API key unless `--via connector` can use the permission from `zotio auth local` to move the attachment to its parent.
 
 ## Editing without a key — Zotero 10
 
@@ -37,7 +39,7 @@ Without `--via local`, editing writes route to the Zotero Web API and need a key
 
 - `items update` / `delete` / `move`, `items enrich`, `attachments strip-write-markers`
 - `tags` mutations, `collections` create/update/move/delete
-- `vault push` / `pull` / `resolve`, most of `import apply`, `import snapshot`
+- note writes by `vault push`, `vault resolve --keep-vault` or `vault resolve --recreate`, most of `import apply`, `import snapshot`
 - `items duplicates resolve`, `items delete --permanent` and `items trash empty`, whose key must also be able to read the library's notes (exit 9 otherwise)
 
 Zotero hides notes from a key without notes access, so such a key would destroy them unseen. With such a key, `tags rename` and `tags delete` warn that notes may be left out, and `journal undo` leaves created items in place.
@@ -59,18 +61,18 @@ Set `ZOTERO_API_KEY` to use another key for one run.
 Without a key, an apply that needs a Web API mutation fails with a precondition error (exit 9).
 The error names `ZOTERO_API_KEY` and `zotio auth set-token`.
 Previews that read the local plane and applies that need no mutation can still succeed without a key.
-Commands that need Web API reads, including `vault push`, still require a key for those reads during preview.
+With a local base and no key, `vault push` previews, `vault pull`, and `vault resolve --keep-remote` can read notes from the desktop. For notes with `zotero_library: users/<id>`, zotio needs the matching user ID. If zotio does not know it, set `ZOTERO_USER_ID` to the desktop account’s numeric ID. Otherwise `push` and `pull` skip those notes, and `resolve` exits 9. Web-only reads still require a key during preview.
 
 Generate a key at <https://www.zotero.org/settings/keys>. The first Web API write prints a one-time stderr notice naming the target. To read live while the desktop app is **closed**, set a key and `ZOTERO_BASE_URL=https://api.zotero.org/users/<id>`; a key alone keeps reads on `localhost:23119`. Group libraries that the desktop app holds need no key to read; reads from an already synced local mirror (`--data-source local`) need no key.
 
 !!! info "Why writes route to the cloud"
-    Unless you pass `--via local`, zotio uses Zotero's local API for reads only, so mutations are auto-routed to the Web API (which syncs back down to your desktop). The [capabilities reference](../reference/capabilities.md) lists the write target and requirement for every command, and [Safe-by-default writes](../concepts/write-safety.md) covers the mutation engine.
+    Without permission to edit through the local API, zotio routes edits to the Web API, which syncs back down to your desktop. The [capabilities reference](../reference/capabilities.md) lists write targets and requirements, and [Safe-by-default writes](../concepts/write-safety.md) covers the mutation engine.
 
-## Check writability
+## Check write setup
 
 ```bash
 zotio auth status       # show the credential source; this does not verify the key
-zotio doctor           # report Web API writability and desktop connector reachability
+zotio doctor           # report Web API key status and desktop connector reachability
 zotio auth logout      # preview removal of stored credentials
 zotio auth logout --yes # remove stored credentials
 ```
@@ -78,11 +80,12 @@ zotio auth logout --yes # remove stored credentials
 `auth logout` clears stored credentials; it does not revoke the key at Zotero or unset an environment variable.
 Use Zotero's key settings to revoke a key.
 
-The `doctor` report uses these `writes:` values:
+`doctor` checks read access, not write permission. Examples of `writes:` values:
 
-- `available (auto-routed to Web API; reads stay local; the key itself is not checked here)`
-- `unavailable without --via local (see local_writes); other writes go through the Web API: set ZOTERO_API_KEY`
-- `available (Web API)`
+- `Web API key configured (reads stay local; key and write permission not checked)`
+- `Web API writes need ZOTERO_API_KEY; see local_writes for --via local`
+- `Web API key configured (write permission not checked)`
 - `needs ZOTERO_API_KEY (Web API)`
+- `unavailable (the Web API rejected the key for this library)`
 
-These values describe Web API writes. `local_writes:` tells whether `--via local` is set up. The separate connector check describes desktop connector availability.
+With a local base, `local_writes:` tells whether `--via local` is set up. The separate connector check describes desktop connector availability.
