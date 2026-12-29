@@ -480,6 +480,11 @@ func confirmImportApplyCollectionLive(flags *rootFlags, key string) error {
 	if itemAlreadyTrashed(data) {
 		return trashedTargetErr(key)
 	}
+	if parent := jsonStringField(data, "parentCollection"); parent != "" {
+		if err := refuseTrashedTargets(flags, false, parent); err != nil {
+			return err
+		}
+	}
 	flags.rememberTarget(key)
 	return nil
 }
@@ -696,6 +701,7 @@ func readRecentTopItems(c *client.Client, floor time.Time, snapshot *recentParen
 	// The items were created seconds ago; a cached list would not contain them.
 	c.NoCache = true
 	var items []recentTopItem
+	var seen map[string]bool
 	for start := 0; ; start += recentItemLookupLimit {
 		data, err := c.Get("/items/top", map[string]string{
 			"sort":      "dateAdded",
@@ -716,16 +722,27 @@ func readRecentTopItems(c *client.Client, floor time.Time, snapshot *recentParen
 				snapshot.library = library
 			}
 		}
+		if seen == nil && len(page) >= recentItemLookupLimit {
+			seen = make(map[string]bool, len(page))
+		}
+		before := len(seen)
 		for _, entry := range page {
 			if !addedAfter(entry, floor) {
 				return items, nil
 			}
+			key := jsonStringField(entry, "key")
+			if seen != nil && key != "" {
+				seen[key] = true
+			}
 			items = append(items, recentTopItem{
-				key:      jsonStringField(entry, "key"),
+				key:      key,
 				title:    jsonStringField(entry, "title"),
 				itemType: jsonStringField(entry, "itemType"),
 				library:  rowLibraryIdentity(entry),
 			})
+		}
+		if seen != nil && len(page) != 0 && len(seen) == before {
+			return nil, apiErr(fmt.Errorf("pagination for /items/top returned no new keys at start %d", start))
 		}
 		if len(page) < recentItemLookupLimit {
 			return items, nil
@@ -1373,13 +1390,19 @@ func postImportApplyParent(writeClient importApplyPoster, flags *rootFlags, writ
 		}
 		return "", nil, classifyAPIError(err, flags)
 	}
-	createdKey, ok := createdItemKey(data)
-	if !ok {
+	clientKey, _ := item["key"].(string)
+	var receipts batchReceipts
+	envelopeErr := receipts.decode(data, 1)
+	createdKey := receipts.createdKey("0")
+	if envelopeErr != nil || createdKey == "" || clientKey != "" && createdKey != clientKey {
 		// A 2xx without a readable key is a rejection only when the envelope
 		// says so explicitly; anything else leaves a dispatched create's
 		// outcome unproven, so it is a committed conflict, never a clean failure.
-		if refused := importRejection(data); refused != nil && checkBatchEnvelope(data, 1) == nil {
-			return "", nil, refused
+		if raw := receipts.Failed["0"]; envelopeErr == nil && raw != nil {
+			failure := decodeBatchWriteFailure(raw)
+			if !failure.Malformed && (clientKey == "" || failure.Key == "" || failure.Key == clientKey) {
+				return "", nil, importRejection(data)
+			}
 		}
 		refusal := ambiguousCreateRefusal("import apply", fmt.Sprintf("manifest entry %d %q", entryNumber, entryTitle),
 			fmt.Errorf("could not read created item key from /items response"))
@@ -1927,22 +1950,10 @@ func refuseGroupLinkedFile(flags *rootFlags) error {
 
 // Extract the created item key from Zotero batch-create responses.
 func createdItemKey(resp json.RawMessage) (string, bool) {
-	var body struct {
-		Success    map[string]string `json:"success"`
-		Successful map[string]struct {
-			Key string `json:"key"`
-		} `json:"successful"`
-	}
-	if err := json.Unmarshal(resp, &body); err != nil {
+	var receipts batchReceipts
+	if receipts.decode(resp, 1) != nil {
 		return "", false
 	}
-	if key := strings.TrimSpace(body.Success["0"]); key != "" {
-		return key, true
-	}
-	if row, ok := body.Successful["0"]; ok {
-		if key := strings.TrimSpace(row.Key); key != "" {
-			return key, true
-		}
-	}
-	return "", false
+	key := receipts.createdKey("0")
+	return key, key != ""
 }

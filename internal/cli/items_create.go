@@ -201,8 +201,10 @@ governs only Web API requests and does not pace connector calls.`,
 			if connectorItems != nil && createNeedsMirrorRefresh(env) {
 				refreshItemsFromLocalAPI(cmd.Context(), flags)
 			}
-			if (batch.err != nil || batch.unknownErr != nil) && (connectorItems != nil || !isJournalBarrier(runErr)) {
+			if (batch.err != nil || batch.unknownErr != nil) && !isJournalBarrier(runErr) {
 				switch {
+				case connectorItems != nil && ExitCode(runErr) == 13:
+					runErr = degradedErr(batch.err)
 				case connectorItems != nil:
 					runErr = batch.err
 				case batch.unknownErr != nil && ExitCode(runErr) == 13:
@@ -244,6 +246,9 @@ func readStdinUTF8(cmd *cobra.Command) ([]byte, error) {
 // itemsCreateBody reads and validates the input before routing or planning.
 // Zotero's POST /items requires an array, even for a single item.
 func itemsCreateBody(cmd *cobra.Command, bodyItems string, stdinBody bool) ([]map[string]any, bool, error) {
+	if stdinBody && cmd.Flags().Changed("items") {
+		return nil, false, usageErr(fmt.Errorf("--stdin supplies the whole request body; remove --items"))
+	}
 	var source string
 	var input io.Reader
 	switch {
@@ -502,20 +507,19 @@ func (b *itemsCreateBatch) attachWebChunk(flags *rootFlags, c itemsCreateWebPost
 		// error page, a singleton object, or truncated JSON. Decoding only Failed
 		// would read all of those as zero failures and report the whole batch
 		// applied, so the envelope must be verified first.
-		if envErr := checkBatchEnvelope(data, len(ops)); envErr != nil {
+		var receipts batchReceipts
+		if envErr := receipts.decode(data, len(ops)); envErr != nil {
 			unknown = fmt.Errorf("items create: %w; the outcome of the %d item(s) in that request is unknown (%s)", envErr, len(ops), chunkLocation())
 			return unknown
 		}
-		failed = decodeBatchWriteResponse(data).Failed
-		var response struct {
-			Unchanged map[string]json.RawMessage `json:"unchanged"`
+		if len(receipts.Failed) > 0 {
+			failed = make(map[string]batchWriteFailure, len(receipts.Failed))
+			for index, raw := range receipts.Failed {
+				failed[index] = decodeBatchWriteFailure(raw)
+			}
 		}
-		if err := json.Unmarshal(data, &response); err != nil {
-			unknown = fmt.Errorf("items create, %s: cannot read unchanged items: %w", chunkLocation(), err)
-			return unknown
-		}
-		unchanged = response.Unchanged
-		keys = itemsCreateKeysByIndex(data)
+		unchanged = receipts.Unchanged
+		keys = receipts.createdKeys()
 		if len(failed) == 0 && len(unchanged) == 0 {
 			return nil
 		}
@@ -559,6 +563,14 @@ func (b *itemsCreateBatch) attachWebChunk(flags *rootFlags, c itemsCreateWebPost
 				return reportUnknown(unknown)
 			}
 			index := strconv.Itoa(i)
+			if clientKey != "" {
+				if key := failed[index].Key; key != "" && key != clientKey {
+					return reportUnknown(unknownRefusal(location, fmt.Errorf("the API reported a failure for a different key %q", key)))
+				}
+				if raw := unchanged[index]; raw != nil && !snapshotReceiptKeyMatches(raw, clientKey, false) {
+					return reportUnknown(unknownRefusal(location, fmt.Errorf("the unchanged receipt did not confirm the requested key")))
+				}
+			}
 			if existingKeyConflict(index, clientKey) {
 				return "conflict", map[string]any{"via": via, "key": clientKey, "message": conflictMessage(i, clientKey)}, nil
 			}
@@ -754,6 +766,7 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 				}
 				detail := map[string]any{
 					"via": "connector", "committed": true,
+					"outcome":         "unknown",
 					"session":         sessionID,
 					"connector_error": saveCause.Error(),
 					"message":         fmt.Sprintf("connector SaveItems reported an error in session %s and the item could not be found in the library: %v; inspect Zotero before retrying, do not blindly re-create", sessionID, saveCause),
@@ -797,7 +810,7 @@ func connectorSaveAmbiguityError(sessionID string, keys []string, cause error) e
 		}
 	}
 	if len(recovered) > 0 {
-		return fmt.Errorf("created %d item(s) via connector (session %s, keys %v) but SaveItems reported an error: %w; some items could not be confirmed -- inspect Zotero before retrying, do not re-create the batch", len(keys), sessionID, recovered, cause)
+		return fmt.Errorf("confirmed %d of %d item(s) via connector (session %s, keys %v) but SaveItems reported an error: %w; some items could not be confirmed -- inspect Zotero before retrying, do not re-create the batch", len(recovered), len(keys), sessionID, recovered, cause)
 	}
 	return fmt.Errorf("connector SaveItems reported an error (session %s) and no created item could be confirmed: %w; inspect Zotero before retrying, do not blindly re-create the batch", sessionID, cause)
 }
@@ -826,27 +839,48 @@ func connectorFilingError(count int, sessionID, target string, keys []string, ca
 // and repeats them on the full objects under "successful"; both are read
 // because a response carrying only one of them is still a create.
 func itemsCreateKeysByIndex(data json.RawMessage) map[string]string {
-	var body struct {
-		Success    map[string]string `json:"success"`
-		Successful map[string]struct {
-			Key string `json:"key"`
-		} `json:"successful"`
-	}
-	if err := json.Unmarshal(data, &body); err != nil {
+	var receipts batchReceipts
+	if json.Unmarshal(data, &receipts) != nil {
 		return nil
 	}
-	keys := make(map[string]string, len(body.Success)+len(body.Successful))
-	for index, row := range body.Successful {
-		if key := strings.TrimSpace(row.Key); key != "" {
+	return receipts.createdKeys()
+}
+
+func (r batchReceipts) createdKeys() map[string]string {
+	keys := make(map[string]string, max(len(r.Success), len(r.Successful)))
+	for index := range r.Successful {
+		if key := r.createdKey(index); key != "" {
 			keys[index] = key
 		}
 	}
-	for index, key := range body.Success {
-		if key = strings.TrimSpace(key); key != "" {
-			keys[index] = key
+	for index := range r.Success {
+		if r.Successful[index] == nil {
+			if key := r.createdKey(index); key != "" {
+				keys[index] = key
+			}
 		}
 	}
 	return keys
+}
+
+// A contradictory receipt is not an undo target.
+func (r batchReceipts) createdKey(index string) string {
+	var key string
+	if raw := r.Success[index]; raw != nil {
+		if json.Unmarshal(raw, &key) != nil || strings.TrimSpace(key) == "" {
+			return ""
+		}
+	}
+	if raw := r.Successful[index]; raw != nil {
+		var row struct {
+			Key string `json:"key"`
+		}
+		if json.Unmarshal(raw, &row) != nil || key != "" && row.Key != key {
+			return ""
+		}
+		key = row.Key
+	}
+	return strings.TrimSpace(key)
 }
 
 func itemsCreateHasCollections(items []map[string]any) bool {
@@ -903,7 +937,7 @@ func prepareItemsCreateObject(index int, item map[string]any) (map[string]any, b
 		}
 		return nil, false, usageErr(fmt.Errorf("%s: \"version\" is %s; a keyed create accepts only an absent version or numeric zero (remove \"version\" to create the item; use items update to change it)", itemsCreatePosition(index, key), raw))
 	}
-	if err := trimBodyTags(item); err != nil {
+	if err := validateItemLists(item, "items.create"); err != nil {
 		return nil, false, fmt.Errorf("%s: %w", itemsCreatePosition(index, key), err)
 	}
 	if hasKey {

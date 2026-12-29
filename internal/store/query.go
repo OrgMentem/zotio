@@ -372,8 +372,8 @@ func (s *Store) QueryItemsContext(ctx context.Context, q ItemQuery) ([]json.RawM
 // The row aliased alias is in the trash when it, its parent, or its
 // grandparent sits under items-trash (zotio's trash write-through keeps the
 // live row next to the trash row until the next sync, and a trashed parent
-// takes its notes, attachments and annotations with it), or when it or its
-// parent carries the deleted flag without a trash row. Every lookup is by the
+// takes its notes, attachments and annotations with it), or when any of the
+// three carries the deleted flag without a trash row. Every lookup is by the
 // primary key (resource_type, id). QueryTrashContext and the collection
 // repair read the trash on purpose and do not use it. alias must be a literal
 // SQL alias, never input: it is spliced into the statement.
@@ -389,7 +389,12 @@ func ItemNotTrashedSQL(alias string) string {
 	AND NOT EXISTS (
 		SELECT 1 FROM resources up
 		WHERE up.resource_type = 'items' AND up.id = @.parent_key
-			AND COALESCE(json_extract(up.data, '$.data.deleted'), 0) NOT IN (0, '0', '')
+			AND (COALESCE(json_extract(up.data, '$.data.deleted'), 0) NOT IN (0, '0', '')
+				OR (up.parent_key <> '' AND EXISTS (
+					SELECT 1 FROM resources grand
+					WHERE grand.resource_type = 'items' AND grand.id = up.parent_key
+						AND COALESCE(json_extract(grand.data, '$.data.deleted'), 0) NOT IN (0, '0', '')
+				)))
 	)`, "@", alias)
 }
 
@@ -934,8 +939,8 @@ type AnnotationSearch struct {
 
 // AnnotationSearchResult is one matching annotation plus the bibliographic
 // item it belongs to. Zotero nests annotations under an attachment, so
-// ItemKey/ItemTitle come from the attachment's parent; both are empty when
-// that parent is not mirrored (a standalone PDF, or a partial mirror).
+// ItemKey/ItemTitle come from the attachment's parent or the standalone
+// attachment itself. Both are empty when the mirror lacks the owner.
 type AnnotationSearchResult struct {
 	Data      json.RawMessage
 	ItemKey   string
@@ -974,8 +979,8 @@ LEFT JOIN resources att
 	AND att.id = a.parent_key
 LEFT JOIN resources item
 	ON item.resource_type = 'items'
-	AND item.id = att.parent_key
-	AND COALESCE(item.item_type, '') NOT IN ('attachment', 'note', 'annotation')
+	AND item.id = COALESCE(NULLIF(att.parent_key, ''), att.id)
+	AND (item.id = att.id OR COALESCE(item.item_type, '') NOT IN ('attachment', 'note', 'annotation'))
 WHERE a.resource_type = 'items'
 	AND a.item_type = 'annotation'
 	AND ` + ItemNotTrashedSQL("a"))

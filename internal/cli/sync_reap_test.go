@@ -799,6 +799,39 @@ func TestSyncReapKeysListingSingleRequest(t *testing.T) {
 	})
 }
 
+func TestTrashReapKeepsAnItemTrashedAgainBeforeItsKeyedRead(t *testing.T) {
+	db := syncTestOpenStore(t)
+	defer db.Close()
+	fake := newDeletedFeedFake("/api/users/0")
+	fake.set("items")
+	var old []json.RawMessage
+	var again []deletedFeedObject
+	keys := validReapKeys101()[:keyedReadBatchSize+1]
+	for _, key := range keys {
+		old = append(old, json.RawMessage(deletedFeedItem(key, 5, `"itemType":"book","deleted":1`).raw))
+		again = append(again, deletedFeedItem(key, 10, `"itemType":"book","deleted":1`))
+	}
+	if _, _, err := db.UpsertBatch("items-trash", old); err != nil {
+		t.Fatal(err)
+	}
+	fake.set("items/trash", again...)
+	routeLocalAPIToHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/users/0/items/trash" && r.URL.Query().Get("format") == "keys" {
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("Total-Results", "0")
+			w.Header().Set("Last-Modified-Version", "9")
+			return
+		}
+		fake.ServeHTTP(w, r)
+	}))
+	var out incrementalReapOutcome
+	sweepIncrementalTrash(t.Context(), syncTestClient("http://localhost:23119/api/users/0"), db, true, &out)
+	got, err := db.ResourceIDs("items-trash")
+	if err != nil || out.incomplete || len(got) != len(keys) || out.trashReaped != 0 {
+		t.Fatalf("trash after two batches = %d, %v, outcome %+v; want all %d items kept", len(got), err, out, len(keys))
+	}
+}
+
 // validReapKeys101 returns 101 distinct valid Zotero keys.
 func validReapKeys101() []string {
 	const alphabet = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ"

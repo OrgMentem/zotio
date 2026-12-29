@@ -65,6 +65,25 @@ func TestDeliverFileSpoolsBesideTheTargetAndRenamesIntoPlace(t *testing.T) {
 	}
 }
 
+func TestDeliverFileHandlesLongBasename(t *testing.T) {
+	target := filepath.Join(t.TempDir(), strings.Repeat("n", 250))
+	sink := DeliverSink{Scheme: "file", Target: target}
+	spool, err := newDeliverSpool(sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spool.cleanup()
+	if _, err := io.WriteString(spool, "report"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Deliver(t.Context(), sink, spool, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "report" {
+		t.Fatalf("delivered = %q, %v", got, err)
+	}
+}
+
 // A file sink writes a user-named path, so it joins the output collision
 // namespace (ADR-0005). Delivery is secondary: a busy target is reported to the
 // caller, whose warn-only channel skips the delivery without touching the
@@ -183,7 +202,9 @@ func TestDeliverSpoolReaderTakesTheSameStreamPathAsARetry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	body, err := spool.reader()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	body, err := spool.reader(ctx)
 	if err != nil {
 		t.Fatalf("reader: %v", err)
 	}
@@ -209,6 +230,10 @@ func TestDeliverSpoolReaderTakesTheSameStreamPathAsARetry(t *testing.T) {
 	}
 	if string(again) != payload {
 		t.Fatalf("reread %q, want %q", again, payload)
+	}
+	cancel()
+	if _, err := webhookIdempotencyKey(body); !errors.Is(err, context.Canceled) {
+		t.Fatalf("hashing a cancelled delivery = %v, want context.Canceled", err)
 	}
 }
 

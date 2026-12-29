@@ -26,7 +26,7 @@ func newItemsCollectionsOfCmd(flags *rootFlags) *cobra.Command {
 			}
 
 			itemPath := replacePathParam("/items/{itemKey}", "itemKey", args[0])
-			itemData, prov, err := resolveRead(cmd.Context(), c, flags, "items", false, itemPath, nil, nil)
+			itemData, prov, err := resolveItemRead(cmd.Context(), c, flags, itemPath, nil)
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}
@@ -35,12 +35,16 @@ func newItemsCollectionsOfCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
+			ctx, read := itemReadContinuation(cmd.Context(), flags, prov.Source)
 			rows := make([]itemCollectionRow, 0, len(collectionKeys))
 			for _, key := range collectionKeys {
 				collectionPath := replacePathParam("/collections/{collectionKey}", "collectionKey", key)
-				collectionData, _, err := resolveRead(cmd.Context(), c, flags, "collections", false, collectionPath, nil, nil)
+				collectionData, collectionProv, err := resolveRead(ctx, c, read, "collections", false, collectionPath, nil, nil)
 				if err != nil {
 					return classifyAPIError(err, flags)
+				}
+				if collectionProv.Source != prov.Source {
+					return errSourceChanged()
 				}
 				rows = append(rows, itemCollectionRow{Key: key, Name: jsonStringField(collectionData, "name")})
 			}

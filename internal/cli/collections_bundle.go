@@ -120,16 +120,16 @@ files that would be written and replaced.`,
 			if err != nil {
 				return fmt.Errorf("resolving output path: %w", err)
 			}
-			// --dry-run creates nothing, not even the <output-dir>.lock sibling.
-			if flags.dryRun {
-				return runCollectionsBundle(cmd, flags, args[0], resolvedDir, outDir)
-			}
 			if err := validateOutputLockNamespace(outDir); err != nil {
 				return err
 			}
 			lockPaths, err := outputLockPathsForCanonicalTargets(collectionBundleOutputTargets(resolvedDir))
 			if err != nil {
 				return fmt.Errorf("resolving bundle output locks: %w", err)
+			}
+			// --dry-run creates nothing, not even the <output-dir>.lock sibling.
+			if flags.dryRun {
+				return runCollectionsBundle(cmd, flags, args[0], resolvedDir, outDir)
 			}
 			return withPathWriterLock(cmd, lockPaths[0], "collections bundle", func() error {
 				// Preserve the package directory's mode instead of letting
@@ -158,14 +158,9 @@ func openCollectionBundleStore(cmd *cobra.Command, flags *rootFlags, collectionK
 	if db == nil {
 		return nil, errUnsyncedStoreFor(cmd, flags)
 	}
-	itemCount, err := db.Count("items")
-	if err != nil {
+	if err := requireItemsMirrorPass(cmd, flags, db, "collections bundle", "collection bundles"); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("checking local item store: %w", err)
-	}
-	if itemCount == 0 {
-		_ = db.Close()
-		return nil, errUnsyncedStoreFor(cmd, flags)
+		return nil, err
 	}
 	if err := verifyMirrorCollectionExists(cmd.Context(), db, collectionKey); err != nil {
 		_ = db.Close()
@@ -232,7 +227,7 @@ func writeCollectionBundle(ctx context.Context, db *store.Store, collKey, outDir
 	if err != nil {
 		return collectionBundleManifest{}, fmt.Errorf("reading collection annotations: %w", err)
 	}
-	ftByItem, err := fulltextByParentItemWithErr(ctx, db)
+	ftByItem, err := fulltextByParentItemWithErr(ctx, db, keys, 8000)
 	if err != nil {
 		return collectionBundleManifest{}, fmt.Errorf("reading collection fulltext: %w", err)
 	}
@@ -275,6 +270,9 @@ func writeCollectionBundle(ctx context.Context, db *store.Store, collKey, outDir
 		result.Files = append(result.Files, file.name)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return collectionBundleManifest{}, err
+	}
 	if dryRun {
 		// Validate every target exactly as publication would, so the preview
 		// refuses what the real run refuses, but create nothing.

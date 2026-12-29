@@ -81,9 +81,9 @@ func positionalSpecs(cmd *cobra.Command) []positionalSpec {
 	for _, m := range usePositionalRE.FindAllStringSubmatch(use, -1) {
 		spec := positionalSpec{kind: useTokenKinds[m[1]], variadic: m[2] != ""}
 		if m[1] == "key" && cmd.Name() == "open" {
-			// `items open <key>` takes a collection key under --type collection.
+			// `items open <key>` takes a collection key under --target collection.
 			spec.kind = "item"
-			if f := cmd.Flags().Lookup("type"); f != nil && f.Value.String() == "collection" {
+			if f := cmd.Flags().Lookup("target"); f != nil && f.Value.String() == "collection" {
 				spec.kind = "collection"
 			}
 		}

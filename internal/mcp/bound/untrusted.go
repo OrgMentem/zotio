@@ -109,10 +109,13 @@ func LibraryTextCapture(prefix string, total int64, budget int) string {
 	out := TextCapture(prefix, total)
 
 	if jsonOutput {
+		// JSON permits raw DEL. Replacing it with U+FFFD costs two more
+		// bytes per occurrence, so check the size after neutralization.
+		out = NeutralizeControls(out)
 		if len(out) > budget {
-			out = textCapturePreview(prefix, total)
+			return NeutralizeControls(textCapturePreview(prefix, total))
 		}
-		return NeutralizeControls(out)
+		return out
 	}
 
 	framed := UntrustedBlock(out)
@@ -202,11 +205,7 @@ func shortenLongRows(items []json.RawMessage) []json.RawMessage {
 
 func boundedLibraryListEnvelope(items []json.RawMessage, originalBytes int) []byte {
 	total := len(items)
-	// The envelope around the rows needs a part of the budget too.
-	tooLarge := originalBytes > MaxBytes-1000
-	if tooLarge {
-		items = shortenLongRows(items[:min(total, MaxItems)])
-	}
+	tooLarge := false
 	build := func(subset []json.RawMessage) any {
 		out := map[string]any{
 			"_zotio_provenance": json.RawMessage(libraryJSONProvenance),
@@ -218,9 +217,20 @@ func boundedLibraryListEnvelope(items []json.RawMessage, originalBytes int) []by
 			out["returned_count"] = len(subset)
 			out["original_bytes"] = originalBytes
 			out["max_bytes"] = MaxBytes
-			out["note"] = endpointListNote
+			out["note"] = jsonResultNote
 		}
 		return out
+	}
+	// Near the limit, measure the actual envelope. Reserving a fixed
+	// allowance can mark a complete response truncated or cut rows that fit.
+	if originalBytes > MaxBytes-1000 {
+		if total <= MaxItems && originalBytes <= MaxBytes {
+			if encoded, err := json.Marshal(build(items)); err == nil && len(encoded) <= MaxBytes {
+				return encoded
+			}
+		}
+		tooLarge = true
+		items = shortenLongRows(items[:min(total, MaxItems)])
 	}
 	return fitJSONItems(items, build)
 }
@@ -245,6 +255,11 @@ func boundedLibraryObject(object map[string]any, original []byte) (string, error
 	stringLimits := [...]int{maxPreviewBytes, 2000, 1000, 500, 250, 125, 64, 0}
 	for _, arrayLimit := range arrayLimits {
 		for _, stringLimit := range stringLimits {
+			if stringLimit == 0 && arrayLimit > 0 {
+				// Reduce the number of rows before erasing every identifier
+				// and every value in the preview.
+				continue
+			}
 			candidate, ok := truncateLibraryJSON(object, arrayLimit, stringLimit).(map[string]any)
 			if !ok {
 				continue

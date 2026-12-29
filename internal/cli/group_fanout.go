@@ -174,7 +174,7 @@ func fetchAccessibleGroups(flags *rootFlags, purpose string) (json.RawMessage, e
 	all := []json.RawMessage{}
 	total := -1 // Keep the last advertised total if a later page omits it.
 	var prev []byte
-	for start := 0; ; start += zoteroPageMax {
+	for start := 0; ; start = len(all) {
 		data, totalHeader, err := c.GetWithHeader("/groups", map[string]string{
 			"limit": strconv.Itoa(zoteroPageMax),
 			"start": strconv.Itoa(start),
@@ -185,9 +185,9 @@ func fetchAccessibleGroups(flags *rootFlags, purpose string) (json.RawMessage, e
 		if err := validateJSONReadBody(data, nil); err != nil {
 			return nil, err
 		}
-		var page []json.RawMessage
-		if err := json.Unmarshal(data, &page); err != nil {
-			return nil, fmt.Errorf("parsing groups response: %w", err)
+		page, err := decodeListPage[json.RawMessage](data, "groups listing")
+		if err != nil {
+			return nil, err
 		}
 		if len(page) > 0 && start > 0 && bytes.Equal(prev, data) {
 			return nil, apiErr(fmt.Errorf("the groups listing ignored start=%d and repeated a page; refusing to fan out over a partial group list", start))
@@ -199,6 +199,9 @@ func fetchAccessibleGroups(flags *rootFlags, purpose string) (json.RawMessage, e
 			return nil, apiErr(fmt.Errorf("the groups listing sent an %w; refusing to fan out over a partial group list", err))
 		}
 		if hasTotal {
+			if total >= 0 && total != pageTotal {
+				return nil, apiErr(fmt.Errorf("the groups listing changed Total-Results from %d to %d; run the command again", total, pageTotal))
+			}
 			total = pageTotal
 		}
 		switch {
@@ -234,15 +237,13 @@ func resolveFanoutLibraries(flags *rootFlags) ([]fanoutLibrary, error) {
 	}
 	var groups []map[string]any
 	if err := json.Unmarshal(data, &groups); err != nil {
-		return nil, fmt.Errorf("parsing groups response: %w", err)
+		return nil, apiErr(fmt.Errorf("parsing groups response: %w", err))
 	}
 	libs := make([]fanoutLibrary, 0, len(groups)+1)
 	libs = append(libs, fanoutLibrary{Type: "user", ID: userID, Name: personalLibraryName})
+	seen := make(map[string]bool, len(groups))
 	for _, g := range groups {
 		id := groupFieldString(g, "id")
-		if id == "" {
-			continue
-		}
 		// A group ID becomes both a URL path segment (/groups/<id>) and a file
 		// name (data-group-<id>.db), so it is validated here rather than
 		// trusted: a server that answered with "all", "..", or a path
@@ -250,9 +251,13 @@ func resolveFanoutLibraries(flags *rootFlags) ([]fanoutLibrary, error) {
 		// away from, or point the mirror outside the data directory. Refusing
 		// the run is the only safe answer — skipping the entry would silently
 		// report fewer libraries than the account has.
-		if !isAllDigits(id) {
-			return nil, apiErr(fmt.Errorf("the groups response contains a non-numeric group ID %q; a Zotero group ID is always numeric, and this one would be used as both a URL segment and a database file name", id))
+		if id == "" || canonicalGroupID(id) != id {
+			return nil, apiErr(fmt.Errorf("the groups response contains an invalid group ID %q; expected a positive numeric ID in plain digits", id))
 		}
+		if seen[id] {
+			return nil, apiErr(fmt.Errorf("the groups listing repeated ID %s; refusing to fan out over a partial group list", id))
+		}
+		seen[id] = true
 		libs = append(libs, fanoutLibrary{Type: "group", ID: id, Name: groupFieldString(g, "name")})
 	}
 	return libs, nil
@@ -705,9 +710,14 @@ func runGroupFanout(cmd *cobra.Command, args []string, flags *rootFlags, run fun
 	failures := make([]error, 0, len(libs))
 	jsonPayloads, textPayloads := 0, 0
 
+	ctx := commandContext(cmd)
 	for _, lib := range libs {
-		outcome := runFanoutLibrary(cmd, args, flags, lib, run)
-		outcome.err = interruptedErr(cmd.Context(), outcome.err)
+		// Keep a block for every library, but start no more work after a stop.
+		outcome := fanoutRun{err: ctx.Err()}
+		if outcome.err == nil {
+			outcome = runFanoutLibrary(cmd, args, flags, lib, run)
+		}
+		outcome.err = interruptedErr(ctx, outcome.err)
 		block := fanoutLibraryResult{Library: lib, Status: "ok", Store: outcome.store}
 		payload := bytes.TrimSpace(outcome.payload)
 		// Retained, not copied: runFanoutLibrary gives each library its own

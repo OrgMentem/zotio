@@ -33,7 +33,21 @@ func sortAnnotationsByPosition(anns []annotationSummary) {
 				return pa - pb
 			}
 		}
-		return strings.Compare(a.DateAdded, b.DateAdded)
+		if a.DateAdded == b.DateAdded {
+			return 0
+		}
+		ta, errA := parseZoteroTime(a.DateAdded)
+		tb, errB := parseZoteroTime(b.DateAdded)
+		switch {
+		case errA == nil && errB == nil:
+			return ta.Compare(tb)
+		case errA == nil:
+			return -1
+		case errB == nil:
+			return 1
+		default:
+			return strings.Compare(a.DateAdded, b.DateAdded)
+		}
 	})
 }
 

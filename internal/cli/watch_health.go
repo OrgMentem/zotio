@@ -206,7 +206,7 @@ func (m *watchHealthMonitor) run(ctx context.Context, cmd *cobra.Command, cycleA
 		}
 	} else {
 		for _, f := range report.Findings {
-			if watchHealthFindingIsNew(f, m.previous) {
+			if watchHealthFindingIsNew(f, m.previous) || (m.webhook == "" && m.preprints.unreported(f)) {
 				printNew(f)
 			}
 		}

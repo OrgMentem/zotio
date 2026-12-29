@@ -119,14 +119,10 @@ tag. --limit caps the groups shown (0 = no limit).`,
 
 				switch {
 				case groupBy != "":
-					rows, err = analyticsGroupRows(db, resourceKind, itemType, groupBy, limit)
+					rows, err = analyticsGroupRows(cmd.Context(), db, resourceKind, itemType, groupBy, limit)
 					if err != nil {
 						return err
 					}
-					// analyticsGroupRows refuses a scope that does not resolve to
-					// items, so a successful call fixes the resource type. Resolving
-					// the scope again here would list and JSON-decode the whole
-					// items mirror a second time for one string.
 					prov = localProvenance(db, "items", "local_only")
 					prov.GroupBy = groupBy
 					humanMode = "group"
@@ -138,30 +134,21 @@ tag. --limit caps the groups shown (0 = no limit).`,
 					prov = localProvenance(db, "analytics", "local_only")
 					humanMode = "status"
 				default:
-					rows, err = analyticsTypeRows(db, resourceKind, itemType)
+					rows, err = analyticsTypeRows(cmd.Context(), db, resourceKind, itemType)
 					if err != nil {
 						return err
 					}
-					// The row already carries the resolved resource type, so
-					// read it back instead of resolving the scope a second
-					// time over the whole items mirror.
-					reported := reportedType
-					if len(rows) == 1 {
-						if rt, ok := rows[0]["resource_type"].(string); ok && rt != "" {
-							reported = rt
-						}
-					}
-					prov = localProvenance(db, reported, "local_only")
+					prov = localProvenance(db, reportedType, "local_only")
 					humanMode = "type"
 				}
 			}
 
+			if flags.quiet {
+				return nil
+			}
 			data, err := json.Marshal(rows)
 			if err != nil {
 				return err
-			}
-			if flags.quiet {
-				return nil
 			}
 			printProvenance(cmd, len(rows), prov)
 			if wantsJSONEnvelope(cmd.OutOrStdout(), flags) {
@@ -216,12 +203,6 @@ tag. --limit caps the groups shown (0 = no limit).`,
 	return cmd
 }
 
-type analyticsScope struct {
-	resourceType string
-	itemType     string
-	rows         []json.RawMessage
-}
-
 var analyticsResourceKinds = map[string]bool{
 	"collections": true, "items": true, "items-trash": true,
 	"schema": true, "schema-creator-fields": true, "schema-item-fields": true,
@@ -243,56 +224,14 @@ var analyticsItemTypes = map[string]bool{
 	"note": true, "annotation": true, "preprint": true, "dataset": true,
 }
 
-// analyticsRows lists one resource kind. An item just trashed through zotio keeps
-// its live row until the next sync, and must not be counted with it.
-func analyticsRows(db *store.Store, kind string) ([]json.RawMessage, error) {
-	if kind == "items" {
-		return db.QueryItemsContext(context.Background(), store.ItemQuery{})
-	}
-	return db.List(kind, 0)
-}
-
-func analyticsScopeForType(db *store.Store, kind, itemType string) (analyticsScope, error) {
+// Counts and groups must see the same live items. Match groupByFieldValue's
+// nested-then-flat precedence even for rows with an incomplete data envelope.
+func analyticsItemsSQL(itemType string) (string, []any) {
+	query := ` FROM resources r WHERE r.resource_type = 'items' AND ` + store.ItemNotTrashedSQL("r")
 	if itemType == "" {
-		status, err := db.Status()
-		if err != nil {
-			return analyticsScope{}, fmt.Errorf("getting resource status: %w", err)
-		}
-		if store.IsInternalResourceType(kind) || (!analyticsResourceKinds[kind] && status[kind] == 0) {
-			return analyticsScope{}, unknownAnalyticsTypeErr(kind)
-		}
-		rows, err := analyticsRows(db, kind)
-		if err != nil {
-			return analyticsScope{}, fmt.Errorf("listing %s: %w", kind, err)
-		}
-		return analyticsScope{resourceType: kind, rows: rows}, nil
+		return query, nil
 	}
-
-	// Item types are a view over the items mirror, not resource_type values.
-	requested := itemType
-	rows, err := analyticsRows(db, "items")
-	if err != nil {
-		return analyticsScope{}, fmt.Errorf("listing items: %w", err)
-	}
-	matched := make([]json.RawMessage, 0)
-	observed := false
-	for _, raw := range rows {
-		var obj map[string]any
-		if json.Unmarshal(raw, &obj) != nil {
-			continue
-		}
-		itemType := groupByFieldValue(obj, "itemType")
-		if itemType != groupByUnsetSentinel {
-			if itemType == requested {
-				observed = true
-				matched = append(matched, raw)
-			}
-		}
-	}
-	if !analyticsItemTypes[requested] && !observed {
-		return analyticsScope{}, unknownAnalyticsItemTypeErr(requested)
-	}
-	return analyticsScope{resourceType: "items", itemType: requested, rows: matched}, nil
+	return query + ` AND COALESCE(json_extract(r.data, '$.data.itemType'), json_extract(r.data, '$.itemType')) = ?`, []any{itemType}
 }
 
 // unknownAnalyticsTypeErr is a usage error that names every accepted --type
@@ -326,28 +265,40 @@ func validateAnalyticsGroupBy(field string) error {
 	}
 }
 
-func analyticsGroupRows(db *store.Store, kind, itemType, field string, limit int) ([]map[string]any, error) {
-	scope, err := analyticsScopeForType(db, kind, itemType)
+func analyticsGroupRows(ctx context.Context, db *store.Store, kind, itemType, field string, limit int) ([]map[string]any, error) {
+	if kind != "items" && itemType == "" {
+		return nil, usageErr(fmt.Errorf("--group-by applies to Zotero items, not resource kind %q", kind))
+	}
+	query, args := analyticsItemsSQL(itemType)
+	items, err := db.QueryContext(ctx, "SELECT r.data"+query, args...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("listing items: %w", err)
 	}
-	if scope.resourceType != "items" {
-		return nil, fmt.Errorf("--group-by applies to Zotero items, not resource kind %q", scope.resourceType)
-	}
+	defer items.Close()
 
 	counts := make(map[string]int)
-	for _, item := range scope.rows {
+	for items.Next() {
+		var item []byte
+		if err := items.Scan(&item); err != nil {
+			return nil, err
+		}
 		var obj map[string]any
 		if err := json.Unmarshal(item, &obj); err != nil {
-			continue
+			return nil, fmt.Errorf("reading item for analytics: %w", err)
 		}
+		// A paper can have thousands of authors. Count each once, including
+		// anyone also listed as editor, without a scan per name.
 		values := analyticsGroupValues(obj, field)
-		for i, value := range values {
-			// One item counts once, also when a person is its author and editor.
-			if !slices.Contains(values[:i], value) {
-				counts[value]++
-			}
+		slices.Sort(values)
+		for _, value := range slices.Compact(values) {
+			counts[value]++
 		}
+	}
+	if err := items.Err(); err != nil {
+		return nil, err
+	}
+	if itemType != "" && !analyticsItemTypes[itemType] && len(counts) == 0 {
+		return nil, unknownAnalyticsItemTypeErr(itemType)
 	}
 
 	type kv struct {
@@ -395,18 +346,33 @@ func analyticsStatusRows(db *store.Store) ([]map[string]any, error) {
 	return rows, nil
 }
 
-func analyticsTypeRows(db *store.Store, kind, itemType string) ([]map[string]any, error) {
-	scope, err := analyticsScopeForType(db, kind, itemType)
-	if err != nil {
-		return nil, err
+func analyticsTypeRows(ctx context.Context, db *store.Store, kind, itemType string) ([]map[string]any, error) {
+	// A count must not load every payload (notably all synced PDF text).
+	var count int
+	if kind == "items" || itemType != "" {
+		kind = "items"
+		query, args := analyticsItemsSQL(itemType)
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*)"+query, args...).Scan(&count); err != nil {
+			return nil, fmt.Errorf("counting items: %w", err)
+		}
+		if itemType != "" && !analyticsItemTypes[itemType] && count == 0 {
+			return nil, unknownAnalyticsItemTypeErr(itemType)
+		}
+	} else {
+		var err error
+		count, err = db.CountContext(ctx, kind)
+		if err != nil {
+			return nil, fmt.Errorf("counting %s: %w", kind, err)
+		}
+		if store.IsInternalResourceType(kind) || (!analyticsResourceKinds[kind] && count == 0) {
+			return nil, unknownAnalyticsTypeErr(kind)
+		}
 	}
-	row := map[string]any{"resource_type": scope.resourceType, "count": len(scope.rows)}
-	if scope.itemType != "" {
-		row["item_type"] = scope.itemType
+	row := map[string]any{"resource_type": kind, "count": count}
+	if itemType != "" {
+		row["item_type"] = itemType
 	}
-	rows := make([]map[string]any, 0, 1)
-	rows = append(rows, row)
-	return rows, nil
+	return []map[string]any{row}, nil
 }
 
 func analyticsGroupValues(obj map[string]any, field string) []string {

@@ -43,6 +43,14 @@ func RegisterOrchestration(s *server.MCPServer, rootFactory func() *cobra.Comman
 func commandSearchHandler(rootFactory func() *cobra.Command) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
 		args := req.GetArguments()
+		if err := RefuseUnknownArguments("command_search", args, "name", "query"); err != nil {
+			return mcplib.NewToolResultError(err.Error()), nil
+		}
+		for _, key := range []string{"name", "query"} {
+			if _, ok := args[key].(string); !ok && args[key] != nil {
+				return mcplib.NewToolResultError("command_search " + key + " must be a string"), nil
+			}
+		}
 		if name, ok := args["name"].(string); ok && name != "" {
 			root, err := orchestrationRoot(ctx, rootFactory)
 			if err != nil {
@@ -106,6 +114,9 @@ func commandSearchHandler(rootFactory func() *cobra.Command) server.ToolHandlerF
 func RefuseUnknownArguments(tool string, args map[string]any, known ...string) error {
 	for _, name := range slices.Sorted(maps.Keys(args)) {
 		if args[name] != nil && !slices.Contains(known, name) {
+			if len(known) == 0 {
+				return fmt.Errorf("%s does not take arguments; got %q", tool, name)
+			}
 			return fmt.Errorf("%s does not take %q; it takes %s", tool, name, strings.Join(known, ", "))
 		}
 	}
@@ -137,9 +148,10 @@ func commandRunHandler(rootFactory func() *cobra.Command) server.ToolHandlerFunc
 			if !ok {
 				return mcplib.NewToolResultError("command_run flags must be an object"), nil
 			}
-			for key, value := range flags {
-				execArgs[key] = value
+			if flags["args"] != nil {
+				return mcplib.NewToolResultError("command_run does not take flags.args; pass args beside flags"), nil
 			}
+			maps.Copy(execArgs, flags)
 		}
 		// Pass args through untouched (including non-string values) so the shared
 		// validateMirrorArguments guard refuses malformed positionals with a
@@ -257,6 +269,7 @@ func orchestrationRoot(ctx context.Context, rootFactory func() *cobra.Command) (
 		return nil, err
 	}
 	defer releaseMirroredSlot()
+	defer cli.SnapshotGlobals()()
 	return rootFactory(), nil
 }
 

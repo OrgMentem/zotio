@@ -24,7 +24,7 @@ func TestSearchItemsWalkRestartsWhenTheResultMoves(t *testing.T) {
 		all = append(all, fmt.Sprintf("K%03d", i))
 	}
 	serve := func(moves int) http.HandlerFunc {
-		version := 10
+		version := 0 // Zotero 10 starts here, before the first local change.
 		return func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			defer mu.Unlock()

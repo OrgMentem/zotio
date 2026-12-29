@@ -5,8 +5,10 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -41,6 +43,7 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 			// pre-escaping here would double-encode it.
 			path := replacePathParam("/items/{itemKey}", "itemKey", args[0])
 			var body map[string]any
+			var suppliedVersion int
 			if stdinBody {
 				var ignored []string
 				for _, name := range []string{"title", "abstract-note", "tags", "collections", "extra"} {
@@ -59,7 +62,22 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 				if err := json.Unmarshal(stdinData, &jsonBody); err != nil {
 					return usageErr(fmt.Errorf("parsing stdin JSON: %w", err))
 				}
+				if jsonBody == nil {
+					return usageErr(fmt.Errorf("--stdin must contain a JSON object of item fields"))
+				}
 				body = jsonBody
+				if _, supplied := body["version"]; supplied {
+					// Accept 3.0 and 3e0, but never round a fractional guard to 3.
+					var raw map[string]json.RawMessage
+					if err := json.Unmarshal(stdinData, &raw); err != nil {
+						return usageErr(fmt.Errorf("parsing stdin JSON: %w", err))
+					}
+					version, ok := new(big.Rat).SetString(string(raw["version"]))
+					if !ok || version.Sign() <= 0 || !version.IsInt() || version.Num().BitLen() >= strconv.IntSize {
+						return usageErr(fmt.Errorf("version must be a positive integer"))
+					}
+					suppliedVersion = int(version.Num().Int64())
+				}
 			} else {
 				body = map[string]any{}
 				// Changed, not != "": an explicit empty value is how an operator
@@ -95,7 +113,7 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 				}
 			}
 
-			if err := trimBodyTags(body); err != nil {
+			if err := validateItemLists(body, "items.update"); err != nil {
 				return err
 			}
 
@@ -151,8 +169,8 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 				}
 			}
 			expectedVersion := max(readVersion, 0)
-			if v, hasVersion := body["version"]; hasVersion {
-				expectedVersion = mutationExpectedVersion(v)
+			if suppliedVersion > 0 {
+				expectedVersion = suppliedVersion
 			}
 
 			// version is the write precondition, not a field to write.
@@ -188,19 +206,41 @@ func newItemsUpdateCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-// trimBodyTags trims the tag names an update body writes, as the server will,
-// so the plan, journal and mirror hold the names that are stored. The server
-// drops a blank name, so one is refused.
-func trimBodyTags(body map[string]any) error {
-	tags, _ := body["tags"].([]any)
-	for _, raw := range tags {
-		tag, _ := raw.(map[string]any)
-		name, ok := tag["tag"].(string)
-		if !ok {
-			continue
+// validateItemLists rejects values that the connector would silently ignore.
+// Preserve the payload hashed for write-token replay: items new kept both
+// tag forms verbatim, and items create trimmed only object tags.
+func validateItemLists(body map[string]any, operation string) error {
+	for _, field := range []string{"tags", "collections"} {
+		if value, supplied := body[field]; supplied {
+			if _, ok := value.([]any); !ok {
+				return usageErr(fmt.Errorf("%s must be a JSON array; pass [] to clear the list", field))
+			}
 		}
-		if tag["tag"] = trimTagName(name); tag["tag"] == "" {
+	}
+	collections, _ := body["collections"].([]any)
+	for _, raw := range collections {
+		if key, _ := raw.(string); strings.TrimSpace(key) == "" {
+			return usageErr(fmt.Errorf("collections must contain non-empty collection keys"))
+		}
+	}
+	tags, _ := body["tags"].([]any)
+	for i, raw := range tags {
+		tag, _ := raw.(map[string]any)
+		name, ok := raw.(string)
+		if !ok {
+			name, ok = tag["tag"].(string)
+			if !ok {
+				return usageErr(fmt.Errorf("tags[%d] must be a string or an object with a string tag", i))
+			}
+		}
+		name = trimTagName(name)
+		if name == "" {
 			return usageErr(fmt.Errorf("tag must not be blank"))
+		}
+		if tag != nil && operation != "items.new" {
+			tag["tag"] = name
+		} else if operation == "items.update" {
+			tags[i] = name
 		}
 	}
 	return nil

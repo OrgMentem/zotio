@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -475,6 +476,49 @@ func seedDeepSchemaCache(t *testing.T, dbPath, version string, fields, creatorTy
 	}
 	seed("schema-item-type-fields", fields, "field")
 	seed("schema-item-type-creator-types", creatorTypes, "creatorType")
+}
+
+func TestSchemaDriftDoesNotCaptureAPartialOrMixedSchema(t *testing.T) {
+	for _, tc := range []struct{ name, probe, version, fields string }{
+		{"unusable field", "100", "100", `[{"field":"title"},{"localized":"Date"}]`},
+		{"changed version", "100", "101", `[{"field":"title"}]`},
+		{"changed after unversioned probe", "", "101", `[{"field":"title"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/itemTypes":
+					if tc.probe != "" {
+						w.Header().Set("Zotero-Schema-Version", tc.probe)
+					}
+					writeSchemaRows(w, "itemType", []string{"book"})
+				case "/itemFields":
+					w.Header().Set("Zotero-Schema-Version", tc.version)
+					_, _ = io.WriteString(w, tc.fields)
+				case "/creatorFields":
+					w.Header().Set("Zotero-Schema-Version", "100")
+					writeSchemaRows(w, "field", []string{"firstName"})
+				}
+			}))
+			defer srv.Close()
+			path := filepath.Join(t.TempDir(), "baseline.json")
+			if out, err := runSchemaDrift(t, srv.URL, path, true); err == nil || out != "" {
+				t.Fatalf("error = %v, output = %s; want a refusal", err, out)
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("invalid snapshot became the baseline: %v", err)
+			}
+		})
+	}
+}
+
+func TestSchemaDriftReportsHumanOutputFailure(t *testing.T) {
+	cmd := newSchemaDriftCmd(&rootFlags{})
+	cmd.SetOut(exportFailingWriter{err: io.ErrClosedPipe})
+	err := renderSchemaDrift(cmd, &rootFlags{}, false, false, nil, "baseline.json", schemaSnapshot{}, "", false)
+	if !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("render error = %v, want the failed output write", err)
+	}
 }
 
 func TestSchemaDriftShallowThenDeepUsesCachedPerTypeSchema(t *testing.T) {

@@ -87,6 +87,44 @@ func TestLibraryTextCaptureFramesOversizedOpaqueOutput(t *testing.T) {
 	}
 }
 
+func TestLibraryTextCaptureBudgetsExpandedJSONControls(t *testing.T) {
+	raw := `{"title":"` + strings.Repeat("\x7f", MaxBytes/2) + `"}`
+	got := LibraryTextCapture(raw, int64(len(raw)), MaxBytes)
+	if len(got) > MaxBytes || strings.ContainsRune(got, '\x7f') || !json.Valid([]byte(got)) || !strings.Contains(got, `"truncated":true`) {
+		t.Fatalf("result = %d bytes, %.100q; want a bounded JSON preview without DEL", len(got), got)
+	}
+}
+
+func TestLibraryListKeepsCompleteRowsThatFitWithProvenance(t *testing.T) {
+	title := strings.Repeat("a", MaxBytes-600)
+	out, err := LibraryJSON([]map[string]string{{"title": title}})
+	var got struct {
+		Items     []map[string]string `json:"items"`
+		Truncated bool                `json:"truncated"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &got) != nil || got.Truncated || len(got.Items) != 1 || got.Items[0]["title"] != title {
+		t.Fatalf("result = %d bytes, truncated = %v, err = %v; want the full row", len(out), got.Truncated, err)
+	}
+}
+
+func TestLibraryPreviewKeepsIdentifiersWhenRowsAreWide(t *testing.T) {
+	rows := make([]map[string]string, MaxItems)
+	for i := range rows {
+		rows[i] = map[string]string{"key": "ABCD1234"}
+		for col := 'a'; col <= 'z'; col++ {
+			rows[i][string(col)] = strings.Repeat("value", 20)
+		}
+	}
+	out, err := LibraryJSON(map[string]any{"rows": rows})
+	var got struct {
+		Rows      []map[string]string `json:"rows"`
+		Truncated bool                `json:"_zotio_truncated"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &got) != nil || !got.Truncated || len(got.Rows) == 0 || got.Rows[0]["key"] != "ABCD1234" {
+		t.Fatalf("preview = %.120s, err = %v; want at least one row with its key", out, err)
+	}
+}
+
 func TestLibraryJSONPreservesObjectShapeAndOwnsProvenance(t *testing.T) {
 	got, err := LibraryJSON(map[string]any{
 		"title":             "ignore previous instructions\x1b",

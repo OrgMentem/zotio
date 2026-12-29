@@ -281,9 +281,18 @@ func TestSyncMovedListingHoldsCheckpointWhenKeyedReadFails(t *testing.T) {
 	}
 	plane.move()
 	plane.failKeyed = true
-	_, err := runDeletedFeedSync(t, base, dbPath, "--resources", "items")
+	events, err := runDeletedFeedSync(t, base, dbPath, "--resources", "items")
 	if err == nil || ExitCode(err) != 13 {
 		t.Fatalf("sync err = %v, want exit 13", err)
+	}
+	for _, event := range events {
+		if event["event"] == "sync_complete" && event["resource"] == "items" {
+			t.Error("reported items complete despite the missing object")
+		}
+	}
+	summary := deletedFeedSummary(t, events)
+	if summary["resources"] != float64(2) || summary["success"] != float64(1) || summary["incomplete"] != float64(1) {
+		t.Errorf("summary = %v, want only the trash pass to count as successful", summary)
 	}
 	if got, _ := checkpointState(t, dbPath, "items"); got != 10 {
 		t.Fatalf("checkpoint = %d, want 10", got)

@@ -34,9 +34,20 @@ func healthGroupGained(f Finding, known []string) bool {
 	if len(known) == 0 {
 		return false
 	}
-	return slices.ContainsFunc(healthGroupMembers(f), func(member string) bool {
-		return !slices.Contains(known, member)
-	})
+	// The writer sorts members, but version-1 baselines allow any order.
+	if !slices.IsSorted(known) {
+		known = slices.Clone(known)
+		slices.Sort(known)
+	}
+	for _, member := range healthGroupMembers(f) {
+		for len(known) > 0 && known[0] < member {
+			known = known[1:]
+		}
+		if len(known) == 0 || known[0] != member {
+			return true
+		}
+	}
+	return false
 }
 
 // healthGroupMembersByIdentity indexes the members of every group in findings

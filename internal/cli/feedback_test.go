@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -15,12 +16,77 @@ import (
 	"time"
 )
 
-func TestFeedbackListReportsCorruptJournalLines(t *testing.T) {
+func TestFeedbackListDoesNotCreateStateDirectory(t *testing.T) {
+	home := useWriterLockTestHome(t)
+	cmd := newFeedbackListCmd(&rootFlags{asJSON: true})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{})
+	if err := cmd.Execute(); err != nil || strings.TrimSpace(out.String()) != "[]" {
+		t.Fatalf("empty feedback list = %q, %v", out.String(), err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".zotio")); !os.IsNotExist(err) {
+		t.Fatalf("listing feedback created state: %v", err)
+	}
+}
+
+func TestFeedbackDryRunWithoutEndpointStaysLocal(t *testing.T) {
 	useWriterLockTestHome(t)
+	t.Setenv("ZOTERO_FEEDBACK_AUTO_SEND", "true")
+	t.Setenv("ZOTERO_FEEDBACK_ENDPOINT", "")
+	out, _, err := fbRunFeedback(t, "--json", "--dry-run", "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal([]byte(out), &result); err != nil || result["would_send"] != false {
+		t.Fatalf("dry run without an endpoint = %s, want would_send false", out)
+	}
+}
+
+func TestFeedbackDiscoveryStopsOnAgentContextCancellation(t *testing.T) {
+	useWriterLockTestHome(t)
+	t.Setenv("ZOTERO_FEEDBACK_ENDPOINT", "https://feedback.example.test/hook")
+	old := publicOutboundIPLookup
+	t.Cleanup(func() { publicOutboundIPLookup = old })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	publicOutboundIPLookup = func(context.Context, string) ([]string, error) {
+		cancel()
+		return []string{"93.184.216.34"}, nil
+	}
+	root := RootCmd()
+	root.SetContext(ctx)
+	if buildAgentContext(root).FeedbackEndpointConfigured || ctx.Err() == nil {
+		t.Fatal("agent-context did not stop the feedback lookup on cancellation")
+	}
+}
+
+func TestFeedbackCancellationStopsUpstreamSend(t *testing.T) {
+	recv := fbNewFeedbackReceiver(t, http.StatusOK)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := postFeedback(ctx, recv.srv.URL, FeedbackEntry{Text: "do not send"})
+	if !errors.Is(err, context.Canceled) || len(recv.received()) != 0 {
+		t.Fatalf("cancelled send = %v, received %d requests", err, len(recv.received()))
+	}
+}
+
+func feedbackTestLedger(t *testing.T) string {
+	t.Helper()
 	path, err := feedbackFilePath()
 	if err != nil {
-		t.Fatalf("feedbackFilePath: %v", err)
+		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestFeedbackListReportsCorruptJournalLines(t *testing.T) {
+	useWriterLockTestHome(t)
+	path := feedbackTestLedger(t)
 	valid := FeedbackEntry{
 		Text:      "useful feedback",
 		CLI:       "zotio",
@@ -134,7 +200,7 @@ func TestPostFeedbackStatusHandling(t *testing.T) {
 		oldTransport := http.DefaultTransport
 		http.DefaultTransport = srv.Client().Transport
 		t.Cleanup(func() { http.DefaultTransport = oldTransport })
-		return postFeedback(url, FeedbackEntry{Text: "hello"})
+		return postFeedback(t.Context(), url, FeedbackEntry{Text: "hello"})
 	})
 }
 
@@ -175,10 +241,7 @@ func TestFeedbackTruncationKeepsRunesWhole(t *testing.T) {
 
 func TestAppendFeedbackQuarantinesTornTail(t *testing.T) {
 	useWriterLockTestHome(t)
-	path, err := feedbackFilePath()
-	if err != nil {
-		t.Fatalf("feedbackFilePath: %v", err)
-	}
+	path := feedbackTestLedger(t)
 	first, err := json.Marshal(FeedbackEntry{Text: "first", CLI: "zotio", Version: "test"})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -216,10 +279,7 @@ func TestAppendFeedbackQuarantinesTornTail(t *testing.T) {
 
 func TestAppendFeedbackTerminatesCompleteFinalLine(t *testing.T) {
 	useWriterLockTestHome(t)
-	path, err := feedbackFilePath()
-	if err != nil {
-		t.Fatalf("feedbackFilePath: %v", err)
-	}
+	path := feedbackTestLedger(t)
 	first, err := json.Marshal(FeedbackEntry{Text: "first", CLI: "zotio", Version: "test"})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -246,10 +306,7 @@ func TestAppendFeedbackTerminatesCompleteFinalLine(t *testing.T) {
 
 func TestAppendFeedbackSyncsSidecarDirBeforeTruncating(t *testing.T) {
 	useWriterLockTestHome(t)
-	path, err := feedbackFilePath()
-	if err != nil {
-		t.Fatalf("feedbackFilePath: %v", err)
-	}
+	path := feedbackTestLedger(t)
 	const fragment = `{"text":"torn`
 	if err := os.WriteFile(path, []byte(fragment), 0o600); err != nil {
 		t.Fatalf("seed ledger: %v", err)

@@ -663,7 +663,7 @@ func TestAuditsSkipJustTrashedItems(t *testing.T) {
 		}
 	}
 
-	authors, err := queryItemAuthorsScoped(db, "", "", scopeSelection{}, 0)
+	authors, err := queryItemAuthorsScoped(ctx, db, "", "", scopeSelection{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,15 @@ import (
 	"zotio/internal/store"
 )
 
+func TestSyncCancelledBaselineCheckDoesNotReportMissingMirror(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := checkSinceVersionBaseline(ctx, filepath.Join(t.TempDir(), "absent.db"), "plane", []string{"items"}, 10)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("baseline check: %v, want cancellation", err)
+	}
+}
+
 // TestSyncBatchContextCancelledLeavesStoreConsistent asserts a cancelled sync
 // stops waiting on the SQLite write and leaves no half-written batch behind:
 // the rows the plane sent either all land or none do.

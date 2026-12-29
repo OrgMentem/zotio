@@ -164,6 +164,58 @@ func TestZoteroFieldsDocxFieldCodeSplitAcrossRuns(t *testing.T) {
 	}
 }
 
+func TestZoteroFieldsIgnoreOrdinaryWordReferences(t *testing.T) {
+	path := zfDocx(t, t.TempDir(), "refs.docx",
+		zfDocxSimple("REF ZOTERO_ITEM_COUNT"),
+		zfDocxField("REF ZOTERO_ITEM", 2),
+		zfDocxSimple("ADDIN ZOTERO_ITEM_COUNT"),
+		zfDocxField(zfCode(zfUser("AAAA1111")), 2))
+	got, _, err := parseManuscriptCitationOccurrences(path)
+	if err != nil || len(got) != 1 || got[0].ItemKey != "AAAA1111" || got[0].Line != 4 {
+		t.Fatalf("occurrences = %+v, err = %v; want only the citation at paragraph 4", got, err)
+	}
+}
+
+func TestZoteroFieldsDocxIgnoresDeletedAndMovedRuns(t *testing.T) {
+	moved := zfDocxField(zfCode(zfUser("AAAA1111")), 2)
+	path := zfDocx(t, t.TempDir(), "tracked.docx",
+		`<w:del>`+zfDocxSimple(zfCode(zfUser("BBBB2222")))+`</w:del>`,
+		`<w:moveFrom>`+moved+`</w:moveFrom>`,
+		`<w:moveTo>`+moved+`</w:moveTo>`)
+	got, _, err := parseManuscriptCitationOccurrences(path)
+	if err != nil || len(got) != 1 || got[0].ItemKey != "AAAA1111" || got[0].Line != 3 {
+		t.Fatalf("occurrences = %+v, err = %v; want only the destination", got, err)
+	}
+}
+
+func TestZoteroFieldsTruncatedNoteCannotPassGate(t *testing.T) {
+	home := bibcheckIsolatedHome(t)
+	zfSeed(t)
+	path := filepath.Join(home, "truncated.docx")
+	zfWriteZip(t, path, map[string]string{
+		"word/document.xml":  `<w:document ` + zfNSW + `><w:body><w:p/><w:p><w:r><w:footnoteReference w:id="2"/></w:r></w:p></w:body></w:document>`,
+		"word/footnotes.xml": `<w:footnotes ` + zfNSW + `><w:footnote w:id="2"><w:p><w:r><w:fldChar w:fldCharType="begin"/><w:instrText>ADDIN ZOTERO_ITEM CSL_CITATION {</w:instrText></w:r></w:p></w:footnote></w:footnotes>`,
+	})
+	report, _, err := runBibcheckJSON(t, path, "--fail-on-unknown")
+	if ExitCode(err) != 11 || report.Summary.Unknown != 1 || report.Keys[0].CiteKey != zoteroUnreadableKey {
+		t.Fatalf("report = %+v, err = %v; want unreadable note and exit 11", report, err)
+	}
+}
+
+func TestZoteroFieldsDoNotAliasLiteralCiteKeys(t *testing.T) {
+	items := []citekeyItem{{Key: "BBBB2222", CiteKey: "zotero:AAAA1111"}, {Key: "AAAA1111", CiteKey: "alpha"}}
+	occ := parseLatexCitationOccurrences("c.tex", `\cite{zotero:AAAA1111,zotero:BBBB2222}`)
+	occ = append(occ, zoteroFieldOccurrences("p.docx", zoteroRawField{code: zfCode(zfUser("AAAA1111")), para: 2}, "")...)
+	got := resolveManuscriptCitations(occ, items)
+	if !reflect.DeepEqual(got.ItemKeys, []string{"BBBB2222", "AAAA1111"}) || len(got.Unresolved) != 1 || got.Unresolved[0].Key.CiteKey != "zotero:BBBB2222" || got.Unresolved[0].Location.File != "c.tex" {
+		t.Fatalf("resolution = %+v; want the literal key, then the Word item, with only the missing literal unresolved", got)
+	}
+	cited := collectBibcheckCitedItems(occ, bibcheckCiteKeyResolver(items))
+	if len(cited) != 2 || cited[0].ItemKey != "BBBB2222" || cited[1].ItemKey != "AAAA1111" {
+		t.Fatalf("retraction targets = %+v; want separate items for the two formats", cited)
+	}
+}
+
 func TestZoteroFieldsDocxFootnoteCitedAtReference(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "notes.docx")
@@ -302,7 +354,7 @@ func TestZoteroFieldsBibcheckGatesOnUnreadableDocxFields(t *testing.T) {
 	zfSeed(t)
 	a := zfCode(zfUser("AAAA1111"))
 	truncated := `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>` + strings.NewReplacer("&", "&amp;", "<", "&lt;").Replace(zfCode(zfUser("BBBB2222"))) + `</w:instrText></w:r>`
-	for name, bad := range map[string]string{"truncated": truncated, "empty": zfDocxSimple(`ADDIN ZOTERO_ITEM CSL_CITATION {} RND1`)} {
+	for name, bad := range map[string]string{"truncated": truncated, "empty": zfDocxSimple(`ADDIN ZOTERO_ITEM CSL_CITATION {} RND1`), "marker": zfDocxSimple(`ADDIN ZOTERO_ITEM CSL_CIT`)} {
 		t.Run(name, func(t *testing.T) {
 			path := zfDocx(t, home, name+".docx", zfDocxField(a, 2), bad)
 			report, _, err := runBibcheckJSON(t, path, "--fail-on-unknown")

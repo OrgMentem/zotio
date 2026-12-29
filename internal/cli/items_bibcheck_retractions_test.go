@@ -58,7 +58,7 @@ func newBibcheckCrossrefStub(t *testing.T) *bibcheckCrossrefStub {
 		if !ok {
 			updatedBy = `[]`
 		}
-		_, _ = fmt.Fprintf(w, `{"message":{"updated-by":%s}}`, updatedBy)
+		_, _ = fmt.Fprintf(w, `{"message":{"DOI":%q,"updated-by":%s}}`, doi, updatedBy)
 	}))
 	t.Cleanup(srv.Close)
 	withBase(t, &crossrefRetractionBaseURL, srv.URL)

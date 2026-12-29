@@ -15,9 +15,8 @@ const (
 )
 
 const (
-	endpointListNote = "Typed MCP endpoint response was bounded for MCP output. Narrow the request with limit, offset, filters, search/sql, or a command-mirror tool with --agent/--compact/--select."
-	jsonResultNote   = "MCP JSON result exceeded the tool result budget. Narrow the request with limit, filters, search/sql, or --select/--compact where available."
-	textResultNote   = "MCP command output exceeded the tool result budget; preview is its start. A command that applied writes has applied them: do not run it again, read the outcome with `journal list` and `journal show`. Narrow a read with the command's own flags, such as limit or scope."
+	jsonResultNote = "The result exceeds the MCP output limit. Narrow the request with filters or a smaller limit, or use sql to select fewer fields."
+	textResultNote = "MCP command output exceeded the tool result budget; preview is its start. A command that applied writes has applied them: do not run it again, read the outcome with `journal list` and `journal show`. Narrow a read with the command's own flags, such as limit or scope."
 )
 
 // TextCapture renders command output that was captured under a retention cap.

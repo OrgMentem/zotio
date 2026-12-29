@@ -341,7 +341,7 @@ func TestImportPDFOnDuplicateCreatePreservesTodaysBehavior(t *testing.T) {
 	}}
 	f.children["NEW1"] = []map[string]any{{
 		"key":  "ATTNEW",
-		"data": map[string]any{"key": "ATTNEW", "itemType": "attachment", "contentType": "application/pdf"},
+		"data": map[string]any{"key": "ATTNEW", "itemType": "attachment", "parentItem": "NEW1", "contentType": "application/pdf"},
 	}}
 
 	dir := t.TempDir()
@@ -426,7 +426,7 @@ func TestImportPDFOpBackwardCompatibleForImportApplyRecognize(t *testing.T) {
 	}}
 	f.children["P1"] = []map[string]any{{
 		"key":  "A1",
-		"data": map[string]any{"key": "A1", "itemType": "attachment", "contentType": "application/pdf"},
+		"data": map[string]any{"key": "A1", "itemType": "attachment", "parentItem": "P1", "contentType": "application/pdf"},
 	}}
 
 	dir := t.TempDir()
@@ -459,7 +459,7 @@ func TestImportPDFCollectionFilesIntoResolvedKey(t *testing.T) {
 	}}
 	f.children["ITEM001"] = []map[string]any{{
 		"key":  "ATT001",
-		"data": map[string]any{"key": "ATT001", "itemType": "attachment", "contentType": "application/pdf"},
+		"data": map[string]any{"key": "ATT001", "itemType": "attachment", "parentItem": "ITEM001", "contentType": "application/pdf"},
 	}}
 	f.itemVersion["ITEM001"] = 4
 	f.collections["Existing"] = "COLKEY01"
@@ -515,7 +515,7 @@ func TestImportPDFCollectionCreatesMissingNamedCollection(t *testing.T) {
 	}}
 	f.children["ITEM002"] = []map[string]any{{
 		"key":  "ATT002",
-		"data": map[string]any{"key": "ATT002", "itemType": "attachment", "contentType": "application/pdf"},
+		"data": map[string]any{"key": "ATT002", "itemType": "attachment", "parentItem": "ITEM002", "contentType": "application/pdf"},
 	}}
 	f.itemVersion["ITEM002"] = 1
 

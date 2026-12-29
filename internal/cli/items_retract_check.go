@@ -53,7 +53,10 @@ type retractionCheckReport struct {
 }
 
 type crossrefRetractionResponse struct {
-	Message struct {
+	Status      string `json:"status"`
+	MessageType string `json:"message-type"`
+	Message     *struct {
+		DOI       string                 `json:"DOI"`
 		UpdatedBy []crossrefUpdateNotice `json:"updated-by"`
 	} `json:"message"`
 }
@@ -158,14 +161,13 @@ type retractionLookupCache interface {
 // keys set restricts the lookup to that cohort before any network request;
 // nil means the whole library.
 func runRetractionCheckCached(ctx context.Context, db localQueryStore, httpClient *http.Client, limit int, collection string, cache retractionLookupCache, keys map[string]bool) (retractionCheckReport, error) {
-	report := retractionCheckReport{Findings: []retractionCheckFinding{}}
 	queryLimit := limit
 	if keys != nil {
 		queryLimit = 0
 	}
 	rows, err := queryRetractionCheckItems(ctx, db, queryLimit, collection)
 	if err != nil {
-		return report, fmt.Errorf("querying DOI-bearing items: %w", err)
+		return retractionCheckReport{}, fmt.Errorf("querying DOI-bearing items: %w", err)
 	}
 	if keys != nil {
 		kept := rows[:0]
@@ -180,8 +182,17 @@ func runRetractionCheckCached(ctx context.Context, db localQueryStore, httpClien
 		}
 	}
 
+	return checkRetractionRows(ctx, rows, httpClient, cache)
+}
+
+// checkRetractionRows uses the same rows the caller selected for coverage.
+func checkRetractionRows(ctx context.Context, rows []map[string]any, httpClient *http.Client, cache retractionLookupCache) (retractionCheckReport, error) {
+	report := retractionCheckReport{Findings: []retractionCheckFinding{}}
 	calls := 0
 	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return report, err
+		}
 		key := sqlStringValue(row["key"])
 		title := sqlStringValue(row["title"])
 		doi := normalizeDOI(sqlStringValue(row["doi"]))
@@ -204,7 +215,11 @@ func runRetractionCheckCached(ctx context.Context, db localQueryStore, httpClien
 		report.Summary.Checked++
 
 		if !cached {
+			var err error
 			notices, registered, err = lookupCrossrefRetractionNotices(ctx, httpClient, doi)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return report, ctxErr
+			}
 			if err != nil {
 				report.Errors = append(report.Errors, retractionCheckError{ItemKey: key, DOI: doi, Error: err.Error()})
 				report.Summary.Errors = len(report.Errors)
@@ -292,14 +307,21 @@ func lookupCrossrefRetractionNotices(ctx context.Context, httpClient *http.Clien
 		return nil, false, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, false, fmt.Errorf("CrossRef lookup for DOI %s returned HTTP %d: %s", doi, resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, false, fmt.Errorf("CrossRef lookup for DOI %s returned HTTP %d: %s", doi, resp.StatusCode, preprintProviderBody(body))
 	}
 
 	var decoded crossrefRetractionResponse
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		return nil, false, fmt.Errorf("parsing CrossRef response for DOI %s: %w", doi, err)
 	}
-	return decoded.Message.UpdatedBy, true, nil
+	// A work may omit updated-by, but not its DOI. An alias can return
+	// the primary DOI, so the identifier need not equal the query.
+	if decoded.Message == nil || strings.TrimSpace(decoded.Message.DOI) == "" ||
+		(decoded.Status != "" && decoded.Status != "ok") || (decoded.MessageType != "" && decoded.MessageType != "work") {
+		return nil, false, fmt.Errorf("CrossRef returned no work for DOI %s", doi)
+	}
+	notices := slices.DeleteFunc(decoded.Message.UpdatedBy, func(n crossrefUpdateNotice) bool { return strings.TrimSpace(n.Type) == "" })
+	return notices, true, nil
 }
 
 // probeCrossrefRetractionAPI probes CrossRef separately so health skips loudly on network preconditions.

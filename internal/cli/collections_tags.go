@@ -20,7 +20,7 @@ func newCollectionsTagsCmd(flags *rootFlags) *cobra.Command {
 		Annotations: map[string]string{"zotio:endpoint": "collections.tags", "zotio:method": "GET", "zotio:path": "/collections/{collectionKey}/tags", "mcp:read-only": "true"},
 		Args:        cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateLimitFlag("--limit", flagLimit); err != nil {
+			if err := validateCollectionWindow(flagLimit, flagStart); err != nil {
 				return err
 			}
 			params, err := tagListParams(flagLimit, flagStart, flagQ, flagQMode)
@@ -31,7 +31,8 @@ func newCollectionsTagsCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := verifyCollectionExists(cmd.Context(), c, flags, args[0]); err != nil {
+			ctx, readFlags, err := verifyCollectionExists(cmd.Context(), c, flags, args[0])
+			if err != nil {
 				return err
 			}
 
@@ -43,8 +44,8 @@ func newCollectionsTagsCmd(flags *rootFlags) *cobra.Command {
 			if !isLocalZoteroAPI(c.Plane()) {
 				livePath = replacePathParam("/collections/{collectionKey}/items/tags", "collectionKey", args[0])
 			}
-			data, prov, err := resolveReadViaClient(cmd.Context(), c, flags, "collections", false, path, params, func() (json.RawMessage, error) {
-				return fetchTagList(cmd.Context(), c, livePath, params, flagQ, flagStart, flagLimit)
+			data, prov, err := resolveReadViaClient(ctx, c, readFlags, "collections", false, path, params, func() (json.RawMessage, error) {
+				return fetchTagList(ctx, c, livePath, params, flagQ, flagStart, flagLimit)
 			})
 			if err != nil {
 				return classifyAPIError(err, flags)

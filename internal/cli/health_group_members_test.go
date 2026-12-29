@@ -70,6 +70,16 @@ func TestHealthBaselineGroupIsNewOnlyWhenItGainsAMember(t *testing.T) {
 	}
 }
 
+func TestHealthGroupGainedAcceptsUnsortedBaselineMembers(t *testing.T) {
+	known := []string{"B", "A"}
+	if healthGroupGained(doiGroupFinding("A", "B")[0], known) {
+		t.Fatal("an unchanged duplicate group would trip --fail-on-new")
+	}
+	if !healthGroupGained(doiGroupFinding("A", "C")[0], known) {
+		t.Fatal("the new member C would pass --fail-on-new")
+	}
+}
+
 // A baseline of an older release has no members and keeps its old rule.
 func TestHealthBaselineWithoutMembersKeepsGrownGroupsKnown(t *testing.T) {
 	for _, pair := range [][2][]Finding{

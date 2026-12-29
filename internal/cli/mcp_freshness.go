@@ -55,6 +55,11 @@ func (l MCPLibrary) FreshnessJSON(ctx context.Context) ([]byte, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if rt == "items" && syncErr == nil {
+			// A resumable pass also needs the library-version checkpoint,
+			// which GetSyncStateContext does not read.
+			syncErr = readyErr
+		}
 		if syncErr != nil {
 			entries = append(entries, map[string]any{
 				"resource": rt,

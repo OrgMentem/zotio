@@ -235,6 +235,9 @@ func newItemsAuditCmd(flags *rootFlags) *cobra.Command {
 			if err := validateLimitFlag("--limit", flagLimit); err != nil {
 				return err
 			}
+			if err := refuseEmptySelectors(cmd, "scope"); err != nil {
+				return err
+			}
 			// The file check replaces the report, so another check named
 			// beside it would be dropped and read as passed.
 			if flagVerifyFiles {
@@ -426,15 +429,16 @@ func itemsAuditFindingsForChecks(checks []itemsAuditCheck, results map[string][]
 		}
 		for _, row := range results[check.name] {
 			finding := Finding{
-				Kind:        check.name,
-				Severity:    itemsAuditFindingSeverity(check.name),
-				ItemKey:     sqlStringValue(row["key"]),
-				Title:       sqlStringValue(row["title"]),
-				Source:      FindingSource{Kind: "local"},
-				Autofixable: itemsAuditFindingAutofixable(check.name),
+				Kind:     check.name,
+				Severity: itemsAuditFindingSeverity(check.name),
+				ItemKey:  sqlStringValue(row["key"]),
+				Title:    sqlStringValue(row["title"]),
+				Source:   FindingSource{Kind: "local"},
 			}
-			if action := itemsAuditFindingAction(check.name); action != nil {
-				finding.RecommendedAction = action
+			// Subject enrichment skips an item without a DOI.
+			if check.name != "missing_tags" || normalizeDOI(sqlStringValue(row["doi"])) != "" {
+				finding.Autofixable = itemsAuditFindingAutofixable(check.name)
+				finding.RecommendedAction = itemsAuditFindingAction(check.name)
 			}
 			evidence := map[string]any{}
 			for _, field := range []string{"item_type", "doi", "date_added", "missing"} {
@@ -462,7 +466,7 @@ func itemsAuditFindingSeverity(kind string) string {
 
 func itemsAuditFindingAutofixable(kind string) bool {
 	switch kind {
-	case "missing_doi", "missing_pdf", "missing_abstract", "missing_citation":
+	case "missing_doi", "missing_pdf", "missing_abstract", "missing_citation", "missing_tags":
 		return true
 	default:
 		return false
@@ -479,6 +483,8 @@ func itemsAuditFindingAction(kind string) *RecommendedAction {
 		return &RecommendedAction{Command: "zotio items enrich --missing-abstract --keys-from -"}
 	case "missing_citation":
 		return &RecommendedAction{Command: "zotio items enrich --missing-citation --keys-from -"}
+	case "missing_tags":
+		return &RecommendedAction{Command: "zotio items enrich --missing-subjects --keys-from -"}
 	default:
 		return nil
 	}
@@ -1206,7 +1212,7 @@ ORDER BY LOWER(TRIM(json_extract(a.data, '$.data.md5'))), parent, key`)
 }
 
 // groupDuplicateAttachmentBytes groups admitted rows by MD5 and keeps groups
-// of two or more. Rows must arrive ordered by md5. A group is same_parent
+// of two or more. Rows must arrive ordered by md5, then parent. A group is same_parent
 // when every copy hangs off one parent, cross_parent otherwise. Equal MD5 is
 // candidate evidence of equal bytes, not proof. reclaimable_bytes is the size
 // of every copy beyond the first, emitted only when a member's size is known;
@@ -1226,7 +1232,7 @@ func groupDuplicateAttachmentBytes(rows []map[string]any, admit func(parent stri
 			if parent == "" {
 				standalone = true
 			}
-			if parent != "" && !slices.Contains(parents, parent) {
+			if parent != "" && (len(parents) == 0 || parents[len(parents)-1] != parent) {
 				parents = append(parents, parent)
 			}
 			att := map[string]any{

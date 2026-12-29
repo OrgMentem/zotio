@@ -1473,6 +1473,15 @@ func TestOrphanedConnectorParentDetailOmitsUnprovenKey(t *testing.T) {
 }
 
 func TestCreatedItemKey(t *testing.T) {
+	for _, receipt := range []string{
+		`{"success":{"0":"KEY1"},"successful":{"0":{"key":"KEY2"}}}`,
+		`{"success":{"0":"KEY1","1":"KEY2"}}`,
+		`{"success":{"0":"KEY1"},"failed":{"0":{"code":400}}}`,
+	} {
+		if key, ok := createdItemKey(json.RawMessage(receipt)); ok || key != "" {
+			t.Fatalf("contradictory receipt %s returned key %q", receipt, key)
+		}
+	}
 	if key, ok := createdItemKey(json.RawMessage(`{"success":{"0":"KEY1"}}`)); !ok || key != "KEY1" {
 		t.Fatalf("success key = %q, %v; want KEY1, true", key, ok)
 	}
@@ -1785,6 +1794,27 @@ func TestConfirmStoredConnectorKeysIgnoresEarlierIdenticalImport(t *testing.T) {
 	if receipt, _, _, err := confirmStoredConnectorKeys(
 		context.Background(), flags, item, floor, nil, sourceURL, wantMD5); err == nil || receipt != (storedImportReceipt{}) {
 		t.Fatalf("without a snapshot: receipt = %+v err = %v, want no keys and a conflict", receipt, err)
+	}
+}
+
+func TestRecentTopItemsSinceRefusesRepeatedKeys(t *testing.T) {
+	floor := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := r.URL.Query().Get("start")
+		if start != "0" && start != strconv.Itoa(recentItemLookupLimit) {
+			_, _ = fmt.Fprint(w, `[]`)
+			return
+		}
+		page := make([]map[string]string, recentItemLookupLimit)
+		for i := range page {
+			page[i] = map[string]string{"key": fmt.Sprintf("NEW%05d", i), "dateAdded": floor.Format(time.RFC3339), "title": start}
+		}
+		_ = json.NewEncoder(w).Encode(page)
+	}))
+	t.Cleanup(srv.Close)
+	c := client.New(&config.Config{BaseURL: srv.URL + "/users/0"}, 5*time.Second, 0)
+	if items, err := recentTopItemsSince(c, floor); err == nil || !strings.Contains(err.Error(), "no new keys") || items != nil {
+		t.Fatalf("got %d items, err = %v; want refusal on repeated keys", len(items), err)
 	}
 }
 

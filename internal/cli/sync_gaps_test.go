@@ -1264,6 +1264,16 @@ func runSyncPromiseCLI(t *testing.T, handler http.HandlerFunc, args ...string) (
 	return out.String(), errOut.String(), err
 }
 
+func TestSyncRejectsNegativePageLimit(t *testing.T) {
+	_, _, err := runSyncPromiseCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s", r.URL)
+		http.Error(w, "unexpected", http.StatusBadRequest)
+	}, "sync", "--max-pages=-1")
+	if ExitCode(err) != 2 {
+		t.Fatalf("negative page limit: %v, want a usage error", err)
+	}
+}
+
 func TestSyncAndWatchRejectUnknownResourceBeforeAnyRequest(t *testing.T) {
 	for _, args := range [][]string{
 		{"sync", "--resources", "items,colections"},

@@ -221,6 +221,17 @@ func TestUnicodeEscapedProtocolStillDecodesToWebDAV(t *testing.T) {
 	}
 }
 
+func TestSpacedPrefKeepsWebDAVHazardWithoutInventingAHost(t *testing.T) {
+	dir := writeProfile(t, `
+user_pref ("extensions.zotero.sync.storage.protocol", "webd\x61v");
+user_pref("extensions.zotero.sync.storage.url", "dav.example\uZZZZ/path");
+`)
+	fs, err := LoadProfile(dir)
+	if err != nil || !fs.AnyPersonalWebDAV() || fs.WebDAVHost() != "" {
+		t.Fatalf("WebDAV = %v host = %q err = %v; want the hazard without a malformed host", fs.AnyPersonalWebDAV(), fs.WebDAVHost(), err)
+	}
+}
+
 func TestWebDAVHostStripsSchemePathAndCredentials(t *testing.T) {
 	cases := map[string]string{
 		"webdav.example.com/home/Sources":          "webdav.example.com",
@@ -489,6 +500,26 @@ func TestALongUnrelatedLineDoesNotFailTheRead(t *testing.T) {
 	}
 	if got := fs.Personal().Mode; got != StorageWebDAV {
 		t.Fatalf("Personal().Mode = %q, want %q", got, StorageWebDAV)
+	}
+}
+
+func TestProfileDiscoveryRejectsIncompleteOrUnanchoredINI(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "profiles.ini")
+	if err := os.MkdirAll(filepath.Join(root, "Profiles", "local"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range []string{
+		"[Profile0]\nIsRelative=0\nPath=relative\n",
+		"\xff\xfe[\x00P\x00",
+		strings.Repeat(";"+strings.Repeat(" ", 1022)+"\n", maxPrefsFileBytes/1024) + "[Profile1]\nIsRelative=0\nPath=" + t.TempDir(),
+	} {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if dirs, _, err := profilesInRoot(root); err == nil {
+			t.Errorf("accepted a partial profile list %v for INI %.30q", dirs, data)
+		}
 	}
 }
 

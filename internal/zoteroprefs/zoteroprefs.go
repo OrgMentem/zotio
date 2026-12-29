@@ -465,17 +465,13 @@ func DataDir(profileDir string) (string, error) {
 		return "", err
 	}
 	if use, ok := values[prefUseDataDir].asBool(); ok && use {
-		if v, ok := values[prefDataDir]; ok && !v.undecodable {
-			dir := strings.TrimSpace(v.str)
-			// Zotero before 5.0 stored a platform "persistent descriptor"
-			// here and converts it to a path on its next start. Anything
-			// that is not an absolute path is not a location this package
-			// can name.
-			if !filepath.IsAbs(dir) {
-				return "", fmt.Errorf("Zotero pref %s in %s is not an absolute path", prefDataDir, profileDir)
-			}
-			return filepath.Clean(dir), nil
+		// A missing or undecodable choice is not evidence for the default.
+		// This includes pre-5.0 platform "persistent descriptors".
+		v := values[prefDataDir]
+		if v.undecodable || !filepath.IsAbs(v.str) || strings.IndexByte(v.str, 0) >= 0 {
+			return "", fmt.Errorf("Zotero pref %s in %s is not an absolute path", prefDataDir, profileDir)
 		}
+		return filepath.Clean(v.str), nil
 	}
 	return defaultDataDir(profileDir)
 }
@@ -649,7 +645,7 @@ func LoadProfile(profileDir string) (FileStorage, error) {
 			groupsEnabledMalformed = true
 		}
 	}
-	if v, ok := values[prefStorageURL]; ok {
+	if v, ok := values[prefStorageURL]; ok && !v.undecodable {
 		fs.URL = v.str
 	}
 	if v, ok := values[prefStorageVerified]; ok {
@@ -925,6 +921,17 @@ func profileRoots() ([]string, error) {
 // profilesFromINI lists every profile in profiles.ini and reports which one is
 // marked Default=1.
 func profilesFromINI(iniPath, root string) (all []string, preferred string, err error) {
+	// As with prefs.js, opening a FIFO would block before any read limit.
+	info, err := os.Stat(iniPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("checking Zotero profiles.ini %s: %w", iniPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "", fmt.Errorf("Zotero profiles.ini %s is not a regular file (%s)", iniPath, info.Mode().Type())
+	}
 	f, err := os.Open(iniPath) // #nosec G304 -- platform Zotero profile root, read-only.
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -949,12 +956,18 @@ func profilesFromINI(iniPath, root string) (all []string, preferred string, err 
 		cur = profile{isRelative: true}
 	}
 
-	scanner := bufio.NewScanner(io.LimitReader(f, maxPrefsFileBytes))
+	// A profile outside the fallback directories may appear only in this
+	// file. Never let the size cap silently drop the end of the list.
+	limited := &io.LimitedReader{R: f, N: maxPrefsFileBytes + 1}
+	scanner := bufio.NewScanner(limited)
 	// profiles.ini lines are short; raise the token cap only so a pathological
 	// single line fails the same bounded way prefs.js does rather than with the
 	// default 64 KiB limit.
 	scanner.Buffer(make([]byte, 0, 8<<10), 1<<20)
 	for scanner.Scan() {
+		if reason := notUTF8Reason(scanner.Bytes()); reason != "" {
+			return nil, "", fmt.Errorf("Zotero profiles.ini %s is not readable as UTF-8 (%s)", iniPath, reason)
+		}
 		line := strings.TrimSpace(stripBOM(scanner.Text()))
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			flush()
@@ -983,6 +996,9 @@ func profilesFromINI(iniPath, root string) (all []string, preferred string, err 
 		return nil, "", fmt.Errorf("reading Zotero profiles.ini %s: %w", iniPath, err)
 	}
 
+	if limited.N == 0 {
+		return nil, "", fmt.Errorf("Zotero profiles.ini %s exceeds %d bytes; refusing to read a partial profile list", iniPath, maxPrefsFileBytes)
+	}
 	resolve := func(p profile) string {
 		if p.isRelative {
 			return filepath.Join(root, filepath.FromSlash(p.path))
@@ -991,6 +1007,9 @@ func profilesFromINI(iniPath, root string) (all []string, preferred string, err 
 	}
 	for _, p := range profiles {
 		dir := resolve(p)
+		if !filepath.IsAbs(dir) {
+			return nil, "", fmt.Errorf("Zotero profiles.ini %s: expected an absolute profile path, got %q", iniPath, dir)
+		}
 		all = append(all, dir)
 		if p.isDefault && preferred == "" {
 			preferred = dir
@@ -1070,12 +1089,15 @@ func parsePrefs(r io.Reader) (map[string]prefValue, error) {
 			line = stripBOM(line)
 			first = false
 		}
-		line = strings.TrimSpace(line)
-		const call = "user_pref("
-		if !strings.HasPrefix(line, call) {
+		call, ok := strings.CutPrefix(strings.TrimSpace(line), "user_pref")
+		if !ok {
 			continue
 		}
-		key, rest, ok := cutQuotedString(line[len(call):])
+		args, ok := strings.CutPrefix(strings.TrimSpace(call), "(")
+		if !ok {
+			continue
+		}
+		key, rest, ok := cutQuotedString(args)
 		if !ok {
 			continue
 		}

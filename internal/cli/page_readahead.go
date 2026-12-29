@@ -190,6 +190,10 @@ func newPageReadahead(ctx context.Context, fetch livePageFetch, plan func(livePa
 
 // get returns the response to params, read ahead when the walk predicted it.
 func (r *pageReadahead) get(params map[string]string) livePage {
+	if err := r.parent.Err(); err != nil {
+		r.stop()
+		return livePage{err: err}
+	}
 	if r.off {
 		return r.fetch(r.parent, params)
 	}
@@ -215,8 +219,12 @@ func (r *pageReadahead) get(params map[string]string) livePage {
 		select {
 		case <-head.done:
 		case <-r.parent.Done():
+		}
+		// Both cases can be ready. Never consume a buffered page, retry its
+		// request, or replenish the queue once the caller has stopped.
+		if err := r.parent.Err(); err != nil {
 			r.stop()
-			return livePage{err: r.parent.Err()}
+			return livePage{err: err}
 		}
 		if head.page.err != nil || head.page.version != r.baseline {
 			r.stop()

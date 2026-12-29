@@ -10,6 +10,7 @@ package mcp
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -489,6 +490,9 @@ func templateKey(uri, prefix string) string {
 // operational failure because callers can need to repair permissions or
 // recover corruption before a sync writer can safely use it.
 func (l nativeLibrary) archiveStatus(ctx context.Context) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	path := l.DBPath()
 	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
@@ -681,12 +685,19 @@ func (l nativeLibrary) itemBundle(ctx context.Context, key string) (map[string]a
 	defer db.Close()
 
 	bundle := map[string]any{"key": key}
-	item, gerr := db.GetContext(ctx, "items", key)
-	if errors.Is(gerr, store.ErrNotFound) {
+	var item string
+	var live, childAttachment bool
+	gerr := db.QueryRowContext(ctx, `SELECT r.data, (`+store.ItemNotTrashedSQL("r")+`),
+		COALESCE(r.item_type = 'attachment' AND r.parent_key <> '', 0)
+		FROM resources r WHERE r.resource_type = 'items' AND r.id = ?`, key).Scan(&item, &live, &childAttachment)
+	if errors.Is(gerr, sql.ErrNoRows) {
 		return nil, fmt.Errorf("item %s not found locally; run sync", key)
 	}
 	if gerr != nil {
 		return nil, fmt.Errorf("reading item %s: %w", key, gerr)
+	}
+	if !live {
+		return nil, fmt.Errorf("item is in trash: %s", key)
 	}
 	bundle["item"] = json.RawMessage(item)
 	ready, err := cli.ItemsMirrorReady(ctx, db)
@@ -698,9 +709,16 @@ func (l nativeLibrary) itemBundle(ctx context.Context, key string) (map[string]a
 		bundle["note"] = unfinishedMirrorNote
 		return bundle, nil
 	}
-	annotations, aerr := db.AnnotationsForItemContext(ctx, key)
-	if aerr != nil {
-		return nil, aerr
+	var annotations []json.RawMessage
+	if childAttachment {
+		// The top-level lookup groups annotations under the paper, not
+		// the child PDF. An attachment bundle needs just its own children.
+		annotations, err = db.QueryItemsContext(ctx, store.ItemQuery{Parent: key, ItemType: "annotation"})
+	} else {
+		annotations, err = db.AnnotationsForItemContext(ctx, key)
+	}
+	if err != nil {
+		return nil, err
 	}
 	bundle["annotation_count"] = len(annotations)
 	if len(annotations) > 0 {

@@ -73,7 +73,7 @@ func TestCollectionStatsPDFCountsDistinctParents(t *testing.T) {
 	}
 	db := seedStoreWithItems(t, items)
 
-	got, err := queryCollectionPDFCount(db, "COL1")
+	got, err := queryCollectionPDFCount(t.Context(), db, "COL1")
 	if err != nil {
 		t.Fatalf("queryCollectionPDFCount: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestCollectionStatsPDFCountsDistinctParents(t *testing.T) {
 		t.Fatalf("items_with_pdf = %d, want 1 (distinct parent, not attachment rows)", got)
 	}
 
-	total, _, _, err := queryCollectionStatsSummary(db, "COL1")
+	total, _, _, err := queryCollectionStatsSummary(t.Context(), db, "COL1")
 	if err != nil {
 		t.Fatalf("queryCollectionStatsSummary: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestCollectionStatsPDFExcludesIneligibleParents(t *testing.T) {
 	}
 	db := seedStoreWithItems(t, items)
 
-	total, _, _, err := queryCollectionStatsSummary(db, "COL1")
+	total, _, _, err := queryCollectionStatsSummary(t.Context(), db, "COL1")
 	if err != nil {
 		t.Fatalf("queryCollectionStatsSummary: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestCollectionStatsPDFExcludesIneligibleParents(t *testing.T) {
 		t.Fatalf("total = %d, want 1 (only eligible parent counted)", total)
 	}
 
-	got, err := queryCollectionPDFCount(db, "COL1")
+	got, err := queryCollectionPDFCount(t.Context(), db, "COL1")
 	if err != nil {
 		t.Fatalf("queryCollectionPDFCount: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestLibraryPDFCoverageCountsDistinctParents(t *testing.T) {
 		json.RawMessage(`{"key":"A2","version":1,"data":{"key":"A2","itemType":"attachment","parentItem":"P1","contentType":"application/pdf"}}`),
 	}
 	db := seedStoreWithItems(t, items)
-	coverage, err := queryLibraryPDFCoverage(db)
+	coverage, err := queryLibraryPDFCoverage(t.Context(), db)
 	if err != nil {
 		t.Fatalf("queryLibraryPDFCoverage: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestLibraryPDFCoverageExcludesZeroPDFItems(t *testing.T) {
 		json.RawMessage(`{"key":"A1","version":1,"data":{"key":"A1","itemType":"attachment","parentItem":"P1","contentType":"application/pdf"}}`),
 	}
 	db := seedStoreWithItems(t, items)
-	coverage, err := queryLibraryPDFCoverage(db)
+	coverage, err := queryLibraryPDFCoverage(t.Context(), db)
 	if err != nil {
 		t.Fatalf("queryLibraryPDFCoverage: %v", err)
 	}
@@ -248,7 +248,7 @@ func TestQueryCollectionTopVenuesFallbackAndOrdering(t *testing.T) {
 	}
 	read := func(t *testing.T, top int) []venueCount {
 		t.Helper()
-		rows, err := queryCollectionTopVenues(db, "COL1", top)
+		rows, err := queryCollectionTopVenues(t.Context(), db, "COL1", top)
 		if err != nil {
 			t.Fatalf("queryCollectionTopVenues(top=%d): %v", top, err)
 		}
@@ -347,7 +347,7 @@ func TestQueryCollectionTopVenuesTrimsNonSpaceWhitespace(t *testing.T) {
 	}
 	db := seedStoreWithItems(t, items)
 
-	rows, err := queryCollectionTopVenues(db, "COL1", 10)
+	rows, err := queryCollectionTopVenues(t.Context(), db, "COL1", 10)
 	if err != nil {
 		t.Fatalf("queryCollectionTopVenues: %v", err)
 	}

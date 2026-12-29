@@ -96,6 +96,29 @@ func TestSyncStoresNoGhostWhenPendingLookupFails(t *testing.T) {
 	}
 }
 
+func TestSyncFailsWhenItCannotSaveTheResumeOffset(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	db := syncTestOpenStore(t)
+	defer db.Close()
+	if _, err := db.DB().Exec(`CREATE TRIGGER fail_resume BEFORE UPDATE ON sync_state
+		WHEN NEW.last_cursor = '100' BEGIN SELECT RAISE(ABORT, 'injected cursor failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Total-Results", "101")
+		w.Header().Set("Last-Modified-Version", "20")
+		_, _ = w.Write([]byte(syncTestItemsJSON("page", 100)))
+	}))
+	defer srv.Close()
+	res := syncResource(t.Context(), syncTestClient(srv.URL), db, "items", 0, false, 1, false)
+	if ExitCode(res.Err) != 13 || !strings.Contains(res.Err.Error(), "injected cursor failure") {
+		t.Fatalf("sync = %+v; want the cursor failure, not a claim that the run can resume at 100", res)
+	}
+	if cursor, stamp, _, err := db.GetSyncState("items"); err != nil || cursor != "0" || !stamp.IsZero() {
+		t.Fatalf("cursor = %q, stamp = %v, err = %v; want an unfinished pass from zero", cursor, stamp, err)
+	}
+}
+
 // A failed full-pass sweep must fail the resource and leave the checkpoint
 // retryable. The stale rows and unconfirmed markers are still in the mirror,
 // so reporting success checkpoints past data no later pass revisits.

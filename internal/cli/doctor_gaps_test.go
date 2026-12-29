@@ -410,6 +410,26 @@ func doctorTestAssertResource(t *testing.T, resources map[string]map[string]any,
 	}
 }
 
+func TestDoctorCacheCannotDeclareOnlyFulltextFresh(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTERO_DATA_DIR", t.TempDir())
+	path, err := defaultDBPath("zotio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenWithContext(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.SaveSyncState("fulltext", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if rep := collectCacheReport(t.Context(), "1h"); rep["status"] != "unknown" {
+		t.Fatalf("cache = %v, want no freshness verdict without a default resource", rep)
+	}
+}
+
 func TestDoctorCacheIgnoresTailCursorAndRejectsNewerSchema(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	path, err := defaultDBPath("zotio")

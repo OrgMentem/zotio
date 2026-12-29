@@ -26,6 +26,14 @@ func TestListNarrowHintNamesOnlyAcceptedFlags(t *testing.T) {
 			fmt.Fprintf(w, `{"key":"ABCD2345","data":{"itemType":"attachment","contentType":"application/pdf","tags":[%s]}}`, strings.Join(rows, ","))
 			return
 		}
+		if r.URL.Path == "/users/0/items/ABCD2345/children" && r.URL.Query().Get("itemType") == "annotation" {
+			annotations := make([]string, len(rows))
+			for i := range annotations {
+				annotations[i] = fmt.Sprintf(`{"key":"ANN%05d","itemType":"annotation","parentItem":"ABCD2345"}`, i)
+			}
+			fmt.Fprint(w, "["+strings.Join(annotations, ",")+"]")
+			return
+		}
 		if r.URL.Path == "/users/0/collections/ABCD2345" {
 			fmt.Fprint(w, `{"key":"ABCD2345","data":{"name":"Test"}}`)
 			return

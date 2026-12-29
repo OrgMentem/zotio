@@ -132,6 +132,49 @@ func TestItemsFileResolvesParentToChildPDF(t *testing.T) {
 	}
 }
 
+func TestItemsFileTriesLaterPDFWhenFirstFileIsMissing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/users/0/items/PARENT":
+			_, _ = io.WriteString(w, `{"key":"PARENT"}`)
+		case "/api/users/0/items/PARENT/children":
+			_, _ = io.WriteString(w, `[
+				{"key":"FIRST","data":{"itemType":"attachment","parentItem":"PARENT","contentType":"application/pdf"}},
+				{"key":"SECOND","data":{"itemType":"attachment","parentItem":"PARENT","contentType":"application/pdf"}}]`)
+		case "/api/users/0/items/SECOND/file/view/url":
+			_, _ = io.WriteString(w, "file:///data/second.pdf")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := newTestFileClient(t, srv, "http://127.0.0.1:23119/api/users/0")
+	c.NoCache = true
+	key, location, err := resolveAttachmentFileURL(c, "PARENT")
+	if err != nil || key != "SECOND" || location != "file:///data/second.pdf" {
+		t.Fatalf("resolved %q, %q, %v; want the second PDF", key, location, err)
+	}
+}
+
+func TestItemsFileRefusesMirrorBeforeDesktopProbe(t *testing.T) {
+	rootflagsIsolate(t)
+	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:23119/api/users/0")
+	fake := withFakeZotero(t)
+	oldProbe := liveLocalAPIProbe
+	liveLocalAPIProbe = func(*client.Client) bool {
+		t.Error("mirror-only request probed the desktop")
+		return false
+	}
+	t.Cleanup(func() { liveLocalAPIProbe = oldProbe })
+	_, err := rootflagsExecute(t, "items", "file", "ABCD2345", "--data-source", "local")
+	if got := fake.requests(); len(got) != 0 {
+		t.Fatalf("mirror-only request contacted Zotero: %v", got)
+	}
+	if ExitCode(err) != 2 || !strings.Contains(err.Error(), "--data-source local") {
+		t.Fatalf("items file --data-source local: %v, want a usage error", err)
+	}
+}
+
 func TestItemsFileNoAttachmentErrors(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

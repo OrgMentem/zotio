@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"zotio/internal/client"
 	"zotio/internal/config"
 	"zotio/internal/connector"
 	"zotio/internal/update"
@@ -248,21 +247,23 @@ func runDoctorAgainst(t *testing.T, baseURL string, home ...string) (map[string]
 	return report, err
 }
 
+func runDoctorWebProbe(t *testing.T, status int) (map[string]any, error) {
+	t.Helper()
+	withDefaultTransport(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/users/123/items" || r.Header.Get("Zotero-API-Key") != "test-key" {
+			return nil, errors.New("expected an authenticated library read")
+		}
+		return testHTTPResponse(status, "[]"), nil
+	}))
+	return runDoctorAgainst(t, "https://api.zotero.org/users/123")
+}
+
 // A rejected key answers every path with a 4xx. Reachability alone must not
 // make that look healthy: doctor is the preflight agents and CI trust.
 func TestDoctorReportsRejectedCredentialsAsError(t *testing.T) {
-	var probed atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/items" {
-			probed.Store(true)
-		}
-		http.Error(w, "Forbidden", http.StatusForbidden)
-	}))
-	defer server.Close()
-
-	report, err := runDoctorAgainst(t, server.URL)
-	if !probed.Load() {
-		t.Fatal("doctor never sent an authenticated library read")
+	report, err := runDoctorWebProbe(t, http.StatusForbidden)
+	if writes, _ := report["writes"].(string); !strings.Contains(writes, "rejected") {
+		t.Errorf("writes = %q, want the rejection", writes)
 	}
 	if got, _ := report["credentials"].(string); !strings.HasPrefix(got, "error:") {
 		t.Fatalf("credentials = %q, want an error verdict", got)
@@ -276,12 +277,7 @@ func TestDoctorReportsRejectedCredentialsAsError(t *testing.T) {
 }
 
 func TestDoctorReportsAcceptedCredentialsAsOK(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`[]`))
-	}))
-	defer server.Close()
-
-	report, err := runDoctorAgainst(t, server.URL)
+	report, err := runDoctorWebProbe(t, http.StatusOK)
 	if err != nil {
 		t.Fatalf("doctor against a healthy server: %v", err)
 	}
@@ -297,9 +293,8 @@ func TestDoctorCredentialProbeLeavesNonAuthFailuresUnverified(t *testing.T) {
 		http.Error(w, "not found", http.StatusNotFound)
 	}))
 	defer server.Close()
-	c := client.New(&config.Config{BaseURL: server.URL}, 2*time.Second, 0)
-	c.NoCache = true
-	got := doctorCredentialProbe(c, true, false)
+	report, _ := runDoctorAgainst(t, server.URL)
+	got, _ := report["credentials"].(string)
 	if !strings.HasPrefix(got, "INFO unverified") {
 		t.Fatalf("probe verdict = %q, want INFO unverified", got)
 	}
@@ -311,11 +306,46 @@ func TestDoctorCredentialProbeNamesDisabledLocalAPI(t *testing.T) {
 		http.Error(w, "Local API is not enabled", http.StatusForbidden)
 	}))
 	defer server.Close()
-	c := client.New(&config.Config{BaseURL: server.URL}, 2*time.Second, 0)
-	c.NoCache = true
-	got := doctorCredentialProbe(c, false, true)
+	redirectConnectorDialsToFixture(t, server)
+	report, _ := runDoctorAgainst(t, "http://localhost:23119/api/users/0")
+	got, _ := report["credentials"].(string)
 	if !strings.HasPrefix(got, "error:") || !strings.Contains(got, "Allow other applications") {
 		t.Fatalf("probe verdict = %q, want an error naming the desktop setting", got)
+	}
+}
+
+func TestDoctorCannotLoseARefusedReadToASecondProbe(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if attempts.Add(1) == 1 {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer srv.Close()
+	report, err := runDoctorAgainst(t, srv.URL)
+	if ExitCode(err) != 11 || report["status"] != "error" || attempts.Load() != 1 {
+		t.Fatalf("report = %v, err = %v; want one failed loopback probe", report, err)
+	}
+	if strings.Contains(fmt.Sprint(report["writes"], report["credentials"]), "rejected") {
+		t.Fatalf("loopback refusal blamed a key the client never sent: %v", report)
+	}
+	if report, err := runDoctorAgainst(t, srv.URL); err != nil || strings.Contains(fmt.Sprint(report["credentials"]), "accepted") {
+		t.Fatalf("loopback success cannot verify a Web API key: report = %v, err = %v", report, err)
+	}
+}
+
+func TestDoctorRequiresAnItemsList(t *testing.T) {
+	for _, body := range []string{"null", `[null]`, `<html>Sign in</html>`, `[{"key":"ABCD2345"}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		report, err := runDoctorAgainst(t, srv.URL)
+		srv.Close()
+		if ExitCode(err) != 11 || report["status"] != "error" || !strings.HasPrefix(fmt.Sprint(report["credentials"]), "skipped") {
+			t.Errorf("body %q: report = %v, err = %v; want a failed probe with no credential verdict", body, report, err)
+		}
 	}
 }
 

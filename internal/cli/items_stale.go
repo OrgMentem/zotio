@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -42,7 +43,7 @@ func newItemsStaleCmd(flags *rootFlags) *cobra.Command {
 			defer rawDB.Close()
 			db := localQueryStore{rawDB}
 
-			rows, err := queryStaleItems(db, flagDays, flagNoPDF, flagNoAnnotations, flagLimit)
+			rows, err := queryStaleItems(cmd.Context(), db, flagDays, flagNoPDF, flagNoAnnotations, flagLimit)
 			if err != nil {
 				return fmt.Errorf("querying stale items: %w", err)
 			}
@@ -50,7 +51,7 @@ func newItemsStaleCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			prov := localProvenance(rawDB, "items", "local_only")
+			prov := localProvenanceContext(cmd.Context(), rawDB, "items", "local_only")
 			printProvenance(cmd, len(rows), prov)
 			return printMirrorRows(cmd, flags, data, prov)
 		},
@@ -93,9 +94,9 @@ func printMirrorRows(cmd *cobra.Command, flags *rootFlags, data json.RawMessage,
 	return printOutput(cmd.OutOrStdout(), wrapped, true)
 }
 
-func queryStaleItems(db localQueryStore, days int, noPDF, noAnnotations bool, limit int) ([]map[string]any, error) {
+func queryStaleItems(ctx context.Context, db localQueryStore, days int, noPDF, noAnnotations bool, limit int) ([]map[string]any, error) {
 	query, args := staleItemsQuery(days, noPDF, noAnnotations, limit)
-	return db.QueryRaw(query, args...)
+	return db.QueryRawContext(ctx, query, args...)
 }
 
 func staleItemsQuery(days int, noPDF, noAnnotations bool, limit int) (string, []any) {
@@ -135,7 +136,7 @@ func staleItemsQuery(days int, noPDF, noAnnotations bool, limit int) (string, []
 	query := fmt.Sprintf(`
 SELECT
 	i.id AS key,
-	json_extract(i.data,'$.data.title') AS title,
+	COALESCE(json_extract(i.data,'$.data.title'), NULLIF(`+citationTextSQL(savedSearchTextFields["title"])+`, '')) AS title,
 	json_extract(i.data,'$.data.itemType') AS item_type,
 	json_extract(i.data,'$.data.dateAdded') AS date_added
 FROM resources i

@@ -5,7 +5,6 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -40,9 +39,7 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 			// in that window would falsely tell the caller a live collection is
 			// gone (see N4-2, the identical bug in items delete). --ignore-missing
 			// is the caller's explicit opt-in to accept that risk for idempotent
-			// retries; unlike items, a collection has no trash state to
-			// distinguish "already gone" from, so this is the only no-op path
-			// collections delete needs.
+			// retries. A collection in the trash is not permanently deleted.
 			c, err := flags.newWriteClient()
 			if err != nil {
 				return err
@@ -60,13 +57,8 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 			}
 			body, version, err := c.GetWithVersion(path, nil)
 			if err != nil {
-				err = classifyAPIError(err, flags)
-			} else if version <= 0 && resolveMutationMode(flags).Apply {
-				return apiErr(fmt.Errorf("reading collection version for %s: response did not include a version", args[0]))
-			}
-			if err != nil {
-				if !flags.ignoreMissing || !strings.Contains(err.Error(), "HTTP 404") {
-					return err
+				if !flags.ignoreMissing || !isNotFoundOrLag(err) {
+					return classifyAPIError(err, flags)
 				}
 				op.Changes = nil
 				op.Destructive = false
@@ -74,8 +66,10 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 					"code":    "already_deleted",
 					"message": "collection does not exist on the write plane; --ignore-missing treats this as already done",
 				}
-			}
-			if err == nil {
+			} else {
+				if version <= 0 && resolveMutationMode(flags).Apply {
+					return apiErr(fmt.Errorf("reading collection version for %s: response did not include a version", args[0]))
+				}
 				var collection struct {
 					Data struct {
 						Name string `json:"name"`
@@ -93,11 +87,11 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 				subcollections := collection.Meta.NumCollections
 				if subcollections > 0 {
 					c.NoCache = true
-					count, countErr := countDescendantCollections(c, args[0])
+					descendants, countErr := fetchSubcollectionKeys(c, args[0])
 					if countErr != nil {
 						return classifyAPIError(countErr, flags)
 					}
-					subcollections = count
+					subcollections = len(descendants)
 				}
 				op.Changes = append(op.Changes,
 					mutation.Change{Field: "name", Remove: collection.Data.Name},
@@ -111,7 +105,7 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 				// without it).
 				_, _, status, detail, delErr := deleteWithVersionGuard(c, path, version)
 				if delErr != nil {
-					if flags.ignoreMissing && strings.Contains(delErr.Error(), "HTTP 404") {
+					if flags.ignoreMissing && isNotFoundOrLag(delErr) {
 						return "no_op", map[string]any{
 							"code":    "already_deleted",
 							"message": "collection was removed between the version read and the write; --ignore-missing treats this as already done",
@@ -129,14 +123,16 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-// countDescendantCollections counts every collection below key.
-func countDescendantCollections(c collectionItemReader, key string) (int, error) {
+// fetchSubcollectionKeys returns every descendant for a permanent delete.
+// One walk keeps the same library version across the entire subtree.
+func fetchSubcollectionKeys(c collectionExportClient, key string) ([]string, error) {
+	w := collectionWalk{c: c}
 	seen := map[string]bool{key: true}
 	queue := []string{key}
 	for i := 0; i < len(queue); i++ {
-		children, err := fetchSubcollectionKeys(c, queue[i])
+		children, err := w.subcollectionKeys(queue[i], true)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		for _, child := range children {
 			if !seen[child] {
@@ -145,5 +141,5 @@ func countDescendantCollections(c collectionItemReader, key string) (int, error)
 			}
 		}
 	}
-	return len(queue) - 1, nil
+	return queue[1:], nil
 }

@@ -62,9 +62,12 @@ func (l MCPLibrary) HealthJSON(ctx context.Context, scopeExpr string) ([]byte, e
 	}
 
 	var syncedAt *time.Time
-	if _, lastSynced, _, e := db.GetSyncStateContext(ctx, "items"); e == nil && !lastSynced.IsZero() {
-		v := lastSynced
-		syncedAt = &v
+	_, lastSynced, _, err := db.GetSyncStateContext(ctx, "items")
+	if err != nil {
+		return nil, err
+	}
+	if !lastSynced.IsZero() {
+		syncedAt = &lastSynced
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

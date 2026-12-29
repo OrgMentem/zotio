@@ -5,6 +5,7 @@ package cli
 import (
 	"io"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/width"
@@ -39,6 +40,10 @@ func displayWidth(s string) int {
 }
 
 func runeWidth(r rune) int {
+	// A decomposed accent occupies its base letter's column.
+	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
+		return 0
+	}
 	switch width.LookupRune(r).Kind() {
 	case width.EastAsianWide, width.EastAsianFullwidth:
 		return 2

@@ -165,20 +165,20 @@ func holdCollectionsWithMembers(ctx context.Context, db *store.Store, listed map
 	if err != nil {
 		return err
 	}
-	var held []string
+	var absent []string
 	for key := range mirrored {
-		if listed[key] {
-			continue
-		}
-		members, err := db.KeysWithCollections(ctx, "items", []string{key})
-		if err != nil {
-			return err
-		}
-		if len(members) > 0 {
-			held = append(held, key)
+		if !listed[key] {
+			absent = append(absent, key)
 		}
 	}
-	for _, key := range held {
+	// Inspect the items once, not once per absent collection.
+	referenced, err := db.ReferencedCollectionKeys(ctx, absent)
+	if err != nil {
+		return err
+	}
+	held := make([]string, 0, len(referenced))
+	for key := range referenced {
+		held = append(held, key)
 		listed[key] = true
 	}
 	obs.mu.Lock()
@@ -200,14 +200,18 @@ func reapHeldCollections(ctx context.Context, c syncHTTPClient, db *store.Store,
 		return true, nil
 	}
 	_, _, probes := classifyAbsentCollections(ctx, c, db, held, &out)
+	if err := syncLibraryGuardFrom(ctx).refused(); err != nil {
+		return true, err
+	}
+	if probes.members == nil {
+		return true, nil
+	}
 	reaped := 0
 	for _, key := range held {
-		var members []string
-		if members, err = db.KeysWithCollections(ctx, "items", []string{key}); err != nil {
-			err = fmt.Errorf("collections: reading the members of a deleted collection: %w", err)
+		if err = ctx.Err(); err != nil {
 			break
 		}
-		if len(members) > 0 && !probes.named[key] {
+		if len(probes.members[key]) > 0 && !probes.named[key] {
 			continue
 		}
 		if err = db.ReapResource("collections", key); err != nil {
@@ -396,22 +400,30 @@ func readByKey(ctx context.Context, c syncHTTPClient, path, keyParam string, ext
 }
 
 // keyReader is readByKey for a step that reads in batches: on the desktop the
-// batches share one pair of item key listings.
+// batches at the same version share one pair of item key listings.
 type keyReader struct {
-	c           syncHTTPClient
-	listed      map[string]bool // every item the desktop holds; nil if unproven
-	listingRead bool
+	c              syncHTTPClient
+	listed         map[string]bool // every item the desktop holds; nil if unproven
+	listingRead    bool
+	listingVersion int
 }
 
 // itemKeys returns every item key of the desktop library, or nil. The live and
 // trash listings together name every item, the children of trashed items
 // included (in the trash listing), so a key in neither is absent. That holds
-// only for two verified listings of one library version.
-func (r *keyReader) itemKeys(ctx context.Context) map[string]bool {
+// only for two verified listings of one library version. A later batch
+// can see a newer version or a restored library with a lower version.
+func (r *keyReader) itemKeys(ctx context.Context, currentVersion int) map[string]bool {
 	if r.listingRead {
-		return r.listed
+		if currentVersion == 0 {
+			return nil
+		}
+		if r.listingVersion == currentVersion {
+			return r.listed
+		}
 	}
-	r.listingRead = true
+	// Attempt the pair once per observed version, even if verification fails.
+	r.listingRead, r.listingVersion, r.listed = true, currentVersion, nil
 	c, ok := r.c.(syncVersionHeaderHTTPClient)
 	if !ok {
 		return nil
@@ -420,7 +432,7 @@ func (r *keyReader) itemKeys(ctx context.Context) map[string]bool {
 	version := 0
 	for _, path := range []string{"/items", "/items/trash"} {
 		data, at, total, err := c.GetWithVersionAndHeaderContext(ctx, path, map[string]string{"format": "keys"}, "Total-Results")
-		if err != nil || at <= 0 || version != 0 && at != version {
+		if err != nil || at <= 0 || currentVersion != 0 && at != currentVersion || version != 0 && at != version {
 			return nil
 		}
 		version = at
@@ -433,6 +445,7 @@ func (r *keyReader) itemKeys(ctx context.Context) map[string]bool {
 		}
 	}
 	r.listed = listed
+	r.listingVersion = version
 	return listed
 }
 
@@ -441,6 +454,7 @@ func (r *keyReader) read(ctx context.Context, path, keyParam string, extra map[s
 	desktop := isLocalZoteroAPI(c.Plane())
 	present := map[string]json.RawMessage{}
 	var missing []string
+	var latestVersion int
 	for start := 0; start < len(keys); start += keyedReadBatchSize {
 		chunk := keys[start:min(start+keyedReadBatchSize, len(keys))]
 		requested := make(map[string]bool, len(chunk))
@@ -454,7 +468,15 @@ func (r *keyReader) read(ctx context.Context, path, keyParam string, extra map[s
 		for k, v := range extra {
 			params[k] = v
 		}
-		data, version, err := c.GetWithVersionContext(ctx, path, params)
+		var data json.RawMessage
+		var version int
+		var totalHeader string
+		var err error
+		if headers, ok := c.(syncVersionHeaderHTTPClient); ok && !desktop {
+			data, version, totalHeader, err = headers.GetWithVersionAndHeaderContext(ctx, path, params, "Total-Results")
+		} else {
+			data, version, err = c.GetWithVersionContext(ctx, path, params)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("GET %s?%s=…: %w", path, keyParam, err)
 		}
@@ -464,6 +486,23 @@ func (r *keyReader) read(ctx context.Context, path, keyParam string, extra map[s
 		rows, err := decodeListPage[json.RawMessage](data, "keyed read")
 		if err != nil {
 			return nil, err
+		}
+		if err := syncLibraryGuardFrom(ctx).check(rows); err != nil {
+			return nil, err
+		}
+		if !desktop {
+			// The batch fits one page. A short JSON array alone cannot
+			// prove that any missing keys are gone.
+			total, known, err := parseTotalResults(totalHeader)
+			if err != nil {
+				return nil, err
+			}
+			if known && total != len(rows) {
+				return nil, fmt.Errorf("GET %s?%s=… reported Total-Results %d but sent %d objects", path, keyParam, total, len(rows))
+			}
+			if !known && len(rows) < len(requested) {
+				return nil, fmt.Errorf("GET %s?%s=… omitted requested keys without Total-Results", path, keyParam)
+			}
 		}
 		for _, raw := range rows {
 			var obj struct {
@@ -478,11 +517,15 @@ func (r *keyReader) read(ctx context.Context, path, keyParam string, extra map[s
 				}
 				return nil, fmt.Errorf("GET %s?%s=… returned object %q that was not requested", path, keyParam, obj.Key)
 			}
+			if !desktop {
+				delete(requested, obj.Key) // a duplicate cannot account for another key
+			}
 			present[obj.Key] = raw
 		}
 		if !desktop {
 			continue
 		}
+		latestVersion = version
 		for _, k := range chunk {
 			if _, ok := present[k]; !ok {
 				missing = append(missing, k)
@@ -494,7 +537,7 @@ func (r *keyReader) read(ctx context.Context, path, keyParam string, extra map[s
 	}
 	var listed map[string]bool
 	if keyParam == "itemKey" {
-		listed = r.itemKeys(ctx)
+		listed = r.itemKeys(ctx, latestVersion)
 	}
 	for _, k := range missing {
 		if listed != nil && !listed[k] {
@@ -529,15 +572,35 @@ func readOneByKey(ctx context.Context, c syncHTTPClient, path, key string) (json
 	if json.Unmarshal(data, &obj) != nil || obj.Key != key {
 		return nil, fmt.Errorf("GET %s returned something other than that object", objectPath)
 	}
+	if err := syncLibraryGuardFrom(ctx).check([]json.RawMessage{data}); err != nil {
+		return nil, err
+	}
 	return data, nil
 }
 
 // heldFeedKeys keeps the feed keys the mirror holds under resourceTypes, in
-// feed order. Keys the mirror does not hold need no keyed read.
+// feed order. A trash sweep may already have removed the last row while
+// leaving a pending update under items. The feed must still settle it.
 func heldFeedKeys(ctx context.Context, db *store.Store, resourceTypes []string, keys []string) ([]string, error) {
 	held, err := db.HeldKeysContext(ctx, resourceTypes, keys)
 	if err != nil {
 		return nil, err
+	}
+	if len(held) < len(keys) {
+		for _, resource := range resourceTypes {
+			if itemLifecycleSibling(resource) == "" {
+				continue
+			}
+			pending, err := db.PendingWritesContext(ctx, resource)
+			if err != nil {
+				return nil, err
+			}
+			for _, key := range keys {
+				if mark, ok := pending[key]; ok && !mark.Deleted {
+					held[key] = true
+				}
+			}
+		}
 	}
 	out := make([]string, 0, len(held))
 	seen := map[string]bool{}

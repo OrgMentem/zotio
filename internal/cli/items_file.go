@@ -37,9 +37,16 @@ API must be enabled (Settings → Advanced → "Allow other applications…").`,
 
   # JSON envelope (item key, resolved attachment key, url, path)
   zotio items file ABCD2345 --json`,
-		Annotations: map[string]string{"mcp:read-only": "true"},
+		// Reject a mirror-only request before preflight probes the desktop.
+		Annotations: map[string]string{"mcp:read-only": "true", preflightAnnotationKey: preflightAnnotationSkip},
 		Args:        cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireLiveOnlySource(flags, cmd.CommandPath(), "the Zotero desktop API"); err != nil {
+				return err
+			}
+			if err := runDeclaredCapabilityPreflight(cmd, flags); err != nil {
+				return err
+			}
 			itemKey := args[0]
 			c, err := flags.newClient()
 			if err != nil {
@@ -67,8 +74,8 @@ API must be enabled (Settings → Advanced → "Allow other applications…").`,
 				// A pipe needs the exact path; a terminal must not act on it.
 				path = sanitizeForTerminal(path)
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), path)
-			return nil
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), path)
+			return err
 		},
 	}
 	return cmd
@@ -92,19 +99,20 @@ func resolveAttachmentFileURL(c *client.Client, itemKey string) (string, string,
 	if _, err := c.Get(replacePathParam("/items/{itemKey}", "itemKey", itemKey), nil); err != nil {
 		return "", "", err
 	}
-	pdfKey, err := findParentPDFAttachmentKey(c, itemKey)
+	// A missing local copy of one PDF says nothing about its siblings.
+	var pdfKey, fileURL string
+	err := eachParentPDFAttachment(c, itemKey, func(key string) (bool, error) {
+		u, ok, err := fetchAttachmentFileURLError(c, key)
+		if err != nil {
+			return false, err
+		}
+		if pdfKey == "" || ok {
+			pdfKey, fileURL = key, u
+		}
+		return ok, nil
+	})
 	if err != nil {
 		return "", "", err
-	}
-	if pdfKey == "" {
-		return "", "", nil
-	}
-	fileURL, ok, err := fetchAttachmentFileURLError(c, pdfKey)
-	if err != nil {
-		return "", "", err
-	}
-	if !ok {
-		return pdfKey, "", nil
 	}
 	return pdfKey, fileURL, nil
 }
@@ -138,7 +146,7 @@ func fetchAttachmentFileURLError(c *client.Client, key string) (string, bool, er
 			s = strings.TrimSpace(quoted)
 		}
 	}
-	return s, true, nil
+	return s, s != "", nil
 }
 
 // fileURLToPath converts a file:// URL to a filesystem path, percent-decoding it.

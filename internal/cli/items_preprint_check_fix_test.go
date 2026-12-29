@@ -72,6 +72,11 @@ func TestPreprintCheckFixProposalDOIWritePolicy(t *testing.T) {
 			wantDOIWrite: true,
 		},
 		{
+			name:           "self DOI of another arXiv paper is a conflict",
+			data:           map[string]any{"key": "K5", "url": "https://arxiv.org/abs/2401.00001", "DOI": "10.48550/arXiv.2401.00002"},
+			wantSkipReason: "doi_conflict",
+		},
+		{
 			name:           "different DOI is a conflict",
 			data:           map[string]any{"key": "K3", "title": "Paper", "DOI": "10.9999/already-published", "extra": "ArXiv: 2401.00001"},
 			wantSkipReason: "doi_conflict",
@@ -114,7 +119,7 @@ func TestPreprintCheckFixProposalDOIWritePolicy(t *testing.T) {
 }
 
 func TestPreprintCheckFixProposalAppendsExtraVerbatim(t *testing.T) {
-	existing := "Citation Key: smith2024\nPinned note: do not rewrite"
+	existing := "  Citation Key: smith2024\nPinned note: do not rewrite\n\n"
 	item := map[string]any{
 		"key":     "K1",
 		"version": float64(3),
@@ -130,7 +135,7 @@ func TestPreprintCheckFixProposalAppendsExtraVerbatim(t *testing.T) {
 		t.Fatalf("proposal skipped unexpectedly: %+v", skip)
 	}
 	extra, _ := proposal.Fields["extra"].(string)
-	if !strings.HasPrefix(extra, existing+"\n") {
+	if !strings.HasPrefix(extra, existing+"zotio preprint-check:") {
 		t.Fatalf("extra = %q, want existing Extra preserved verbatim before appended provenance", extra)
 	}
 	if !strings.Contains(extra, "zotio preprint-check: published as doi:10.5555/published") {
@@ -250,6 +255,28 @@ func TestPreprintCheckFixApplyRederivesFromWritePlane(t *testing.T) {
 			wantExtra:  []string{"ArXiv: 2401.00001\nzotio preprint-check: published as doi:10.1234/published"},
 		},
 		{
+			name:       "matching self DOI is the only arxiv ID left on the web",
+			liveItem:   `{"key":"K1","version":42,"data":{"key":"K1","DOI":"10.48550/arXiv.2401.00001","extra":"Citation Key: keep"}}`,
+			wantStatus: "applied",
+			wantPatch:  true,
+			wantDOI:    "10.1234/published",
+			wantExtra:  []string{"arXiv: 2401.00001\nCitation Key: keep\nzotio preprint-check: published as doi:10.1234/published"},
+		},
+		{
+			name:       "no readable arxiv ID on the web",
+			liveItem:   `{"key":"K1","version":42,"data":{"key":"K1","DOI":""}}`,
+			wantStatus: "applied",
+			wantPatch:  true,
+			wantDOI:    "10.1234/published",
+		},
+		{
+			name:       "matching bare archive ID on the web",
+			liveItem:   `{"key":"K1","version":42,"data":{"key":"K1","DOI":"","repository":"arXiv","archiveID":"2401.00001"}}`,
+			wantStatus: "applied",
+			wantPatch:  true,
+			wantDOI:    "10.1234/published",
+		},
+		{
 			name:       "published doi added on the web blocks the fix",
 			liveItem:   `{"key":"K1","version":42,"data":{"key":"K1","DOI":"10.9999/other-journal","extra":"ArXiv: 2401.00001"}}`,
 			wantStatus: "skipped",
@@ -302,6 +329,26 @@ func TestPreprintCheckFixApplyRederivesFromWritePlane(t *testing.T) {
 				t.Fatalf("Effective = %+v, want the DOI and the live-derived extra that was patched", landed)
 			}
 		})
+	}
+}
+
+func TestPreprintCheckFixDoesNotWriteAnotherPapersDOI(t *testing.T) {
+	item := map[string]any{"key": "K1", "data": map[string]any{"url": "https://arxiv.org/abs/2401.00001", "DOI": "10.48550/arXiv.2401.00001"}}
+	proposal, _, ok := preprintCheckFixProposalForItem(item, crossrefMatch{DOI: "10.5555/published"})
+	if !ok {
+		t.Fatal("matching URL and arXiv self DOI should allow a proposal")
+	}
+	for _, live := range []string{
+		`{"DOI":"","extra":"arXiv:2401.00002"}`,
+		`{"DOI":"","repository":"arXiv","archiveID":"2401.00002"}`,
+		`{"DOI":"10.48550/arXiv.2401.00002"}`,
+		`{"url":"https://arxiv.org/abs/2401.00001","DOI":"10.48550/arXiv.2401.00002"}`,
+	} {
+		mutator := &fakeMutator{writeVersion: 42, writeData: json.RawMessage(`{"key":"K1","data":` + live + `}`)}
+		status, reason, err := applyPreprintCheckFixProposal(context.Background(), mutator, &proposal)
+		if status != "skipped" || err != nil || mutator.patchPath != "" {
+			t.Fatalf("live %s: apply = %s, %v, %v, PATCH %q; want skipped without a write", live, status, reason, err, mutator.patchPath)
+		}
 	}
 }
 
@@ -469,7 +516,7 @@ func TestPreprintCheckLookupFailureReportsErrorsAndKeepsResults(t *testing.T) {
 			if req.URL.Query().Get("id_list") == "2401.00001" {
 				return testHTTPResponse(http.StatusBadGateway, "boom"), nil
 			}
-			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<arxiv:doi>10.1145/1.2</arxiv:doi>`)), nil
+			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<id>http://arxiv.org/abs/2401.00002</id><arxiv:doi>10.1145/1.2</arxiv:doi>`)), nil
 		}
 		return testHTTPResponse(http.StatusOK, crossrefWorkJSON("10.1145/1.2", "Venue", 2024)), nil
 	}))
@@ -481,6 +528,19 @@ func TestPreprintCheckLookupFailureReportsErrorsAndKeepsResults(t *testing.T) {
 	res, err := checkPreprintCandidate(ctx, map[string]any{"key": "KOK", "extra": "ArXiv: 2401.00002"}, client)
 	if err != nil || res.Status != "published" {
 		t.Fatalf("res = %+v err = %v, want published", res, err)
+	}
+}
+
+func TestPreprintCheckFixFailedLookupMarksEnvelopeIncomplete(t *testing.T) {
+	flags := &rootFlags{asJSON: true}
+	cmd := newItemsPreprintCheckFixCmd(flags)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	skips := []preprintCheckFixSkip{{Key: "KBAD", Reason: preprintFixLookupFailed, Error: "HTTP 500"}}
+	err := renderPreprintCheckFixMutation(cmd, flags, mutation.Envelope{OK: true, Mode: "preview"}, skips, nil)
+	var got mutation.Envelope
+	if ExitCode(err) != 13 || json.Unmarshal(out.Bytes(), &got) != nil || got.OK || got.Error == nil || !strings.Contains(out.String(), "KBAD") {
+		t.Fatalf("err = %v, report = %s; want exit 13, ok:false and the failed item", err, out.String())
 	}
 }
 

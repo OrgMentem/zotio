@@ -8,6 +8,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"zotio/internal/store"
@@ -118,6 +119,67 @@ func TestMCPGraphExports(t *testing.T) {
 	}
 	if err := json.Unmarshal(contextJSON, &itemContext); err != nil || itemContext.Parent != "P1" {
 		t.Errorf("attachment context = %s, %v; want parent P1", contextJSON, err)
+	}
+}
+
+func TestMCPGraphDerivesNoteAndCaseTitles(t *testing.T) {
+	seedMCPGraphStore(t)
+	lib := mustResolveMCPLibrary(t)
+	db, err := store.OpenWithContext(t.Context(), lib.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{
+		json.RawMessage(`{"key":"CASE","data":{"key":"CASE","itemType":"case","caseName":"A v B"}}`),
+		json.RawMessage(`{"key":"NOTE","data":{"key":"NOTE","itemType":"note","parentItem":"CASE","note":"<p>First line</p><p>More</p>"}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"CASE": "A v B", "NOTE": "First line"} {
+		data, err := lib.ItemContextJSON(t.Context(), key)
+		var got graphContextTestPayload
+		if err != nil || json.Unmarshal(data, &got) != nil || got.Title != want {
+			t.Errorf("context %s = %s, %v; want title %q", key, data, err, want)
+		}
+	}
+	data, err := lib.ItemChildrenJSON(t.Context(), "CASE")
+	var got graphChildrenTestPayload
+	if err != nil || json.Unmarshal(data, &got) != nil || len(got.Children) != 1 || got.Children[0].Title != "First line" {
+		t.Errorf("case children = %s, %v; want the note title", data, err)
+	}
+}
+
+func TestMCPCollectionTreeOnlyMarksAnActualCut(t *testing.T) {
+	seedMCPGraphStore(t)
+	lib := mustResolveMCPLibrary(t)
+	db, err := store.OpenWithContext(t.Context(), lib.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.DB().Exec(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i < ?)
+		INSERT INTO resources(resource_type, id, data)
+		SELECT 'collections', 'SUB' || i, json_object('data', json_object('parentCollection','COLL1','name','Child ' || i)) FROM seq`, graphNodeCap-2); err != nil {
+		t.Fatal(err)
+	}
+	for _, wantCut := range []bool{false, true} {
+		if wantCut {
+			if err := db.Upsert("collections", "MORE", json.RawMessage(`{"key":"MORE","data":{"key":"MORE","parentCollection":"COLL1","name":"More"}}`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		data, err := lib.CollectionTreeJSON(t.Context(), "COLL1")
+		var got graphCollectionTestNode
+		if err != nil || json.Unmarshal(data, &got) != nil || got.Truncated != wantCut || len(got.Subcollections) != graphNodeCap-1 {
+			t.Fatalf("tree: err=%v children=%d truncated=%v, want truncated=%v", err, len(got.Subcollections), got.Truncated, wantCut)
+		}
+	}
+	if err := db.Upsert("collections", "GONE", json.RawMessage(`{"key":"GONE","data":{"key":"GONE","deleted":true}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.CollectionTreeJSON(t.Context(), "GONE"); ExitCode(err) != 3 || !strings.Contains(err.Error(), "collection GONE") {
+		t.Errorf("deleted collection = %v, want collection not found", err)
 	}
 }
 

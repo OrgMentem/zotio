@@ -86,15 +86,15 @@ command emits {uri, target_type, library_scope, launched}.`,
 				if flags.asJSON {
 					return emit(false)
 				}
-				fmt.Fprintln(cmd.OutOrStdout(), uri)
-				return nil
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), uri)
+				return err
 			}
 			if flags.dryRun || cliutil.IsVerifyEnv() {
 				if flags.asJSON {
 					return emit(false)
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "would open: %s\n", uri)
-				return nil
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "would open: %s\n", uri)
+				return err
 			}
 			if !flags.asJSON {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Opening %s in Zotero...\n", uri)

@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -237,7 +238,14 @@ func newFileDeliverSpool(target string) (*deliverSpool, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("creating deliver dir: %w", err)
 	}
-	file, err := os.CreateTemp(dir, "."+filepath.Base(target)+"-*.tmp")
+	// The target and its .lock can fit in a 255-byte directory entry even
+	// when the longer temporary name (up to ten random digits) cannot.
+	base := filepath.Base(target)
+	pattern := "." + base + "-*.tmp"
+	if len(base) > 255-len(".-4294967295.tmp") {
+		pattern = atomicOutputTempPattern
+	}
+	file, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return nil, fmt.Errorf("opening deliver tmp: %w", err)
 	}
@@ -295,6 +303,8 @@ func (s *deliverSpool) commitFile() error {
 	if err := os.Rename(s.path, s.target); err != nil {
 		return fmt.Errorf("replacing deliver file: %w", err)
 	}
+	// The old name is free for reuse, even if the directory sync fails.
+	s.file = nil
 	if err := deliverSyncDir(filepath.Dir(s.target)); err != nil {
 		return fmt.Errorf("syncing deliver directory: %w", err)
 	}
@@ -314,9 +324,12 @@ func (s *deliverSpool) commitFile() error {
 // deny-network macOS Seatbelt profile that grants loopback, a POST of an
 // *os.File body fails with "sendfile: operation not permitted" while the
 // identical POST of a wrapped reader succeeds. One path for both attempts.
-func (s *deliverSpool) reader() (io.ReadSeeker, error) {
+func (s *deliverSpool) reader(ctx context.Context) (io.ReadSeeker, error) {
 	if s.writeErr != nil {
 		return nil, fmt.Errorf("writing deliver spool: %w", s.writeErr)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if err := s.file.Sync(); err != nil {
 		return nil, fmt.Errorf("flushing deliver spool: %w", err)
@@ -324,7 +337,7 @@ func (s *deliverSpool) reader() (io.ReadSeeker, error) {
 	if _, err := s.file.Seek(0, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("rewinding deliver spool: %w", err)
 	}
-	return spoolReader{s.file}, nil
+	return spoolReader{ReadSeeker: s.file, ctx: ctx}, nil
 }
 
 // spoolReader is an io.ReadSeeker over the spool file that is not itself an
@@ -333,6 +346,16 @@ func (s *deliverSpool) reader() (io.ReadSeeker, error) {
 // type-assert its way back to a file descriptor.
 type spoolReader struct {
 	io.ReadSeeker
+	ctx context.Context
+}
+
+// Hashing the whole spool for the idempotency key precedes the HTTP request,
+// so the transport cannot stop this pass when the command is cancelled.
+func (r spoolReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.ReadSeeker.Read(p)
 }
 
 // cleanup removes whatever the spool left behind. Safe to call twice, and safe

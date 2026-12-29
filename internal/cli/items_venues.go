@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -40,7 +41,7 @@ func newItemsVenuesCmd(flags *rootFlags) *cobra.Command {
 			defer rawDB.Close()
 			db := localQueryStore{rawDB}
 
-			rows, err := queryItemVenues(db, flagItemType, flagLimit)
+			rows, err := queryItemVenues(cmd.Context(), db, flagItemType, flagLimit)
 			if err != nil {
 				return fmt.Errorf("querying venues: %w", err)
 			}
@@ -48,7 +49,7 @@ func newItemsVenuesCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			prov := localProvenance(rawDB, "items", "local_only")
+			prov := localProvenanceContext(cmd.Context(), rawDB, "items", "local_only")
 			printProvenance(cmd, len(rows), prov)
 			return printMirrorRows(cmd, flags, data, prov)
 		},
@@ -59,7 +60,7 @@ func newItemsVenuesCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func queryItemVenues(db localQueryStore, itemType string, top int) ([]map[string]any, error) {
+func queryItemVenues(ctx context.Context, db localQueryStore, itemType string, top int) ([]map[string]any, error) {
 	// Fetch per-item venue + raw date + type, then aggregate in Go.
 	// Venue: first non-empty of publicationTitle/bookTitle/conferenceName/publisher.
 	// Raw date: prefer normalized meta.parsedDate, fall back to freeform data.date.
@@ -89,7 +90,7 @@ WHERE r.resource_type='items'
 		args = append(args, itemType)
 	}
 	// No GROUP BY here; aggregation happens in Go for correct year handling.
-	rows, err := db.QueryRaw(query, args...)
+	rows, err := db.QueryRawContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +104,9 @@ WHERE r.resource_type='items'
 	}
 	aggByVenue := make(map[string]*venueAgg)
 	for _, r := range rows {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		venue := sqlStringValue(r["venue"])
 		if venue == "" {
 			continue

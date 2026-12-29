@@ -318,6 +318,99 @@ func TestIncrementalCollectionReapRetriesFailedSharedProbe(t *testing.T) {
 	}
 }
 
+func TestReparentedMemberCannotProveCollectionErasure(t *testing.T) {
+	db := recoverySeed(t, filepath.Join(t.TempDir(), "mirror.db"))
+	defer db.Close()
+	var erased atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/users/0/collections":
+			w.Header().Set("Total-Results", "0")
+		case "/users/0/items/" + recoveryMemberA:
+			_, _ = fmt.Fprintf(w, `{"key":%q,"version":6,"data":{"key":%q,"version":6,"itemType":"note","parentItem":%q}}`, recoveryMemberA, recoveryMemberA, recoveryMemberB)
+		case "/users/0/items/" + recoveryMemberB:
+			if erased.Load() {
+				_, _ = w.Write(recoveryMember(recoveryMemberB))
+			} else {
+				_, _ = w.Write(recoveryMember(recoveryMemberB, recoveryCollKey))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := syncTestClient(srv.URL + "/users/0")
+	resources := []string{"collections", "items"}
+	reconcileIncrementalSync(t.Context(), c, db, resources, recoveryClean, true)
+	if !recoveryCollectionMirrored(t, db) {
+		t.Fatal("B still names the trashed collection")
+	}
+	erased.Store(true)
+	reconcileIncrementalSync(t.Context(), c, db, resources, recoveryClean, true)
+	if recoveryCollectionMirrored(t, db) || len(recoveryMemberCollections(t, db, recoveryMemberA)) != 0 {
+		t.Fatal("B confirmed erasure but the collection or A's stale link survived")
+	}
+}
+
+func TestForeignMemberStopsCollectionAndTrashSweeps(t *testing.T) {
+	db := recoverySeed(t, filepath.Join(t.TempDir(), "mirror.db"))
+	defer db.Close()
+	if _, _, err := db.UpsertBatch("collections", []json.RawMessage{
+		json.RawMessage(`{"key":"EMPTY234","data":{"key":"EMPTY234","name":"No members"}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/users/0/collections":
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("Total-Results", "0")
+		case "/users/0/items/" + recoveryMemberA:
+			_, _ = fmt.Fprintf(w, `{"key":%q,"library":{"type":"user","id":456},"data":{"collections":[]}}`, recoveryMemberA)
+		default:
+			t.Errorf("unexpected request after library switch: %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	guard := &syncLibraryGuard{libraries: []string{"users/123"}}
+	ctx := context.WithValue(t.Context(), syncLibraryGuardKey{}, guard)
+	reconcileIncrementalSync(ctx, syncTestClient(srv.URL+"/users/0"), db,
+		[]string{"collections", "items", "items-trash"}, map[string]bool{"collections": true, "items": true, "items-trash": true}, true)
+	ids, err := db.ResourceIDs("collections")
+	if err != nil || guard.refused() == nil || !ids[recoveryCollKey] || !ids["EMPTY234"] {
+		t.Fatalf("collections = %v, err = %v; a foreign probe must prevent every reap", ids, err)
+	}
+}
+
+func TestIncrementalCollectionReapRejectsWrongMember(t *testing.T) {
+	db := recoverySeed(t, filepath.Join(t.TempDir(), "mirror.db"))
+	defer db.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Last-Modified-Version", "11")
+		switch r.URL.Path {
+		case "/users/0/collections":
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("Total-Results", "0")
+		case "/users/0/items/" + recoveryMemberA:
+			_, _ = w.Write(recoveryMember(recoveryMemberB))
+		case "/users/0/items":
+			_, _ = fmt.Fprintf(w, "[%s]", recoveryMember(recoveryMemberB))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	out := reconcileIncrementalSync(t.Context(), syncTestClient(srv.URL+"/users/0"), db,
+		[]string{"collections", "items"}, recoveryClean, true)
+	if !out.incomplete || !recoveryCollectionMirrored(t, db) {
+		t.Fatal("a different member cannot prove the collection erased")
+	}
+	if got := recoveryMemberCollections(t, db, recoveryMemberB); len(got) != 1 || got[0] != recoveryCollKey {
+		t.Fatalf("unrequested member changed: %v", got)
+	}
+}
+
 func TestIncrementalCollectionReapRetriesUnreadableMarker(t *testing.T) {
 	db := recoverySeed(t, filepath.Join(t.TempDir(), "mirror.db"))
 	defer db.Close()

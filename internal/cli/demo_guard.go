@@ -41,6 +41,17 @@ func applyDemoMode(cmd *cobra.Command, flags *rootFlags) error {
 		return nil
 	}
 	path := commandRegistryPath(cmd)
+	// An explicit --db takes precedence over defaultDBPath, including the
+	// sandbox default. Do not let a saved invocation read another mirror.
+	if db := cmd.Flags().Lookup("db"); db != nil && db.Value.String() != "" {
+		sandbox, err := demoDBPath("zotio")
+		if err != nil {
+			return err
+		}
+		if !sameOutputFile(db.Value.String(), sandbox) {
+			return demoRefusal("--db must name the sample library")
+		}
+	}
 	op, _, _ := CommandCapability(path, cmd.Annotations["mcp:read-only"])
 	if op == "introspect" || path == "demo" {
 		// These report on zotio or seed the sample library. A profile that

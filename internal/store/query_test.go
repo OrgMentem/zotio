@@ -572,7 +572,7 @@ func TestSearchAnnotationsParentKeysMatchStandaloneAttachment(t *testing.T) {
 	if _, _, err := s.UpsertBatch("items", []json.RawMessage{
 		json.RawMessage(`{"key":"PAPER","data":{"key":"PAPER","itemType":"journalArticle","title":"Paper","collections":["COLL"]}}`),
 		json.RawMessage(`{"key":"PAPERPDF","data":{"key":"PAPERPDF","itemType":"attachment","parentItem":"PAPER"}}`),
-		json.RawMessage(`{"key":"SOLOPDF","data":{"key":"SOLOPDF","itemType":"attachment","collections":["COLL"]}}`),
+		json.RawMessage(`{"key":"SOLOPDF","data":{"key":"SOLOPDF","itemType":"attachment","title":"Solo PDF","collections":["COLL"]}}`),
 		json.RawMessage(`{"key":"PAPERA","data":{"key":"PAPERA","itemType":"annotation","parentItem":"PAPERPDF","annotationText":"trust in the paper"}}`),
 		json.RawMessage(`{"key":"SOLOA","data":{"key":"SOLOA","itemType":"annotation","parentItem":"SOLOPDF","annotationText":"trust in the standalone pdf"}}`),
 	}); err != nil {
@@ -599,6 +599,9 @@ func TestSearchAnnotationsParentKeysMatchStandaloneAttachment(t *testing.T) {
 					Key string `json:"key"`
 				}
 				_ = json.Unmarshal(r.Data, &obj)
+				if obj.Key == "SOLOA" && (r.ItemKey != "SOLOPDF" || r.ItemTitle != "Solo PDF") {
+					t.Fatalf("standalone owner = %q/%q, want SOLOPDF/Solo PDF", r.ItemKey, r.ItemTitle)
+				}
 				out = append(out, obj.Key)
 			}
 			sort.Strings(out)

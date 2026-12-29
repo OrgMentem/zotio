@@ -142,7 +142,7 @@ creator_orcids sidecar table as corroboration evidence. That sidecar is
 local-only evidence; zotio never writes ORCIDs back to Zotero because Zotero has
 no creator ORCID field.`,
 		Example: `  zotio creators audit
-  zotio creators audit --scope collection:ABCD1234
+  zotio creators audit --scope collection:ABCD2345
   zotio creators audit --orcid --json`,
 		Annotations: map[string]string{"mcp:read-only": "true", "mcp:writes-files": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {

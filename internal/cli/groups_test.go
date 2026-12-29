@@ -313,20 +313,24 @@ func manyGroups(n int) []string {
 // completion: --group all and groups list drop every group past the first page
 // otherwise, and report no failure.
 func TestFetchAccessibleGroups_WalksEveryPage(t *testing.T) {
-	var requests []string
-	srv := serveGroupPages(t, manyGroups(130), -1, 100, &requests)
-	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/1")
-	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	for _, cap := range []int{100, 25} {
+		t.Run(strconv.Itoa(cap), func(t *testing.T) {
+			var requests []string
+			srv := serveGroupPages(t, manyGroups(130), -1, cap, &requests)
+			t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/1")
+			t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
 
-	libs, err := resolveFanoutLibraries(&rootFlags{})
-	if err != nil {
-		t.Fatalf("resolveFanoutLibraries: %v", err)
-	}
-	if len(libs) != 131 {
-		t.Fatalf("libraries = %d, want 131 (personal + 130 groups); requests=%v", len(libs), requests)
-	}
-	if last := libs[len(libs)-1]; last.ID != "1130" {
-		t.Errorf("last library = %+v, want group 1130", last)
+			libs, err := resolveFanoutLibraries(&rootFlags{})
+			if err != nil {
+				t.Fatalf("resolveFanoutLibraries: %v", err)
+			}
+			if len(libs) != 131 {
+				t.Fatalf("libraries = %d, want 131 (personal + 130 groups); requests=%v", len(libs), requests)
+			}
+			if last := libs[len(libs)-1]; last.ID != "1130" {
+				t.Errorf("last library = %+v, want group 1130", last)
+			}
+		})
 	}
 }
 
@@ -364,6 +368,23 @@ func TestFetchAccessibleGroups_RemembersTotalAcrossPages(t *testing.T) {
 	_, err := fetchAccessibleGroups(&rootFlags{}, "list groups")
 	if ExitCode(err) != 5 || !strings.Contains(err.Error(), "Total-Results") {
 		t.Fatalf("error = %v, want a Total-Results mismatch (exit 5)", err)
+	}
+}
+
+func TestFetchAccessibleGroupsRefusesAShrinkingTotal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("start") == "0" {
+			w.Header().Set("Total-Results", "2")
+			_, _ = io.WriteString(w, `[{"id":99}]`)
+			return
+		}
+		w.Header().Set("Total-Results", "1")
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	defer srv.Close()
+	isolateFanoutEnv(t, srv.URL+"/users/0")
+	if groups, err := fetchAccessibleGroups(&rootFlags{}, "list groups"); ExitCode(err) != 5 || len(groups) != 0 {
+		t.Fatalf("groups=%s, err=%v; want no partial groups and exit 5", groups, err)
 	}
 }
 

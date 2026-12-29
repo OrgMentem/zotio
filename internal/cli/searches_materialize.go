@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -66,7 +67,7 @@ func runSearchesMaterializeMutation(cmd *cobra.Command, flags *rootFlags, search
 	// child attachments despite their empty data.collections; only explicit
 	// memberships count. Apply-time reads and PATCHes use the write plane.
 	searchPath := "/searches/" + url.PathEscape(searchKey) + "/items"
-	searchItems, err := searchesMaterializeItems(cmd.Context(), readClient, searchPath, "saved search "+searchKey)
+	search, err := searchesFetchAllItems(cmd.Context(), readClient, searchPath, "saved search "+searchKey)
 	if err != nil {
 		if isAPIStatus(err, http.StatusNotFound) {
 			// A missing search is not a missing Zotero: the desktop answered.
@@ -83,26 +84,35 @@ func runSearchesMaterializeMutation(cmd *cobra.Command, flags *rootFlags, search
 	// library, so a mistyped target would read as an empty collection and
 	// every search hit would be planned as an add. Ask for the collection
 	// itself first: a missing one exits 3.
-	target, err := readClient.Get("/collections/"+url.PathEscape(toCollection), nil)
+	target, err := readClient.GetContext(cmd.Context(), "/collections/"+url.PathEscape(toCollection), nil)
 	if err != nil {
 		return classifyAPIError(fmt.Errorf("cannot read target collection %s; refusing refresh: %w", toCollection, err), flags)
 	}
+	trashed, readable := itemTrashState(target)
+	if !readable || jsonStringField(target, "key") != toCollection {
+		return apiErr(fmt.Errorf("cannot read target collection %s: invalid collection response; refusing refresh", toCollection))
+	}
 	collectionPath := "/collections/" + url.PathEscape(toCollection) + "/items"
-	collectionItems, err := searchesMaterializeItems(cmd.Context(), readClient, collectionPath, "collection "+toCollection)
+	collection, err := searchesFetchAllItems(cmd.Context(), readClient, collectionPath, "collection "+toCollection)
 	if err != nil {
 		return classifyAPIError(fmt.Errorf("cannot read target collection %s membership; refusing refresh: %w", toCollection, err), flags)
 	}
-	allKeys := make([]string, 0, len(searchItems))
+	// Even two individually stable walks can straddle a change. An item that
+	// just joined both sets would look stale and --prune would remove it.
+	if search.version.reported && collection.version.reported && search.version.value != collection.version.value {
+		return preconditionErr(fmt.Errorf("the library changed between saved search %s and collection %s (versions %d and %d); run the command again", searchKey, toCollection, search.version.value, collection.version.value))
+	}
+	allKeys := make([]string, 0, len(search.items))
 	skippedChildren := make([]string, 0)
-	for _, item := range searchItems {
+	for _, item := range search.items {
 		if item.Data.ParentItem != "" {
 			skippedChildren = append(skippedChildren, item.Key)
 			continue
 		}
 		allKeys = append(allKeys, item.Key)
 	}
-	currentKeys := make([]string, 0, len(collectionItems))
-	for _, item := range collectionItems {
+	currentKeys := make([]string, 0, len(collection.items))
+	for _, item := range collection.items {
 		if stringSliceContains(item.Data.Collections, toCollection) {
 			currentKeys = append(currentKeys, item.Key)
 		}
@@ -133,7 +143,7 @@ func runSearchesMaterializeMutation(cmd *cobra.Command, flags *rootFlags, search
 		}
 	}
 
-	if len(adds) != 0 && itemAlreadyTrashed(target) {
+	if len(adds) != 0 && trashed {
 		return trashedTargetErr(toCollection)
 	}
 
@@ -203,16 +213,20 @@ func runSearchesMaterializeMutation(cmd *cobra.Command, flags *rootFlags, search
 		return renderErr
 	}
 	if (flags == nil || !flags.asJSON) && isTerminal(cmd.OutOrStdout()) {
-		fmt.Fprintf(cmd.OutOrStdout(), "%d unchanged; %d stale", unchanged, len(stale))
+		w := bufio.NewWriter(cmd.OutOrStdout())
+		fmt.Fprintf(w, "%d unchanged; %d stale", unchanged, len(stale))
 		if len(stale) != 0 {
-			fmt.Fprintf(cmd.OutOrStdout(), " (%s)", strings.Join(stale, ", "))
+			fmt.Fprintf(w, " (%s)", strings.Join(stale, ", "))
 		}
-		fmt.Fprintln(cmd.OutOrStdout())
+		fmt.Fprintln(w)
 		if hint, ok := journal["prune_hint"]; ok {
-			fmt.Fprintln(cmd.OutOrStdout(), hint)
+			fmt.Fprintln(w, hint)
 		}
 		if len(skippedChildren) != 0 {
-			fmt.Fprintf(cmd.OutOrStdout(), "Skipped %d child item(s) (%s): %s\n", len(skippedChildren), strings.Join(skippedChildren, ", "), journal["skipped_child_hint"])
+			fmt.Fprintf(w, "Skipped %d child item(s) (%s): %s\n", len(skippedChildren), strings.Join(skippedChildren, ", "), journal["skipped_child_hint"])
+		}
+		if err := w.Flush(); err != nil {
+			return err
 		}
 	}
 	return markRendered(runErr)
@@ -221,8 +235,14 @@ func runSearchesMaterializeMutation(cmd *cobra.Command, flags *rootFlags, search
 // searchesMaterializeItems reads every page and refuses a cross-page repeat.
 // A duplicate within one page is harmless and produces only one item.
 func searchesMaterializeItems(ctx context.Context, c *client.Client, path, label string) ([]searchMaterializeItem, error) {
-	items, _, err := searchesFetchAllItems(ctx, c, path, label)
-	return items, err
+	listing, err := searchesFetchAllItems(ctx, c, path, label)
+	return listing.items, err
+}
+
+type searchItemListing struct {
+	items   []searchMaterializeItem
+	raws    []json.RawMessage
+	version pageVersion
 }
 
 // searchesFetchAllItems walks every page of an item listing, returning the
@@ -234,14 +254,14 @@ func searchesMaterializeItems(ctx context.Context, c *client.Client, path, label
 // still matches can fall between them; --prune would then remove it from the
 // collection. Such a walk starts over, and a result that keeps changing is a
 // failed precondition (exit 9: run it again), never a partial list.
-func searchesFetchAllItems(ctx context.Context, c *client.Client, path, label string) ([]searchMaterializeItem, []json.RawMessage, error) {
+func searchesFetchAllItems(ctx context.Context, c *client.Client, path, label string) (searchItemListing, error) {
 	for attempt := 1; ; attempt++ {
-		items, raws, err := searchesWalkItems(ctx, c, path, label)
+		listing, err := searchesWalkItems(ctx, c, path, label)
 		if !errors.Is(err, errSearchResultChanged) {
-			return items, raws, err
+			return listing, err
 		}
 		if attempt == searchesWalkAttempts {
-			return nil, nil, preconditionErr(err)
+			return searchItemListing{}, preconditionErr(err)
 		}
 	}
 }
@@ -250,42 +270,45 @@ const searchesWalkAttempts = 3
 
 var errSearchResultChanged = errors.New("the result changed while its pages were read; run the command again")
 
-func searchesWalkItems(ctx context.Context, c *client.Client, path, label string) ([]searchMaterializeItem, []json.RawMessage, error) {
+func searchesWalkItems(ctx context.Context, c *client.Client, path, label string) (searchItemListing, error) {
 	var totals pageTotals
-	firstVersion := 0
+	var firstVersion pageVersion
 	var allItems []searchMaterializeItem
 	raws := []json.RawMessage{}
 	seen := make(map[string]bool, zoteroPageMax)
 	for start := 0; ; start += zoteroPageMax {
-		data, version, total, err := c.GetWithVersionAndHeaderContext(ctx, path, map[string]string{
+		data, headers, err := c.GetWithResponseHeadersContext(ctx, path, map[string]string{
 			"limit": strconv.Itoa(zoteroPageMax),
 			"start": strconv.Itoa(start),
-		}, "Total-Results")
+		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("fetching %s items at start %d: %w", label, start, err)
+			return searchItemListing{}, fmt.Errorf("fetching %s items at start %d: %w", label, start, err)
 		}
 		items, err := searchMaterializeItems(data)
 		if err != nil {
-			return nil, nil, fmt.Errorf("parsing %s items at start %d: %w", label, start, err)
+			return searchItemListing{}, fmt.Errorf("parsing %s items at start %d: %w", label, start, err)
 		}
+		version := readPageVersion(headers.Get("Last-Modified-Version"))
 		if start == 0 {
 			firstVersion = version
-		} else if version != firstVersion {
-			return nil, nil, fmt.Errorf("fetching %s items at start %d: %w", label, start, errSearchResultChanged)
+		} else if version.value != firstVersion.value {
+			return searchItemListing{}, fmt.Errorf("fetching %s items at start %d: %w", label, start, errSearchResultChanged)
+		} else if version.reported {
+			firstVersion.reported = true
 		}
-		if err := totals.observe(total, start, len(items)); errors.Is(err, errTotalResultsChanged) {
-			return nil, nil, fmt.Errorf("fetching %s items at start %d: %w", label, start, errSearchResultChanged)
+		if err := totals.observe(headers.Get("Total-Results"), start, len(items)); errors.Is(err, errTotalResultsChanged) {
+			return searchItemListing{}, fmt.Errorf("fetching %s items at start %d: %w", label, start, errSearchResultChanged)
 		} else if err != nil {
-			return nil, nil, apiErr(fmt.Errorf("fetching %s items: %w", label, err))
+			return searchItemListing{}, apiErr(fmt.Errorf("fetching %s items: %w", label, err))
 		}
 		var pageRaw []json.RawMessage
 		if err := json.Unmarshal(data, &pageRaw); err != nil || len(pageRaw) != len(items) {
-			return nil, nil, fmt.Errorf("parsing %s items at start %d: payload does not match its rows", label, start)
+			return searchItemListing{}, fmt.Errorf("parsing %s items at start %d: payload does not match its rows", label, start)
 		}
 		pageSeen := make(map[string]bool, len(items))
 		for i, item := range items {
 			if seen[item.Key] {
-				return nil, nil, fmt.Errorf("pagination for %s ignored start %d (duplicate key %s)", label, start, item.Key)
+				return searchItemListing{}, fmt.Errorf("pagination for %s ignored start %d (duplicate key %s)", label, start, item.Key)
 			}
 			if !pageSeen[item.Key] {
 				pageSeen[item.Key] = true
@@ -298,12 +321,12 @@ func searchesWalkItems(ctx context.Context, c *client.Client, path, label string
 		}
 		if len(items) < zoteroPageMax {
 			if err := totals.finish(start + len(items)); err != nil {
-				return nil, nil, apiErr(fmt.Errorf("fetching %s items: %w", label, err))
+				return searchItemListing{}, apiErr(fmt.Errorf("fetching %s items: %w", label, err))
 			}
 			break
 		}
 	}
-	return allItems, raws, nil
+	return searchItemListing{items: allItems, raws: raws, version: firstVersion}, nil
 }
 
 type searchMaterializeItem struct {

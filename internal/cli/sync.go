@@ -150,7 +150,7 @@ func startSyncPool(ctx context.Context, resources []string, last string, concurr
 	close(work)
 	results := make(chan syncResult, len(resources)+1)
 	var wg sync.WaitGroup
-	for range concurrency {
+	for range min(concurrency, len(resources)) {
 		wg.Go(func() { runSyncWorker(ctx, work, results, syncOne) })
 	}
 	go func() {
@@ -392,7 +392,8 @@ prerequisite is stale.
 Exit codes & warnings:
   Resources the API denies access to (HTTP 403, or HTTP 400 with an
   access-policy body) are reported as warnings rather than failing the
-  run, except items and items-trash: the run then exits 4. In --json mode each is emitted as a {"event":"sync_warning",...}
+  run, except items, items-top and items-trash: the run then exits 4.
+  In --json mode each is emitted as a {"event":"sync_warning",...}
   line carrying status, reason, and message fields, and a final
   {"event":"sync_summary",...} aggregates the run.
 
@@ -406,8 +407,8 @@ Exit codes & warnings:
   the next run retries the same window. The sync_summary event reports
   reaped (removed rows per resource) and deleted_upstream.
   A full sync exits non-zero when any
-  selected resource does not complete. The items and items-trash resources are
-  critical: when either fails the run exits 13 and reports 'Sync incomplete',
+  selected resource does not complete. The items, items-top and items-trash
+  resources are critical: if any fails, the run exits 13 and reports 'Sync incomplete',
   regardless of --strict. Exit 0 otherwise when at least one resource synced. Pass
   --strict to exit non-zero on any other per-resource failure. Exit is always
   non-zero when every selected resource failed, regardless of --strict.`,
@@ -440,6 +441,9 @@ Exit codes & warnings:
 			}
 			if sinceVersion < 0 {
 				return usageErr(fmt.Errorf("invalid --since-version %d: must be 0 (use the stored checkpoint) or greater", sinceVersion))
+			}
+			if maxPages < 0 {
+				return usageErr(fmt.Errorf("invalid --max-pages %d: must be 0 (unlimited) or greater", maxPages))
 			}
 			// A blank --resources value parses to no names, which must not
 			// read as "sync the default set".
@@ -494,13 +498,6 @@ Exit codes & warnings:
 			if flags.quiet {
 				events = quietSyncEvents{w: cmd.ErrOrStderr()}
 			}
-			// Refused before any checkpoint, marker or row changes.
-			ctx := context.WithValue(cmd.Context(), syncEventWriterContextKey{}, &syncEventWriter{w: events})
-			ctx, err = guardSyncLibrary(ctx, c, db, syncLibraryRun{resources: resources, replace: full && sinceVersion == 0, dbFlag: dbFlag})
-			if err != nil {
-				return err
-			}
-
 			// Resolve dependent schema prerequisites before any resource starts.
 			// A stale item-type snapshot is a setup failure, not a partial sync.
 			dependentPrereqs := make(map[string]dependentSchemaPrerequisite)
@@ -535,6 +532,14 @@ Exit codes & warnings:
 					return classifyAPIError(fmt.Errorf("preparing %s sync: %w", resource, prereqErr), flags)
 				}
 				dependentPrereqs[resource] = prereq
+			}
+
+			// A library replacement forgets checkpoints. Do not start it until
+			// the schema prerequisites have passed.
+			ctx := context.WithValue(cmd.Context(), syncEventWriterContextKey{}, &syncEventWriter{w: events})
+			ctx, err = guardSyncLibrary(ctx, c, db, syncLibraryRun{resources: resources, replace: full && sinceVersion == 0, fulltext: fulltext, dbFlag: dbFlag})
+			if err != nil {
+				return err
 			}
 
 			// --full always starts from page zero. Do not update freshness until
@@ -572,7 +577,7 @@ Exit codes & warnings:
 						if resource == "tags" {
 							continue // The tag pass starts from zero without dropping evidence.
 						}
-						existing, _, _, gerr := db.GetSyncState(resource)
+						existing, _, _, gerr := db.GetSyncStateContext(cmd.Context(), resource)
 						if gerr != nil {
 							return fmt.Errorf("reading sync cursor for %s (--latest-only): %w", resource, gerr)
 						}
@@ -635,6 +640,9 @@ Exit codes & warnings:
 			for _, resource := range []string{"items", "items-trash"} {
 				if slices.ContainsFunc(resources, func(r string) bool { return canonicalStoreResource(r) == resource }) {
 					retireExpiredWrites(ctx, c, db, resource)
+					if err := syncLibraryGuardFrom(ctx).refused(); err != nil {
+						return err
+					}
 				}
 			}
 			ctx = context.WithValue(ctx, itemExpiryDoneKey{}, true)
@@ -683,7 +691,7 @@ Exit codes & warnings:
 				if res.Err != nil {
 					detail := fmt.Sprintf("%s: %v", res.Resource, res.Err)
 					failedResources = append(failedResources, detail)
-					if isCriticalSyncResource(res.Resource) {
+					if isCriticalSyncResource(canonicalStoreResource(res.Resource)) {
 						criticalFailed = append(criticalFailed, detail)
 					} else if ExitCode(res.Err) == 13 {
 						degradedResources = append(degradedResources, detail)
@@ -712,11 +720,7 @@ Exit codes & warnings:
 					// A deferred pass is counted once its checkpoint commits
 					// with the deletion feed below; an unread feed leaves it
 					// incomplete instead.
-					if humanFriendly {
-						fmt.Fprintf(os.Stderr, "  %s: %d synced (done)\n", res.Resource, res.Count)
-					}
 					totalSynced += res.Count
-					successCount++
 					// --latest-only asked for one page; stopping there is the
 					// request, not a shortfall.
 					if res.Incomplete != "" && !headRefresh {
@@ -725,7 +729,12 @@ Exit codes & warnings:
 						if humanFriendly {
 							fmt.Fprintf(os.Stderr, "  %s: incomplete: %s\n", res.Resource, sanitizeErrorForTerminal(res.Incomplete))
 						}
+						continue
 					}
+					if humanFriendly {
+						fmt.Fprintf(os.Stderr, "  %s: %d synced (done)\n", res.Resource, res.Count)
+					}
+					successCount++
 				}
 			}
 			if ctx.Err() != nil {
@@ -759,9 +768,15 @@ Exit codes & warnings:
 					fullIncompleteResources = append(fullIncompleteResources, err.Error())
 				}
 			}
+			if err := syncLibraryGuardFrom(ctx).refused(); err != nil {
+				return err
+			}
 			var moved incrementalReapOutcome
 			restoreMovedDescendants(ctx, c, db, &moved)
 			reconciliationIncomplete = reconciliationIncomplete || moved.incomplete
+			if err := syncLibraryGuardFrom(ctx).refused(); err != nil {
+				return err
+			}
 
 			// Objects deleted upstream, from the Web API deletion feed. The
 			// deferred checkpoints advance only with these reaps; a feed that
@@ -769,6 +784,9 @@ Exit codes & warnings:
 			deletions := applyUpstreamDeletions(ctx, c, db, deferred)
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if err := syncLibraryGuardFrom(ctx).refused(); err != nil {
+				return err
 			}
 			deletionIncomplete := upstreamDeletionIncomplete(deletions)
 			for _, resource := range deletions.committed {
@@ -794,6 +812,9 @@ Exit codes & warnings:
 						fmt.Fprintf(os.Stderr, "warning: could not remove the full text of erased attachments: %s\n", sanitizeErrorForTerminal(textErr.Error()))
 					}
 					tracker.addDeleted("fulltext", erased)
+					if err := syncLibraryGuardFrom(ctx).refused(); err != nil {
+						return err
+					}
 				}
 			}
 			if deletedUpstream == nil {
@@ -805,11 +826,14 @@ Exit codes & warnings:
 			// that checkpoint for retry without invalidating the core data.
 			var fulltextErr error
 			if fulltext {
-				fulltextErr = syncFulltext(cmd.Context(), c, db, full)
+				fulltextErr = syncFulltext(ctx, c, db, full)
+			}
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 
 			elapsed := time.Since(started)
-			totalResources := successCount + warnCount + errCount + len(deletions.held)
+			totalResources := len(resources)
 			// Rows holding a write the read plane has not reported back yet. Sync
 			// preserves them rather than rolling them back, but the gap between
 			// the two planes is worth stating: it closes when Zotero syncs down.
@@ -880,11 +904,11 @@ Exit codes & warnings:
 			//   2. --full + any other incomplete   -> non-zero
 			//      incremental pass stopped early  -> exit 13
 			//   3. --strict + any error             -> non-zero
-			//   4. any critical (items/items-trash) failure -> exit 13 regardless of --strict
-			//      items or items-trash refused    -> exit 4
+			//   4. any critical failure            -> exit 13 regardless of --strict
+			//      items, items-top or items-trash refused -> exit 4
 			//   5. nothing synced                   -> non-zero (preserves all-failed exits), 4 if all were refused
 			//   6. otherwise                        -> exit 0
-			if len(criticalFailed) == 0 && (len(refusedItems) > 0 || (successCount == 0 && warnCount > 0 && errCount == 0 && len(deletionIncomplete) == 0)) {
+			if len(criticalFailed) == 0 && (len(refusedItems) > 0 || warnCount == totalResources) {
 				// The schema resources answer everybody, so without this a key
 				// that lost its access would refresh nothing and exit 0.
 				remedy := "check that the API key may read this library (zotio doctor)"
@@ -1728,12 +1752,20 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 		ctx = context.WithValue(ctx, syncDeletionDeferralContextKey{}, true)
 	}
 	res := syncResourcePass(ctx, c, db, resource, sinceVersion, full, maxPages, inlineProgress, false)
+	if err := syncLibraryGuardFrom(ctx).refused(); err != nil {
+		res.Err = err
+		return res
+	}
 	if res.Deferred == nil || res.Err != nil {
 		return res
 	}
 	deletions := applyUpstreamDeletions(ctx, c, db, map[string]syncDeferredCheckpoint{resource: *res.Deferred})
 	res.Deferred = nil
-	if deletions.err != nil {
+	if err := ctx.Err(); err != nil {
+		res.Err = err
+	} else if err := syncLibraryGuardFrom(ctx).refused(); err != nil {
+		res.Err = err
+	} else if deletions.err != nil {
 		res.Incomplete = strings.Join(upstreamDeletionIncomplete(deletions), "; ")
 	}
 	return res
@@ -1903,7 +1935,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 	// page already read changes neither the total nor the version of Zotero 7
 	// to 9 that a resume checks. Only a page cap needs the saved offset.
 	if !full && (!readAll || maxPages > 0) && (!tagListing || !headRefresh) {
-		savedCursor, savedScope, _, _, stateErr := db.GetSyncResumeState(resource)
+		savedCursor, savedScope, _, _, stateErr := db.GetSyncResumeStateContext(ctx, resource)
 		if stateErr != nil {
 			return syncResult{Resource: resource, Err: fmt.Errorf("reading sync cursor for %s: %w", resource, stateErr), Duration: time.Since(started)}
 		}
@@ -1932,17 +1964,27 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 
 	var progressCount int64
 	pagesFetched := 0
-	// extractFailureTotal accumulates per-item primary-key extraction
-	// misses across pages within this resource sync. Resource-level
-	// concurrency is 1 (one goroutine per resource via the work channel)
-	// so this counter cannot race. We emit one primary_key_unresolved
-	// sync_anomaly per resource per run when there's at least one miss
-	// (rate-limited via the anomalyEmitted flag) and a roll-up
-	// all_items_failed_id_extraction event when 100% of a single page
-	// failed extraction.
-	var extractFailureTotal int
-	var consumedTotal int
-	var totalCount int
+	var totalCount, consumedTotal, extractFailureTotal int
+	// Keep the JSON anomaly names and fields for scripts. A malformed
+	// page now fails before any row lands, even if only one key is missing.
+	anomalyEmitted := false
+	reportPageAnomaly := func(consumed, stored, missing int) {
+		if humanFriendly {
+			return
+		}
+		event := map[string]any{"event": "sync_anomaly", "resource": resource, "consumed": consumed, "stored": stored}
+		if missing > 0 && missing < consumed {
+			if anomalyEmitted {
+				return
+			}
+			event["reason"] = "primary_key_unresolved"
+			event["count"] = missing
+		} else {
+			event["reason"] = "all_items_failed_id_extraction"
+		}
+		emitSyncEvent(ctx, event)
+		anomalyEmitted = true
+	}
 	// stateCount is the count the sync state records; above zero it moves
 	// last_changed_at. A whole listing brings every row back on every run, so
 	// it records the rows it changed instead of the rows it read.
@@ -1954,7 +1996,6 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 		}
 		return totalCount
 	}
-	anomalyEmitted := false
 	completedNaturally := false
 	incompleteReason := ""
 
@@ -1982,6 +2023,9 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 	// so confirmation stays with the SweepMissing call below and its
 	// total-observation precondition.
 	checkPendingWriteAges(ctx, requestClient, db, storeResource)
+	if err := syncLibraryGuardFrom(ctx).refused(); err != nil {
+		return syncResult{Resource: resource, Err: err, Duration: time.Since(started)}
+	}
 	if err := ctx.Err(); err != nil {
 		return syncResult{Resource: resource, Err: err, Duration: time.Since(started)}
 	}
@@ -2225,9 +2269,11 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			libraryVersion = pageVersion
 		}
 
-		// A full page has a next one; its offset is not in the body.
+		// Only a walk from zero can compare every key with the total.
+		// After a resume keep the terminal probe: a server that ignores
+		// start can repeat the prefix up to and past the advertised end.
 		nextCursor := ""
-		if len(items) == pageSize.limit {
+		if !isSchemaSyncResource(resource) && len(items) == pageSize.limit && (resumed || !totals.verified() || pageStart+len(items) < totals.total) {
 			nextCursor = strconv.Itoa(pageStart + len(items))
 		}
 
@@ -2239,22 +2285,27 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			break
 		}
 
-		// Batch upsert all items from this page. UpsertBatch returns
-		// (stored, extractFailures, err): stored counts rows actually
-		// landed; extractFailures counts items that survived JSON
-		// unmarshal but had no extractable primary key (templated
-		// IDField AND generic fallback both missed). Tracking these
-		// separately lets us emit precise sync_anomaly events: a
-		// roll-up "all_items_failed_id_extraction" when an entire
-		// page yields zero stored, a per-resource
-		// "primary_key_unresolved" the first time any single item
-		// fails, and the F4b "stored_count_zero_after_extraction"
-		// probe when extraction succeeded but rows still didn't land.
-		if full || resource == "schema" || keyParam != "" {
-			for _, entry := range items {
-				if key := pendingWriteID(canonicalStoreResource(resource), entry); key != "" {
+		// The store skips rows it cannot key. Such a page cannot justify
+		// either a sweep or a checkpoint past the unread object.
+		if !tagListing || full {
+			priorKeys := len(seenKeys)
+			var missing, firstMissing int
+			for i, entry := range items {
+				if key := pendingWriteID(storeResource, entry); key != "" {
 					seenKeys[key] = true
+				} else if !tagListing { // validateTagRows checks tag names separately.
+					if missing == 0 {
+						firstMissing = pageStart + i
+					}
+					missing++
 				}
+			}
+			if missing > 0 {
+				reportPageAnomaly(len(items), 0, missing)
+				return failPass(degradedErr(fmt.Errorf("%s: no object identity at offset %d", resource, firstMissing)))
+			}
+			if !tagListing && nextCursor != "" && !totals.known && len(seenKeys) == priorKeys {
+				return failPass(degradedErr(fmt.Errorf("%s: pagination returned no new keys at offset %d", resource, pageStart)))
 			}
 		}
 		toStore := items
@@ -2268,59 +2319,10 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 		if err != nil {
 			return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("upserting batch for %s: %w", resource, err), Duration: time.Since(started)}
 		}
-
 		consumedTotal += len(toStore)
 		extractFailureTotal += extractFailures
-
-		// When a non-empty page yielded zero stored rows, the API
-		// returned items in a shape we couldn't extract IDs from —
-		// likely scalar IDs (Firebase /topstories.json, GitHub user-
-		// repo lists) where the spec author should declare a hydration
-		// pattern, or an unrecognized primary-key field name.
-		if len(toStore) > 0 && stored == 0 {
-			if humanFriendly {
-				fmt.Fprintf(os.Stderr, "warning: %s returned %d items but stored 0 — the local store will be empty for this resource. Likely cause: scalar item shape rather than objects with extractable IDs.\n", resource, len(items))
-			} else {
-				emitSyncEvent(ctx, struct {
-					Event    string `json:"event"`
-					Resource string `json:"resource"`
-					Consumed int    `json:"consumed"`
-					Stored   int    `json:"stored"`
-					Reason   string `json:"reason"`
-				}{
-					Event:    "sync_anomaly",
-					Resource: resource,
-					Consumed: len(items),
-					Stored:   0,
-					Reason:   "all_items_failed_id_extraction",
-				})
-			}
-			anomalyEmitted = true
-		} else if extractFailures > 0 && !anomalyEmitted {
-			// Per-item primary-key resolution failure but at least one
-			// item landed — emit one structured warning per resource per
-			// sync run so users see the first occurrence of silent drops
-			// instead of waiting for total failure.
-			if humanFriendly {
-				fmt.Fprintf(os.Stderr, "\nwarning: %s had %d item(s) on this page with no extractable primary key — those rows were dropped silently. Annotate the spec with x-resource-id to fix.\n", resource, extractFailures)
-			} else {
-				emitSyncEvent(ctx, struct {
-					Event    string `json:"event"`
-					Resource string `json:"resource"`
-					Consumed int    `json:"consumed"`
-					Stored   int    `json:"stored"`
-					Count    int    `json:"count"`
-					Reason   string `json:"reason"`
-				}{
-					Event:    "sync_anomaly",
-					Resource: resource,
-					Consumed: len(items),
-					Stored:   stored,
-					Count:    extractFailures,
-					Reason:   "primary_key_unresolved",
-				})
-			}
-			anomalyEmitted = true
+		if len(toStore) > 0 && (stored == 0 || extractFailures > 0) {
+			reportPageAnomaly(len(items), stored, extractFailures)
 		}
 
 		totalCount += stored
@@ -2376,7 +2378,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 				resumeCursor = "0"
 			}
 			if err := db.SaveSyncResumeStateContext(ctx, resource, resumeCursor, syncCursorScope(c.Plane(), full, effectiveSince, libraryVersion, listingVersion, totals), stateCount()); err != nil {
-				fmt.Fprintf(os.Stderr, "\nwarning: failed to save sync state for %s: %v\n", resource, err)
+				return failPass(degradedErr(fmt.Errorf("saving the resume cursor for %s: %w", resource, err)))
 			}
 		}
 
@@ -2437,7 +2439,10 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 		// snapshot. A resumed pass has no such check: refetching its prefix
 		// would keep a capped first sync from ever finishing.
 		unprovenPages := pagesObserved > 1 && !resumed && isLocalZoteroAPI(c.Plane())
-		moved := (!listingVersionStable || unprovenPages) && keyParam != ""
+		// Duplicate keys can mask an omitted object even with a stable
+		// header. A resumed pass does not have the prefix's key set.
+		missingKeys := !resumed && totals.verified() && len(seenKeys) != totals.total
+		moved := (!listingVersionStable || unprovenPages || missingKeys) && keyParam != ""
 		if moved && !totals.known && listingVersion <= 0 {
 			// This plane reports neither Total-Results nor a version, so no
 			// walk can be verified and holding the checkpoint would hold it
@@ -2537,6 +2542,11 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			if listed != nil {
 				seenKeys, sweepVerified = listed, true
 			}
+		}
+		// A keyed recovery may have discovered another library. Its key
+		// listing is not evidence that rows of this mirror disappeared.
+		if err := syncLibraryGuardFrom(ctx).refused(); err != nil {
+			return syncResult{Resource: resource, Count: totalCount, Err: err, Duration: time.Since(started)}
 		}
 		readyToSweep := shouldSweep && observedEverything && sweepVerified
 		if readyToSweep && resource == "collections" {
@@ -2671,6 +2681,11 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 				moved = "nothing proved that the pages of the listing belong together"
 			}
 			incompleteReason = fmt.Sprintf("%s and its unread objects were not fetched (%v); kept the previous checkpoint", moved, unrecovered)
+			if headRefresh {
+				// The one-page limit is intentional; an unread object within
+				// that page is not.
+				return syncResult{Resource: resource, Count: totalCount, Err: degradedErr(fmt.Errorf("%s: %w", moved, unrecovered)), Duration: time.Since(started)}
+			}
 			if !humanFriendly {
 				emitSyncEvent(ctx, struct {
 					Event    string `json:"event"`
@@ -2726,40 +2741,20 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 		}
 	}
 
-	// F4b symptom probe: if items were consumed and successfully
-	// extracted (extractFailures < consumed) but nothing landed in
-	// the store, something downstream of extraction silently dropped
-	// rows — FTS5 trigger error, transaction rollback, character
-	// encoding. Emit a sync_anomaly so the symptom is visible the
-	// next time it recurs; the underlying root cause is held out for
-	// controlled repro.
-	if consumedTotal > 0 && totalCount == 0 && extractFailureTotal < consumedTotal {
-		if humanFriendly {
-			fmt.Fprintf(os.Stderr, "\nwarning: %s consumed %d items, extracted %d primary keys, but stored 0 rows — extraction succeeded yet nothing landed. Investigate FTS triggers / transaction rollback / encoding.\n", resource, consumedTotal, consumedTotal-extractFailureTotal)
-		} else {
-			emitSyncEvent(ctx, struct {
-				Event           string `json:"event"`
-				Resource        string `json:"resource"`
-				Consumed        int    `json:"consumed"`
-				Stored          int    `json:"stored"`
-				ExtractFailures int    `json:"extract_failures"`
-				Reason          string `json:"reason"`
-			}{
-				Event:           "sync_anomaly",
-				Resource:        resource,
-				Consumed:        consumedTotal,
-				Stored:          0,
-				ExtractFailures: extractFailureTotal,
-				Reason:          "stored_count_zero_after_extraction",
-			})
-		}
+	// A newer mirrored version or a pending deletion can also keep every
+	// row out of the store after successful key extraction.
+	if !humanFriendly && consumedTotal > extractFailureTotal && totalCount == 0 {
+		emitSyncEvent(ctx, map[string]any{
+			"event": "sync_anomaly", "resource": resource, "reason": "stored_count_zero_after_extraction",
+			"consumed": consumedTotal, "stored": 0, "extract_failures": extractFailureTotal,
+		})
 	}
 
 	if deferredCheckpoint != nil {
 		// sync_complete waits for the deletion transaction that commits
 		// this pass's checkpoint (applyUpstreamDeletions).
 		deferredCheckpoint.Duration = time.Since(started)
-	} else {
+	} else if completedNaturally && unrecovered == nil {
 		emitSyncComplete(ctx, resource, totalCount, time.Since(started))
 	}
 

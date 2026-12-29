@@ -126,7 +126,7 @@ func TestFulltextMetadataHiddenFixFulltextAnalytics(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0]["resource_type"] != "fulltext" {
 		t.Fatalf("analytics rows = %v, %v", rows, err)
 	}
-	if _, err := analyticsScopeForType(db, "fulltext-versions", ""); ExitCode(err) != 2 {
+	if _, err := analyticsTypeRows(t.Context(), db, "fulltext-versions", ""); ExitCode(err) != 2 {
 		t.Fatalf("internal analytics type error = %v, want usage error", err)
 	}
 	if err := db.Close(); err != nil {

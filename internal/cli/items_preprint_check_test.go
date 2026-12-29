@@ -49,7 +49,7 @@ func TestLookupCrossrefArxiv_ArxivDOIResolvesCrossrefWork(t *testing.T) {
 			if got := req.URL.Query().Get("id_list"); got != "2301.00001" {
 				t.Fatalf("arXiv id_list: want 2301.00001, got %q", got)
 			}
-			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<arxiv:doi>10.1145/1234567.890123</arxiv:doi>`)), nil
+			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<id>http://arxiv.org/abs/2301.00001v3</id><arxiv:doi>10.1145/1234567.890123</arxiv:doi>`)), nil
 		case "api.crossref.org":
 			if got := req.URL.EscapedPath(); got != "/works/10.1145%2F1234567.890123" {
 				t.Fatalf("CrossRef path: want escaped DOI path, got %q", got)
@@ -83,7 +83,7 @@ func TestLookupCrossrefArxiv_DOILinkResolvesCrossrefWork(t *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Hostname() {
 		case "export.arxiv.org":
-			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<link title="doi" href="https://doi.org/10.5555/test.doi"/>`)), nil
+			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<id>http://arxiv.org/abs/2301.00002</id><link title="doi" href="https://doi.org/10.5555/test.doi"/>`)), nil
 		case "api.crossref.org":
 			return testHTTPResponse(http.StatusOK, crossrefWorkJSON("10.5555/test.doi", "DOI Link Journal", 2025)), nil
 		default:
@@ -108,7 +108,7 @@ func TestLookupCrossrefArxiv_CrossrefNotFoundReturnsFalse(t *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Hostname() {
 		case "export.arxiv.org":
-			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<arxiv:doi>10.5555/missing.paper</arxiv:doi>`)), nil
+			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<id>http://arxiv.org/abs/2301.00003</id><arxiv:doi>10.5555/missing.paper</arxiv:doi>`)), nil
 		case "api.crossref.org":
 			return testHTTPResponse(http.StatusNotFound, `{"status":"failed"}`), nil
 		default:
@@ -131,7 +131,7 @@ func TestLookupCrossrefArxiv_MissingArxivDOIDoesNotPublish(t *testing.T) {
 		if req.URL.Hostname() == "api.crossref.org" {
 			t.Fatalf("CrossRef should not be queried without an external DOI")
 		}
-		return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<title>No external DOI yet</title>`)), nil
+		return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<id>http://arxiv.org/abs/2301.00004</id><title>No external DOI yet</title>`)), nil
 	})}
 
 	_, found, err := lookupCrossrefArxiv(context.Background(), client, "2301.00004")
@@ -148,7 +148,7 @@ func TestLookupCrossrefArxiv_IgnoresArxivSelfDOI(t *testing.T) {
 		if req.URL.Hostname() == "api.crossref.org" {
 			t.Fatalf("CrossRef should not be queried for arXiv DataCite self DOI")
 		}
-		return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<arxiv:doi>10.48550/arXiv.2301.00005</arxiv:doi>`)), nil
+		return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<id>http://arxiv.org/abs/2301.00005</id><arxiv:doi>10.48550/arXiv.2301.00005</arxiv:doi>`)), nil
 	})}
 
 	_, found, err := lookupCrossrefArxiv(context.Background(), client, "2301.00005")
@@ -157,6 +157,52 @@ func TestLookupCrossrefArxiv_IgnoresArxivSelfDOI(t *testing.T) {
 	}
 	if found {
 		t.Fatalf("arXiv DataCite DOI should not mark the preprint as externally published")
+	}
+}
+
+func TestPreprintCheckRejectsUnusableProviderAnswers(t *testing.T) {
+	for name, tc := range map[string]struct{ atom, work string }{
+		"arXiv error": {atom: `<id>https://arxiv.org/api/errors#bad_id</id><title>Error</title>`},
+		"wrong paper": {atom: `<id>https://arxiv.org/abs/2301.00002v1</id><arxiv:doi>10.5555/other</arxiv:doi>`},
+		"no work":     {work: `{"status":"failed","message":{}}`},
+		"missing DOI": {work: `{"message":{"title":["No identifier"]}}`},
+		"missing ID":  {atom: `<arxiv:doi>10.5555/other</arxiv:doi>`},
+		"empty entry": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Hostname() == "export.arxiv.org" {
+					atom := tc.atom
+					if tc.work != "" {
+						atom = `<id>https://arxiv.org/abs/2301.00001v2</id><arxiv:doi>10.5555/paper</arxiv:doi>`
+					}
+					return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(atom)), nil
+				}
+				if tc.work == "" {
+					t.Fatal("unexpected CrossRef request for the wrong arXiv entry")
+				}
+				return testHTTPResponse(http.StatusOK, tc.work), nil
+			})}
+			match, found, err := lookupCrossrefArxiv(context.Background(), client, "2301.00001")
+			if err == nil || found || match.DOI != "" {
+				t.Fatalf("match = %+v, found = %v, err = %v; want a failed lookup", match, found, err)
+			}
+		})
+	}
+}
+
+func TestPreprintCheckRejectsNegativeLimitAndMirrorOnly(t *testing.T) {
+	for _, flags := range []*rootFlags{{}, {dataSource: "local"}} {
+		cmd := newItemsPreprintCheckCmd(flags)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		if flags.dataSource == "local" {
+			cmd.SetArgs([]string{})
+		} else {
+			cmd.SetArgs([]string{"--limit=-1"})
+		}
+		if err := cmd.Execute(); ExitCode(err) != 2 {
+			t.Fatalf("err = %v; want usage exit 2", err)
+		}
 	}
 }
 
@@ -178,7 +224,7 @@ func TestPreprintMetadataProvidersRedirectPolicy(t *testing.T) {
 				return err
 			},
 			response: func() *http.Response {
-				return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<arxiv:doi>10.5555/redirected.paper</arxiv:doi>`))
+				return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<id>http://arxiv.org/abs/2301.00006</id><arxiv:doi>10.5555/redirected.paper</arxiv:doi>`))
 			},
 		},
 		{

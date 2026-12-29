@@ -186,27 +186,40 @@ func (r *annotationReader) get(ctx context.Context, resourceType, path string, p
 // not continue the earlier pages.
 func (r *annotationReader) fetchAll(ctx context.Context, path string, params map[string]string, maxItems int) ([]map[string]any, error) {
 	all := make([]map[string]any, 0)
+	var prev json.RawMessage
 	for maxItems == 0 || len(all) < maxItems {
-		pageSize := 100
-		if maxItems > 0 {
+		flags := r.current()
+		pageSize := zoteroPageMax
+		if flags.dataSource == "local" {
+			// The mirror can serve the remaining window in one query. Repeated
+			// offsets would sort and scan the same library for each page.
+			pageSize = maxItems
+			if maxItems > 0 {
+				pageSize -= len(all)
+			}
+		} else if maxItems > 0 {
 			pageSize = min(pageSize, maxItems-len(all))
 		}
 		pageParams := cloneStringMap(params)
 		pageParams["limit"] = strconv.Itoa(pageSize)
 		pageParams["start"] = strconv.Itoa(len(all))
-		data, prov, err := resolveRead(ctx, r.c, r.current(), "items", false, path, pageParams, nil)
+		data, prov, err := resolveRead(ctx, r.c, flags, "items", false, path, pageParams, nil)
 		if err != nil {
 			return nil, err
 		}
 		if err := r.observe(prov); err != nil {
 			return nil, err
 		}
+		if repeatedPage(prev, data) {
+			return nil, apiErr(fmt.Errorf("pagination for %s ignored start %d", path, len(all)))
+		}
+		prev = data
 		items, err := decodeZoteroItems(data)
 		if err != nil {
 			return nil, err
 		}
 		all = append(all, items...)
-		if len(items) < pageSize {
+		if pageSize == 0 || len(items) < pageSize {
 			break
 		}
 	}
@@ -219,10 +232,10 @@ func (r *annotationReader) fetchAll(ctx context.Context, path string, params map
 func decodeZoteroItem(data json.RawMessage) (map[string]any, error) {
 	var item map[string]any
 	if err := json.Unmarshal(data, &item); err != nil {
-		return nil, fmt.Errorf("expected a Zotero item object: %w", err)
+		return nil, apiErr(fmt.Errorf("expected a Zotero item object: %w", err))
 	}
 	if item == nil {
-		return nil, fmt.Errorf("expected a Zotero item object, got null")
+		return nil, apiErr(fmt.Errorf("expected a Zotero item object, got null"))
 	}
 	return item, nil
 }
@@ -339,7 +352,8 @@ func (r *annotationReader) cohortRows(ctx context.Context, cohort []annotationCo
 // itemType=annotation.
 func (r *annotationReader) childAnnotations(ctx context.Context, key string, item map[string]any) ([]map[string]any, error) {
 	attachments := []map[string]any{item}
-	if zoteroString(item, "itemType") != "attachment" {
+	direct := zoteroString(item, "itemType") == "attachment"
+	if !direct {
 		// Page through the children: an item with many attachments spans pages.
 		children, err := r.fetchAll(ctx, "/items/"+url.PathEscape(key)+"/children", nil, 0)
 		if err != nil {
@@ -349,6 +363,11 @@ func (r *annotationReader) childAnnotations(ctx context.Context, key string, ite
 	}
 	annotations := []map[string]any{}
 	for _, attachment := range attachments {
+		// If a parent disappears after the first read, the desktop can
+		// answer /children with the whole library, including standalone PDFs.
+		if !direct && zoteroString(attachment, "parentItem") != key {
+			continue
+		}
 		attachmentKey := zoteroString(attachment, "key")
 		if zoteroString(attachment, "itemType") != "attachment" || attachmentKey == "" || !annotatableAttachment(attachment) {
 			continue
@@ -358,7 +377,11 @@ func (r *annotationReader) childAnnotations(ctx context.Context, key string, ite
 		if err != nil {
 			return nil, err
 		}
-		annotations = append(annotations, items...)
+		for _, annotation := range items {
+			if zoteroString(annotation, "itemType") == "annotation" && zoteroString(annotation, "parentItem") == attachmentKey {
+				annotations = append(annotations, annotation)
+			}
+		}
 	}
 	return annotations, nil
 }
@@ -388,6 +411,11 @@ func (r *annotationReader) itemRows(ctx context.Context, ci annotationCohortItem
 		if item, err = decodeZoteroItem(data); err != nil {
 			return nil, err
 		}
+	}
+	// A tag filter can return children even on /items/top. A child PDF
+	// never owns its annotations, even when named by an item: arm.
+	if zoteroString(item, "parentItem") != "" {
+		return nil, nil
 	}
 	// The live child count spares a request for a childless item. The mirror's
 	// copy is stale until the item itself changes, and Zotero counts children
@@ -617,7 +645,12 @@ func (r *annotationReader) mirrorCohort(ctx context.Context, arm scopeSpec) ([]a
 		return nil, errUnsyncedStoreFor(r.cmd, r.flags)
 	}
 	defer db.Close()
-	result, err := resolveAnnotationScopeArm(ctx, r.flags, db, arm)
+	if arm.Type == "query" {
+		if err := requireAnnotationMirror(ctx, db, r.flags); err != nil {
+			return nil, err
+		}
+	}
+	result, err := resolveAnnotationScopeArm(ctx, r.current(), db, arm)
 	if err != nil {
 		return nil, err
 	}
@@ -629,6 +662,14 @@ func (r *annotationReader) mirrorCohort(ctx context.Context, arm scopeSpec) ([]a
 		out = append(out, annotationCohortItem{Key: key})
 	}
 	return out, nil
+}
+
+// A single cached item does not make the annotation index or a query
+// cohort complete. Apply the same checkpoint rule as a local /items list.
+func requireAnnotationMirror(ctx context.Context, db *store.Store, flags *rootFlags) error {
+	unfinished, err := requireLocalListSynced(ctx, db, "/items")
+	noteIncompleteMirror(flags, DataProvenance{unfinishedPass: unfinished}, err)
+	return err
 }
 
 // resolveAnnotationScopeArm resolves one scope arm on the mirror to the

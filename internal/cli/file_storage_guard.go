@@ -51,6 +51,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -354,13 +355,18 @@ func storedUploadDecision(ctx context.Context, flags *rootFlags, route storedUpl
 		}
 	}
 	if fs.AnyUnreadableProfile() {
+		group := storedUploadTargetsGroup(flags)
+		risk := "a WebDAV setting among them cannot be ruled out and this upload's destination is unproven"
+		if group {
+			risk = "whether group-library file syncing is on cannot be established"
+		}
 		return storedUploadVerdict{
 			route:  route,
-			group:  storedUploadTargetsGroup(flags),
+			group:  group,
 			reason: storedUploadReasonUnreadable,
 			detail: fmt.Sprintf(
-				"Zotero desktop has %d profile(s) here whose configuration could not be read, so a WebDAV setting among them cannot be ruled out and this upload's destination is unproven",
-				fs.UnreadableProfileCount()),
+				"Zotero desktop has %d profile(s) here whose configuration could not be read, so %s",
+				fs.UnreadableProfileCount(), risk),
 			profiles: fs.UnreadableProfiles(),
 		}
 	}
@@ -486,15 +492,16 @@ func describeConnectorPingFailure(ctx context.Context, err error) string {
 	// The caller's context dying is a fact about this invocation, not about
 	// the desktop. Check it first: a cancelled request also surfaces as a
 	// transport error, and the transport reading would be the misleading one.
+	var netErr net.Error
 	switch {
 	case errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled:
 		return "the reachability check was cancelled before Zotero answered, so whether the desktop is running is unknown"
-	case errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded:
+	case errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded || errors.As(err, &netErr) && netErr.Timeout():
 		return "Zotero did not answer on 127.0.0.1:23119 within the timeout — it may be starting, busy, or stopped"
 	}
-	var connErr *net.OpError
-	if errors.As(err, &connErr) || errors.Is(err, syscall.ECONNREFUSED) {
-		return "Zotero desktop is not running (nothing answered on 127.0.0.1:23119) — start Zotero and run this again"
+	const wsaConnRefused syscall.Errno = 10061 // Winsock WSAECONNREFUSED
+	if errors.Is(err, syscall.ECONNREFUSED) || runtime.GOOS == "windows" && errors.Is(err, wsaConnRefused) {
+		return "the connector refused the connection — start Zotero if it is not running, or check its connector settings"
 	}
 	// A reachable port that answered wrongly is a different problem again, and
 	// the operator needs the actual error to act on it.
@@ -598,10 +605,18 @@ func storedUploadRefusalSteps(v storedUploadVerdict) []string {
 			override,
 		}
 	default:
+		if v.route.kind == storedUploadKindCreateFellBack {
+			return []string{
+				"With a local Zotero base URL and Zotero desktop running, use 'zotio import apply --attach-mode stored --via connector' to create the item and its file in one session.",
+				pin,
+				linkedFile,
+				override,
+			}
+		}
 		if v.route.noAttachMode {
 			return []string{
 				"'--via connector' does not help here: 'import pdf --on-duplicate attach' always uploads through the Web API. Attach the file with 'zotio attachments add <existing-key> <file> --via connector', which creates a temporary parent plus the file in one desktop session, moves the attachment onto your item, and trashes the temporary parent (Zotero desktop must be running).",
-				"Or attach the file by hand in Zotero desktop (right-click the item -> Add Attachment -> Attach Stored Copy of File); Zotero then syncs the bytes to your own file store.",
+				"Or attach the file by hand in Zotero desktop (right-click the item -> Add Attachment -> Attach Stored Copy of File); Zotero can sync the file to your store when file syncing is on.",
 				pin,
 				linkedFile,
 				override,
@@ -611,7 +626,7 @@ func storedUploadRefusalSteps(v storedUploadVerdict) []string {
 			return []string{
 				"'--via connector' does not help here: 'import apply' uploads every attach entry through the Web API, so the same refusal repeats. Attach those files one at a time with 'zotio attachments add <existing-key> <file> --via connector', which creates a temporary parent plus the file in one desktop session, moves the attachment onto your item, and trashes the temporary parent (Zotero desktop must be running, and one throwaway item is created and trashed in your library). Then remove the attach entries from the manifest.",
 				"New-item creates in the manifest can use 'zotio import apply --attach-mode stored --via connector' once no attach entries remain.",
-				"Or attach the file by hand in Zotero desktop (right-click the item -> Add Attachment -> Attach Stored Copy of File); Zotero then syncs the bytes to your own file store.",
+				"Or attach the file by hand in Zotero desktop (right-click the item -> Add Attachment -> Attach Stored Copy of File); Zotero can sync the file to your store when file syncing is on.",
 				pin,
 				linkedFile,
 				override,
@@ -620,7 +635,7 @@ func storedUploadRefusalSteps(v storedUploadVerdict) []string {
 		return []string{
 			"Use '--via connector' to route the bytes through Zotero desktop instead of uploading them: zotio creates a temporary parent plus the file in one connector session, moves the attachment onto your item, and trashes the temporary parent. Requires Zotero desktop running, and it creates and trashes one throwaway item in your library.",
 			"For a NEW item, create it and its file in one desktop session instead: 'zotio import apply --attach-mode stored --via connector'.",
-			"Or attach the file by hand in Zotero desktop (right-click the item -> Add Attachment -> Attach Stored Copy of File); Zotero then syncs the bytes to your own file store.",
+			"Or attach the file by hand in Zotero desktop (right-click the item -> Add Attachment -> Attach Stored Copy of File); Zotero can sync the file to your store when file syncing is on.",
 			pin,
 			linkedFile,
 			override,
@@ -666,11 +681,18 @@ func refuseStoredWebUpload(cmd *cobra.Command, flags *rootFlags, capability stri
 func addDoctorFileStorageReport(ctx context.Context, report map[string]any, flags *rootFlags) {
 	fs, err := zoteroFileStorage()
 	if err != nil {
-		report["file_storage"] = sanitizeForTerminal(fmt.Sprintf("unreadable (%v); stored uploads are refused because the destination cannot be established", err))
+		outcome := "stored uploads are refused because the destination cannot be established"
+		if flags != nil && flags.allowZoteroCloud {
+			outcome = "stored uploads forced into Zotero's cloud storage by --allow-zotero-cloud"
+		}
+		report["file_storage"] = sanitizeForTerminal(fmt.Sprintf("unreadable (%v); %s", err, outcome))
 		// The reader returns the paths it could not evaluate alongside the
 		// error, so the operator learns which files to fix, not just that
 		// something failed. Rendered in human output via the hint.
-		hint := fmt.Sprintf("point %s at the Zotero profile this library belongs to, or pass --allow-zotero-cloud", zoteroprefs.ProfileDirEnv)
+		hint := fmt.Sprintf("point %s at the Zotero profile this library belongs to", zoteroprefs.ProfileDirEnv)
+		if flags == nil || !flags.allowZoteroCloud {
+			hint += ", or pass --allow-zotero-cloud"
+		}
 		if unreadable := fs.UnreadableProfiles(); len(unreadable) > 0 {
 			report["file_storage_unreadable_profiles"] = sanitizeForTerminal(strings.Join(unreadable, ", "))
 			hint = fmt.Sprintf("could not read %s; fix those files, %s", strings.Join(unreadable, ", "), hint)

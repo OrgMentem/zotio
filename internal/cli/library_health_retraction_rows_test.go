@@ -66,7 +66,7 @@ func TestLibraryHealthPartialRetractionCheckDropsSupersededIdentity(t *testing.T
 		case r.URL.Path == "/works":
 			_, _ = w.Write([]byte(`{"message":{}}`))
 		case r.URL.EscapedPath() == "/works/10.777%2Fconcern":
-			_, _ = w.Write([]byte(`{"message":{"updated-by":[{"DOI":"10.777/n","type":"expression_of_concern"}]}}`))
+			_, _ = w.Write([]byte(`{"message":{"DOI":"10.777/concern","updated-by":[{"DOI":"10.777/n","type":"expression_of_concern"}]}}`))
 		default:
 			http.Error(w, "boom", http.StatusInternalServerError)
 		}

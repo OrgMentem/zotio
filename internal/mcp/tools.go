@@ -27,7 +27,6 @@ type nativeLibrary struct{ cli.MCPLibrary }
 // RegisterTools registers the MCP framework tools plus the selected Cobra command surface.
 func RegisterTools(s *server.MCPServer, library cli.MCPLibrary) {
 	native := nativeLibrary{library}
-	cobratree.StateGuard = cli.SnapshotGlobals
 	cli.MarkMCPSurfaceActive()
 	s.AddTool(
 		mcplib.NewTool("search",
@@ -407,7 +406,10 @@ func normalizeSQLValue(v any) any {
 	}
 }
 
-func handleContext(_ context.Context, _ mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+func handleContext(_ context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+	if err := cobratree.RefuseUnknownArguments("context", req.GetArguments()); err != nil {
+		return mcplib.NewToolResultError(err.Error()), nil
+	}
 	// Single source of truth shared with the zotero://context MCP resource
 	// (see resources.go domainContext).
 	data, err := json.MarshalIndent(domainContext(), "", "  ")

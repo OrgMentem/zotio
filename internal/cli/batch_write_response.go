@@ -9,6 +9,14 @@ import (
 	"strings"
 )
 
+// Keep receipts separate so an unreadable key cannot erase its siblings.
+type batchReceipts struct {
+	Successful map[string]json.RawMessage `json:"successful"`
+	Success    map[string]json.RawMessage `json:"success"`
+	Unchanged  map[string]json.RawMessage `json:"unchanged"`
+	Failed     map[string]json.RawMessage `json:"failed"`
+}
+
 // batchWriteResponse describes the per-element outcome returned by Zotero batch writes.
 type batchWriteResponse struct {
 	Successful int
@@ -22,6 +30,7 @@ type batchWriteResponse struct {
 // Zotero rejected the object in some way, but the response does not say how,
 // so its outcome is unknown and it must never be reported applied.
 type batchWriteFailure struct {
+	Key       string `json:"key"`
 	Code      int    `json:"code"`
 	Message   string `json:"message"`
 	Malformed bool   `json:"-"`
@@ -61,13 +70,17 @@ func decodeBatchWriteResponse(data []byte) batchWriteResponse {
 		response.Failed = make(map[string]batchWriteFailure, len(failed))
 	}
 	for index, raw := range failed {
-		var failure batchWriteFailure
-		if err := json.Unmarshal(raw, &failure); err != nil || failure.Code == 0 {
-			failure = batchWriteFailure{Malformed: true}
-		}
-		response.Failed[index] = failure
+		response.Failed[index] = decodeBatchWriteFailure(raw)
 	}
 	return response
+}
+
+func decodeBatchWriteFailure(raw json.RawMessage) batchWriteFailure {
+	var failure batchWriteFailure
+	if err := json.Unmarshal(raw, &failure); err != nil || failure.Code == 0 {
+		return batchWriteFailure{Malformed: true}
+	}
+	return failure
 }
 
 func batchWriteEntryCount(data json.RawMessage) int {

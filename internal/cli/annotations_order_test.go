@@ -236,6 +236,17 @@ func TestAnnotationSummariesSortedUsesPosition(t *testing.T) {
 	}
 }
 
+func TestAnnotationsExportEqualPositionsUseInstants(t *testing.T) {
+	rows := []annotationRow{
+		{Summary: annotationSummary{Key: "NEW", ParentItem: "PDF", sortIndex: "00001", DateAdded: "2026-01-02T09:00:00Z"}},
+		{Summary: annotationSummary{Key: "OLD", ParentItem: "PDF", sortIndex: "00001", DateAdded: "2026-01-02T10:00:00+02:00"}},
+	}
+	got := groupAnnotationRows(rows)
+	if len(got) != 1 || strings.Join(keysOf(got[0].Annotations), ",") != "OLD,NEW" {
+		t.Fatalf("highlights at the same position: %+v, want the earlier instant first", got)
+	}
+}
+
 // A live note template lists the highlights in the order of the mirror's.
 func TestItemsNoteTemplateLiveUsesPosition(t *testing.T) {
 	orderTestServer(t, true)

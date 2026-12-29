@@ -246,7 +246,7 @@ func ApplyProfileToFlags(cmd *cobra.Command, profile *Profile) error {
 // The formats exclude each other, so a stored one must not compete with it.
 func explicitOutputFormat(cmd *cobra.Command) bool {
 	for _, name := range []string{"json", "csv", "plain", "agent"} {
-		if flag := lookupProfileFlag(cmd, name); flag != nil && flag.Changed {
+		if flag := lookupProfileFlag(cmd, name); flag != nil && flag.Changed && flag.Value.String() == "true" {
 			return true
 		}
 	}
@@ -358,6 +358,9 @@ present (other than --profile and --config).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
+			if strings.TrimSpace(name) == "" {
+				return usageErr(fmt.Errorf("profile name must not be empty"))
+			}
 			if strings.ContainsAny(name, `/\: `) {
 				return usageErr(fmt.Errorf("profile name %q contains reserved characters", name))
 			}

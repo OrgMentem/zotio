@@ -102,6 +102,23 @@ func TestDemoModeReadsStayInTheSampleLibrary(t *testing.T) {
 	}
 }
 
+func TestDemoRejectsAnExplicitDifferentMirror(t *testing.T) {
+	isolateDemoEnv(t, "1")
+	report := runDemoCmd(t)
+	other := filepath.Join(t.TempDir(), "data.db")
+	if _, err := seedDemoStore(t.Context(), other); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"analytics", "--type", "items"}, {"workflow", "status"}, {"search", "attention"}} {
+		if _, err := runDemoGuardRoot(t, append(args, "--db", other)...); ExitCode(err) != 9 || !strings.Contains(err.Error(), "ZOTIO_DEMO") {
+			t.Errorf("%v with another mirror = %v, want a demo refusal", args, err)
+		}
+	}
+	if _, err := runDemoGuardRoot(t, "analytics", "--type", "items", "--db", report.DBPath); err != nil {
+		t.Fatalf("explicit sample mirror: %v", err)
+	}
+}
+
 // The mirror of the test above: without demo mode the same read is live, so
 // the fake desktop would have caught a leak.
 func TestAutoReadOutsideDemoModeIsStillLive(t *testing.T) {

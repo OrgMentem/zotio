@@ -104,7 +104,7 @@ func TestAnnotationsSearchReadsLocalStoreWithLocalProvenance(t *testing.T) {
 				env.Results[0].ItemKey != "PAPER1" || env.Results[0].ItemTitle != "Needle Paper" {
 				t.Fatalf("results = %+v, want only local annotation ANN1", env.Results)
 			}
-			if env.Meta.Source != "local" || env.Meta.ResourceType != "annotations" {
+			if env.Meta.Source != "local" || env.Meta.ResourceType != "annotations" || env.Meta.SyncedAt == nil {
 				t.Fatalf("provenance = %+v, want local annotations", env.Meta)
 			}
 		})
@@ -128,6 +128,45 @@ func TestAnnotationsSearchLocalWithoutMirrorHasSyncGuidance(t *testing.T) {
 	}
 	if got := ExitCode(err); got != 9 {
 		t.Fatalf("missing-mirror exit code = %d (%v), want 9 (synced_store precondition)", got, err)
+	}
+}
+
+func TestAnnotationsSearchCachedItemDoesNotMakeASyncedIndex(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	annotationsExportTestServer(t)
+	db, err := store.OpenWithContext(t.Context(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Upsert("items", "PAPER1", json.RawMessage(`{"key":"PAPER1","data":{"itemType":"book","title":"Old","tags":[{"tag":"foo"}],"collections":["CDEF2345"]}}`))
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatalf("seed cached item: %v / %v", err, closeErr)
+	}
+	for _, scope := range []string{"tag:foo", "collection:CDEF2345", "query:Old", "tag:foo AND query:Old"} {
+		cmd := newAnnotationsSearchCmd(&rootFlags{asJSON: true, dataSource: "auto", noCache: true})
+		cmd.SetArgs([]string{"text", "--scope", scope})
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		if err := cmd.Execute(); ExitCode(err) != 9 {
+			t.Fatalf("auto search with %s: %v, want a sync precondition", scope, err)
+		}
+	}
+	for _, source := range []string{"local", "auto"} {
+		cmd := newAnnotationsSearchCmd(&rootFlags{asJSON: true, dataSource: source, noCache: true})
+		cmd.SetArgs([]string{"text"})
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&bytes.Buffer{})
+		err := cmd.Execute()
+		if source == "local" {
+			if ExitCode(err) != 9 {
+				t.Fatalf("local search: %v, want a sync precondition", err)
+			}
+			continue
+		}
+		if err != nil || !strings.Contains(out.String(), "text ANN1") {
+			t.Fatalf("auto search did not use the live API: %v; %s", err, out.String())
+		}
 	}
 }
 
@@ -638,6 +677,54 @@ func TestAnnotationsSearchLiveScopeItemNewerThanMirror(t *testing.T) {
 			t.Fatalf("--scope item:%s: exit %d (%v), want %d", key, got, err, want)
 		}
 	}
+}
+
+func TestAnnotationsSearchLiveItemScopeNeedsNoItemsSync(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	savedGroup := activeGroupIDLocked()
+	setActiveGroupID("")
+	t.Cleanup(func() { setActiveGroupID(savedGroup) })
+	const owner = `{"key":"NEWP2345","data":{"itemType":"attachment","title":"New PDF"}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/users/0/items/NEWP2345":
+			fmt.Fprint(w, owner)
+		case r.URL.Query().Get("itemType") == "annotation":
+			fmt.Fprint(w, `[{"key":"ANNA2345","data":{"itemType":"annotation","parentItem":"NEWP2345","annotationText":"needle"}}]`)
+		case r.URL.Query().Get("itemKey") == "NEWP2345":
+			fmt.Fprint(w, "["+owner+"]")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+
+	search := func(scope string) {
+		t.Helper()
+		cmd := newAnnotationsSearchCmd(&rootFlags{asJSON: true, dataSource: "auto"})
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"needle", "--refresh", "--scope", scope})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("%s: %v", scope, err)
+		}
+		env := decodeResultsArrayEnvelope(t, out.Bytes())
+		if len(env.Results) != 1 || env.Results[0]["item_key"] != "NEWP2345" {
+			t.Fatalf("%s: want the live PDF's annotation, got %v", scope, env.Results)
+		}
+	}
+	search("item:NEWP2345")
+	db, err := store.OpenWithContext(t.Context(), helpersTestDefaultDBPath(t, "zotio"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.SaveSyncState("collections", "", 0)
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatalf("seed collections-only mirror: %v / %v", err, closeErr)
+	}
+	search("item:NEWP2345 AND item:NEWP2345")
 }
 
 // --scope names top-level items: a query that hits a paper's PDF selects the

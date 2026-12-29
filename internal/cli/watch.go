@@ -331,10 +331,21 @@ preprint-check fix.`,
 					if lastCycleErr != nil {
 						return fmt.Errorf("watch stopped after a failed sync cycle: %w", lastCycleErr)
 					}
+					if !errors.Is(ctx.Err(), context.Canceled) {
+						return ctx.Err()
+					}
 					fmt.Fprintln(watchStatus(cmd, flags), "\nShutting down gracefully...")
 					return nil
 				case <-ticker.C:
+					if ctx.Err() != nil {
+						continue
+					}
 					follow()
+					if lastCycleErr != nil {
+						// A failed cycle can outlast the interval. Discard
+						// any queued tick instead of retrying immediately.
+						ticker.Reset(interval)
+					}
 				}
 			}
 		},

@@ -983,9 +983,9 @@ func TestNoteTemplateSkipsAttachmentsWithoutAnnotations(t *testing.T) {
 			_, _ = w.Write([]byte(`{"key":"PAPR2345","data":{"key":"PAPR2345","itemType":"journalArticle","title":"A Paper"}}`))
 		case "/users/0/items/PAPR2345/children":
 			_, _ = w.Write([]byte(`[
-				{"key":"DOCX2345","data":{"key":"DOCX2345","itemType":"attachment","linkMode":"imported_file","contentType":"application/msword"}},
-				{"key":"LINK2345","data":{"key":"LINK2345","itemType":"attachment","linkMode":"linked_url","contentType":"text/html"}},
-				{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","linkMode":"imported_file","contentType":"application/pdf"}}
+				{"key":"DOCX2345","data":{"key":"DOCX2345","itemType":"attachment","parentItem":"PAPR2345","linkMode":"imported_file","contentType":"application/msword"}},
+				{"key":"LINK2345","data":{"key":"LINK2345","itemType":"attachment","parentItem":"PAPR2345","linkMode":"linked_url","contentType":"text/html"}},
+				{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","parentItem":"PAPR2345","linkMode":"imported_file","contentType":"application/pdf"}}
 			]`))
 		case "/users/0/items/PDFA2345/children":
 			_, _ = w.Write([]byte(`[{"key":"ANNA2345","data":{"key":"ANNA2345","itemType":"annotation","parentItem":"PDFA2345","annotationText":"kept highlight"}}]`))

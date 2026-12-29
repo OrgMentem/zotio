@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"zotio/internal/cliutil"
@@ -99,17 +100,18 @@ func saveRefusedCreateToken(path string, tokens map[string]refusedCreateToken, i
 }
 
 // createRefusedInFull reports whether a 2xx answer proves that Zotero created
-// none of the want objects. An object that failed with a 5xx code does not
-// prove it.
-func createRefusedInFull(data []byte, want int) bool {
-	if want == 0 || checkBatchEnvelope(data, want) != nil {
+// none of the submitted objects. A failure naming a different key does not
+// prove that Zotero refused the requested object at that index.
+func createRefusedInFull(data []byte, body []map[string]any) bool {
+	var receipts batchReceipts
+	if len(body) == 0 || receipts.decode(data, len(body)) != nil || len(receipts.Failed) != len(body) {
 		return false
 	}
-	failed := decodeBatchWriteResponse(data).Failed
-	if len(failed) != want {
-		return false
-	}
-	for _, failure := range failed {
+	for i, object := range body {
+		failure := decodeBatchWriteFailure(receipts.Failed[strconv.Itoa(i)])
+		if key, _ := object["key"].(string); key != "" && failure.Key != "" && failure.Key != key {
+			return false
+		}
 		if failure.Malformed || failure.Code < 400 || failure.Code >= 500 {
 			return false
 		}
@@ -164,7 +166,7 @@ func postRepeatableCreateBatch(poster createTokenPoster, path string, body []map
 		}
 	}
 	data, status, err := send(generation)
-	if repeatable && err == nil && status >= http.StatusOK && status < http.StatusMultipleChoices && createRefusedInFull(data, len(body)) {
+	if repeatable && err == nil && status >= http.StatusOK && status < http.StatusMultipleChoices && createRefusedInFull(data, body) {
 		if saveErr := saveRefusedCreateToken(recordPath, tokens, id, generation+1); saveErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: Zotero refused this create in full, but that could not be recorded, so repeating it within 12 hours will be refused: %v\n", saveErr)
 		}

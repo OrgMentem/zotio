@@ -144,6 +144,25 @@ func TestLiveListReadaheadReturnsSequentialResultInOffsetOrder(t *testing.T) {
 	}
 }
 
+func TestPageReadaheadCancellationStopsTheNextRequest(t *testing.T) {
+	withLivePageWorkers(t, 3)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := newOffsetReadahead(ctx, "https://api.zotero.org/users/1", "/items", 0, func(_ context.Context, params map[string]string) livePage {
+		if params["start"] != "0" {
+			t.Errorf("requested offset %s after cancellation", params["start"])
+		}
+		return livePage{version: 7, total: "500"}
+	})
+	defer r.close()
+	r.get(map[string]string{"start": "0", "limit": "100"})
+	cancel()
+	page := r.get(map[string]string{"start": "100", "limit": "100"})
+	if !errors.Is(page.err, context.Canceled) {
+		t.Fatalf("next page = %+v, want cancellation", page)
+	}
+}
+
 // A read-ahead response from another library version is discarded. The walk
 // receives that page from a fresh sequential request, and every later page
 // is requested only when the walk asks for it.

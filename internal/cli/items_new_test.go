@@ -43,6 +43,19 @@ func runItemsNewTestCmd(t *testing.T, srv *httptest.Server, args ...string) (str
 	return out.String(), err
 }
 
+func TestItemsNewRejectsBlankTagBeforeCreate(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	srv := newItemsNewTemplateServer(t)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	for _, yes := range []bool{false, true} {
+		cmd := newItemsNewCmd(&rootFlags{asJSON: true, yes: yes, maxChanges: -1})
+		_, err := runKeyed(t, cmd, `{"tags":[{"tag":"  "}]}`, "--item-type", "journalArticle", "--stdin")
+		if err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "tag must not be blank") {
+			t.Fatalf("yes=%v: err=%v, want a blank tag refusal", yes, err)
+		}
+	}
+}
+
 // Unknown fields must fail loudly before create.
 func TestItemsNewRejectsUnknownField(t *testing.T) {
 	srv := newItemsNewTemplateServer(t)

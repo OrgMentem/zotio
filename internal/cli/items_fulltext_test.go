@@ -307,6 +307,46 @@ func TestItemsFulltextNotFoundTellsMissingItemFromUnindexedPDF(t *testing.T) {
 	}
 }
 
+func TestItemsFulltextRejectsNullChild(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/items/PARENTAB":
+			_, _ = w.Write([]byte(`{"key":"PARENTAB","data":{"itemType":"book"}}`))
+		case "/items/PARENTAB/children":
+			_, _ = w.Write([]byte(`[null]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL)
+	out, err := runRootCommandOffline(t, "items", "fulltext", "PARENTAB", "--refresh")
+	if ExitCode(err) != 5 {
+		t.Fatalf("null child: %v, %s; want an API error, not a missing PDF", err, out)
+	}
+}
+
+func TestItemsFulltextRejectsInvalidLiveDocument(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/items/PDFKEYAB":
+			_, _ = w.Write([]byte(`{"key":"PDFKEYAB","data":{"itemType":"attachment"}}`))
+		case "/items/PDFKEYAB/fulltext":
+			_, _ = w.Write([]byte(`{"content":null,"indexedPages":2}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL)
+	out, err := runRootCommandOffline(t, "--agent", "items", "fulltext", "PDFKEYAB", "--refresh", "--search", "needle")
+	if ExitCode(err) != 5 {
+		t.Fatalf("invalid full-text document: %v, %s; want API error", err, out)
+	}
+}
+
 func TestItemsFulltextLiveSkipsUnindexedPDF(t *testing.T) {
 	helpersTestIsolateConfigEnv(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -314,7 +354,9 @@ func TestItemsFulltextLiveSkipsUnindexedPDF(t *testing.T) {
 		case "/items/PARENTAB":
 			_, _ = w.Write([]byte(`{"key":"PARENTAB","data":{"key":"PARENTAB"}}`))
 		case "/items/PARENTAB/children":
-			_, _ = w.Write([]byte(`[{"key":"PDFONEAB","itemType":"attachment","contentType":"application/pdf","parentItem":"PARENTAB"},{"key":"PDFTWXAB","itemType":"attachment","contentType":"application/pdf","parentItem":"PARENTAB"}]`))
+			_, _ = w.Write([]byte(`[{"key":"PDFONEAB","itemType":"attachment","contentType":"application/pdf","parentItem":"PARENTAB"},{"key":"BLANKPDF","itemType":"attachment","contentType":"application/pdf","parentItem":"PARENTAB"},{"key":"PDFTWXAB","itemType":"attachment","contentType":"application/pdf","parentItem":"PARENTAB"}]`))
+		case "/items/BLANKPDF/fulltext":
+			_, _ = w.Write([]byte(`{"content":" \n","indexedPages":1}`))
 		case "/items/PDFTWXAB/fulltext":
 			_, _ = w.Write([]byte(`{"content":"second text"}`))
 		case "/items/PDFTWXAB":

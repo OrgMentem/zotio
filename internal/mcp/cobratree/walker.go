@@ -318,7 +318,15 @@ func validateMirrorFlagValue(name, flagType string, value any) error {
 		switch tv := value.(type) {
 		case string:
 		case []any:
+			// pflag drops an empty stringSlice element. Losing every name
+			// would turn an explicit empty sync selection into the default set.
+			if flagType == "stringSlice" && len(tv) == 0 {
+				return fmt.Errorf("MCP command mirror flag --%s requires a non-empty array", name)
+			}
 			for _, item := range tv {
+				if flagType == "stringSlice" && item == "" {
+					return fmt.Errorf("MCP command mirror flag --%s does not accept empty array entries", name)
+				}
 				if _, ok := item.(string); !ok {
 					return fmt.Errorf("MCP command mirror flag --%s expects an array of strings, got item %T", name, item)
 				}

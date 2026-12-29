@@ -33,7 +33,7 @@ func TestQueryItemVenuesUsesParsedDateForYear(t *testing.T) {
 		t.Fatalf("seed items: %v", err)
 	}
 
-	rows, err := queryItemVenues(localQueryStore{db}, "", 0)
+	rows, err := queryItemVenues(t.Context(), localQueryStore{db}, "", 0)
 	if err != nil {
 		t.Fatalf("queryItemVenues: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestQueryItemVenuesFreeformDatesYearsExcludeUndatable(t *testing.T) {
 		t.Fatalf("seed items: %v", err)
 	}
 
-	rows, err := queryItemVenues(localQueryStore{db}, "", 0)
+	rows, err := queryItemVenues(t.Context(), localQueryStore{db}, "", 0)
 	if err != nil {
 		t.Fatalf("queryItemVenues: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestQueryItemVenuesFreeformDatesYearsExcludeUndatable(t *testing.T) {
 		if _, _, err := db2.UpsertBatch("items", undatable); err != nil {
 			t.Fatalf("seed undatable: %v", err)
 		}
-		rows2, err := queryItemVenues(localQueryStore{db2}, "", 0)
+		rows2, err := queryItemVenues(t.Context(), localQueryStore{db2}, "", 0)
 		if err != nil {
 			t.Fatalf("queryItemVenues: %v", err)
 		}
@@ -159,7 +159,7 @@ func TestQueryItemVenuesDeterministicItemType(t *testing.T) {
 	}
 
 	for iter := 0; iter < 3; iter++ {
-		rows, err := queryItemVenues(localQueryStore{db}, "", 0)
+		rows, err := queryItemVenues(t.Context(), localQueryStore{db}, "", 0)
 		if err != nil {
 			t.Fatalf("queryItemVenues iter %d: %v", iter, err)
 		}
@@ -194,7 +194,7 @@ func TestQueryItemVenuesDeterministicItemType(t *testing.T) {
 		if _, _, err := db2.UpsertBatch("items", more); err != nil {
 			t.Fatalf("seed modal: %v", err)
 		}
-		rows, err := queryItemVenues(localQueryStore{db2}, "", 0)
+		rows, err := queryItemVenues(t.Context(), localQueryStore{db2}, "", 0)
 		if err != nil {
 			t.Fatalf("queryItemVenues modal: %v", err)
 		}

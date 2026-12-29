@@ -407,6 +407,9 @@ func TestToolsRefuseArgumentsTheyDoNotRead(t *testing.T) {
 		"misplaced cap":     {workflowSubmitHandler(rootFactory), map[string]any{"max-changes": float64(5), "steps": []any{step}}},
 		"step":              {workflowSubmitHandler(rootFactory), map[string]any{"steps": []any{map[string]any{"command": "echo", "yes": true}}}},
 		"misplaced scope":   {commandRunHandler(rootFactory), map[string]any{"name": "echo", "collection": "ABCD2345"}},
+		"two targets":       {commandRunHandler(rootFactory), map[string]any{"name": "echo", "args": "A", "flags": map[string]any{"args": "B"}}},
+		"step target":       {workflowSubmitHandler(rootFactory), map[string]any{"steps": []any{map[string]any{"command": "echo", "args": "A", "flags": map[string]any{"args": "B"}}}}},
+		"search typo":       {commandSearchHandler(rootFactory), map[string]any{"command": "echo"}},
 	} {
 		req := mcplib.CallToolRequest{}
 		req.Params.Arguments = tc.args

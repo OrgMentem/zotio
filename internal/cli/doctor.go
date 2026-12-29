@@ -160,26 +160,33 @@ releases feed at most once a day.`,
 				}
 			}
 
-			// Writability: zotio only reads the local API. With a key, writes auto-route to
-			// the Web API; without one they hit the read-only guard.
+			// A read probe does not establish write permission.
 			switch {
+			case demoActive():
+				report["writes"] = "unavailable in demo mode (ZOTIO_DEMO)"
 			case localAPI && authConfigured:
-				report["writes"] = "available (auto-routed to Web API; reads stay local; the key itself is not checked here)"
+				report["writes"] = "Web API key configured (reads stay local; key and write permission not checked)"
 			case localAPI:
-				report["writes"] = "unavailable without --via local (see local_writes); other writes go through the Web API: set ZOTERO_API_KEY"
+				report["writes"] = "Web API writes need ZOTERO_API_KEY; see local_writes for --via local"
 			case authConfigured:
-				report["writes"] = "available (Web API)"
+				report["writes"] = "Web API key configured (write permission not checked)"
 			default:
 				report["writes"] = "needs ZOTERO_API_KEY (Web API)"
 			}
 			// surface desktop connector reachability separately from Web API writes.
-			if localAPI {
+			if localAPI && !demoActive() {
 				addDoctorLocalWritesReport(cmd.Context(), report, flags, cfg.BaseURL)
 				conn, err := flags.newConnector()
-				if err == nil && connectorPing(cmd.Context(), conn) == nil {
+				switch {
+				case err != nil || connectorPing(cmd.Context(), conn) != nil:
+					report["desktop_connector"] = "not reachable (creates use the Web API)"
+				case writeGroupID(cfg, flags.group) != "":
+					report["desktop_connector"] = "reachable (group creates use the Web API)"
+				default:
 					report["desktop_connector"] = "reachable (local-first create; stored attachments only for items created in the same connector session)"
-				} else {
-					report["desktop_connector"] = "not running (creates use the Web API)"
+					if !authConfigured {
+						report["writes"] = "personal-library creates available through the connector; " + report["writes"].(string)
+					}
 				}
 			}
 
@@ -187,7 +194,14 @@ releases feed at most once a day.`,
 			// upload through the Web API always lands in Zotero's cloud
 			// storage, so a desktop configured for WebDAV means those uploads
 			// are refused rather than silently misrouted.
-			addDoctorFileStorageReport(cmd.Context(), report, flags)
+			if demoActive() {
+				report["file_storage"] = "not checked (demo mode never reads Zotero profiles)"
+				if localAPI {
+					report["desktop_connector"] = "not checked (demo mode never contacts Zotero)"
+				}
+			} else {
+				addDoctorFileStorageReport(cmd.Context(), report, flags)
+			}
 
 			// Check auth environment variables
 			authEnvSet := []string{}
@@ -237,22 +251,24 @@ releases feed at most once a day.`,
 				if clientErr != nil {
 					report["api"] = fmt.Sprintf("client init error: %s", clientErr)
 				} else {
-					// Step 1: Basic reachability via the configured transport. A
-					// cached body from an earlier run is not reachability.
+					// Use the same uncached read for both verdicts. A second
+					// response cannot tell us why the first read was refused.
 					c.NoCache = true
 					blocked := false
-					reachBody, reachErr := c.Get(doctorAPIProbePath, map[string]string{"limit": "1"})
+					reachBody, reachErr := c.GetContext(cmd.Context(), doctorAPIProbePath, map[string]string{"limit": "1"})
 					var reachAPIErr *client.APIError
 					switch {
 					case reachErr == nil:
-						// 2xx response — clearly reachable. Still inspect the
-						// body for a known interstitial; some bot walls return
-						// 200 with a JS challenge page.
-						if vendor := looksLikeDoctorInterstitial(reachBody); vendor != "" {
+						// A 200 may be HTML or JSON null. Check the list first:
+						// an item's own text can contain an interstitial title.
+						if page, err := decodeListPage[*struct{}](reachBody, doctorAPIProbePath); err == nil && !slices.Contains(page, nil) {
+							report["api"] = "reachable"
+						} else if vendor := looksLikeDoctorInterstitial(reachBody); vendor != "" {
 							report["api"] = fmt.Sprintf("error: blocked by %s interstitial — the configured transport reached the wall. Try a different network, wait for the IP-level rate limit to clear, or check that the browser-chrome transport is bound correctly.", vendor)
 							blocked = true
 						} else {
-							report["api"] = "reachable"
+							report["api"] = "error: expected an items array from /items?limit=1"
+							blocked = true
 						}
 					case errors.As(reachErr, &reachAPIErr):
 						// Non-2xx from the server. Inspect the response body for
@@ -271,24 +287,24 @@ releases feed at most once a day.`,
 						report["api"] = fmt.Sprintf("unreachable: %s", reachErr)
 					}
 
-					// Step 2: Validate credentials with one authenticated read.
-					// Reachability alone is not a health verdict: a revoked key,
-					// or a desktop with "Allow other applications" turned off,
-					// answers every path with a 4xx that step 1 reads as
-					// "reachable".
-					authHeader := cfg.AuthHeader()
 					switch {
-					case reachErr != nil && !errors.As(reachErr, &reachAPIErr):
-						if authHeader != "" {
+					case reachErr != nil && reachAPIErr == nil:
+						if authConfigured {
 							report["credentials"] = "skipped (API unreachable)"
 						}
 					case blocked:
-						if authHeader != "" {
-							report["credentials"] = "skipped (the request did not reach the API)"
+						if authConfigured {
+							report["credentials"] = "skipped (no usable API response)"
 						}
 					default:
-						if msg := doctorCredentialProbe(c, authHeader != "", localAPI); msg != "" {
+						// CheckBaseURL allows only the Web API over HTTPS. The
+						// client never sends a Web key to HTTP loopback bases.
+						webAPI := strings.HasPrefix(strings.ToLower(c.BaseURL), "https://")
+						if msg := doctorCredentialReport(reachAPIErr, authConfigured, localAPI, webAPI); msg != "" {
 							report["credentials"] = msg
+							if webAPI && authConfigured && doctorCheckFailed(msg) {
+								report["writes"] = "unavailable (the Web API rejected the key for this library)"
+							}
 						}
 					}
 				}
@@ -299,6 +315,9 @@ releases feed at most once a day.`,
 			// Surfaces rows + last_synced_at per resource, schema version,
 			// and a fresh/stale/unknown verdict so agents can introspect
 			// whether to trust the cached data before issuing queries.
+			if err := cmd.Context().Err(); err != nil {
+				return err
+			}
 			cacheReport := collectCacheReport(cmd.Context(), "")
 			report["cache"] = cacheReport
 			report["updates"] = collectUpdateReport(cmd.Context(), cfg)
@@ -410,36 +429,31 @@ releases feed at most once a day.`,
 	return cmd
 }
 
-// doctorCredentialProbe sends one authenticated read through the response-cache
-// bypass and reports its verdict, or "" when there is nothing to add. A 401/403
+// doctorCredentialReport interprets the uncached library read. A 401/403
 // is an error: every sync and read through this configuration will fail the
 // same way. Any other outcome that is not a success is "unverified", not an
 // error, because it says nothing about the credential itself.
-func doctorCredentialProbe(c *client.Client, keyConfigured, localAPI bool) string {
-	const probePath = "/items?limit=1"
-	_, err := c.ProbeGet(probePath)
-	if err == nil {
-		if keyConfigured && !localAPI {
+func doctorCredentialReport(apiErr *client.APIError, keyConfigured, localAPI, webAPI bool) string {
+	if apiErr == nil {
+		if keyConfigured && webAPI {
 			return "OK accepted by the API"
 		}
 		return ""
-	}
-	var apiErr *client.APIError
-	if !errors.As(err, &apiErr) {
-		return "INFO unverified (the credential probe did not complete)"
 	}
 	switch apiErr.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		switch {
 		case localAPI:
 			return fmt.Sprintf("error: the Zotero local API refused a library read (HTTP %d); enable Settings -> Advanced -> 'Allow other applications to communicate with Zotero'", apiErr.StatusCode)
+		case !webAPI:
+			return fmt.Sprintf("error: the loopback API refused a library read (HTTP %d); no Web API key was sent", apiErr.StatusCode)
 		case keyConfigured:
 			return fmt.Sprintf("error: the API key was rejected (HTTP %d); it is invalid, revoked, or cannot read this library", apiErr.StatusCode)
 		default:
 			return fmt.Sprintf("error: the API refused a library read with no key configured (HTTP %d); set ZOTERO_API_KEY", apiErr.StatusCode)
 		}
 	}
-	return fmt.Sprintf("INFO unverified (HTTP %d on %s)", apiErr.StatusCode, probePath)
+	return fmt.Sprintf("INFO unverified (HTTP %d on %s?limit=1)", apiErr.StatusCode, doctorAPIProbePath)
 }
 
 func collectUpdateReport(ctx context.Context, cfg *config.Config) string {
@@ -681,7 +695,7 @@ func collectCacheReport(ctx context.Context, staleAfterSpec string) map[string]a
 	// hydrated cache read as catastrophically empty whenever the last sync was a
 	// no-op delta. Count `resources` instead and keep the delta as `last_delta`.
 	storeRows := map[string]int64{}
-	if countRows, cerr := s.DB().Query(`SELECT resource_type, COUNT(*) FROM resources GROUP BY resource_type`); cerr == nil {
+	if countRows, cerr := s.DB().QueryContext(ctx, `SELECT resource_type, COUNT(*) FROM resources GROUP BY resource_type`); cerr == nil {
 		for countRows.Next() {
 			var rtype string
 			var n int64
@@ -701,7 +715,7 @@ func collectCacheReport(ctx context.Context, staleAfterSpec string) map[string]a
 		warnings = append(warnings, fmt.Sprintf("counting resource rows: %v", cerr))
 	}
 
-	rows, qerr := s.DB().Query(`SELECT resource_type, COALESCE(total_count, 0), last_synced_at,
+	rows, qerr := s.DB().QueryContext(ctx, `SELECT resource_type, COALESCE(total_count, 0), last_synced_at,
 		COALESCE(library_version, 0), COALESCE(cursor_source, ''), last_changed_at
 		FROM sync_state ORDER BY resource_type`)
 	if qerr != nil {
@@ -718,7 +732,7 @@ func collectCacheReport(ctx context.Context, staleAfterSpec string) map[string]a
 	judged := defaultSyncResources()
 	var resources []map[string]any
 	fresh := true
-	haveAny := false
+	haveJudged := false
 	oldest := time.Duration(0)
 	for rows.Next() {
 		var rtype string
@@ -750,8 +764,8 @@ func collectCacheReport(ctx context.Context, staleAfterSpec string) map[string]a
 			r["data_age"] = "never"
 		}
 		judge := slices.Contains(judged, rtype)
+		haveJudged = haveJudged || judge
 		if lastSynced.Valid {
-			haveAny = true
 			r["last_synced_at"] = lastSynced.Time.UTC().Format(time.RFC3339)
 			age := time.Since(lastSynced.Time)
 			r["staleness"] = age.Round(time.Minute).String()
@@ -782,15 +796,20 @@ func collectCacheReport(ctx context.Context, staleAfterSpec string) map[string]a
 	}
 
 	switch {
-	case !haveAny && len(resources) == 0:
+	case !haveJudged:
 		report["status"] = "unknown"
-		report["hint"] = "sync_state is empty; run '" + doctorSyncCommand() + "' to hydrate."
+		report["hint"] = "No default sync resource has a sync record; run '" + doctorSyncCommand() + "' to hydrate."
 	case fresh:
 		report["status"] = "fresh"
 	default:
 		report["status"] = "stale"
-		report["oldest_age"] = oldest.Round(time.Minute).String()
-		report["hint"] = "Some resources are older than stale_after; run '" + doctorSyncCommand() + "' to refresh."
+		if oldest > staleAfter {
+			report["oldest_age"] = oldest.Round(time.Minute).String()
+			report["hint"] = "Some resources are older than stale_after; run '" + doctorSyncCommand() + "' to refresh."
+		} else {
+			report["oldest_age"] = "unknown"
+			report["hint"] = "A sync time is missing or in the future; check the clock and run '" + doctorSyncCommand() + "' to refresh."
+		}
 	}
 	return report
 }

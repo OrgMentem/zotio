@@ -5,7 +5,6 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,17 +12,8 @@ import (
 )
 
 func TestSchemaNewItemTemplateBuildsFromLocalSchemaEndpoints(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:23119")
-	if err != nil {
-		t.Skipf("local API test port unavailable: %v", err)
-	}
-	var newTemplateHits, preflightHits int
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/users/0" || r.URL.Path == "/users/0/" {
-			preflightHits++
-			http.NotFound(w, r)
-			return
-		}
+	var newTemplateHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// command regressed to the old Web-only implementation.
 		if r.URL.Path == "/items/new" {
 			newTemplateHits++
@@ -56,8 +46,7 @@ func TestSchemaNewItemTemplateBuildsFromLocalSchemaEndpoints(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	srv.Listener = listener
-	srv.Start()
+	defer srv.Close()
 	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
 	t.Setenv("ZOTERO_API_KEY", "")
 	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
@@ -140,8 +129,5 @@ func TestSchemaNewItemTemplateBuildsFromLocalSchemaEndpoints(t *testing.T) {
 	}
 	if newTemplateHits != 0 {
 		t.Fatalf("/items/new was requested %d times; local schema construction must not use it", newTemplateHits)
-	}
-	if preflightHits == 0 {
-		t.Fatal("local API capability preflight did not probe the configured local plane")
 	}
 }

@@ -69,11 +69,17 @@ func checkSinceVersionBaseline(ctx context.Context, dbPath, plane string, resour
 	if sinceVersion <= 0 {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, err := os.Stat(dbPath); err != nil {
 		return refuseSinceVersionWithoutBaseline(ctx, nil, plane, resources, sinceVersion)
 	}
 	ro, err := store.OpenReadOnlyContext(ctx, dbPath)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return refuseSinceVersionWithoutBaseline(ctx, nil, plane, resources, sinceVersion)
 	}
 	defer ro.Close()

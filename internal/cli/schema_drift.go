@@ -8,17 +8,19 @@
 package cli
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -100,6 +102,9 @@ with --update. For a scheduled check, capture the baseline with --deep first.`,
   zotio schema drift --update`,
 		Annotations: map[string]string{"mcp:read-only": "true", "mcp:writes-files": "true", "mcp:hidden": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireLiveOnlySource(flags, "schema drift", "the live Zotero schema"); err != nil {
+				return err
+			}
 			// Schema endpoints are global; newSchemaClient strips the library prefix.
 			c, err := newSchemaClient(flags)
 			if err != nil {
@@ -115,6 +120,9 @@ with --update. For a scheduled check, capture the baseline with --deep first.`,
 				}
 				schemaDB, err = store.OpenReadOnlyContext(cmd.Context(), dbPath)
 				if err != nil {
+					if cmd.Context().Err() != nil {
+						return cmd.Context().Err()
+					}
 					return refuseDeepSchemaCache(cmd, flags, fmt.Sprintf("the cached deep schema at %s cannot be opened: %v", dbPath, err))
 				}
 				defer schemaDB.Close()
@@ -149,6 +157,9 @@ with --update. For a scheduled check, capture the baseline with --deep first.`,
 			// --dry-run computes and reports the drift but never publishes the
 			// baseline; it names the file a real run would create or replace.
 			publish := func(snap schemaSnapshot) error {
+				if err := cmd.Context().Err(); err != nil {
+					return err
+				}
 				if flags.dryRun {
 					return previewDryRunFileWrite(cmd.ErrOrStderr(), "the schema baseline", path)
 				}
@@ -196,37 +207,12 @@ with --update. For a scheduled check, capture the baseline with --deep first.`,
 					return renderSchemaDrift(cmd, flags, true, false, nil, path, live, "", deep)
 				}
 
-				// Fast path: the Zotero-Schema-Version header covers the live schema,
-				// so a matching version avoids the remaining live fetches. An explicitly
-				// selected deep cache is a separate snapshot source: its valid per-type
-				// values must still be read and compared with the baseline.
-				if !update && schemaVersion != "" && base.SchemaVersion == schemaVersion && (!deep || (base.TypeFields != nil && base.TypeCreators != nil)) {
-					if deep && schemaDB != nil {
-						fields, creators, available, cacheErr := cachedDeepSchema(schemaDB, itemTypes, schemaVersion)
-						if cacheErr != nil {
-							return classifySchemaSnapshotError(cmd, flags, cacheErr)
-						}
-						if !available {
-							// Older version-9 stores can lack schema_sync_versions.
-							// Treat that as no cache and retain the live path.
-							live, liveErr := completeSnapshot(cmd.Context(), c, nil, itemTypes, schemaVersion, true)
-							if liveErr != nil {
-								return classifySchemaSnapshotError(cmd, flags, liveErr)
-							}
-							return report(false, diffSnapshots(base, live), live, base.SchemaVersion, true)
-						}
-						// The matching live version makes the baseline's global lists
-						// reusable, but --db selects the per-type snapshot for this run.
-						// Compare those selected values instead of returning the baseline's
-						// cached maps after merely validating the selected store.
-						live := base
-						live.SchemaVersion = schemaVersion
-						live.ItemTypes = itemTypes
-						live.TypeFields = fields
-						live.TypeCreators = creators
-						return report(false, diffSnapshots(base, live), live, base.SchemaVersion, true)
-					}
-					return report(false, nil, base, base.SchemaVersion, deep)
+				// An unchanged version can save the two remaining global reads,
+				// but never discard a difference already seen in /itemTypes.
+				// A deep baseline may have come from a different --db with the
+				// same version: compare the selected source, including live.
+				if !deep && !update && schemaVersion != "" && base.SchemaVersion == schemaVersion && slices.Equal(base.ItemTypes, itemTypes) {
+					return report(false, nil, base, base.SchemaVersion, false)
 				}
 
 				// A shallow --update of a deep baseline would drop its per-type
@@ -290,11 +276,29 @@ var errDeepSchemaCachePrecondition = errors.New("cached deep schema precondition
 // live per-type path and fans those requests out to avoid serial latency.
 func completeSnapshot(ctx context.Context, c *client.Client, db *store.Store, itemTypes []string, schemaVersion string, deep bool) (schemaSnapshot, error) {
 	snap := schemaSnapshot{SchemaVersion: schemaVersion, ItemTypes: itemTypes}
+	// Even when /itemTypes omits its version, the remaining headers must
+	// agree. The first header may arrive in a parallel per-type request.
+	// Only the original probe can vouch for a cache or a shallow gate.
+	var first sync.Once
+	var expected string
+	fetch := func(ctx context.Context, path string, params map[string]string, key string) ([]string, error) {
+		data, version, err := c.GetWithHeaderContext(ctx, path, params, "Zotero-Schema-Version")
+		if err != nil {
+			return nil, err
+		}
+		if version != "" {
+			first.Do(func() { expected = cmp.Or(schemaVersion, version) })
+			if version != expected {
+				return nil, fmt.Errorf("Zotero-Schema-Version changed from %q to %q while reading %s; run the command again", expected, version, path)
+			}
+		}
+		return decodeSchemaList(data, path, key)
+	}
 	var err error
-	if snap.ItemFields, err = fetchSchemaListContext(ctx, c, "/itemFields", nil, "field"); err != nil {
+	if snap.ItemFields, err = fetch(ctx, "/itemFields", nil, "field"); err != nil {
 		return snap, err
 	}
-	if snap.CreatorFields, err = fetchSchemaListContext(ctx, c, "/creatorFields", nil, "field"); err != nil {
+	if snap.CreatorFields, err = fetch(ctx, "/creatorFields", nil, "field"); err != nil {
 		return snap, err
 	}
 	if !deep {
@@ -302,6 +306,9 @@ func completeSnapshot(ctx context.Context, c *client.Client, db *store.Store, it
 	}
 	if db != nil && schemaVersion != "" {
 		fields, creators, available, err := cachedDeepSchema(db, itemTypes, schemaVersion)
+		if ctx.Err() != nil {
+			return snap, ctx.Err()
+		}
 		if err != nil {
 			return snap, err
 		}
@@ -319,11 +326,11 @@ func completeSnapshot(ctx context.Context, c *client.Client, db *store.Store, it
 	results, fanoutErrs := cliutil.FanoutRun(ctx, itemTypes,
 		func(itemType string) string { return itemType },
 		func(fctx context.Context, itemType string) (liveTypeSchema, error) {
-			fields, err := fetchSchemaListContext(fctx, c, "/itemTypeFields", map[string]string{"itemType": itemType}, "field")
+			fields, err := fetch(fctx, "/itemTypeFields", map[string]string{"itemType": itemType}, "field")
 			if err != nil {
 				return liveTypeSchema{}, err
 			}
-			creators, err := fetchSchemaListContext(fctx, c, "/itemTypeCreatorTypes", map[string]string{"itemType": itemType}, "creatorType")
+			creators, err := fetch(fctx, "/itemTypeCreatorTypes", map[string]string{"itemType": itemType}, "creatorType")
 			return liveTypeSchema{fields: fields, creators: creators}, err
 		})
 	if err := FanoutReportErrors(fanoutErrs); err != nil {
@@ -404,16 +411,6 @@ func refuseDeepSchemaCache(cmd *cobra.Command, flags *rootFlags, detail string) 
 	)
 }
 
-// fetchSchemaListContext GETs a Zotero schema endpoint returning an array of
-// objects and extracts the sorted, de-duplicated string value of key.
-func fetchSchemaListContext(ctx context.Context, c *client.Client, path string, params map[string]string, key string) ([]string, error) {
-	data, _, err := c.GetWithVersionContext(ctx, path, params)
-	if err != nil {
-		return nil, err
-	}
-	return decodeSchemaList(data, path, key)
-}
-
 // decodeSchemaList extracts the sorted, de-duplicated string values of `key` from a
 // Zotero schema array response. `path` is used only for error context. JSON null
 // is refused: it unmarshals into an empty list without error, so a poisoned or
@@ -428,14 +425,10 @@ func decodeSchemaList(data json.RawMessage, path, key string) ([]string, error) 
 	}
 	seen := make(map[string]struct{}, len(rows))
 	out := make([]string, 0, len(rows))
-	for _, row := range rows {
-		raw, present := row[key]
-		if !present {
-			continue
-		}
+	for i, row := range rows {
 		var s string
-		if json.Unmarshal(raw, &s) != nil || s == "" {
-			continue
+		if json.Unmarshal(row[key], &s) != nil || s == "" {
+			return nil, fmt.Errorf("parsing %s response: element %d has no %q string", path, i, key)
 		}
 		if _, dup := seen[s]; dup {
 			continue
@@ -594,6 +587,18 @@ func loadSchemaBaseline(path string) (schemaSnapshot, bool, error) {
 	if err := json.Unmarshal(data, &snap); err != nil {
 		return schemaSnapshot{}, false, fmt.Errorf("parsing schema baseline %s: %w", path, err)
 	}
+	// Neither a partial JSON object nor a partial per-type map can prove
+	// that a field is unchanged. In particular, sharedKeys skips absent types.
+	if snap.ItemTypes == nil || snap.ItemFields == nil || snap.CreatorFields == nil {
+		return schemaSnapshot{}, false, preconditionErr(fmt.Errorf("schema baseline %q is missing a global list", path))
+	}
+	if snap.TypeFields != nil || snap.TypeCreators != nil {
+		for _, itemType := range snap.ItemTypes {
+			if snap.TypeFields[itemType] == nil || snap.TypeCreators[itemType] == nil {
+				return schemaSnapshot{}, false, preconditionErr(fmt.Errorf("schema baseline %q is missing a per-type list for %s", path, itemType))
+			}
+		}
+	}
 	return snap, true, nil
 }
 
@@ -654,7 +659,7 @@ func renderSchemaDrift(cmd *cobra.Command, flags *rootFlags, captured, updated b
 		return printJSONFiltered(cmd.OutOrStdout(), payload, flags)
 	}
 
-	w := cmd.OutOrStdout()
+	w := bufio.NewWriter(cmd.OutOrStdout())
 	if captured {
 		if flags.dryRun {
 			fmt.Fprintf(w, "No schema baseline at %s; dry run captured nothing\n", path)
@@ -669,7 +674,7 @@ func renderSchemaDrift(cmd *cobra.Command, flags *rootFlags, captured, updated b
 		if !flags.dryRun {
 			fmt.Fprintln(w, "Re-run after upgrading Zotero to see what changed.")
 		}
-		return nil
+		return w.Flush()
 	}
 	if versionChanged {
 		fmt.Fprintf(w, "Zotero-Schema-Version is %s; the baseline records %s.\n", cmp.Or(live.SchemaVersion, "not reported"), cmp.Or(baseVersion, "none"))
@@ -700,14 +705,13 @@ func renderSchemaDrift(cmd *cobra.Command, flags *rootFlags, captured, updated b
 }
 
 // renderBaselineUpdated confirms an --update run replaced the baseline.
-func renderBaselineUpdated(w io.Writer, updated bool, path string, live schemaSnapshot) error {
-	if !updated {
-		return nil
+func renderBaselineUpdated(w *bufio.Writer, updated bool, path string, live schemaSnapshot) error {
+	if updated {
+		if live.SchemaVersion != "" {
+			fmt.Fprintf(w, "Baseline updated: %s (Zotero-Schema-Version %s)\n", path, live.SchemaVersion)
+		} else {
+			fmt.Fprintf(w, "Baseline updated: %s\n", path)
+		}
 	}
-	if live.SchemaVersion != "" {
-		_, err := fmt.Fprintf(w, "Baseline updated: %s (Zotero-Schema-Version %s)\n", path, live.SchemaVersion)
-		return err
-	}
-	_, err := fmt.Fprintf(w, "Baseline updated: %s\n", path)
-	return err
+	return w.Flush()
 }

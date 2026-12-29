@@ -231,12 +231,8 @@ func TestUpsertBatch_GenericFallbackList(t *testing.T) {
 	}
 }
 
-// TestUpsertBatch_ExtractFailuresReturnedForPerItemMisses pins the third
-// return value: items that survive JSON unmarshal but have no extractable
-// PK (templated override AND generic fallback both miss) bump
-// extractFailures. The sync.go.tmpl call site uses this to emit the
-// per-resource primary_key_unresolved sync_anomaly the first time silent
-// drops occur.
+// UpsertBatch counts each decoded object without a key as an extraction
+// failure and stores the other objects in the batch.
 func TestUpsertBatch_ExtractFailuresReturnedForPerItemMisses(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "data.db")
 	s, err := OpenWithContext(context.Background(), dbPath)

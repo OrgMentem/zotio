@@ -128,9 +128,9 @@ func buildLocalItemTemplate(ctx context.Context, c *client.Client, flags *rootFl
 // order is significant for the primary creator type and matches Zotero's
 // template field order.
 func decodeOrderedSchemaValues(data json.RawMessage, path, key string) ([]string, error) {
-	var rows []map[string]json.RawMessage
-	if err := json.Unmarshal(data, &rows); err != nil {
-		return nil, fmt.Errorf("parsing %s response: %w", path, err)
+	rows, err := decodeListPage[map[string]json.RawMessage](data, path)
+	if err != nil {
+		return nil, err
 	}
 	seen := make(map[string]struct{}, len(rows))
 	values := make([]string, 0, len(rows))

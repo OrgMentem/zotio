@@ -46,6 +46,9 @@ func TestDecodeOrderedSchemaValuesSkipsUnusableRows(t *testing.T) {
 }
 
 func TestDecodeOrderedSchemaValuesRejectsMalformedInput(t *testing.T) {
+	if _, err := decodeOrderedSchemaValues(json.RawMessage(`null`), "/itemTypeCreatorTypes", "creatorType"); ExitCode(err) != 5 {
+		t.Fatalf("null creator types: %v; want exit 5, not a template without its creator", err)
+	}
 	if _, err := decodeOrderedSchemaValues(json.RawMessage(`[[`), "/itemTypeFields", "field"); err == nil {
 		t.Fatal("malformed input decoded without an error")
 	} else if !strings.Contains(err.Error(), "/itemTypeFields") {

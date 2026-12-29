@@ -35,7 +35,7 @@ func TestItemsUnfiledQueryFiltersOrderingAndLimit(t *testing.T) {
 		{"limit follows filtering and order", "", 2, []string{"EMPTY", "NEWBOOK"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rows, err := queryUnfiledItems(db, tc.itemType, tc.limit)
+			rows, err := queryUnfiledItems(t.Context(), db, tc.itemType, tc.limit)
 			if err != nil {
 				t.Fatal(err)
 			}

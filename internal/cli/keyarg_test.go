@@ -106,6 +106,19 @@ func TestPositionalArgsAreValidatedFromUse(t *testing.T) {
 	}
 }
 
+func TestItemsOpenReportsInvalidCollectionKey(t *testing.T) {
+	cmd, _, err := RootCmd().Find([]string{"items", "open"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.ParseFlags([]string{"--target", "collection", "bad"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.ValidateArgs(cmd.Flags().Args()); err == nil || !strings.Contains(err.Error(), "invalid Zotero collection key") {
+		t.Fatalf("expected a collection key error, got %v", err)
+	}
+}
+
 func TestExplicitMissingConfigFlagExits10WithoutHTTP(t *testing.T) {
 	hits := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

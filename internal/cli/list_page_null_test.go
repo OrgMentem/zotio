@@ -313,9 +313,14 @@ func TestItemsFilePagesChildrenToFindPDF(t *testing.T) {
 		}
 		_, _ = w.Write([]byte("[" + strings.Join(rows, ",") + "]"))
 	})
-	key, err := findParentPDFAttachmentKey(c, "PARENT01")
+	var key string
+	firstPDF := func(k string) (bool, error) {
+		key = k
+		return true, nil
+	}
+	err := eachParentPDFAttachment(c, "PARENT01", firstPDF)
 	if err != nil {
-		t.Fatalf("findParentPDFAttachmentKey: %v", err)
+		t.Fatalf("eachParentPDFAttachment: %v", err)
 	}
 	if key != "PDFKEY01" {
 		t.Fatalf("key = %q, want the PDF past the first page", key)
@@ -327,7 +332,7 @@ func TestItemsFilePagesChildrenToFindPDF(t *testing.T) {
 	c, _ = nullTestClient(t, pageOrNull(connectorChildrenPageSize, connectorChildrenPageSize, func(i int) string {
 		return fmt.Sprintf(`{"key":"AN%06d","data":{"itemType":"annotation","parentItem":"PARENT01"}}`, i)
 	}))
-	_, err = findParentPDFAttachmentKey(c, "PARENT01")
+	err = eachParentPDFAttachment(c, "PARENT01", firstPDF)
 	requireNullRefusal(t, err)
 }
 

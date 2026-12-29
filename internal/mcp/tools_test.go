@@ -511,6 +511,15 @@ func TestNativeLibraryToolsFrameDataOverRPC(t *testing.T) {
 	})
 }
 
+func TestContextRefusesUnknownScope(t *testing.T) {
+	req := mcplib.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"group": "123"}
+	res, err := handleContext(t.Context(), req)
+	if err != nil || !res.IsError || !strings.Contains(toolResultText(t, res), "group") {
+		t.Fatalf("context with group = %+v, %v; want a refusal", res, err)
+	}
+}
+
 func TestHandleContextDoesNotFrameTrustedContext(t *testing.T) {
 	res, err := handleContext(context.Background(), mcplib.CallToolRequest{})
 	if err != nil {

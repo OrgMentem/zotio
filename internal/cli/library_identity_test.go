@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -86,6 +87,16 @@ func seedIdentityMirror(t *testing.T, items ...string) {
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
+	}
+}
+
+func TestCanceledMirrorReadDoesNotSubstituteTheConfiguredLibrary(t *testing.T) {
+	isolateLibraryIdentityEnv(t, "https://api.zotero.org/users/789", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	id, _, err := (&rootFlags{}).readLibraryIdentityOrMirror(ctx)
+	if !errors.Is(err, context.Canceled) || id != "" {
+		t.Fatalf("identity = %q, error = %v; want only the cancellation", id, err)
 	}
 }
 

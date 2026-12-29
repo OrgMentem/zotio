@@ -84,6 +84,9 @@ func (f *rootFlags) readLibraryIdentityOrMirror(ctx context.Context) (identity, 
 func (f *rootFlags) libraryIdentityOrMirror(ctx context.Context, keyOwner bool) (identity, warning string, err error) {
 	db, err := openStoreForRead(ctx, "zotio")
 	if err != nil || db == nil {
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
 		// No mirror is no mirror evidence; the configuration still counts.
 		return f.libraryIdentityWithMirror(localQueryStore{}, keyOwner)
 	}

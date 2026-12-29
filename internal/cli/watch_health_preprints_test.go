@@ -66,7 +66,7 @@ func (f *fakePreprintProviders) RoundTrip(req *http.Request) (*http.Response, er
 		case doi == "":
 			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<id>http://arxiv.org/abs/`+id+`</id>`)), nil
 		default:
-			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<arxiv:doi>`+doi+`</arxiv:doi>`)), nil
+			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<id>http://arxiv.org/abs/`+id+`</id><arxiv:doi>`+doi+`</arxiv:doi>`)), nil
 		}
 	case "api.crossref.org":
 		doi, _ := url.PathUnescape(strings.TrimPrefix(req.URL.EscapedPath(), "/works/"))
@@ -805,6 +805,30 @@ func TestWatchHealthPreprintFoundOnFirstCycleIsReportedOnce(t *testing.T) {
 	}
 	if got := runFreshPreprintWatch(t, &clock, "", false); strings.Contains(got, "[health] new") {
 		t.Fatalf("restart stdout = %q, want no repeat", got)
+	}
+}
+
+func TestWatchHealthPreprintRetriesFailedStdout(t *testing.T) {
+	seedWatchPreprintEnv(t, []json.RawMessage{watchPreprintItem("PRE1", "2401.00001")})
+	providers := newFakePreprintProviders(t)
+	providers.publish("2401.00001", "10.2000/published")
+	clock := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	monitor := newWatchPreprintMonitor(t, &clock, "")
+	cmd, out, _ := watchPreprintCmd()
+	closed, err := os.CreateTemp(t.TempDir(), "output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd.SetOut(closed)
+	monitor.run(t.Context(), cmd, clock)
+	cmd.SetOut(out)
+	monitor.run(t.Context(), cmd, clock)
+	monitor.run(t.Context(), cmd, clock)
+	if got := strings.Count(out.String(), "[health] new info preprint_published PRE1"); got != 1 {
+		t.Fatalf("publication alerts after output recovered = %d, want 1", got)
 	}
 }
 

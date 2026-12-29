@@ -77,6 +77,12 @@ func newItemsPreprintCheckCmd(flags *rootFlags) *cobra.Command {
 		Short:       "Check arXiv preprints for published CrossRef records",
 		Annotations: map[string]string{"mcp:read-only": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateLimitFlag("--limit", flagLimit); err != nil {
+				return err
+			}
+			if err := requireLiveOnlySource(flags, cmd.CommandPath(), "the live API"); err != nil {
+				return err
+			}
 			c, err := flags.newClient()
 			if err != nil {
 				return err
@@ -91,13 +97,15 @@ func newItemsPreprintCheckCmd(flags *rootFlags) *cobra.Command {
 			var lookupErrors []preprintLookupError
 			for i, item := range candidates {
 				if i > 0 {
-					time.Sleep(200 * time.Millisecond)
-				}
-				result, err := checkPreprintCandidate(cmd.Context(), item, httpClient)
-				if err != nil {
-					if cmd.Context().Err() != nil {
+					if err := sleepWithContext(cmd.Context(), 200*time.Millisecond); err != nil {
 						return err
 					}
+				}
+				result, err := checkPreprintCandidate(cmd.Context(), item, httpClient)
+				if ctxErr := cmd.Context().Err(); ctxErr != nil {
+					return ctxErr
+				}
+				if err != nil {
 					lookupErrors = append(lookupErrors, preprintLookupError{ItemKey: zoteroString(item, "key"), ArxivID: ownArxivID(item), Error: err.Error()})
 					continue
 				}
@@ -352,10 +360,12 @@ func lookupCrossrefArxiv(ctx context.Context, httpClient *http.Client, arxivID s
 }
 
 type arxivAtomFeed struct {
+	XMLName xml.Name         `xml:"feed"`
 	Entries []arxivAtomEntry `xml:"entry"`
 }
 
 type arxivAtomEntry struct {
+	ID    string          `xml:"id"`
 	DOI   string          `xml:"doi"`
 	Links []arxivAtomLink `xml:"link"`
 }
@@ -402,12 +412,17 @@ func lookupArxivExternalDOI(ctx context.Context, httpClient *http.Client, arxivI
 	if len(feed.Entries) == 0 {
 		return "", false, fmt.Errorf("arXiv metadata lookup for %s returned no entries; cannot tell whether it was published", arxivID)
 	}
-	for _, entry := range feed.Entries {
-		if doi := externalDOIFromArxivEntry(entry); doi != "" {
-			return doi, true, nil
-		}
+	if len(feed.Entries) != 1 {
+		return "", false, fmt.Errorf("arXiv metadata lookup for %s returned %d entries", arxivID, len(feed.Entries))
 	}
-	return "", false, nil
+	entry := feed.Entries[0]
+	// arXiv also returns errors as Atom entries with an /api/errors id.
+	_, returned, ok := strings.Cut(entry.ID, "/abs/")
+	if !ok || !strings.EqualFold(arxivPaperID(returned), arxivPaperID(arxivID)) {
+		return "", false, fmt.Errorf("arXiv answered %s with entry %q", arxivID, entry.ID)
+	}
+	doi := externalDOIFromArxivEntry(entry)
+	return doi, doi != "", nil
 }
 
 func externalDOIFromArxivEntry(entry arxivAtomEntry) string {
@@ -452,19 +467,19 @@ func lookupCrossrefDOI(ctx context.Context, httpClient *http.Client, doi string)
 		return crossrefMatch{}, false, fmt.Errorf("CrossRef lookup for DOI %s returned HTTP %d: %s", doi, resp.StatusCode, preprintProviderBody(body))
 	}
 
-	var decoded crossRefWorkResponse
+	var decoded struct {
+		Status  string       `json:"status"`
+		Message crossRefWork `json:"message"`
+	}
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		return crossrefMatch{}, false, fmt.Errorf("parsing CrossRef response for DOI %s: %w", doi, err)
 	}
-	return crossrefMatchFromWork(decoded.Message, doi), true, nil
-}
-
-func crossrefMatchFromWork(work crossRefWork, fallbackDOI string) crossrefMatch {
-	match := crossrefMatch{
-		DOI: normalizeDOI(work.DOI),
-	}
-	if match.DOI == "" {
-		match.DOI = fallbackDOI
+	// A fallback to the requested DOI would turn even a 200 error envelope
+	// into a publication that fix could write and watch could cache.
+	work := decoded.Message
+	match := crossrefMatch{DOI: normalizeDOI(work.DOI)}
+	if (decoded.Status != "" && decoded.Status != "ok") || match.DOI == "" {
+		return crossrefMatch{}, false, fmt.Errorf("CrossRef returned no work for DOI %s", doi)
 	}
 	if len(work.ContainerTitle) > 0 {
 		match.Venue = work.ContainerTitle[0]
@@ -472,7 +487,7 @@ func crossrefMatchFromWork(work crossRefWork, fallbackDOI string) crossrefMatch 
 	if len(work.Published.DateParts) > 0 && len(work.Published.DateParts[0]) > 0 {
 		match.Year = work.Published.DateParts[0][0]
 	}
-	return match
+	return match, true, nil
 }
 
 // normalizeDOI strips the wrappers a DOI is commonly stored in: quotes, a

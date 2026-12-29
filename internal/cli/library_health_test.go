@@ -290,7 +290,7 @@ func TestLibraryHealthCheckRetractionsInjectsIntoQuickPresetAndRunsProbe(t *test
 			_, _ = w.Write([]byte(`{"message":{}}`))
 		case r.URL.EscapedPath() == "/works/10.777%2Fretracted":
 			sawWork = true
-			_, _ = w.Write([]byte(`{"message":{"updated-by":[{"DOI":"10.777/retraction-notice","type":"retraction","label":"Retracted","source":"publisher","updated":{"date-parts":[[2025,1,15]]}}]}}`))
+			_, _ = w.Write([]byte(`{"message":{"DOI":"10.777/retracted","updated-by":[{"DOI":"10.777/retraction-notice","type":"retraction","label":"Retracted","source":"publisher","updated":{"date-parts":[[2025,1,15]]}}]}}`))
 		default:
 			http.Error(w, "unexpected CrossRef request", http.StatusNotFound)
 			t.Errorf("unexpected CrossRef request path=%q rawQuery=%q", r.URL.Path, r.URL.RawQuery)
@@ -359,6 +359,8 @@ func TestLibraryHealthCheckRetractionsScopeLimitsCrossrefRequests(t *testing.T) 
 					mu.Lock()
 					works++
 					mu.Unlock()
+					_, _ = fmt.Fprintf(w, `{"message":{"DOI":%q}}`, strings.TrimPrefix(r.URL.Path, "/works/"))
+					return
 				}
 				_, _ = w.Write([]byte(`{"message":{}}`))
 			}))
@@ -1277,7 +1279,11 @@ func TestLibraryHealthLimitDoesNotCapRetractionLookups(t *testing.T) {
 	seedRetractionDefaultStore(t, items)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.EscapedPath() == "/works/10.777%2Fold" {
-			_, _ = w.Write([]byte(`{"message":{"updated-by":[{"DOI":"10.777/notice","type":"retraction","label":"Retracted","source":"publisher","updated":{"date-parts":[[2025,1,15]]}}]}}`))
+			_, _ = w.Write([]byte(`{"message":{"DOI":"10.777/old","updated-by":[{"DOI":"10.777/notice","type":"retraction","label":"Retracted","source":"publisher","updated":{"date-parts":[[2025,1,15]]}}]}}`))
+			return
+		}
+		if doi, ok := strings.CutPrefix(r.URL.Path, "/works/"); ok {
+			_, _ = fmt.Fprintf(w, `{"message":{"DOI":%q}}`, doi)
 			return
 		}
 		_, _ = w.Write([]byte(`{"message":{}}`))

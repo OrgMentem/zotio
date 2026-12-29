@@ -42,7 +42,8 @@ func TestResolveImportPDFKeysRecognized(t *testing.T) {
 			childrenFor = "NEWPARENT"
 			_, _ = w.Write([]byte(`[
 				{"key":"NOTE1","data":{"itemType":"note"}},
-				{"key":"PDFCHILD","data":{"itemType":"attachment","contentType":"application/pdf"}}
+				{"key":"UNRELATED","data":{"itemType":"attachment","parentItem":"OTHER","contentType":"application/pdf"}},
+				{"key":"PDFCHILD","data":{"itemType":"attachment","parentItem":"NEWPARENT","contentType":"application/pdf"}}
 			]`))
 		default:
 			http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)

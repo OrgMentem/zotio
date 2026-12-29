@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
@@ -25,8 +26,8 @@ import (
 // constant rather than restating the set, so the layers cannot drift apart.
 const sqlWhitespaceCharSet = `char(32)||char(9)||char(10)||char(11)||char(12)||char(13)`
 
-func queryCollectionStatsSummary(db localQueryStore, collKey string) (total int, minYear, maxYear string, err error) {
-	total, byYear, err := queryItemYearCounts(db, liveTopLevelItemsPredicate+`
+func queryCollectionStatsSummary(ctx context.Context, db localQueryStore, collKey string) (total int, minYear, maxYear string, err error) {
+	total, byYear, err := queryItemYearCounts(ctx, db, liveTopLevelItemsPredicate+`
   AND EXISTS (
     SELECT 1 FROM json_each(json_extract(data,'$.data.collections')) c
     WHERE c.value = ?
@@ -43,8 +44,8 @@ func queryCollectionStatsSummary(db localQueryStore, collKey string) (total int,
 	return total, minYear, maxYear, nil
 }
 
-func queryCollectionPDFCount(db localQueryStore, collKey string) (int, error) {
-	rows, err := db.QueryRaw(`
+func queryCollectionPDFCount(ctx context.Context, db localQueryStore, collKey string) (int, error) {
+	rows, err := db.QueryRawContext(ctx, `
 SELECT COUNT(DISTINCT a.parent_key) AS items_with_pdf
 FROM resources a
 WHERE a.resource_type='items'
@@ -85,11 +86,11 @@ const itemVenueSQL = `COALESCE(
 // queryCollectionTopVenues trims inside SQL on purpose: the trimmed value is
 // the GROUP BY key, so trimming after the scan would keep the grouping on
 // untrimmed text and split "Nature" from "\tNature" into two venues.
-func queryCollectionTopVenues(db localQueryStore, collKey string, top int) ([]map[string]any, error) {
+func queryCollectionTopVenues(ctx context.Context, db localQueryStore, collKey string, top int) ([]map[string]any, error) {
 	if top <= 0 {
 		top = -1 // SQLite: a negative LIMIT is no limit.
 	}
-	return db.QueryRaw(`
+	return db.QueryRawContext(ctx, `
 SELECT
   `+itemVenueSQL+` AS venue,
   COUNT(*) AS count
@@ -144,17 +145,17 @@ func newCollectionsStatsCmd(flags *rootFlags) *cobra.Command {
 			}
 			db := localQueryStore{rawDB}
 
-			total, minYear, maxYear, err := queryCollectionStatsSummary(db, collKey)
+			total, minYear, maxYear, err := queryCollectionStatsSummary(cmd.Context(), db, collKey)
 			if err != nil {
 				return fmt.Errorf("querying collection stats: %w", err)
 			}
 
-			pdfCount, err := queryCollectionPDFCount(db, collKey)
+			pdfCount, err := queryCollectionPDFCount(cmd.Context(), db, collKey)
 			if err != nil {
 				return fmt.Errorf("querying PDF count: %w", err)
 			}
 
-			venueRows, err := queryCollectionTopVenues(db, collKey, flagTop)
+			venueRows, err := queryCollectionTopVenues(cmd.Context(), db, collKey, flagTop)
 			if err != nil {
 				return fmt.Errorf("querying top journals: %w", err)
 			}

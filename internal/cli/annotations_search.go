@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -61,6 +62,12 @@ and annotations timeline.`,
 			if refresh && flags.dataSource == "local" {
 				return usageErr(fmt.Errorf("--refresh cannot be used with --data-source local"))
 			}
+			readFlags := flags
+			if refresh {
+				override := *flags
+				override.dataSource = "live"
+				readFlags = &override
+			}
 			spec, err := parseScopeSpec(flagScope)
 			if err != nil {
 				return err
@@ -69,6 +76,10 @@ and annotations timeline.`,
 				return err
 			}
 			scoped := spec.Type != "library"
+			arms := spec.Arms
+			if spec.Type != scopeTypeIntersection {
+				arms = []scopeSpec{spec}
+			}
 			// resolveCohort maps --scope to parent item keys. nil means the
 			// whole library; an empty non-nil slice is an empty cohort.
 			resolveCohort := func(db *store.Store) ([]string, error) {
@@ -76,7 +87,7 @@ and annotations timeline.`,
 					return nil, nil
 				}
 				resolveArm := func(arm scopeSpec) (scopeResult, error) {
-					return resolveAnnotationScopeArm(cmd.Context(), flags, db, arm)
+					return resolveAnnotationScopeArm(cmd.Context(), readFlags, db, arm)
 				}
 				var result scopeResult
 				var rerr error
@@ -112,19 +123,17 @@ and annotations timeline.`,
 					return true, errUnsyncedStoreFor(cmd, flags)
 				}
 				defer db.Close()
-				if autoFallback {
-					if herr := requireLocalResourceHydrated(cmd.Context(), db, "items"); herr != nil {
+				if herr := requireAnnotationMirror(cmd.Context(), db, flags); herr != nil {
+					if autoFallback && ExitCode(herr) == 9 {
 						return false, nil
 					}
+					return true, herr
 				}
 				if scoped {
-					ierr := requireScopeItems(spec, func(key string) error {
+					ierr := requireScopeItems(arms, func(key string) error {
 						_, gerr := db.GetContext(cmd.Context(), "items", key)
 						if !errors.Is(gerr, store.ErrNotFound) {
 							return gerr
-						}
-						if herr := requireLocalResourceHydrated(cmd.Context(), db, "items"); herr != nil {
-							return herr
 						}
 						return notFoundErr(fmt.Errorf("item %s not found in the local mirror; run '%s'", key, syncCommandFor("zotio sync")))
 					})
@@ -160,7 +169,8 @@ and annotations timeline.`,
 					summary.ItemTitle = hit.ItemTitle
 					results = append(results, summary)
 				}
-				prov := localProvenance(db, "annotations", reason)
+				prov := localProvenanceContext(cmd.Context(), db, "items", reason)
+				prov.ResourceType = "annotations"
 				noteEmptyLocalAnnotations(cmd, prov, len(results))
 				return true, printAnnotationRows(cmd.OutOrStdout(), results, flags, prov)
 			}
@@ -169,17 +179,16 @@ and annotations timeline.`,
 			// failure so auto mode can tell an unreachable Zotero from a
 			// rejected request.
 			searchLive := func(reason string) error {
-				c, cerr := flags.newClient()
+				c, cerr := readFlags.newClient()
 				if cerr != nil {
 					return cerr
 				}
-				// The live API has no grand-parent filter, so a scoped live
-				// search resolves the cohort from the mirror and filters
-				// client-side.
+				// Filter by owner client-side. An item: arm supplies its own
+				// key, so only other arms need the mirror to find their keys.
 				var cohort map[string]bool
 				if scoped {
 					// The item may be newer than the mirror, so ask the API.
-					ierr := requireScopeItems(spec, func(key string) error {
+					ierr := requireScopeItems(arms, func(key string) error {
 						_, gerr := c.Get("/items/"+url.PathEscape(key), nil)
 						if apiStatus(gerr) == 404 {
 							return notFoundErr(fmt.Errorf("item %s not found", key))
@@ -189,15 +198,21 @@ and annotations timeline.`,
 					if ierr != nil {
 						return ierr
 					}
-					db, oerr := openStoreForRead(cmd.Context(), "zotio")
-					if oerr != nil {
-						return fmt.Errorf("--scope %s needs the local store: %w", flagScope, oerr)
-					}
-					if db == nil {
-						return errUnsyncedStoreFor(cmd, flags)
+					var db *store.Store
+					if slices.ContainsFunc(arms, func(arm scopeSpec) bool { return arm.Type != "item" }) {
+						var oerr error
+						db, oerr = openStoreForRead(cmd.Context(), "zotio")
+						if oerr != nil {
+							return fmt.Errorf("--scope %s needs the local store: %w", flagScope, oerr)
+						}
+						if db == nil {
+							return errUnsyncedStoreFor(cmd, flags)
+						}
 					}
 					keys, serr := resolveCohort(db)
-					db.Close()
+					if db != nil {
+						db.Close()
+					}
 					if serr != nil {
 						return serr
 					}
@@ -275,7 +290,12 @@ and annotations timeline.`,
 			// Auto: the local index first, because its stemming, Boolean
 			// operators, and ranking have no live equivalent. Live serves the
 			// search only when there is no synced mirror to search.
-			served, err := searchLocal("local_first", true)
+			// A live text match cannot establish membership in a cohort
+			// derived from an unsynced mirror.
+			needsMirror := slices.ContainsFunc(arms, func(arm scopeSpec) bool {
+				return arm.Type == "tag" || arm.Type == "collection" || arm.Type == "query"
+			})
+			served, err := searchLocal("local_first", !needsMirror)
 			if served || err != nil {
 				return err
 			}
@@ -295,11 +315,7 @@ and annotations timeline.`,
 
 // requireScopeItems reports an item: arm that names no item as not found, as
 // timeline and export do: resolveScope returns such a key unchecked.
-func requireScopeItems(spec scopeSpec, require func(key string) error) error {
-	arms := []scopeSpec{spec}
-	if spec.Type == scopeTypeIntersection {
-		arms = spec.Arms
-	}
+func requireScopeItems(arms []scopeSpec, require func(key string) error) error {
 	for _, arm := range arms {
 		if arm.Type != "item" {
 			continue

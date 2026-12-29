@@ -148,6 +148,11 @@ func TestItemsSimilarHonorsOutputModes(t *testing.T) {
 	if out := runItemsSimilarCommand(t, &rootFlags{quiet: true}, "similar", "SRC"); len(out) != 0 {
 		t.Errorf("--quiet printed %q", out)
 	}
+	selected := runItemsSimilarCommand(t, &rootFlags{selectFields: "source"}, "similar", "SRC")
+	var report itemSimilarReport
+	if err := json.Unmarshal(selected, &report); err != nil || report.Source.Key != "SRC" || report.Similar != nil {
+		t.Fatalf("--select source = %s, %v; want the source alone", selected, err)
+	}
 	out := string(runItemsSimilarCommand(t, &rootFlags{csv: true}, "similar", "SRC", "--limit", "1"))
 	header, rows, _ := strings.Cut(out, "\n")
 	if !strings.Contains(header, "key") || !strings.Contains(header, ",") || !strings.Contains(rows, "SIM") {
@@ -248,13 +253,21 @@ func TestBuildItemSimilarReportRejectsNewerTrashedSource(t *testing.T) {
 	defer db.Close()
 	if _, _, err := db.UpsertBatch("items-trash", []json.RawMessage{
 		json.RawMessage(`{"key":"SRC","version":2,"data":{"key":"SRC","version":2,"itemType":"journalArticle"}}`),
+		json.RawMessage(`{"key":"GONE","version":2,"data":{"key":"GONE","version":2,"itemType":"book"}}`),
 	}); err != nil {
 		t.Fatalf("seed trash source: %v", err)
 	}
 
-	_, _, err := buildItemSimilarReport(context.Background(), localQueryStore{db}, "SRC", itemSimilarOptions{Limit: 10})
-	if err == nil || !strings.Contains(err.Error(), "item is in trash") {
-		t.Fatalf("error = %v, want loud trash error", err)
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{
+		json.RawMessage(`{"key":"DELETED","version":1,"data":{"key":"DELETED","itemType":"book","deleted":1}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"SRC", "ASRC", "DELETED", "GONE"} {
+		_, _, err := buildItemSimilarReport(t.Context(), localQueryStore{db}, key, itemSimilarOptions{Limit: 10})
+		if err == nil || !strings.Contains(err.Error(), "item is in trash") {
+			t.Errorf("%s: error = %v, want loud trash error", key, err)
+		}
 	}
 }
 

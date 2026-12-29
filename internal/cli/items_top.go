@@ -26,6 +26,9 @@ func newItemsTopCmd(flags *rootFlags) *cobra.Command {
 			if err := validateLimitFlag("--limit", flagLimit); err != nil {
 				return err
 			}
+			if flagStart < 0 {
+				return usageErr(fmt.Errorf("--start must be non-negative"))
+			}
 			if err := validateEnumFlag("--sort", flagSort, itemsSortValues); err != nil {
 				return err
 			}

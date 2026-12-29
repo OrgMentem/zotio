@@ -18,6 +18,13 @@ const graphMaxDepth = 6
 
 const graphCollectionNotDeletedSQL = `COALESCE(json_extract(data,'$.data.deleted'), 0) IN (0, '0', '')`
 
+// Match the title fields used by the store's title sort. A note has no
+// title in the API payload; Zotero uses the first line of its text.
+const graphItemTitleSQL = `COALESCE(NULLIF(json_extract(data,'$.data.title'), ''),
+	json_extract(data,'$.data.caseName'), json_extract(data,'$.data.nameOfAct'),
+	json_extract(data,'$.data.subject'),
+	zotio_note_title(CASE WHEN item_type = 'note' THEN json_extract(data,'$.data.note') END))`
+
 type graphCollectionNode struct {
 	Key            string                `json:"key"`
 	Name           string                `json:"name"`
@@ -114,12 +121,12 @@ func (l MCPLibrary) CollectionTreeJSON(ctx context.Context, key string) ([]byte,
 	rows, err := qs.QueryRawContext(ctx, `
 SELECT json_extract(data,'$.data.name') AS name
 FROM resources
-WHERE resource_type='collections' AND id=?`, key)
+WHERE resource_type='collections' AND id=? AND `+graphCollectionNotDeletedSQL, key)
 	if err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
-		return nil, graphNotFound(key)
+		return nil, notFoundErr(fmt.Errorf("collection %s not found", key))
 	}
 
 	truncated := false
@@ -139,11 +146,7 @@ WHERE resource_type='collections' AND id=?`, key)
 }
 
 func graphCollectionChildren(ctx context.Context, qs localQueryStore, parentKey string, depth int, total *int, truncated *bool) ([]graphCollectionNode, error) {
-	if *total >= graphNodeCap {
-		*truncated = true
-		return []graphCollectionNode{}, nil
-	}
-	if depth > graphMaxDepth {
+	if *total >= graphNodeCap || depth > graphMaxDepth {
 		rows, err := qs.QueryRawContext(ctx, `
 SELECT id AS key
 FROM resources
@@ -177,6 +180,10 @@ LIMIT ?`, parentKey, remaining+1)
 
 	children := make([]graphCollectionNode, 0, len(rows))
 	for _, row := range rows {
+		if *total >= graphNodeCap {
+			*truncated = true
+			break
+		}
 		(*total)++
 		child := graphCollectionNode{
 			Key:            sqlStringValue(row["key"]),
@@ -189,10 +196,6 @@ LIMIT ?`, parentKey, remaining+1)
 		}
 		child.Subcollections = grandchildren
 		children = append(children, child)
-		if *total >= graphNodeCap {
-			*truncated = true
-			break
-		}
 	}
 	return children, nil
 }
@@ -223,7 +226,7 @@ func (l MCPLibrary) ItemChildrenJSON(ctx context.Context, key string) ([]byte, e
 	}
 
 	rows, err := qs.QueryRawContext(ctx, `
-SELECT id AS key, item_type, json_extract(data,'$.data.title') AS title
+SELECT id AS key, item_type, `+graphItemTitleSQL+` AS title
 FROM resources r
 WHERE resource_type='items' AND parent_key=? AND `+store.ItemNotTrashedSQL("r")+`
 ORDER BY title, id
@@ -323,7 +326,7 @@ func (l MCPLibrary) ItemContextJSON(ctx context.Context, key string) ([]byte, er
 	rows, err := qs.QueryRawContext(ctx, `
 SELECT id AS key,
        item_type,
-       json_extract(data,'$.data.title') AS title,
+       `+graphItemTitleSQL+` AS title,
        json_extract(data,'$.data.parentItem') AS parent
 FROM resources
 WHERE resource_type='items' AND id=?`, key)

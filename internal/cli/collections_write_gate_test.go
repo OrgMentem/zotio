@@ -212,6 +212,41 @@ func TestCollectionsWriteValidationRunsBeforePreview(t *testing.T) {
 	}
 }
 
+func TestCollectionStdinValidationBeforePreview(t *testing.T) {
+	for _, tc := range []struct {
+		cmd  *cobra.Command
+		body string
+		args []string
+	}{
+		{newCollectionsCreateCmd(&rootFlags{}), `{"name":"Child","parentCollection":true}`, []string{"--stdin"}},
+		{newCollectionsCreateCmd(&rootFlags{}), `{"name":"Child","parentCollection":""}`, []string{"--stdin"}},
+		{newCollectionsUpdateCmd(&rootFlags{}), `{"parentCollection":"bad"}`, []string{"CLCTAB23", "--stdin"}},
+		{newCollectionsUpdateCmd(&rootFlags{}), `{"name":"  "}`, []string{"CLCTAB23", "--stdin"}},
+	} {
+		rec := newCollectionsWriteRecorder(t)
+		tc.cmd.SetIn(strings.NewReader(tc.body))
+		_, err := executeCollectionsWriteCmd(t, rec, tc.cmd, tc.args...)
+		if ExitCode(err) != 2 || len(rec.requests) != 0 {
+			t.Errorf("%s %s: err=%v requests=%v, want usage before reads", tc.cmd.Name(), tc.body, err, rec.requests)
+		}
+	}
+}
+
+func TestCollectionWritesRefuseHiddenOrCyclicAncestors(t *testing.T) {
+	writes := semanticsServer(t, map[string]string{
+		"/collections/CHLDAB23": `{"key":"CHLDAB23","data":{"parentCollection":"PRNTAB23"}}`,
+		"/collections/PRNTAB23": `{"key":"PRNTAB23","data":{"deleted":true}}`,
+		"/collections/AAAAAA23": `{"key":"AAAAAA23","data":{"parentCollection":"BBBBBB23"}}`,
+		"/collections/BBBBBB23": `{"key":"BBBBBB23","data":{"parentCollection":"AAAAAA23"}}`,
+	})
+	_, err := runSemanticsCmd(newItemsCreateCmd(semanticsFlags()), "", "--items", `[{"itemType":"book","title":"x","collections":["CHLDAB23"]}]`)
+	wantRefusal(t, err, writes(), "PRNTAB23")
+	_, err = runSemanticsCmd(newCollectionsCreateCmd(semanticsFlags()), "", "--name", "Child", "--parent-collection", "AAAAAA23")
+	if ExitCode(err) != 9 || !strings.Contains(err.Error(), "cycle") || len(writes()) != 0 {
+		t.Fatalf("cyclic parent: err=%v writes=%v, want precondition and no writes", err, writes())
+	}
+}
+
 func TestCollectionsUpdateAppliesVersionPrecondition(t *testing.T) {
 	rec := newCollectionsWriteRecorder(t)
 	cmd := newCollectionsUpdateCmd(&rootFlags{asJSON: true, yes: true, maxChanges: -1})

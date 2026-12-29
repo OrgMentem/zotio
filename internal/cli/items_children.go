@@ -12,6 +12,41 @@ import (
 	"zotio/internal/client"
 )
 
+func liveItemChildren(ctx context.Context, c *client.Client, path string, params map[string]string, key string) (json.RawMessage, error) {
+	data, err := fetchLiveListPages(ctx, c, path, params)
+	if err != nil || !isLocalZoteroAPI(c.Plane()) {
+		return data, err
+	}
+	// A type filter can select grandchildren. A different parentItem can
+	// also mean that the parent vanished mid-read and desktop returned the
+	// whole library. Recheck the parent without reusing its cached response.
+	var rows []struct {
+		Data struct {
+			Parent string `json:"parentItem"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &rows); err != nil {
+		return nil, apiErr(err)
+	}
+	for _, row := range rows {
+		if row.Data.Parent == key {
+			continue
+		}
+		parent, _, err := c.GetWithResponseHeadersContext(ctx, replacePathParam("/items/{itemKey}", "itemKey", key), nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateJSONReadBody(parent, nil); err != nil {
+			return nil, err
+		}
+		if _, err := singleItemPayload(parent); err != nil {
+			return nil, err
+		}
+		break
+	}
+	return data, nil
+}
+
 func newItemsChildrenCmd(flags *rootFlags) *cobra.Command {
 	var flagItemType string
 
@@ -28,7 +63,8 @@ func newItemsChildrenCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			if err := requireParentItem(cmd.Context(), c, flags, args[0]); err != nil {
+			source, err := requireParentItem(cmd.Context(), c, flags, args[0])
+			if err != nil {
 				return err
 			}
 			path := "/items/{itemKey}/children"
@@ -37,9 +73,15 @@ func newItemsChildrenCmd(flags *rootFlags) *cobra.Command {
 			if flagItemType != "" {
 				params["itemType"] = fmt.Sprintf("%v", flagItemType)
 			}
-			data, prov, err := resolveListRead(cmd.Context(), c, flags, "items", false, path, params)
+			ctx, read := itemReadContinuation(cmd.Context(), flags, source)
+			data, prov, err := resolveReadViaClient(ctx, c, read, "items", false, path, params, func() (json.RawMessage, error) {
+				return liveItemChildren(ctx, c, path, params, args[0])
+			})
 			if err != nil {
 				return classifyAPIError(err, flags)
+			}
+			if prov.Source != source {
+				return errSourceChanged()
 			}
 			// Print provenance to stderr for human-facing output
 			printProvenance(cmd, countResultItems(data), prov)
@@ -83,10 +125,11 @@ func newItemsChildrenCmd(flags *rootFlags) *cobra.Command {
 // The Zotero local API answers /items/<unknown>/children with the whole
 // library, so a missing parent must be detected with a separate read (404 ->
 // exit 3).
-func requireParentItem(ctx context.Context, c *client.Client, flags *rootFlags, itemKey string) error {
+func requireParentItem(ctx context.Context, c *client.Client, flags *rootFlags, itemKey string) (string, error) {
 	path := replacePathParam("/items/{itemKey}", "itemKey", itemKey)
-	if _, _, err := resolveRead(ctx, c, flags, "items", false, path, nil, nil); err != nil {
-		return classifyAPIError(err, flags)
+	_, prov, err := resolveItemRead(ctx, c, flags, path, nil)
+	if err != nil {
+		return "", classifyAPIError(err, flags)
 	}
-	return nil
+	return prov.Source, nil
 }

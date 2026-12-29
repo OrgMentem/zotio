@@ -177,7 +177,7 @@ reports what was written; under --dry-run nothing is written.`,
 				override.dataSource = "live"
 				readFlags = &override
 			}
-			c, err := flags.newClient()
+			c, err := readFlags.newClient()
 			if err != nil {
 				return err
 			}
@@ -284,6 +284,7 @@ func fetchZoteroItems(c zoteroGetter, path string, params map[string]string, max
 	all := make([]map[string]any, 0)
 	start := 0
 	pageSize := 100
+	var prev json.RawMessage
 	for {
 		if maxItems > 0 {
 			remaining := maxItems - len(all)
@@ -306,6 +307,10 @@ func fetchZoteroItems(c zoteroGetter, path string, params map[string]string, max
 		if err != nil {
 			return nil, err
 		}
+		if repeatedPage(prev, data) {
+			return nil, apiErr(fmt.Errorf("pagination for %s ignored start %d", path, start))
+		}
+		prev = data
 		items, err := decodeZoteroItems(data)
 		if err != nil {
 			return nil, err
@@ -391,7 +396,7 @@ func decodeZoteroItems(data json.RawMessage) ([]map[string]any, error) {
 	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
 		var envelope map[string]json.RawMessage
 		if err := json.Unmarshal(data, &envelope); err != nil {
-			return nil, fmt.Errorf("expected Zotero item array: %w", err)
+			return nil, apiErr(fmt.Errorf("expected Zotero item array: %w", err))
 		}
 		for _, key := range []string{"data", "items", "results"} {
 			if raw := envelope[key]; bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
@@ -406,7 +411,7 @@ func decodeZoteroItems(data json.RawMessage) ([]map[string]any, error) {
 	}
 	for i, item := range items {
 		if item == nil {
-			return nil, fmt.Errorf("expected a Zotero item object at index %d, got null", i)
+			return nil, apiErr(fmt.Errorf("expected a Zotero item object at index %d, got null", i))
 		}
 	}
 	return items, nil
@@ -648,7 +653,10 @@ func annotationMarkdownEmphasis(s string) string {
 }
 
 func annotationMarkdownFenceSafe(s string) string {
-	s = strings.ReplaceAll(s, "```", "`\u200b``")
+	// Break both the triple and its join to the next character: a run
+	// of four or more must not leave another fence in the output.
+	s = strings.ReplaceAll(s, "```", "``\u200b`\u200b")
+	s = strings.ReplaceAll(s, "~~~", "~~\u200b~\u200b")
 	s = strings.ReplaceAll(s, "<untrusted-annotation-data>", "&lt;untrusted-annotation-data&gt;")
 	return strings.ReplaceAll(s, "</untrusted-annotation-data>", "&lt;/untrusted-annotation-data&gt;")
 }

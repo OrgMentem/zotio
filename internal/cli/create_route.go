@@ -397,14 +397,17 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 		if err != nil {
 			return itemCreateResult{Via: via}, classifyAPIError(err, flags)
 		}
-		if envErr := checkBatchEnvelope(data, 1); envErr != nil {
+		var receipts batchReceipts
+		if envErr := receipts.decode(data, 1); envErr != nil {
 			return itemCreateResult{Via: via}, &client.AmbiguousWriteError{Method: http.MethodPost, Path: "/items", Attempts: 1, Err: envErr}
 		}
-		if failure, rejected := decodeBatchWriteResponse(data).Failed["0"]; rejected && !failure.Malformed {
-			return itemCreateResult{Via: via}, batchRefusal(failure.detail("0"), failure.Code)
+		if raw := receipts.Failed["0"]; raw != nil {
+			if failure := decodeBatchWriteFailure(raw); !failure.Malformed {
+				return itemCreateResult{Via: via}, batchRefusal(failure.detail("0"), failure.Code)
+			}
 		}
-		createdKey, ok := createdItemKey(data)
-		if !ok {
+		createdKey := receipts.createdKey("0")
+		if createdKey == "" {
 			return itemCreateResult{Via: via}, &client.AmbiguousWriteError{
 				Method: http.MethodPost, Path: "/items", Attempts: 1,
 				Err: fmt.Errorf("could not read created item key from /items response"),
@@ -437,6 +440,8 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 		if err != nil {
 			return itemCreateResult{}, err
 		}
+		// The mutation plan, journal and mirror share the original item.
+		item = maps.Clone(item)
 		item["id"] = connectorKey
 		// SaveItems requires a non-empty source URI even for metadata-only
 		// creates. Prefer the item's DOI/URL when callers did not supply one;
@@ -797,5 +802,8 @@ func refreshItemsFromLocalAPI(ctx context.Context, flags *rootFlags) {
 		fmt.Fprintf(os.Stderr, "warning: store refresh skipped: %v\n", res.Err)
 	} else if res.Warn != nil {
 		fmt.Fprintf(os.Stderr, "warning: store refresh warning: %v\n", res.Warn)
+	}
+	if res.Incomplete != "" {
+		fmt.Fprintf(os.Stderr, "warning: store refresh incomplete: %s\n", sanitizeErrorForTerminal(res.Incomplete))
 	}
 }

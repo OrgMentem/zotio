@@ -109,6 +109,20 @@ func requireLibraryRefusal(t *testing.T, err error, want ...string) {
 	}
 }
 
+func TestSyncFirstPassRefusesMixedLibraryRows(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	fake := newDeletedFeedFake("/users/0")
+	fake.set("collections",
+		librarySyncObject(librarySyncFirst, 1, 10, `"name":"First"`),
+		librarySyncObject(librarySyncSecond, 2, 10, `"name":"Second"`))
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	_, err := runDeletedFeedSync(t, srv.URL+"/users/0", dbPath, "--resources", "collections")
+	requireLibraryRefusal(t, err, "users/555", "users/777")
+	syncTestAssertStoreCount(t, erasedTestOpen(t, dbPath), "collections", 0)
+}
+
 func TestSyncRefusesAnotherLibraryAndChangesNothing(t *testing.T) {
 	fake, base, dbPath := newLibrarySync(t)
 	if _, err := erasedTestOpen(t, dbPath).ExecWrite(context.Background(),
@@ -123,6 +137,7 @@ func TestSyncRefusesAnotherLibraryAndChangesNothing(t *testing.T) {
 			{"--resources", deletedFeedResources},
 			{"--resources", "items-top"},
 			{"--resources", "tags"},
+			{"--resources", "schema", "--fulltext"},
 			{"--resources", deletedFeedResources, "--latest-only"},
 			// Full passes that would leave rows of the first library behind.
 			{"--resources", "items", "--full"},
@@ -218,6 +233,37 @@ func TestSyncRefusesPagesOfAnotherLibrary(t *testing.T) {
 	}
 	if after := librarySyncLibraries(t, dbPath); fmt.Sprint(after) != fmt.Sprint(before) {
 		t.Fatalf("mirrored libraries = %v, want %v", after, before)
+	}
+}
+
+func TestSyncRefusesForeignRecoveryBeforeFullSweep(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	db := erasedTestOpen(t, dbPath)
+	old := librarySyncObject(librarySyncFirst, 1, 9, `"name":"Keep"`)
+	if _, _, err := db.UpsertBatch("searches", []json.RawMessage{json.RawMessage(old.raw)}); err != nil {
+		t.Fatal(err)
+	}
+	listed := librarySyncObject(librarySyncFirst, 2, 10, `"name":"Listed"`)
+	foreign := librarySyncObject(librarySyncSecond, 3, 10, `"name":"Foreign"`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Last-Modified-Version", "10")
+		w.Header().Set("Total-Results", "2")
+		switch {
+		case r.URL.Query().Get("format") == "keys":
+			fmt.Fprintf(w, "%s\n%s", listed.key, foreign.key)
+		case r.URL.Query().Get("searchKey") != "":
+			w.Header().Set("Total-Results", "1")
+			fmt.Fprintf(w, "[%s]", foreign.raw)
+		default:
+			fmt.Fprintf(w, "[%s,%s]", listed.raw, listed.raw)
+		}
+	}))
+	defer srv.Close()
+	_, err := runDeletedFeedSync(t, srv.URL+"/users/555", dbPath, "--resources", "searches", "--full")
+	requireLibraryRefusal(t, err, "users/555", "users/777")
+	if _, err := db.Get("searches", old.key); err != nil {
+		t.Fatalf("the foreign listing swept the original search: %v", err)
 	}
 }
 

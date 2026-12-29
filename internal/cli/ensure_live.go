@@ -141,7 +141,7 @@ func ensureLive(cmd *cobra.Command, flags *rootFlags, launch bool) error {
 	if strings.HasPrefix(strings.ToLower(c.BaseURL), "https://") {
 		return preconditionErr(fmt.Errorf("the configured base URL %s is the Zotero Web API, not the Zotero desktop local API; unset ZOTERO_BASE_URL and base_url to use the desktop", cliutil.RedactURL(c.BaseURL)))
 	}
-	if localAPIReachable(c) {
+	if localAPIReachableContext(cmd.Context(), c) {
 		return printEnsureLiveReachable(cmd, flags)
 	}
 	if err := cmd.Context().Err(); err != nil {
@@ -162,12 +162,15 @@ func ensureLive(cmd *cobra.Command, flags *rootFlags, launch bool) error {
 	// this context and is killed on cancellation or deadline.
 	ctx, cancel := context.WithTimeout(cmd.Context(), ensureLiveReadiness)
 	defer cancel()
+	readinessError := func() error {
+		if err := cmd.Context().Err(); err != nil {
+			return err
+		}
+		return preconditionErr(fmt.Errorf("Zotero's local API did not become reachable within %s; ensure Settings -> Advanced -> 'Allow other applications' is enabled", ensureLiveReadiness))
+	}
 	if err := launchURI(ctx, uri); err != nil {
 		if ctx.Err() != nil {
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return preconditionErr(fmt.Errorf("launched Zotero but the local API did not become reachable within 15s; ensure Settings -> Advanced -> 'Allow other applications' is enabled"))
-			}
-			return ctx.Err()
+			return readinessError()
 		}
 		return preconditionErr(fmt.Errorf("launching Zotero: %w", err))
 	}
@@ -176,10 +179,7 @@ func ensureLive(cmd *cobra.Command, flags *rootFlags, launch bool) error {
 	for {
 		select {
 		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return preconditionErr(fmt.Errorf("launched Zotero but the local API did not become reachable within 15s; ensure Settings -> Advanced -> 'Allow other applications' is enabled"))
-			}
-			return ctx.Err()
+			return readinessError()
 		case <-ticker.C:
 			if localAPIReachableContext(ctx, c) {
 				return printEnsureLiveReachable(cmd, flags)

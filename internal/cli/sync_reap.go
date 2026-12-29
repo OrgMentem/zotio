@@ -10,8 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -19,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"zotio/internal/client"
 	"zotio/internal/store"
 )
 
@@ -106,7 +103,7 @@ func reconcileIncrementalSync(ctx context.Context, c syncHTTPClient, db *store.S
 	if inSet["collections"] && clean["collections"] {
 		plan = sweepIncrementalCollections(ctx, c, db, &out)
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || syncLibraryGuardFrom(ctx).refused() != nil {
 		return out
 	}
 	if inSet["items-trash"] && clean["items-trash"] {
@@ -115,7 +112,7 @@ func reconcileIncrementalSync(ctx context.Context, c syncHTTPClient, db *store.S
 	if len(plan.confirmed) == 0 {
 		return out
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || syncLibraryGuardFrom(ctx).refused() != nil {
 		return out
 	}
 	// A confirmed-erased collection's row is its members' only durable
@@ -156,6 +153,9 @@ func restoreMovedDescendants(ctx context.Context, c syncHTTPClient, db *store.St
 		}
 		for batch := range slices.Chunk(keys, keyedReadBatchSize) {
 			firstErr = cmp.Or(firstErr, settleCascadedBatch(ctx, reader, db, batch))
+			if syncLibraryGuardFrom(ctx).refused() != nil {
+				return
+			}
 		}
 	}
 	if firstErr != nil {
@@ -202,6 +202,9 @@ func reapErasedFulltext(ctx context.Context, c syncHTTPClient, db *store.Store) 
 		}
 		found, err := reader.read(ctx, "/items", "itemKey", map[string]string{"includeTrashed": "1"}, batch, 0)
 		if err != nil {
+			if refusal := syncLibraryGuardFrom(ctx).refused(); refusal != nil {
+				return total, refusal
+			}
 			firstErr = cmp.Or(firstErr, err)
 			continue
 		}
@@ -277,6 +280,9 @@ func sweepIncrementalTrash(ctx context.Context, c syncHTTPClient, db *store.Stor
 			out.warn(ctx, resource, fmt.Sprintf("could not read trash items the mirror lacks: %v", err))
 		}
 	}
+	if syncLibraryGuardFrom(ctx).refused() != nil {
+		return
+	}
 	batches, err := planPurgedTrash(ctx, db, seen, isLocalZoteroAPI(c.Plane()))
 	if err != nil {
 		out.warn(ctx, resource, fmt.Sprintf("could not reap deleted %s rows: %v; kept them", resource, err))
@@ -323,9 +329,19 @@ func sweepIncrementalTrash(ctx context.Context, c syncHTTPClient, db *store.Stor
 		}
 		out.requests++
 		erased, present, err := readPurgedBatch(ctx, reader, db, batch)
+		if syncLibraryGuardFrom(ctx).refused() != nil {
+			return
+		}
 		if err == nil {
 			for _, id := range batch {
 				delete(seen, id)
+			}
+			// A newer keyed read can put an item back in the trash.
+			// Neither this nor later batches may sweep it from the older listing.
+			for _, row := range present {
+				if row.ResourceType == resource {
+					seen[row.ID] = true
+				}
 			}
 			err = sweep(erased, present)
 		}
@@ -541,6 +557,9 @@ func sweepIncrementalCollections(ctx context.Context, c syncHTTPClient, db *stor
 		return collectionReapPlan{}
 	}
 	confirmed, spared, probes := classifyAbsentCollections(ctx, syncClientForResource(c, "collections"), db, absent, out)
+	if syncLibraryGuardFrom(ctx).refused() != nil {
+		return collectionReapPlan{}
+	}
 	for _, id := range spared {
 		seen[id] = true
 	}
@@ -812,6 +831,7 @@ type reapProbe struct {
 type reapProbes struct {
 	byKey   map[string]*reapProbe
 	inTrash map[string]bool
+	members map[string][]string // nil if membership could not be read
 	// named are the absent collections a probed member still names on the
 	// plane: they are in the desktop's trash.
 	named map[string]bool
@@ -832,6 +852,31 @@ func (probes *reapProbes) forMember(db *store.Store, key string) (*reapProbe, er
 	return p, nil
 }
 
+// absentCollectionMembers finds witnesses in one scan of the mirror. A scan
+// per erased collection is quadratic when a large collection tree disappears.
+func absentCollectionMembers(ctx context.Context, db *store.Store, absent []string) (map[string][]string, error) {
+	keys, err := json.Marshal(absent)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT ce.value, r.id
+		FROM resources r, json_each(r.data, '$.data.collections') ce
+		WHERE r.resource_type = 'items' AND ce.value IN (SELECT value FROM json_each(?))`, string(keys))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	members := map[string][]string{}
+	for rows.Next() {
+		var collection, item string
+		if err := rows.Scan(&collection, &item); err != nil {
+			return nil, err
+		}
+		members[collection] = append(members[collection], item)
+	}
+	return members, rows.Err()
+}
+
 // classifyAbsentCollections splits mirrored collections absent from the key
 // listing into confirmed-erased and spared. An absent collection with
 // mirrored live members is probed: the first usable member is fetched, and
@@ -845,6 +890,12 @@ func (probes *reapProbes) forMember(db *store.Store, key string) (*reapProbe, er
 func classifyAbsentCollections(ctx context.Context, c syncHTTPClient, db *store.Store, absent []string, out *incrementalReapOutcome) (confirmed, spared []string, probes *reapProbes) {
 	sort.Strings(absent)
 	probes = &reapProbes{byKey: map[string]*reapProbe{}, inTrash: map[string]bool{}, named: map[string]bool{}}
+	membersByCollection, err := absentCollectionMembers(ctx, db, absent)
+	if err != nil {
+		out.warn(ctx, "collections", fmt.Sprintf("could not find items listing deleted collections: %v; kept them", err))
+		return nil, absent, probes
+	}
+	probes.members = membersByCollection
 	guarded, err := db.KeysWithCollections(ctx, "items-trash", absent)
 	if err != nil {
 		// The trash-row guard is lost; lifecycle arbitration in the normal
@@ -859,33 +910,21 @@ func classifyAbsentCollections(ctx context.Context, c syncHTTPClient, db *store.
 			return
 		}
 		p.fetched = true
-		data, _, gerr := c.GetWithVersionContext(ctx, "/items/"+url.PathEscape(key), nil)
+		p.obj, p.fetchErr = readOneByKey(ctx, c, "/items", key)
 		out.requests++
-		if gerr != nil {
-			var apiErr *client.APIError
-			if errors.As(gerr, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-				p.notFound = true
-			} else {
-				p.fetchErr = gerr
-			}
-			return
-		}
-		p.obj = data
-		p.ok = true
+		p.notFound = p.fetchErr == nil && p.obj == nil
+		p.ok = p.fetchErr == nil && p.obj != nil
 	}
 	var fetchFailed int
 	var firstFetchErr error
+collections:
 	for _, id := range absent {
 		if err := ctx.Err(); err != nil {
 			return confirmed, spared, probes
 		}
-		members, merr := db.KeysWithCollections(ctx, "items", []string{id})
-		if merr != nil {
-			out.warn(ctx, "collections", fmt.Sprintf("could not find items listing deleted collection %s: %v; kept it", id, merr))
-			spared = append(spared, id)
-			continue
-		}
+		members := probes.members[id]
 		sort.Strings(members)
+		reparented := false
 		for _, m := range members {
 			p, probeErr := probes.forMember(db, m)
 			if probeErr == nil {
@@ -893,6 +932,9 @@ func classifyAbsentCollections(ctx context.Context, c syncHTTPClient, db *store.
 					continue
 				}
 				fetchProbe(m, p)
+				if p.fetchErr != nil && syncLibraryGuardFrom(ctx).refused() != nil {
+					return nil, absent, probes
+				}
 				probeErr = p.fetchErr
 			}
 			if probeErr != nil {
@@ -901,7 +943,7 @@ func classifyAbsentCollections(ctx context.Context, c syncHTTPClient, db *store.
 					firstFetchErr = probeErr
 				}
 				spared = append(spared, id)
-				break
+				continue collections
 			}
 			if p.notFound {
 				continue
@@ -909,11 +951,17 @@ func classifyAbsentCollections(ctx context.Context, c syncHTTPClient, db *store.
 			lists, ok := planeCollections(p.obj)
 			if !ok {
 				fetchFailed++
+				p.fetchErr = fmt.Errorf("unparseable item %s", m)
 				if firstFetchErr == nil {
-					firstFetchErr = fmt.Errorf("unparseable item %s", m)
+					firstFetchErr = p.fetchErr
 				}
 				spared = append(spared, id)
-				break
+				continue collections
+			}
+			if lists == nil {
+				// A child can be repaired but cannot witness an erase.
+				reparented = true
+				continue
 			}
 			if lists[id] {
 				// The plane still names the collection: trashed, not
@@ -924,7 +972,15 @@ func classifyAbsentCollections(ctx context.Context, c syncHTTPClient, db *store.
 			} else {
 				confirmed = append(confirmed, id)
 			}
-			break
+			continue collections
+		}
+		if reparented {
+			fetchFailed++
+			if firstFetchErr == nil {
+				firstFetchErr = fmt.Errorf("every readable member of %s moved under a parent item", id)
+			}
+			spared = append(spared, id)
+			continue
 		}
 		// No usable witness (no live members, all locally deleted, or all
 		// gone on the plane): the row is still reaped below, but no member
@@ -937,6 +993,7 @@ func classifyAbsentCollections(ctx context.Context, c syncHTTPClient, db *store.
 }
 
 // planeCollections returns the collection set a plane item object names.
+// A child without the field returns nil, true, distinct from an empty set.
 func planeCollections(raw json.RawMessage) (map[string]bool, bool) {
 	var obj map[string]any
 	if err := json.Unmarshal(raw, &obj); err != nil {
@@ -945,6 +1002,11 @@ func planeCollections(raw json.RawMessage) (map[string]bool, bool) {
 	data, ok := obj["data"].(map[string]any)
 	if !ok {
 		return nil, false
+	}
+	if _, present := data["collections"]; !present {
+		// A member moved under a parent has no collections field.
+		parent, _ := data["parentItem"].(string)
+		return nil, parent != ""
 	}
 	colls, ok := data["collections"].([]any)
 	if !ok {
@@ -1087,6 +1149,7 @@ func refreshReapedCollectionMembers(ctx context.Context, c syncHTTPClient, db *s
 		}
 		upsertRefetches(cached[start:end])
 	}
+	reader := &keyReader{c: c}
 	for start := 0; start < len(fetchQueue); start += reapMemberBatchSize {
 		if err := ctx.Err(); err != nil {
 			return false
@@ -1096,9 +1159,12 @@ func refreshReapedCollectionMembers(ctx context.Context, c syncHTTPClient, db *s
 			end = len(fetchQueue)
 		}
 		chunk := fetchQueue[start:end]
-		found, rerr := readByKey(ctx, c, "/items", "itemKey", map[string]string{"includeTrashed": "1"}, chunk, 0)
+		found, rerr := reader.read(ctx, "/items", "itemKey", map[string]string{"includeTrashed": "1"}, chunk, 0)
 		out.requests++
 		if rerr != nil {
+			if syncLibraryGuardFrom(ctx).refused() != nil {
+				return false
+			}
 			failed += len(chunk)
 			if firstErr == nil {
 				firstErr = rerr

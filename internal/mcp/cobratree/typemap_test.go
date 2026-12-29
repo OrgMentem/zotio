@@ -4,6 +4,7 @@ package cobratree
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	mcplib "github.com/mark3labs/mcp-go/mcp"
@@ -32,6 +33,25 @@ func TestMirrorSchemaMapsRepeatableStringFlagsToArrays(t *testing.T) {
 
 	if got, want := cliArgsFromMCP(map[string]any{"resources": "all"}), []string{"--resources=all"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("single string repeatable flag argv = %#v, want %#v", got, want)
+	}
+}
+
+func TestEmptySyncSelectionDoesNotRunTheDefaultResources(t *testing.T) {
+	called := false
+	factory := func() *cobra.Command {
+		root := &cobra.Command{Use: "zotio"}
+		root.PersistentFlags().Bool("agent", false, "")
+		cmd := &cobra.Command{Use: "sync", Run: func(*cobra.Command, []string) { called = true }}
+		cmd.Flags().StringSlice("resources", nil, "")
+		root.AddCommand(cmd)
+		return root
+	}
+	for _, names := range [][]any{{}, {"items", ""}} {
+		args := map[string]any{"name": "sync", "flags": map[string]any{"resources": names}}
+		res, err := commandRunHandler(factory)(t.Context(), workflowSubmitRequest(args))
+		if err != nil || !res.IsError || called || !strings.Contains(orchResText(res), "--resources") {
+			t.Fatalf("resources=%v: result=%+v, err=%v, called=%v; want refusal before sync", names, res, err, called)
+		}
 	}
 }
 

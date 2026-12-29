@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -64,7 +65,7 @@ func newItemsAuthorsCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			rows, err := queryItemAuthorsScoped(db, flagCreatorType, flagCollection, sel, flagLimit)
+			rows, err := queryItemAuthorsScoped(cmd.Context(), db, flagCreatorType, flagCollection, sel, flagLimit)
 			if err != nil {
 				return fmt.Errorf("querying authors: %w", err)
 			}
@@ -76,7 +77,7 @@ func newItemsAuthorsCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			prov := localProvenance(rawDB, "items", "local_only")
+			prov := localProvenanceContext(cmd.Context(), rawDB, "items", "local_only")
 			printProvenance(cmd, len(out), prov)
 			return printMirrorRows(cmd, flags, data, prov)
 		},
@@ -99,7 +100,7 @@ func newItemsAuthorsCmd(flags *rootFlags) *cobra.Command {
 // split "Curie" from "\tCurie" into two creators with separate counts. SQL
 // therefore owns the normalization for this path; see sqlWhitespaceCharSet for
 // why the character set is spelled out.
-func queryItemAuthorsScoped(db localQueryStore, creatorType, collectionKey string, sel scopeSelection, top int) ([]map[string]any, error) {
+func queryItemAuthorsScoped(ctx context.Context, db localQueryStore, creatorType, collectionKey string, sel scopeSelection, top int) ([]map[string]any, error) {
 	query := `
 SELECT
 	COALESCE(TRIM(json_extract(creator.value,'$.lastName'), ` + sqlWhitespaceCharSet + `),'') AS last_name,
@@ -147,7 +148,7 @@ ORDER BY item_count DESC`
 LIMIT ?`
 		args = append(args, top)
 	}
-	return db.QueryRaw(query, args...)
+	return db.QueryRawContext(ctx, query, args...)
 }
 
 func normalizeItemAuthorRows(rows []map[string]any) ([]itemAuthorRow, error) {

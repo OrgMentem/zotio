@@ -63,7 +63,7 @@ func runItemTagsRead(cmd *cobra.Command, flags *rootFlags, itemKey string) error
 	}
 
 	path := replacePathParam("/items/{itemKey}", "itemKey", itemKey)
-	item, prov, err := resolveRead(cmd.Context(), c, flags, "items", false, path, map[string]string{}, nil)
+	item, prov, err := resolveItemRead(cmd.Context(), c, flags, path, nil)
 	if err != nil {
 		return classifyAPIError(err, flags)
 	}
@@ -105,16 +105,11 @@ func runItemTagsRead(cmd *cobra.Command, flags *rootFlags, itemKey string) error
 }
 
 // itemTagsFromPayload projects an item's tags as a bare array, the shape both
-// planes agree on. A single-item read may arrive as the object itself or (from
-// the local store path) as a one-element array.
+// planes agree on.
 func itemTagsFromPayload(item json.RawMessage, itemKey string) (json.RawMessage, error) {
 	var obj map[string]any
 	if err := json.Unmarshal(item, &obj); err != nil {
-		var arr []map[string]any
-		if arrErr := json.Unmarshal(item, &arr); arrErr != nil || len(arr) == 0 {
-			return nil, fmt.Errorf("reading tags for %s: unexpected item payload", itemKey)
-		}
-		obj = arr[0]
+		return nil, apiErr(fmt.Errorf("reading tags for %s: unexpected item payload", itemKey))
 	}
 	dataObj, ok := obj["data"].(map[string]any)
 	if !ok {
@@ -125,6 +120,9 @@ func itemTagsFromPayload(item json.RawMessage, itemKey string) (json.RawMessage,
 	if !ok || tags == nil {
 		// An item with no tags is an empty list, not an error.
 		return json.RawMessage("[]"), nil
+	}
+	if _, ok := tags.([]any); !ok {
+		return nil, apiErr(fmt.Errorf("reading tags for %s: expected an array", itemKey))
 	}
 	encoded, err := json.Marshal(tags)
 	if err != nil {

@@ -180,6 +180,9 @@ func workflowSubmitSteps(ctx context.Context, rootFactory func() *cobra.Command,
 			if !ok {
 				return nil, workflowSubmitStepError(index, "flags must be an object")
 			}
+			if flags["args"] != nil {
+				return nil, workflowSubmitStepError(index, "a step does not take flags.args; pass args beside flags")
+			}
 			for key, value := range flags {
 				execArgs[key] = value
 			}

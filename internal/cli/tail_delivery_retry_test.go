@@ -442,7 +442,7 @@ func TestTailCompletedRunIsNotReplayedAfterCrashBeforeAcknowledgement(t *testing
 	if len(runIDs) != 1 || runIDs[0] == "" {
 		t.Fatalf("run IDs = %q, want the run ID recorded before the run started", runIDs)
 	}
-	owed, err := loadTailPendingTrigger(hook.pendingPath("items", api.URL))
+	owed, err := loadTailPendingTrigger(hook.pendingPath("items", api.URL), "items")
 	if err != nil || owed.RunID != runIDs[0] {
 		t.Fatalf("owed record = %+v, %v; want it to name run %q", owed, err, runIDs[0])
 	}
@@ -537,7 +537,7 @@ func TestTailKeepsOwedEventsAndCheckpointOfUnfinishedRun(t *testing.T) {
 	if !errors.Is(err, errWorkflowRunIncomplete) {
 		t.Fatalf("poll = %v, want errWorkflowRunIncomplete", err)
 	}
-	owed, loadErr := loadTailPendingTrigger(hook.pendingPath("items", api.URL))
+	owed, loadErr := loadTailPendingTrigger(hook.pendingPath("items", api.URL), "items")
 	if loadErr != nil || len(owed.Events) != 1 {
 		t.Fatalf("owed record = %+v, %v; want the event kept", owed, loadErr)
 	}

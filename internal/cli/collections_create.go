@@ -73,35 +73,28 @@ func newCollectionsCreateCmd(flags *rootFlags) *cobra.Command {
 				batchTransport error // set only when the POST itself failed (not a per-element rejection)
 				batchAmbiguous error // set when the POST left an outcome Zotero may have committed
 				batchEnvelope  error // set when the 2xx body is not the batch envelope: no outcome is proven
-				batchFailed    map[string]batchWriteFailure
-				batchKeys      map[string]string
+				receipts       batchReceipts
 			)
 			applyCollection := func(index int) (string, any, error) {
 				if !batchExecuted {
 					batchExecuted = true
-					// The token is a pure function of the request body, so a rerun
-					// of the same batch replays the same token: once Zotero finished
-					// the first request it answers 412 instead of committing a
-					// second copy of each collection, and the batch reports a
-					// committed conflict instead of inviting another replay.
+					// Zotero spends the token even on a full refusal. Only that
+					// proven refusal permits a repeat with a fresh generation.
 					token := createBatchWriteToken("zotio.collections.create", "", body)
-					data, _, postErr := c.PostWithHeaders(path, body, map[string]string{"Zotero-Write-Token": token})
+					data, _, postErr := postCreateBatch(c, path, body, token)
 					if postErr != nil {
 						if isCommittedCreateConflict(postErr) {
 							batchAmbiguous = collectionCreateRefusal(flags, ops, token, postErr)
 						} else {
 							batchTransport = classifyAPIError(postErr, flags)
 						}
-					} else if envErr := checkBatchEnvelope(data, len(ops)); envErr != nil {
+					} else if envErr := receipts.decode(data, len(ops)); envErr != nil {
 						// A 2xx without the batch envelope proves nothing: it may
 						// be a proxy error page, a singleton object, or truncated
 						// JSON. Decoding only Failed would read all of those as
 						// zero failures and report every collection applied, so
 						// the envelope must be verified first.
 						batchEnvelope = fmt.Errorf("collections create: %w; the outcome of the %d collection(s) in that request is unknown", envErr, len(ops))
-					} else {
-						batchFailed = decodeBatchWriteResponse(data).Failed
-						batchKeys = createdCollectionKeysByIndex(data)
 					}
 				}
 				if batchTransport != nil {
@@ -113,14 +106,17 @@ func newCollectionsCreateCmd(flags *rootFlags) *cobra.Command {
 				if batchEnvelope != nil {
 					return "conflict", map[string]any{"via": via, "committed": true, "outcome": "unknown", "message": batchEnvelope.Error()}, batchEnvelope
 				}
-				if failure, ok := batchFailed[strconv.Itoa(index)]; ok {
-					if failure.Malformed {
-						err := ambiguousCreateRefusal("collections create", "collection", fmt.Errorf("%s", failure.detail(strconv.Itoa(index))))
+				i := strconv.Itoa(index)
+				clientKey, _ := body[index]["key"].(string)
+				if raw := receipts.Failed[i]; raw != nil {
+					failure := decodeBatchWriteFailure(raw)
+					if failure.Malformed || clientKey != "" && failure.Key != "" && failure.Key != clientKey {
+						err := ambiguousCreateRefusal("collections create", "collection", fmt.Errorf("index %s: invalid failure receipt: %s", i, failure.detail(i)))
 						return "conflict", map[string]any{"via": via, "committed": true, "outcome": "unknown", "message": err.Error()}, err
 					}
-					return "failed", failure.detail(strconv.Itoa(index)), batchWriteFailuresError("collections create", map[string]batchWriteFailure{strconv.Itoa(index): failure})
+					return "failed", failure.detail(i), batchWriteFailuresError("collections create", map[string]batchWriteFailure{i: failure})
 				}
-				if key := batchKeys[strconv.Itoa(index)]; key != "" {
+				if key := receipts.createdKey(i); key != "" && (clientKey == "" || key == clientKey) {
 					return "applied", map[string]any{"key": key}, nil
 				}
 				err := ambiguousCreateRefusal("collections create", "collection", fmt.Errorf("could not read created collection key from /collections response"))
@@ -161,7 +157,7 @@ func collectionCreateRefusal(flags *rootFlags, ops []mutation.Op, token string, 
 		names[i] = strconv.Quote(sanitizeForTerminal(op.Key))
 	}
 	return fmt.Errorf("collections create: refusing automatic retry of the %d collection(s) in that request (%s): %w; "+
-		"the request may already be committed in Zotero (write token %s), so retrying could create duplicate collections: "+
+		"the request may already be committed in Zotero (base write token %s), so retrying could create duplicate collections: "+
 		"run '%s' to check, then keep them or delete them and re-run with only the missing collection(s)",
 		len(ops), strings.Join(names, ", "), cause, token, libraryScopedCommand(flags, "zotio collections list"))
 }
@@ -206,6 +202,9 @@ func collectionCreateBody(cmd *cobra.Command, name, parent string, stdinBody boo
 			}
 			if collName, _ := fields["name"].(string); strings.TrimSpace(collName) == "" {
 				return nil, usageErr(fmt.Errorf("parsing stdin JSON: element %d needs a non-empty \"name\"", i))
+			}
+			if err := validateCollectionParentField(fields["parentCollection"]); err != nil {
+				return nil, fmt.Errorf("index %d: %w", i, err)
 			}
 			if err := prepareCollectionCreateKey(i, fields); err != nil {
 				return nil, err
@@ -273,40 +272,6 @@ func collectionCreateParents(body []map[string]any) []string {
 		}
 	}
 	return parents
-}
-
-// createdCollectionKeysByIndex maps each request index of a batch create to the
-// key Zotero assigned, from either response shape it uses.
-func createdCollectionKeysByIndex(data []byte) map[string]string {
-	var response struct {
-		Success    map[string]string          `json:"success"`
-		Successful map[string]json.RawMessage `json:"successful"`
-	}
-	keys := map[string]string{}
-	if json.Unmarshal(data, &response) != nil {
-		// success may hold non-string values in odd proxies; fall back to successful only.
-		var alt struct {
-			Successful map[string]json.RawMessage `json:"successful"`
-		}
-		if json.Unmarshal(data, &alt) != nil {
-			return keys
-		}
-		response.Successful = alt.Successful
-	}
-	for index, raw := range response.Successful {
-		var obj struct {
-			Key string `json:"key"`
-		}
-		if json.Unmarshal(raw, &obj) == nil && obj.Key != "" {
-			keys[index] = obj.Key
-		}
-	}
-	for index, key := range response.Success {
-		if key != "" {
-			keys[index] = key
-		}
-	}
-	return keys
 }
 
 func collectionCreateOps(body any) []mutation.Op {

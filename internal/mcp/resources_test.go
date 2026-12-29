@@ -396,6 +396,11 @@ func TestLibraryJSONContentsPropagatesEncodingErrors(t *testing.T) {
 func TestArchiveStatusClassifiesOnlyAbsentStoreAsUninitialized(t *testing.T) {
 	t.Run("absent", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := mustLibrary(t).archiveStatus(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled archiveStatus = %v, want cancellation even before the first sync", err)
+		}
 		status, err := mustLibrary(t).archiveStatus(context.Background())
 		if err != nil {
 			t.Fatalf("archiveStatus for absent store: %v", err)
@@ -964,6 +969,37 @@ func TestMCPItemBundleMissingItem(t *testing.T) {
 	msg, _ := e["message"].(string)
 	if !strings.Contains(msg, "MISSING") || !strings.Contains(msg, "run sync") {
 		t.Errorf("error message = %q, want the key and the sync remediation", msg)
+	}
+}
+
+func TestItemBundleUsesTheRequestedAttachmentAndRefusesTrash(t *testing.T) {
+	s := qfuqServer(t)
+	seedStore(t)
+	db, err := store.OpenWithContext(t.Context(), mustDBPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{
+		json.RawMessage(`{"key":"ATT2","data":{"key":"ATT2","itemType":"attachment","parentItem":"TOP1"}}`),
+		json.RawMessage(`{"key":"AN2","data":{"key":"AN2","itemType":"annotation","parentItem":"ATT2"}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	result := rpc(t, s, "resources/read", map[string]any{"uri": "zotero://items/ATT1"})
+	var bundle struct {
+		Count       int                    `json:"annotation_count"`
+		Annotations []struct{ Key string } `json:"annotations"`
+	}
+	if err := json.Unmarshal([]byte(firstResourceText(t, result)), &bundle); err != nil || bundle.Count != 1 ||
+		len(bundle.Annotations) != 1 || bundle.Annotations[0].Key != "AN1" {
+		t.Fatalf("attachment bundle = %+v, %v; want only AN1", bundle, err)
+	}
+	if err := db.Upsert("items-trash", "TOP1", json.RawMessage(`{"key":"TOP1","version":2,"data":{"key":"TOP1","itemType":"journalArticle"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if e := rpcError(t, s, "zotero://items/ATT1"); !strings.Contains(fmt.Sprint(e["message"]), "in trash") {
+		t.Fatalf("child of trashed paper = %v, want a refusal instead of zero annotations", e)
 	}
 }
 

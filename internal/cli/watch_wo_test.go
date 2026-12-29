@@ -331,6 +331,22 @@ func TestWatchWorkflowOnChangeOwedChangesSurviveAcrossProcesses(t *testing.T) {
 	}
 }
 
+func TestWatchWorkflowOnChangeTreatsNullMarkerAsUnknown(t *testing.T) {
+	woSeededLibrary(t)
+	flags := extSpec(t)
+	path, err := watchWorkflowOwedPath(flags[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`null`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stderr := extWatch(t, true, flags...); !strings.Contains(stderr, "workflow marker unusable") {
+		t.Fatalf("missing marker warning: %s", stderr)
+	}
+	extWatch(t, false, flags...)
+}
+
 // A watcher killed inside a cycle leaves its in-flight marker. Rows it may have
 // stored were never counted, so the next process owes the workflow.
 func TestWatchWorkflowOnChangeRunsForACycleKilledMidway(t *testing.T) {

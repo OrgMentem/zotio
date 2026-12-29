@@ -313,7 +313,8 @@ func TestSyncHintMissingTable_Guard(t *testing.T) {
 func TestReadSyncHintStateContext_FulltextAgeDoesNotCount(t *testing.T) {
 	db := newSyncHintTestStore(t)
 	recent := time.Now().Add(-time.Minute).Truncate(time.Second)
-	for resource, at := range map[string]time.Time{"items": recent, "fulltext": recent.Add(-48 * time.Hour)} {
+	old := recent.Add(-48 * time.Hour)
+	for resource, at := range map[string]time.Time{"items": recent, "fulltext": old, "items-top": old, "collections-top": old} {
 		if _, err := db.DB().Exec(
 			`INSERT INTO sync_state(resource_type, last_synced_at, total_count) VALUES (?, ?, 1)`, resource, at); err != nil {
 			t.Fatal(err)

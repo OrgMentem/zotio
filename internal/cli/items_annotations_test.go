@@ -181,13 +181,19 @@ func TestItemsAnnotationsReadsThroughAttachments(t *testing.T) {
 				page(nil)
 				return
 			}
-			page([]string{`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","contentType":"application/pdf","parentItem":"PAPR2345"}}`})
+			// If the parent disappears, the desktop can list unrelated
+			// attachments, including a standalone PDF without parentItem.
+			page([]string{
+				`{"key":"SOLO2345","data":{"itemType":"attachment","contentType":"application/pdf"}}`,
+				`{"key":"PDFB2345","data":{"itemType":"attachment","contentType":"application/pdf","parentItem":"PAPB2345"}}`,
+				`{"key":"PDFA2345","data":{"key":"PDFA2345","itemType":"attachment","contentType":"application/pdf","parentItem":"PAPR2345"}}`,
+			})
 		case "/users/0/items/PDFA2345/children":
 			if r.URL.Query().Get("itemType") != "annotation" {
 				page(nil)
 				return
 			}
-			page(annotations)
+			page(append(annotations, `{"key":"ANNOTHER","data":{"itemType":"annotation","parentItem":"PDFB2345"}}`))
 		default:
 			t.Errorf("unexpected request %s", r.URL.String())
 			http.Error(w, "unexpected request", http.StatusNotFound)

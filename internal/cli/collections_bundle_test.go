@@ -261,6 +261,9 @@ func seedCollectionBundleStoreOpen(t *testing.T) *store.Store {
 	if _, _, err := db.UpsertBatch("items", items); err != nil {
 		t.Fatalf("seed items: %v", err)
 	}
+	if err := db.SaveSyncState("items", "", len(items)); err != nil {
+		t.Fatalf("save items sync state: %v", err)
+	}
 	if _, err := db.UpsertKeyed("fulltext", []string{"ATT1"}, []json.RawMessage{
 		json.RawMessage(`{"content":"transformer full text"}`),
 	}); err != nil {
@@ -355,6 +358,25 @@ func TestCollectionsBundleEmptyStoreRequiresSync(t *testing.T) {
 	}
 	if _, statErr := os.Stat(outDir); !os.IsNotExist(statErr) {
 		t.Fatalf("bundle output exists despite empty mirror: %v", statErr)
+	}
+}
+
+func TestCollectionsBundleCompletedEmptyItemsSync(t *testing.T) {
+	seedCommandMirror(t, true)
+	dir := filepath.Join(t.TempDir(), "bundle")
+	got := owRunBundleJSON(t, &rootFlags{asJSON: true}, dir)
+	if got.ItemCount != 0 || strings.TrimSpace(readBundleTestFile(t, dir, "bibliography.json")) != "[]" {
+		t.Fatalf("expected an empty package, got %+v", got)
+	}
+}
+
+func TestCollectionsBundleDryRunRefusesLockPath(t *testing.T) {
+	seedCollectionBundleStore(t)
+	dir := filepath.Join(t.TempDir(), "bundle.lock")
+	cmd := newCollectionsBundleCmd(&rootFlags{dryRun: true})
+	_, err := runSemanticsCmd(cmd, "", "COL", "--output-dir", dir)
+	if ExitCode(err) != 2 || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("preview error = %v, want a usage error for the reserved path", err)
 	}
 }
 

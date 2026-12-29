@@ -21,12 +21,14 @@ import (
 
 func TestSyncCriticalResourceFailureIsIncomplete(t *testing.T) {
 	syncTestWithHumanFriendly(t, true)
-	for _, resource := range []string{"items", "items-trash"} {
+	for _, resource := range []string{"items", "items-trash", "items-top"} {
 		t.Run(resource, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				failedPath := "/users/0/items"
 				if resource == "items-trash" {
 					failedPath += "/trash"
+				} else if resource == "items-top" {
+					failedPath += "/top"
 				}
 				if r.URL.Path == failedPath {
 					http.Error(w, "failed pass", http.StatusBadRequest)
@@ -40,7 +42,11 @@ func TestSyncCriticalResourceFailureIsIncomplete(t *testing.T) {
 			cmd.SilenceErrors, cmd.SilenceUsage = true, true
 			cmd.SetOut(&bytes.Buffer{})
 			cmd.SetErr(&bytes.Buffer{})
-			cmd.SetArgs([]string{"--resources", "items", "--db", filepath.Join(t.TempDir(), "data.db")})
+			resources := "items"
+			if resource == "items-top" {
+				resources = "items-top,collections"
+			}
+			cmd.SetArgs([]string{"--resources", resources, "--db", filepath.Join(t.TempDir(), "data.db")})
 			var err error
 			stderr := captureStderr(t, func() { err = cmd.Execute() })
 			if ExitCode(err) != 13 {

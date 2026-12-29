@@ -510,6 +510,51 @@ func TestConnectorGetRecognizedItem(t *testing.T) {
 	}
 }
 
+func TestConnectorRecognitionRequiresCompleteEvidence(t *testing.T) {
+	reply := func(body io.ReadCloser) *Client {
+		c := New("http://connector.test", time.Second)
+		c.HTTP.Transport = stubRoundTripper{resp: &http.Response{StatusCode: http.StatusOK, Body: body}}
+		return c
+	}
+	const valid = `{"title":"Paper","itemType":"book"}`
+	for _, body := range []string{"null", "{}", valid + ` {}`, valid + strings.Repeat(" ", 8192)} {
+		c := reply(io.NopCloser(strings.NewReader(body)))
+		if _, ok, err := c.GetRecognizedItem(t.Context(), "s"); ok || err == nil {
+			t.Errorf("recognized reply %.50q: got %v, %v; want unknown recognition", body, ok, err)
+		}
+	}
+	c := reply(&errAfterPartialReadCloser{data: []byte(valid), err: io.ErrUnexpectedEOF})
+	if _, ok, err := c.GetRecognizedItem(t.Context(), "s"); ok || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("truncated transfer: got %v, %v; want the read error", ok, err)
+	}
+}
+
+func TestConnectorReadsRejectMalformedListingsWithoutClaimingAWrite(t *testing.T) {
+	client := func(body io.ReadCloser) *Client {
+		c := New("http://connector.test", time.Second)
+		c.HTTP.Transport = stubRoundTripper{resp: &http.Response{StatusCode: http.StatusOK, Body: body}}
+		return c
+	}
+	for _, body := range []string{
+		"null",
+		`{"targets":[{"id":"L1"},null,{"id":"C7"}]}`,
+		`{"libraryID":1,"targets":[{"id":"L1"},{"id":" L5"},{"id":"C7","name":"Reading","level":1}]}`,
+	} {
+		if _, err := client(io.NopCloser(strings.NewReader(body))).SelectedCollection(t.Context()); err == nil {
+			t.Errorf("accepted an incomplete target tree: %s", body)
+		}
+	}
+	for _, body := range []string{"null", `[null]`} {
+		if _, err := client(io.NopCloser(strings.NewReader(body))).DetectTranslators(t.Context(), "https://example.test", ""); err == nil {
+			t.Errorf("accepted a malformed translator listing: %s", body)
+		}
+	}
+	c := client(&errAfterPartialReadCloser{data: []byte("{"), err: io.ErrUnexpectedEOF})
+	if _, err := c.SelectedCollection(t.Context()); !errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, ErrCommitted) {
+		t.Errorf("target read = %v; want a read error without a committed write", err)
+	}
+}
+
 func TestConnectorGetRecognizedItemNoContent(t *testing.T) {
 	t.Parallel()
 
@@ -981,6 +1026,13 @@ func TestImportClassifiesWhetherTheWriteMayHaveCommitted(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte("not json"))
 		}, true, false},
+		{"201 with a null list", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, "null")
+		}, true, false},
+		{"accepted is not a rejection", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusAccepted)
+		}, false, true},
 		{"connection dropped before any response", func(w http.ResponseWriter, r *http.Request) {
 			hj, _ := w.(http.Hijacker)
 			conn, _, _ := hj.Hijack()

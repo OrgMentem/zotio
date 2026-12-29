@@ -46,7 +46,7 @@ func readSyncHintStateContext(ctx context.Context, db *store.Store, resourceType
 			// A plain sync does not refresh these, so their age says nothing
 			// about the rest of the mirror. The stamps are local-time text,
 			// which only sorts in Go.
-			skipped := slices.Contains([]string{"fulltext", "schema-item-type-fields", "schema-item-type-creator-types"}, resource)
+			skipped := canonicalStoreResource(resource) != resource || slices.Contains([]string{"fulltext", "schema-item-type-fields", "schema-item-type-creator-types"}, resource)
 			if !state.hasState || secondary && !skipped || secondary == skipped && synced.Time.Before(state.lastSynced) {
 				state, secondary = syncHintState{hasState: true, lastSynced: synced.Time}, skipped
 			}

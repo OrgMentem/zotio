@@ -6,11 +6,106 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestListReadRefusesAVersionChangeWithoutACountChange(t *testing.T) {
+	for _, format := range []string{"json", "ris"} {
+		t.Run(format, func(t *testing.T) {
+			keys := readaheadKeys(101)
+			c, _ := nullTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				start := queryStart(r)
+				w.Header().Set("Total-Results", "101")
+				w.Header().Set("Last-Modified-Version", strconv.Itoa(start/100))
+				if format == "ris" {
+					fmt.Fprint(w, "TY  - BOOK\nER  - \n")
+				} else {
+					fmt.Fprint(w, readaheadRows(keys, start, 100))
+				}
+			})
+			body, err := fetchLiveListPages(context.Background(), c, "/items", map[string]string{"format": format})
+			if ExitCode(err) != 9 || !strings.Contains(err.Error(), "Last-Modified-Version") || len(body) != 0 {
+				t.Fatalf("body = %s, error = %v; want no rows and exit 9", body, err)
+			}
+		})
+	}
+}
+
+func TestListReadKeepsPagesWithoutAVersion(t *testing.T) {
+	keys := readaheadKeys(101)
+	for _, format := range []string{"json", "ris"} {
+		t.Run(format, func(t *testing.T) {
+			c, _ := nullTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				start := queryStart(r)
+				w.Header().Set("Total-Results", "101")
+				if start != 0 {
+					w.Header().Del("Last-Modified-Version")
+				}
+				if format == "ris" {
+					fmt.Fprintf(w, "TY  - BOOK\nID  - %s\nER  - \n", keys[start])
+				} else {
+					fmt.Fprint(w, readaheadRows(keys, start, 100))
+				}
+			})
+			body, err := fetchLiveListPages(context.Background(), c, "/items", map[string]string{"format": format})
+			if err != nil || !strings.Contains(string(body), keys[100]) {
+				t.Fatalf("error = %v; want the last row despite the missing version header", err)
+			}
+		})
+	}
+}
+
+func TestRenderedListRefusesMissingCSLItems(t *testing.T) {
+	c, _ := nullTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Total-Results", "101")
+		if queryStart(r) == 0 {
+			fmt.Fprint(w, `{"items":[{"id":"first"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"items":null}`)
+	})
+	body, err := fetchLiveListPages(context.Background(), c, "/items", map[string]string{"format": "csljson"})
+	if ExitCode(err) != 5 || len(body) != 0 {
+		t.Fatalf("body = %s, error = %v; want no partial CSL document and exit 5", body, err)
+	}
+}
+
+func TestRenderedListValidatesSingleWebCSLPage(t *testing.T) {
+	for _, limit := range []string{"0", "1"} {
+		for _, document := range []string{`{"items":null}`, `{"items":[]}`, `[{"id":"A"}]`, `{"id":"A"}`} {
+			c, _ := nullTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Total-Results", "1")
+				fmt.Fprint(w, document)
+			})
+			body, err := fetchLiveListPages(context.Background(), c, "/items", map[string]string{"format": "csljson", "limit": limit})
+			if document == `{"items":null}` {
+				if ExitCode(err) != 5 || len(body) != 0 {
+					t.Fatalf("limit %s: body=%s err=%v; want no document and exit 5", limit, body, err)
+				}
+			} else if err != nil || string(body) != document {
+				t.Fatalf("limit %s: body=%s err=%v; want original %s", limit, body, err, document)
+			}
+		}
+	}
+}
+
+func TestRenderedListKeepsEmptyWebCSLArrayAcrossPages(t *testing.T) {
+	c, _ := nullTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Total-Results", "101")
+		fmt.Fprint(w, `{"items":[]}`)
+	})
+	body, err := fetchLiveListPages(context.Background(), c, "/items", map[string]string{"format": "csljson"})
+	var doc struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err != nil || json.Unmarshal(body, &doc) != nil || doc.Items == nil || len(doc.Items) != 0 {
+		t.Fatalf("body=%s err=%v; want an empty CSL array", body, err)
+	}
+}
 
 // The Web API returns 25 records of a rendered format by default and never more
 // than 100, so "--limit 0 = no limit" must read every page or refuse.
@@ -57,6 +152,7 @@ func TestRenderedListReadsEveryWebPage(t *testing.T) {
 	}{
 		{"no limit", map[string]string{"format": "ris"}, 0, 229, 230, 3},
 		{"no limit from a start", map[string]string{"format": "ris", "start": "150"}, 150, 229, 80, 1},
+		{"large limit with a start", map[string]string{"format": "ris", "start": "10", "limit": strconv.Itoa(math.MaxInt)}, 10, 229, 220, 3},
 		{"limit above one page", map[string]string{"format": "ris", "limit": "120"}, 0, 119, 120, 2},
 		{"one page", map[string]string{"format": "ris", "limit": "30"}, 0, 29, 30, 1},
 	} {

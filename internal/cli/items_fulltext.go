@@ -73,10 +73,18 @@ func newItemsFulltextCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
+			if refresh {
+				c.NoCache = true
+			}
 			item, err := c.Get(replacePathParam("/items/{itemKey}", "itemKey", itemKey), nil)
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}
+			parent, err := decodeZoteroItem(item)
+			if err != nil {
+				return err
+			}
+			direct := zoteroString(parent, "itemType") == "attachment"
 			// As on the local path, a PDF without indexed text does not hide
 			// a later PDF that has it.
 			var data json.RawMessage
@@ -90,10 +98,20 @@ func newItemsFulltextCmd(flags *rootFlags) *cobra.Command {
 				if err != nil {
 					return false, err
 				}
+				var doc struct {
+					Content *string `json:"content"`
+				}
+				if err := json.Unmarshal(got, &doc); err != nil || doc.Content == nil {
+					return false, apiErr(fmt.Errorf("the response for attachment %s is not a full-text document", pdfKey))
+				}
+				if !direct && strings.TrimSpace(*doc.Content) == "" {
+					unindexed = append(unindexed, pdfKey)
+					return false, nil
+				}
 				data = got
 				return true, nil
 			}
-			if jsonStringField(item, "itemType") == "attachment" {
+			if direct {
 				_, err = read(itemKey)
 			} else {
 				err = eachParentPDFAttachment(c, itemKey, read)
@@ -105,8 +123,8 @@ func newItemsFulltextCmd(flags *rootFlags) *cobra.Command {
 				if len(unindexed) == 0 {
 					return notFoundErr(fmt.Errorf("no PDF attachment found for item %s", itemKey))
 				}
-				// The item and its PDFs were just read, so each 404 means
-				// Zotero holds no indexed text, not a missing key.
+				// The item and its PDFs were just read, so a 404 or blank
+				// document means no indexed text, not a missing key.
 				subject := fmt.Sprintf("item %s has a PDF attachment (%s) but", itemKey, strings.Join(unindexed, ", "))
 				if unindexed[0] == itemKey {
 					subject = "attachment " + itemKey + " was found but"
@@ -158,17 +176,6 @@ func localPDFFulltext(ctx context.Context, db *store.Store, itemKey string) (jso
 	return ft, ok, nil
 }
 
-// findParentPDFAttachmentKey returns the first PDF attachment key under
-// parentKey, or "" when none exists.
-func findParentPDFAttachmentKey(c *client.Client, parentKey string) (string, error) {
-	var first string
-	err := eachParentPDFAttachment(c, parentKey, func(key string) (bool, error) {
-		first = key
-		return true, nil
-	})
-	return first, err
-}
-
 // eachParentPDFAttachment pages the children of parentKey and calls visit for
 // each PDF attachment key until visit reports done. Zotero serves 25 children
 // by default, so a single unpaged read would miss a PDF that sits past the
@@ -189,12 +196,12 @@ func eachParentPDFAttachment(c *client.Client, parentKey string, visit func(key 
 			return apiErr(fmt.Errorf("pagination for the children of %s ignored start %d", parentKey, start))
 		}
 		prev = data
-		page, err := decodeListPage[json.RawMessage](data, fmt.Sprintf("children of %s at start %d", parentKey, start))
+		page, err := decodeListPage[map[string]any](data, fmt.Sprintf("children of %s at start %d", parentKey, start))
 		if err != nil {
 			return err
 		}
 		if len(page) > 0 {
-			keys, err := pdfAttachmentKeys(data, parentKey)
+			keys, err := pdfAttachmentKeys(page, parentKey)
 			if err != nil {
 				return err
 			}
@@ -210,35 +217,26 @@ func eachParentPDFAttachment(c *client.Client, parentKey string, visit func(key 
 	}
 }
 
-func findPDFAttachmentKey(data json.RawMessage) (string, error) {
-	keys, err := pdfAttachmentKeys(data, "")
-	if len(keys) == 0 {
-		return "", err
-	}
-	return keys[0], nil
-}
-
-// pdfAttachmentKeys returns the PDF attachment keys in data. When parentKey is
+// pdfAttachmentKeys returns the PDF attachment keys in items. When parentKey is
 // not empty, only attachments whose parentItem equals parentKey qualify, so a
 // response that lists other items' attachments (the Zotero local API does this
 // for an unknown parent) cannot leak their text.
-func pdfAttachmentKeys(data json.RawMessage, parentKey string) ([]string, error) {
-	var items []json.RawMessage
-	if err := json.Unmarshal(data, &items); err != nil {
-		return nil, fmt.Errorf("parsing child items response: %w", err)
-	}
+func pdfAttachmentKeys(items []map[string]any, parentKey string) ([]string, error) {
 	var keys []string
-	for _, item := range items {
-		if jsonStringField(item, "itemType") != "attachment" {
+	for i, item := range items {
+		if item == nil {
+			return nil, apiErr(fmt.Errorf("expected a child item at index %d, got null", i))
+		}
+		if jsonStringFieldFromMap(item, "itemType") != "attachment" {
 			continue
 		}
-		if jsonStringField(item, "contentType") != "application/pdf" {
+		if jsonStringFieldFromMap(item, "contentType") != "application/pdf" {
 			continue
 		}
-		if parentKey != "" && jsonStringField(item, "parentItem") != parentKey {
+		if parentKey != "" && jsonStringFieldFromMap(item, "parentItem") != parentKey {
 			continue
 		}
-		if key := jsonStringField(item, "key"); key != "" {
+		if key := jsonStringFieldFromMap(item, "key"); key != "" {
 			keys = append(keys, key)
 		}
 	}

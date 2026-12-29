@@ -2451,11 +2451,9 @@ func prepareResourceItem(resourceType string, item json.RawMessage) (preparedRes
 
 // UpsertBatch inserts or replaces multiple records in a single transaction
 // and returns (stored, extractFailures, err). stored counts rows actually
-// landed; extractFailures counts items that survived JSON unmarshal but had
-// no extractable primary key (templated IDField AND generic fallback both
-// missed). Callers in internal/cli/sync.go compare these against len(items) to
-// emit the per-item primary_key_unresolved warning and the F4b
-// stored_count_zero_after_extraction probe.
+// landed; extractFailures counts decoded objects for which neither the
+// resource-specific ID field nor the generic fallback supplied a key.
+// Sync checks listing identities before writing the page.
 //
 // Every item lands through upsertGenericResourceTx plus
 // reconcileItemLifecycleTx in the same transaction; indexed columns such as

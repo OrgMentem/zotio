@@ -59,7 +59,7 @@ Zotero's search does.`,
 			// search" and "this plane has no such endpoint", and only a
 			// successful definition read separates them.
 			searchPath := "/searches/" + searchKey
-			searchData, prov, err := resolveRead(cmd.Context(), c, flags, "searches", false, searchPath, nil, nil)
+			searchData, _, err := resolveRead(cmd.Context(), c, flags, "searches", false, searchPath, nil, nil)
 			if err != nil {
 				if flags.dataSource == "live" && isNetworkError(err) {
 					// --data-source live forbids the mirror, so an unreachable
@@ -88,7 +88,7 @@ Zotero's search does.`,
 			}
 			// Every page: the endpoint serves 25 rows by default, and the
 			// first page alone would print as the authoritative result.
-			_, resultItems, resultErr := searchesFetchAllItems(cmd.Context(), c, searchPath+"/items", "saved search "+rawSearchKey)
+			listing, resultErr := searchesFetchAllItems(cmd.Context(), c, searchPath+"/items", "saved search "+rawSearchKey)
 			if resultErr != nil {
 				// An empty page from a working endpoint is a legitimate answer
 				// (the search currently matches nothing) and prints as []. Only
@@ -115,11 +115,14 @@ Zotero's search does.`,
 				}
 				return classifyAPIError(resultErr, flags)
 			}
-			results, err := json.Marshal(resultItems)
+			results, err := json.Marshal(listing.raws)
 			if err != nil {
 				return fmt.Errorf("encoding saved-search items: %w", err)
 			}
-			printProvenance(cmd, len(resultItems), prov)
+			// The definition can come from the mirror even when the live
+			// results request succeeds. Describe the rows we actually return.
+			prov := attachFreshness(DataProvenance{Source: "live"}, flags)
+			printProvenance(cmd, len(listing.raws), prov)
 			return printSavedSearchItems(cmd, flags, results, prov)
 		},
 	}
@@ -133,11 +136,17 @@ Zotero's search does.`,
 // search (unsupported condition, no mirror) and nothing was printed. Only an
 // unexpected store failure returns an error.
 func emitSavedSearchLocalResults(cmd *cobra.Command, flags *rootFlags, definition []byte, reason string) (served bool, detail string, err error) {
-	// The live attempt may have consumed the caller's deadline, so the
-	// mirror read runs detached from it, as resolveRead's own fallback does.
-	ctx := context.WithoutCancel(cmd.Context())
+	// Only detach a fallback if the live attempt used up its deadline. A local
+	// read or a fallback after a 404 must still stop on user cancellation.
+	ctx := cmd.Context()
+	if reason != "user_requested" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		ctx = context.WithoutCancel(ctx)
+	}
 	db, err := openStoreForRead(ctx, "zotio")
 	if err != nil {
+		if ctx.Err() != nil {
+			return false, "", ctx.Err()
+		}
 		return false, fmt.Sprintf("the local mirror could not be opened: %v", err), nil
 	}
 	if db == nil {
@@ -146,6 +155,9 @@ func emitSavedSearchLocalResults(cmd *cobra.Command, flags *rootFlags, definitio
 	defer db.Close()
 
 	local, err := evaluateSavedSearchDefinition(ctx, db, definition)
+	if ctx.Err() != nil {
+		return false, "", ctx.Err()
+	}
 	if err != nil {
 		var unsupported *savedSearchUnsupportedError
 		if errors.As(err, &unsupported) {

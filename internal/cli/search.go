@@ -131,7 +131,7 @@ Items in the trash are not results on any data source, as in the live API.`,
   zotio search "calibration feedback" --fulltext --data-source local
 
   # Search PDF text only inside one collection
-  zotio search "calibration feedback" --fulltext --scope collection:ABCD1234 --limit 5
+  zotio search "calibration feedback" --fulltext --scope collection:ABCD2345 --limit 5
 
   # JSON output for piping
   zotio search "critical" --json --limit 20`,

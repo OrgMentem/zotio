@@ -276,7 +276,7 @@ func buildAgentContext(rootCmd *cobra.Command) agentContext {
 		Commands:                   collectAgentCommandsIn(rootCmd, rootCmd, registryByPath(registry)),
 		Capabilities:               registry,
 		AvailableProfiles:          profiles,
-		FeedbackEndpointConfigured: FeedbackEndpointConfigured(),
+		FeedbackEndpointConfigured: FeedbackEndpointConfigured(commandContext(rootCmd)),
 	}
 }
 
@@ -367,6 +367,9 @@ func collectAgentCommandsIn(c, root *cobra.Command, registry map[string]capabili
 			entry.Annotations = nil
 		}
 		sub.LocalFlags().VisitAll(func(f *pflag.Flag) {
+			if f.Hidden {
+				return
+			}
 			entry.Flags = append(entry.Flags, agentContextFlag{
 				Name:      f.Name,
 				Shorthand: f.Shorthand,

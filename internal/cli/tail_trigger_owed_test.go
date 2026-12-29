@@ -28,6 +28,36 @@ func tailTestClient(url string) *client.Client {
 	return c
 }
 
+func TestTailKeepsCursorWhenPendingTriggerLacksEvents(t *testing.T) {
+	lib := &tailGrowingLibrary{version: 6}
+	lib.add("AAAA0001")
+	api := lib.server(t)
+	db := tailTestStore(t)
+	if err := db.SaveLibraryVersion("tail:items", api.URL, 6); err != nil {
+		t.Fatal(err)
+	}
+	hook := tailTestHook(t, func(tailChangeBatch) error {
+		t.Fatal("a new run replaced an unreadable trigger")
+		return nil
+	})
+	path := hook.pendingPath("items", api.URL)
+	for _, record := range []string{
+		`null`, `{"events":[null]}`,
+		`{"events":[{"event":"unknown","resource":"items","key":"AAAA0001"}]}`,
+		`{"events":[{"event":"delete","resource":"tags","key":"AAAA0001"}]}`,
+		`{"events":[{"event":"upsert","resource":"items","key":null}]}`,
+	} {
+		if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		_, err := emitChangesWithHook(t.Context(), tailTestClient(api.URL), db, "items", "/items", DeliverSink{Scheme: "stdout"}, &out, hook)
+		if cursor, cerr := db.GetLibraryVersion("tail:items", api.URL); err == nil || cursor != 6 || cerr != nil || out.Len() != 0 {
+			t.Fatalf("invalid trigger %s: err %v, delivered %q, cursor %d (%v); want no delivery and cursor 6", record, err, out.String(), cursor, cerr)
+		}
+	}
+}
+
 // A first poll records its baseline listing as owed and a crash stops tail
 // before the record is cleared. A real change delivered by the next poll must
 // reach a workflow that reads trigger values; merged into the baseline it was

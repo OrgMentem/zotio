@@ -156,10 +156,16 @@ func Wait(ctx context.Context, opts WaitOptions) (Status, error) {
 		if stallSince.IsZero() {
 			stallSince = st.CheckedAt
 		}
-		stallFails++
-		stallHeld = stallHeld || st.State == StateBusy
 		since := stallSince
 		st.StalledSince = &since
+		if ctx.Err() != nil {
+			// Report the stall already observed, but do not count a ping
+			// interrupted by the caller's deadline as another failed check.
+			st.State = StateBusy
+			return st
+		}
+		stallFails++
+		stallHeld = stallHeld || st.State == StateBusy
 		if stallFails >= o.StallChecks && st.CheckedAt.Sub(stallSince) >= o.StallSpan {
 			if stallHeld {
 				st.State = StateUnresponsive
@@ -191,7 +197,15 @@ func Wait(ctx context.Context, opts WaitOptions) (Status, error) {
 	// Zotero is neither starting nor busy no timer runs, and only a
 	// filesystem event could announce a later start.
 	unwatched := func(st Status) error {
-		if watcher != nil || st.State == StateBusy || st.State == StateStarting {
+		if st.State == StateBusy || st.State == StateStarting {
+			return nil
+		}
+		if watcher != nil {
+			// Removing a watched directory also removes its watch, without
+			// closing Events. Never sleep forever on an empty watcher.
+			if len(watcher.WatchList()) == 0 {
+				return errors.New("no Zotero directory remains under watch")
+			}
 			return nil
 		}
 		if watchErr == nil {
@@ -300,6 +314,9 @@ func Wait(ctx context.Context, opts WaitOptions) (Status, error) {
 			settle = nil
 			st = probe(0)
 			if done, err := settled(st); done {
+				return st, err
+			}
+			if err := unwatched(st); err != nil {
 				return st, err
 			}
 			reschedule()

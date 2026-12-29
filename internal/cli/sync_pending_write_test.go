@@ -191,6 +191,7 @@ func TestSyncRetiresAnExpiredFieldMarkerItNeverSeesInAPage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Query().Get("itemKey") != "" {
+			w.Header().Set("Total-Results", "0")
 			_, _ = w.Write([]byte(`[]`)) // the plane does not have the marked key
 			return
 		}
@@ -317,6 +318,7 @@ func TestSyncRetiresAnExpiredFieldMarkerOnAnEmptyPage(t *testing.T) {
 	// Nothing changed since the cursor: the plane reports an empty page.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Total-Results", "0")
 		_, _ = w.Write([]byte(`[]`))
 	}))
 	defer server.Close()

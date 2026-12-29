@@ -49,10 +49,10 @@ func newFakeWatchCrossref(t *testing.T) *fakeWatchCrossref {
 			return
 		}
 		if doi == "10.777/ret" {
-			_, _ = w.Write([]byte(`{"message":{"updated-by":[{"DOI":"10.777/notice","type":"retraction","label":"Retracted","source":"publisher","updated":{"date-parts":[[2025,1,15]]}}]}}`))
+			_, _ = w.Write([]byte(`{"message":{"DOI":"10.777/ret","updated-by":[{"DOI":"10.777/notice","type":"retraction","label":"Retracted","source":"publisher","updated":{"date-parts":[[2025,1,15]]}}]}}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"message":{}}`))
+		_, _ = fmt.Fprintf(w, `{"message":{"DOI":%q}}`, doi)
 	}))
 	t.Cleanup(srv.Close)
 	withBase(t, &crossrefRetractionBaseURL, srv.URL)

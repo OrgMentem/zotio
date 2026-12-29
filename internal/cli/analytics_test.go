@@ -34,7 +34,7 @@ type groupByResult struct {
 
 func runGroupByJSON(t *testing.T, db *store.Store, resourceType, field string) []groupByResult {
 	t.Helper()
-	rows, err := analyticsGroupRows(db, resourceType, "", field, 0)
+	rows, err := analyticsGroupRows(t.Context(), db, resourceType, "", field, 0)
 	if err != nil {
 		t.Fatalf("analyticsGroupRows: %v", err)
 	}
@@ -184,17 +184,11 @@ func TestAnalyticsTypeFiltersItemsAndRejectsUnknown(t *testing.T) {
 		}
 	}
 
-	scope, err := analyticsScopeForType(db, "", "journalArticle")
-	if err != nil {
-		t.Fatalf("journalArticle scope: %v", err)
+	rows, err := analyticsTypeRows(t.Context(), db, "", "journalArticle")
+	if err != nil || len(rows) != 1 || rows[0]["count"] != 2 || rows[0]["resource_type"] != "items" || rows[0]["item_type"] != "journalArticle" {
+		t.Fatalf("journalArticle scope = %v, %v; want the two matching items", rows, err)
 	}
-	if got, want := len(scope.rows), 2; got != want {
-		t.Fatalf("journalArticle count = %d, want %d", got, want)
-	}
-	if scope.resourceType != "items" || scope.itemType != "journalArticle" {
-		t.Fatalf("scope = %+v, want items filtered to journalArticle", scope)
-	}
-	_, err = analyticsScopeForType(db, "", "bogusType")
+	_, err = analyticsTypeRows(t.Context(), db, "", "bogusType")
 	if err == nil || !strings.Contains(err.Error(), "unknown --item-type") {
 		t.Fatalf("bogusType error = %v, want unknown --item-type", err)
 	}
@@ -205,6 +199,26 @@ func TestAnalyticsTypeFiltersItemsAndRejectsUnknown(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "journalArticle") {
 		t.Fatalf("bogusType error = %q, want the valid item types listed", err)
+	}
+}
+
+func TestAnalyticsFiltersMixedItemTypeEnvelopes(t *testing.T) {
+	db := openAnalyticsTestStore(t)
+	for key, payload := range map[string]string{
+		"A1": `{"itemType":"book","data":{"title":"A"}}`,
+		"A2": `{"itemType":"book","data":{"itemType":"journalArticle"}}`,
+	} {
+		if err := db.Upsert("items", key, json.RawMessage(payload)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := analyticsTypeRows(t.Context(), db, "", "book")
+	if err != nil || len(rows) != 1 || rows[0]["count"] != 1 {
+		t.Fatalf("book count = %v, %v", rows, err)
+	}
+	groups, err := analyticsGroupRows(t.Context(), db, "", "book", "itemType", 0)
+	if err != nil || len(groups) != 1 || groups[0]["value"] != "book" || groups[0]["count"] != 1 {
+		t.Fatalf("book groups = %v, %v", groups, err)
 	}
 }
 
@@ -219,7 +233,7 @@ func TestAnalyticsGroupByCollectionHonorsLimit(t *testing.T) {
 			t.Fatalf("seed item: %v", err)
 		}
 	}
-	rows, err := analyticsGroupRows(db, "items", "", "collection", 1)
+	rows, err := analyticsGroupRows(t.Context(), db, "items", "", "collection", 1)
 	if err != nil {
 		t.Fatalf("collection grouping: %v", err)
 	}
@@ -821,7 +835,7 @@ func TestAnalyticsCountsAnItemOncePerCreator(t *testing.T) {
 	if _, _, err := db.UpsertBatch("items", []json.RawMessage{item}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := analyticsGroupRows(db, "items", "", "creator", 10)
+	rows, err := analyticsGroupRows(t.Context(), db, "items", "", "creator", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -840,9 +854,13 @@ func TestAnalyticsLeavesOutAnItemJustTrashed(t *testing.T) {
 	}
 	mirrorTrashedItem(db, localQueryStore{Store: db}, "GONE2345")
 	for _, scope := range [][2]string{{"items", ""}, {"", "book"}} {
-		got, err := analyticsScopeForType(db, scope[0], scope[1])
-		if err != nil || len(got.rows) != 1 {
-			t.Errorf("scope %v = %d rows, %v; want the one item that is not trashed", scope, len(got.rows), err)
+		counts, err := analyticsTypeRows(t.Context(), db, scope[0], scope[1])
+		if err != nil || len(counts) != 1 || counts[0]["count"] != 1 {
+			t.Errorf("scope %v = %v, %v; want a live count of one", scope, counts, err)
+		}
+		got, err := analyticsGroupRows(t.Context(), db, scope[0], scope[1], "itemType", 0)
+		if err != nil || len(got) != 1 || got[0]["value"] != "book" || got[0]["count"] != 1 {
+			t.Errorf("scope %v = %v, %v; want the one book that is not trashed", scope, got, err)
 		}
 	}
 }

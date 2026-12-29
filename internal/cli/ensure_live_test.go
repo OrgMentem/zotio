@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -169,6 +170,27 @@ func TestEnsureLiveReportsAReachableDesktop(t *testing.T) {
 				t.Fatalf("status = %q, want reachable", got.Status)
 			}
 		})
+	}
+}
+
+func TestEnsureLiveInitialProbeUsesCommandContext(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ZOTIO_DEMO", "")
+	t.Setenv("ZOTERO_BASE_URL", "")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		cancel()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	flags := &rootFlags{configPath: testConfigFile(t, srv.URL+"/api/users/0"), asJSON: true}
+	cmd := &cobra.Command{Use: "doctor"}
+	cmd.SetContext(ctx)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := ensureLive(cmd, flags, false); !errors.Is(err, context.Canceled) || out.Len() != 0 {
+		t.Fatalf("probe = %v with output %q, want cancellation without a verdict", err, out.String())
 	}
 }
 

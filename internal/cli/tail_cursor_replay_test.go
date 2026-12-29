@@ -208,7 +208,7 @@ func TestEmitChangesWithHook_RecordsOwedTriggerBeforeItRuns(t *testing.T) {
 	var hook *tailTriggerHook
 	hook = tailTestHook(t, func(batch tailChangeBatch) error {
 		hookRuns++
-		recorded, err := loadTailPendingTrigger(hook.pendingPath("items", api.URL))
+		recorded, err := loadTailPendingTrigger(hook.pendingPath("items", api.URL), "items")
 		if err != nil {
 			return err
 		}

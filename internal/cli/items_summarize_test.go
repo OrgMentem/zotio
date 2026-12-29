@@ -181,7 +181,7 @@ func TestFulltextReadersPropagateStoreFailures(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
-	if _, err := fulltextByParentItemWithErr(context.Background(), db); err == nil {
+	if _, err := fulltextByParentItemWithErr(context.Background(), db, []string{"ITEM"}, 8000); err == nil {
 		t.Fatal("fulltextByParentItem error = nil, want closed-store read error")
 	}
 	if _, err := fulltextForItem(context.Background(), db, "ITEM"); err == nil {
@@ -432,6 +432,70 @@ func TestSummarizeCohortPicksTheSameFulltextAsSingleItem(t *testing.T) {
 	}
 	if got["PAPER234"].Fulltext != "pdf text" || got["ALONE234"].Fulltext != "standalone text" {
 		t.Fatalf("excerpts = %q, %q; want the PDF text and the standalone text", got["PAPER234"].Fulltext, got["ALONE234"].Fulltext)
+	}
+}
+
+func TestSummarizeOmitsAttachmentsOfTrashedParents(t *testing.T) {
+	seedSummarizeStore(t, []string{
+		`{"key":"PAPER234","data":{"itemType":"book","deleted":1}}`,
+		`{"key":"APDF2345","data":{"itemType":"attachment","parentItem":"PAPER234","contentType":"application/pdf"}}`,
+	}, map[string]string{"APDF2345": `{"content":"trashed attachment"}`})
+	out, err := runSummarize(t, &rootFlags{asJSON: true}, "APDF2345")
+	if ExitCode(err) != 3 || strings.Contains(out, "trashed attachment") {
+		t.Fatalf("got %q, %v; want not found", out, err)
+	}
+}
+
+func TestSummarizeUnreadableFulltextOnlyAffectsSelectedItems(t *testing.T) {
+	seedSummarizeStore(t, []string{
+		`{"key":"PAPER234","data":{"itemType":"book","collections":["FC"]}}`,
+		`{"key":"APDF2345","data":{"itemType":"attachment","parentItem":"PAPER234","contentType":"application/pdf"}}`,
+		`{"key":"BARE2345","data":{"itemType":"book"}}`,
+		`{"key":"BADK2345","data":{"itemType":"book"}}`,
+		`{"key":"BPDF2345","data":{"itemType":"attachment","parentItem":"BADK2345","contentType":"application/pdf"}}`,
+	}, map[string]string{"APDF2345": `{"content":"selected text"}`, "BPDF2345": `{"content":["invalid"]}`})
+	out, err := runSummarize(t, &rootFlags{asJSON: true}, "--collection", "FC")
+	if err != nil || fsDecodeCohortBundle(t, out)["PAPER234"].Fulltext != "selected text" {
+		t.Fatalf("unrelated fulltext affected the collection: %s, %v", out, err)
+	}
+	out, err = runSummarize(t, &rootFlags{asJSON: true}, "BADK2345")
+	if ExitCode(err) != 13 || !strings.Contains(out, "BPDF2345") || strings.Contains(out, "no fulltext") {
+		t.Fatalf("got %s, %v; want an incomplete summary naming the bad attachment, not a gap", out, err)
+	}
+	out, err = runSummarize(t, &rootFlags{asJSON: true}, "--scope", "library")
+	if ExitCode(err) != 13 || !strings.Contains(out, "BPDF2345 for item BADK2345") {
+		t.Fatalf("got %s, %v; want an incomplete cohort naming the bad attachment and owner", out, err)
+	}
+	items := fsDecodeCohortBundle(t, out)
+	if items["PAPER234"].Fulltext != "selected text" ||
+		strings.Contains(strings.Join(items["BADK2345"].Gaps, ","), "no fulltext") ||
+		!strings.Contains(strings.Join(items["BARE2345"].Gaps, ","), "no fulltext") {
+		t.Fatalf("one failed read changed the healthy excerpt or the fulltext gaps: %s", out)
+	}
+}
+
+func TestSummarizeCohortPreservesExcerptBoundary(t *testing.T) {
+	seedSummarizeStore(t, []string{
+		`{"key":"PAPER234","data":{"itemType":"journalArticle","title":"Paper","collections":["FC"]}}`,
+		`{"key":"APDF2345","data":{"itemType":"attachment","parentItem":"PAPER234","contentType":"application/pdf"}}`,
+	}, map[string]string{"APDF2345": `{"content":"  学 é text"}`})
+	out, err := runRootCommandOffline(t, "items", "summarize", "--scope", "collection:FC", "--max-chars", "4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := fsDecodeCohortBundle(t, out)["PAPER234"]
+	if got.Fulltext != "学 é " || !got.Truncated.Fulltext {
+		t.Fatalf("excerpt = %q, truncated = %t; want the first four runes, including the last space", got.Fulltext, got.Truncated.Fulltext)
+	}
+}
+
+func TestSummarizeRefusesNegativeBudgets(t *testing.T) {
+	seedSummarizeScopeStore(t)
+	for _, flag := range []string{"--max-chars", "--max-annotations"} {
+		out, err := runSummarize(t, &rootFlags{asJSON: true}, "--collection", "COLS", flag, "-1")
+		if ExitCode(err) != 2 || !strings.Contains(err.Error(), flag) || out != "" {
+			t.Errorf("%s -1: output %q, err %v; want usage error", flag, out, err)
+		}
 	}
 }
 

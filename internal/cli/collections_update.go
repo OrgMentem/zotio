@@ -102,6 +102,14 @@ func collectionUpdateBody(cmd *cobra.Command, name, parent string, stdinBody boo
 		if len(body) == 0 {
 			return nil, usageErr(fmt.Errorf("parsing stdin JSON: the update body is empty"))
 		}
+		if value, present := body["name"]; present {
+			if name, _ := value.(string); strings.TrimSpace(name) == "" {
+				return nil, usageErr(fmt.Errorf("parsing stdin JSON: name must be a non-empty string"))
+			}
+		}
+		if err := validateCollectionParentField(body["parentCollection"]); err != nil {
+			return nil, err
+		}
 		// The server ignores a null in a PATCH; false is its top level.
 		if parent, ok := body["parentCollection"]; ok && parent == nil {
 			body["parentCollection"] = false

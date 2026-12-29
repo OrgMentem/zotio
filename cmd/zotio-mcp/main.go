@@ -129,7 +129,6 @@ func main() {
 			fmt.Fprintf(os.Stderr, "MCP server error: cannot resolve auth token: %v\n", tokErr)
 			os.Exit(1)
 		}
-		httpSrv, httpServer := newHardenedStreamableHTTPServer(s, *addr, authToken)
 		if !isLoopbackHTTPAddr(*addr) { // Warn when the MCP HTTP surface is exposed off-host.
 			fmt.Fprintf(os.Stderr, "WARNING: Zotero MCP HTTP surface at %s is reachable by other hosts; it exposes typed tools with read+write access to the user's Zotero account, and the operator is responsible for network controls.\n", *addr)
 		}
@@ -138,7 +137,9 @@ func main() {
 			fmt.Fprintf(os.Stderr, "MCP server error: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Fprintf(os.Stderr, "zotio-mcp serving MCP over streamable HTTP at %s\n", *addr)
+		boundAddr := mcpBoundAddress(*addr, listener)
+		httpSrv, httpServer := newHardenedStreamableHTTPServer(s, boundAddr, authToken)
+		fmt.Fprintf(os.Stderr, "zotio-mcp serving MCP over streamable HTTP at %s\n", boundAddr)
 
 		errs := make(chan error, 1)
 		go func() {
@@ -281,11 +282,25 @@ func listenMCPHTTP(log io.Writer, addr, token, source string, generated bool) (n
 	if err != nil {
 		return nil, err
 	}
-	if err := announceMCPAuth(log, addr, token, source, generated); err != nil {
+	if err := announceMCPAuth(log, mcpBoundAddress(addr, listener), token, source, generated); err != nil {
 		_ = listener.Close()
 		return nil, fmt.Errorf("cannot hand over generated auth token: %w", err)
 	}
 	return listener, nil
+}
+
+// Port zero asks the OS to choose a port. Use that port for the token
+// file, origin check and startup message, keeping the configured host.
+func mcpBoundAddress(addr string, listener net.Listener) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		return addr
+	}
+	return net.JoinHostPort(host, port)
 }
 
 const (

@@ -68,6 +68,7 @@ type deletedFeedFake struct {
 	keyedStatus int
 	// keyedExtra, when non-empty, is a raw object every keyed read appends.
 	keyedExtra string
+	keyedTotal string
 	// failList, when non-empty, fails ordinary listings of that list.
 	failList string
 	// onDeleted runs, under the fake's lock, before /deleted answers: it
@@ -188,6 +189,9 @@ func (f *deletedFeedFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Last-Modified-Version", version)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Total-Results", strconv.Itoa(len(found)))
+		if f.keyedTotal != "" {
+			w.Header().Set("Total-Results", f.keyedTotal)
+		}
 		_, _ = w.Write([]byte("[" + strings.Join(found, ",") + "]"))
 		return
 	}
@@ -465,6 +469,7 @@ func TestSyncKeepsCheckpointsWhenDeletionFeedIsUnreadable(t *testing.T) {
 		body        string
 		keyedStatus int
 		keyedExtra  string
+		keyedTotal  string
 	}{
 		{name: "server error", status: http.StatusInternalServerError},
 		{name: "no version header", noVersion: true},
@@ -472,11 +477,14 @@ func TestSyncKeepsCheckpointsWhenDeletionFeedIsUnreadable(t *testing.T) {
 		{name: "null items bucket", body: `{"collections":[],"searches":[],"items":null}`},
 		{name: "object items bucket", body: `{"collections":[],"searches":[],"items":{}}`},
 		{name: "keyed read fails", keyedStatus: http.StatusInternalServerError},
+		{name: "keyed read omits a live result", keyedTotal: "1"},
+		{name: "keyed read without count evidence", keyedTotal: " "},
 		{name: "keyed read returns unrequested key", keyedExtra: deletedFeedItem("ZZZZ2345", 10, `"itemType":"book","title":"Stray"`).raw},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake.mu.Lock()
 			fake.deletedStatus, fake.deletedNoVersion, fake.deletedBody, fake.keyedStatus, fake.keyedExtra = tc.status, tc.noVersion, tc.body, tc.keyedStatus, tc.keyedExtra
+			fake.keyedTotal = tc.keyedTotal
 			fake.mu.Unlock()
 			events, err := runDeletedFeedSync(t, base, dbPath, "--resources", deletedFeedResources)
 			if code := ExitCode(err); code != 13 {
@@ -509,6 +517,7 @@ func TestSyncKeepsCheckpointsWhenDeletionFeedIsUnreadable(t *testing.T) {
 	// The next readable feed covers the same window.
 	fake.mu.Lock()
 	fake.deletedStatus, fake.deletedNoVersion, fake.deletedBody, fake.keyedStatus, fake.keyedExtra, fake.deletedSince = 0, false, "", 0, "", nil
+	fake.keyedTotal = ""
 	fake.mu.Unlock()
 	if _, err := runDeletedFeedSync(t, base, dbPath, "--resources", deletedFeedResources); err != nil {
 		t.Fatalf("retry sync: %v", err)
@@ -624,6 +633,58 @@ func TestSyncReportsPendingWriteDeletedUpstream(t *testing.T) {
 	}
 	if mark, ok := pending[purgedHere]; !ok || !mark.Deleted {
 		t.Errorf("deletion marker for %s = %+v (present %v), want kept", purgedHere, mark, ok)
+	}
+}
+
+func TestDeletionConfirmationRejectsAnotherLibrary(t *testing.T) {
+	guard := &syncLibraryGuard{libraries: []string{"users/123"}}
+	ctx := context.WithValue(t.Context(), syncLibraryGuardKey{}, guard)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Last-Modified-Version", "11")
+		w.Header().Set("Total-Results", "1")
+		_, _ = fmt.Fprint(w, `[{"key":"KEEP2345","library":{"type":"user","id":456}}]`)
+	}))
+	defer srv.Close()
+	absent, err := confirmAbsent(ctx, syncTestClient(srv.URL), "/items", "itemKey", nil,
+		[]string{"KEEP2345", "GHST2345"}, 11)
+	if err == nil || guard.refused() == nil || len(absent) != 0 {
+		t.Fatalf("absent = %v, err = %v; another library cannot prove a deletion", absent, err)
+	}
+}
+
+func TestSyncReportsDeletedWriteAfterTrashSweepRemovedItsRow(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	fake := newDeletedFeedFake("/users/0")
+	seedDeletedFeedFake(fake)
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	base := srv.URL + "/users/0"
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	baselineDeletedFeedMirror(t, fake, base, dbPath)
+	db := openDeletedFeedMirror(t, dbPath)
+	const key = "TRSH2345"
+	row := deletedFeedItem(key, 9, `"itemType":"book","deleted":1`)
+	if _, _, err := db.UpsertBatch("items-trash", []json.RawMessage{json.RawMessage(row.raw)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordPendingWrite("items", key, []byte(`[{"field":"title","add":"Edited"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.version = 11
+	fake.deleteKeysLocked("items", 11, key)
+	fake.mu.Unlock()
+	events, err := runDeletedFeedSync(t, base, dbPath, "--resources", "items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := db.PendingWriteCount(); err != nil || n != 0 {
+		t.Fatalf("pending writes = %d, %v; want none", n, err)
+	}
+	if !slices.ContainsFunc(events, func(ev map[string]any) bool {
+		return ev["reason"] == "deleted_upstream" && ev["key"] == key
+	}) {
+		t.Errorf("missing deleted_upstream warning for %s", key)
 	}
 }
 

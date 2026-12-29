@@ -5,7 +5,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -124,13 +123,14 @@ func newItemsSimilarCmd(flags *rootFlags) *cobra.Command {
 			if !found {
 				return graphNotFound(args[0])
 			}
-			if flags.asJSON {
+			tabular := flags.csv || flags.plain
+			if flags.asJSON || (!tabular && (flags.compact || flags.selectFields != "")) {
 				return printCommandJSON(cmd.OutOrStdout(), report, flags)
 			}
 			if flags.quiet {
 				return nil
 			}
-			if flags.csv || flags.plain {
+			if tabular {
 				return printJSONFiltered(cmd.OutOrStdout(), report.Similar, flags)
 			}
 			return printItemSimilarReport(cmd, report)
@@ -157,19 +157,9 @@ func itemSimilarReportFromLocalStore(ctx context.Context, key string, opts itemS
 
 func buildItemSimilarReport(ctx context.Context, db localQueryStore, key string, opts itemSimilarOptions) (itemSimilarReport, bool, error) {
 	report := itemSimilarReport{Similar: []itemSimilarEntry{}}
-	trashed, err := db.Get("items-trash", key)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return report, false, fmt.Errorf("checking source item trash status: %w", err)
-	}
-	if trashed != nil {
-		return report, false, fmt.Errorf("item is in trash: %s", key)
-	}
-	raw, err := db.Get("items", key)
-	if errors.Is(err, store.ErrNotFound) {
-		return report, false, nil
-	}
-	if err != nil {
-		return report, false, fmt.Errorf("loading source item: %w", err)
+	raw, err := graphSourceItem(ctx, db, key)
+	if err != nil || raw == nil {
+		return report, false, err
 	}
 
 	source, err := itemSimilarRecordFromRaw(raw)
@@ -232,6 +222,9 @@ func queryItemSimilarCandidates(ctx context.Context, db localQueryStore) ([]item
 
 	out := make([]itemSimilarRecord, 0, len(rows))
 	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		rec, err := itemSimilarRecordFromRaw(row.Data)
 		if err != nil {
 			return nil, fmt.Errorf("parsing candidate item %s: %w", row.Key, err)
@@ -251,6 +244,9 @@ func itemSimilarRecordFromRaw(raw json.RawMessage) (itemSimilarRecord, error) {
 			Key              string   `json:"key"`
 			ItemType         string   `json:"itemType"`
 			Title            string   `json:"title"`
+			CaseName         string   `json:"caseName"`
+			NameOfAct        string   `json:"nameOfAct"`
+			Subject          string   `json:"subject"`
 			PublicationTitle string   `json:"publicationTitle"`
 			Collections      []string `json:"collections"`
 			Tags             []struct {
@@ -280,6 +276,13 @@ func itemSimilarRecordFromRaw(raw json.RawMessage) (itemSimilarRecord, error) {
 		Tags:        make(map[string]string),
 		Creators:    make(map[string]string),
 		VenueLabel:  strings.TrimSpace(obj.Data.PublicationTitle),
+	}
+	if rec.Title == "" {
+		for _, title := range []string{obj.Data.CaseName, obj.Data.NameOfAct, obj.Data.Subject} {
+			if rec.Title = strings.TrimSpace(title); rec.Title != "" {
+				break
+			}
+		}
 	}
 	rec.Venue = normalizeItemSimilarToken(rec.VenueLabel)
 	for _, coll := range obj.Data.Collections {

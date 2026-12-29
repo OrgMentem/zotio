@@ -13,6 +13,10 @@ import (
 	"zotio/internal/store"
 )
 
+func loadCitekeyItems(db localQueryStore) ([]citekeyItem, error) {
+	return loadCitekeyItemsContext(context.Background(), db)
+}
+
 func seedSyncedBibcheckItems(t *testing.T, items []json.RawMessage) {
 	t.Helper()
 	seedBibcheckItems(t, items)
@@ -141,6 +145,17 @@ func TestItemsCitekeyConflictsReadsColonTightPinnedKeys(t *testing.T) {
 	}
 	if !reflect.DeepEqual(gotKeys, []string{"TIGHT1", "TIGHT2"}) {
 		t.Fatalf("conflict items = %#v, want both items holding same2023", gotKeys)
+	}
+}
+
+func TestCitekeyConflictOrderBreaksLowercaseTiesByKey(t *testing.T) {
+	// Lowercasing maps both spellings to "istanbul", but EqualFold does not.
+	rows := buildCitekeyConflictRowsFromItems([]citekeyItem{
+		{Key: "B", Title: "İstanbul", CiteKey: "shared"},
+		{Key: "A", Title: "Istanbul", CiteKey: "shared"},
+	}, false, true)
+	if len(rows) != 2 || rows[0].Key != "A" || rows[1].Key != "B" {
+		t.Fatalf("conflicts = %+v, want A then B", rows)
 	}
 }
 

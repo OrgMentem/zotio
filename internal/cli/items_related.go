@@ -118,31 +118,37 @@ func itemRelatedReportFromLocalStore(ctx context.Context, key, group string) (it
 	return report, found, true, err
 }
 
+// Read the payload and its trash status from one snapshot. If both copies
+// exist, ItemNotTrashedSQL rejects the live one too. A trash-only key must
+// still report trash rather than a missing item.
+func graphSourceItem(ctx context.Context, db localQueryStore, key string) (json.RawMessage, error) {
+	var raw string
+	var live bool
+	err := db.QueryRowContext(ctx, `
+SELECT r.data, r.resource_type = 'items' AND (`+store.ItemNotTrashedSQL("r")+`)
+FROM resources r
+WHERE r.resource_type IN ('items', 'items-trash') AND r.id = ?
+LIMIT 1`, key).Scan(&raw, &live)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("loading source item: %w", err)
+	}
+	if !live {
+		return nil, itemInTrashError(key)
+	}
+	return json.RawMessage(raw), nil
+}
+
 // buildItemRelatedReport reads the edges of key in the mirror of the library
 // group selects ("" for the personal library). Relation URIs name a library as
 // well as a key; only targets in the item's own library are looked up.
 func buildItemRelatedReport(ctx context.Context, db localQueryStore, key, group string, cap int) (itemRelatedReport, bool, error) {
 	report := itemRelatedReport{Key: key, Related: []itemRelationEdge{}}
-	// Refuse a trashed source, as items similar does. A trash row can outlive
-	// the live one, so look for it first.
-	if _, err := db.GetContext(ctx, "items-trash", key); err == nil {
-		return report, false, itemInTrashError(key)
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return report, false, fmt.Errorf("checking source item trash status: %w", err)
-	}
-	raw, err := db.GetContext(ctx, "items", key)
-	if errors.Is(err, store.ErrNotFound) {
-		return report, false, nil
-	}
-	if err != nil {
-		return report, false, fmt.Errorf("loading source item: %w", err)
-	}
-	live, err := db.QueryRawContext(ctx, `SELECT 1 FROM resources r WHERE r.resource_type='items' AND r.id=? AND `+store.ItemNotTrashedSQL("r"), key)
-	if err != nil {
-		return report, false, fmt.Errorf("checking source item trash status: %w", err)
-	}
-	if len(live) == 0 {
-		return report, false, itemInTrashError(key)
+	raw, err := graphSourceItem(ctx, db, key)
+	if err != nil || raw == nil {
+		return report, false, err
 	}
 	library := itemRelationLibrary(raw, group)
 
@@ -237,7 +243,7 @@ SELECT
 	rel.key AS predicate,
 	CAST(rel.value AS TEXT) AS relation_value,
 	rel.type AS relation_type,
-	COALESCE(json_extract(r.data,'$.data.title'), '') AS source_title,
+	COALESCE(json_extract(r.data,'$.data.title'), `+citationTextSQL(savedSearchTextFields["title"])+`) AS source_title,
 	COALESCE(r.item_type, json_extract(r.data,'$.data.itemType'), '') AS source_item_type
 FROM resources r, json_each(r.data, '$.data.relations') AS rel
 WHERE r.resource_type='items' AND `+store.ItemNotTrashedSQL("r")+`
@@ -346,7 +352,7 @@ func itemSummariesForKeys(ctx context.Context, db localQueryStore, keys map[stri
 		args[i] = key
 	}
 	rows, err := db.QueryRawContext(ctx, `
-SELECT id AS key, COALESCE(json_extract(data,'$.data.title'), '') AS title, COALESCE(item_type, json_extract(data,'$.data.itemType'), '') AS item_type
+SELECT id AS key, COALESCE(json_extract(data,'$.data.title'), `+citationTextSQL(savedSearchTextFields["title"])+`) AS title, COALESCE(item_type, json_extract(data,'$.data.itemType'), '') AS item_type
 FROM resources r
 WHERE resource_type='items' AND id IN (`+strings.Join(placeholders, ",")+") AND "+store.ItemNotTrashedSQL("r"), args...)
 	if err != nil {

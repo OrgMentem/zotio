@@ -151,6 +151,40 @@ func TestCollectionsCreatePartialBatchIsJournaled(t *testing.T) {
 		`{"success":{"0":"C1","2":"C3"},"successful":{},"unchanged":{},"failed":{"1":{"code":400,"message":"name is required"}}}`)
 }
 
+func TestCollectionsCreateRepeatsOnlyAFullRefusal(t *testing.T) {
+	s := newTokenServer(t)
+	run := func() (mutation.Envelope, error) {
+		return runKeyed(t, newCollectionsCreateCmd(refusedCreateFlags()), "", "--name", "Reading list")
+	}
+	if env, err := run(); err == nil || env.Result == nil || env.Result.Summary.Failed != 1 {
+		t.Fatalf("first create: %+v, %v; want a refusal", env.Result, err)
+	}
+	s.reply = acceptAll
+	if env, err := run(); err != nil || env.Result == nil || env.Result.Summary.Applied != 1 {
+		t.Fatalf("repeat after refusal: %+v, %v; want one create", env.Result, err)
+	}
+	if env, err := run(); err == nil || env.Result == nil || env.Result.Summary.Conflicts != 1 {
+		t.Fatalf("repeat after success: %+v, %v; want a conflict, not a second create", env.Result, err)
+	}
+}
+
+func TestCollectionsCreateMismatchedFailureKeepsToken(t *testing.T) {
+	s := newTokenServer(t)
+	s.reply = func(int) (int, string) {
+		return http.StatusOK, `{"failed":{"0":{"key":"OTHERK23","code":400},"1":{"code":400}}}`
+	}
+	run := func() (mutation.Envelope, error) {
+		return runKeyed(t, newCollectionsCreateCmd(refusedCreateFlags()), `[{"name":"A","key":"ABCD2345"},{"name":"B"}]`, "--stdin")
+	}
+	if env, err := run(); err == nil || env.Result == nil || env.Result.Summary.Conflicts != 1 {
+		t.Fatalf("mismatched refusal: %+v, %v; want one unknown outcome", env.Result, err)
+	}
+	s.reply = acceptAll
+	if env, err := run(); err == nil || env.Result == nil || env.Result.Summary.Conflicts != 2 {
+		t.Fatalf("repeat: %+v, %v; want a spent token and no new collections", env.Result, err)
+	}
+}
+
 // TestCollectionsCreateLostResponseIsNotRetryable proves a create whose
 // response is lost is not reported as "unreachable, retry". The POST carries a
 // write token derived from the body and is sent once: the command reports a
@@ -158,6 +192,7 @@ func TestCollectionsCreatePartialBatchIsJournaled(t *testing.T) {
 // duplicating retry. A second identical run sends the same token, which Zotero
 // answers 412 once it has finished the first request.
 func TestCollectionsCreateLostResponseIsNotRetryable(t *testing.T) {
+	t.Setenv("ZOTERO_STATE_DIR", t.TempDir())
 	// The handler can still be running a dropped attempt when the
 	// command returns, so every access to the recorded requests locks.
 	var mu sync.Mutex

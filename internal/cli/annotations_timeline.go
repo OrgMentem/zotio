@@ -60,7 +60,7 @@ local mirror when Zotero is unreachable.`,
 				override.dataSource = "live"
 				readFlags = &override
 			}
-			c, err := flags.newClient()
+			c, err := readFlags.newClient()
 			if err != nil {
 				return err
 			}

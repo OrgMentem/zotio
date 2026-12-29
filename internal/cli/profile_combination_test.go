@@ -46,12 +46,15 @@ func TestExplicitFormatBeatsTheFormatOfAProfile(t *testing.T) {
 		args      []string
 		json, csv bool
 	}{
-		"csv over stored json":   {stored: map[string]string{"json": "true"}, args: []string{"--csv"}, csv: true},
-		"csv over stored agent":  {stored: map[string]string{"agent": "true"}, args: []string{"--csv"}, csv: true},
-		"json over stored csv":   {stored: map[string]string{"csv": "true"}, args: []string{"--json"}, json: true},
-		"agent over stored csv":  {stored: map[string]string{"csv": "true"}, args: []string{"--agent"}, json: true},
-		"stored csv is applied":  {stored: map[string]string{"csv": "true"}, csv: true},
-		"stored agent sets json": {stored: map[string]string{"agent": "true"}, json: true},
+		"csv over stored json":     {stored: map[string]string{"json": "true"}, args: []string{"--csv"}, csv: true},
+		"csv over stored agent":    {stored: map[string]string{"agent": "true"}, args: []string{"--csv"}, csv: true},
+		"json over stored csv":     {stored: map[string]string{"csv": "true"}, args: []string{"--json"}, json: true},
+		"agent over stored csv":    {stored: map[string]string{"csv": "true"}, args: []string{"--agent"}, json: true},
+		"stored csv is applied":    {stored: map[string]string{"csv": "true"}, csv: true},
+		"disabled agent keeps csv": {stored: map[string]string{"csv": "true"}, args: []string{"--agent=false"}, csv: true},
+		"disabled csv keeps json":  {stored: map[string]string{"json": "true"}, args: []string{"--csv=false"}, json: true},
+		"disabled csv beats csv":   {stored: map[string]string{"csv": "true"}, args: []string{"--csv=false"}},
+		"stored agent sets json":   {stored: map[string]string{"agent": "true"}, json: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			isolateAuthHome(t)

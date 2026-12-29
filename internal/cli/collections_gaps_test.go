@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -350,6 +351,23 @@ func stubGapProviders(t *testing.T, cited string) {
 	withBase(t, &collectionGapsOpenCitationsBase, srv.URL+"/coci")
 	withBase(t, &enrichSemanticScholarBase, srv.URL+"/s2")
 	withBase(t, &enrichCrossRefBase, srv.URL+"/crossref")
+}
+
+func TestCollectionGapsHonorsCancellationDuringTitleLookup(t *testing.T) {
+	db := seedCollectionGapsStore(t)
+	stubGapProviders(t, `[{"cited":"10.1000/gap"}]`)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		http.Error(w, "stopped", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	withBase(t, &enrichCrossRefBase, srv.URL)
+	_, err := buildCollectionGapsReportWithCache(ctx, db, http.DefaultClient, nil, "COL", 0, 0)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("title lookup returned %v, want cancellation instead of a successful report", err)
+	}
 }
 
 func TestCollectionGapsTreatsExtraDOIsAsHeldAndIgnoresTrash(t *testing.T) {

@@ -84,7 +84,7 @@ func newItemsMissingPdfCmd(flags *rootFlags) *cobra.Command {
 			}
 			// This command reads the local mirror only and keeps `.results` a
 			// JSON array (papio field report 2026-08-22, finding 1).
-			prov := localProvenance(rawDB, "items", "local_only")
+			prov := localProvenanceContext(cmd.Context(), rawDB, "items", "local_only")
 			printProvenance(cmd, len(rows), prov)
 			return printMirrorRows(cmd, flags, data, prov)
 		},
@@ -165,7 +165,7 @@ func queryRepairPDFItemsForKeys(ctx context.Context, db localQueryStore, limit i
 	query := `
 SELECT
 	i.id AS key,
-	json_extract(i.data, '$.data.title') AS title,
+	COALESCE(json_extract(i.data, '$.data.title'), NULLIF(` + citationTextSQL(savedSearchTextFields["title"]) + `, '')) AS title,
 	i.item_type AS item_type,
 	json_extract(i.data, '$.data.DOI') AS doi,
 	json_extract(i.data, '$.data.dateAdded') AS date_added

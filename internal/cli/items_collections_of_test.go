@@ -10,6 +10,29 @@ import (
 	"testing"
 )
 
+func TestItemsCollectionsOfRefusesMirrorNamesForLiveItem(t *testing.T) {
+	rootflagsIsolate(t)
+	seedLocalParityDB(t, "collections", `{"key":"COLL2345","data":{"key":"COLL2345","name":"Old name"}}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/users/0/items/ITEM2345" {
+			_, _ = w.Write([]byte(`{"data":{"key":"ITEM2345","collections":["COLL2345"]}}`))
+			return
+		}
+		http.Error(w, "No endpoint found", http.StatusNotFound)
+	}))
+	defer srv.Close()
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	cmd := newItemsCollectionsOfCmd(&rootFlags{asJSON: true, dataSource: "auto", noCache: true})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{"ITEM2345"})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); ExitCode(err) != 9 || out.Len() != 0 {
+		t.Fatalf("mixed collection names = %q, %v; want refusal with no live envelope", out.String(), err)
+	}
+}
+
 func TestItemsCollectionsOfJSONUsesReadEnvelope(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

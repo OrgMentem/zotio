@@ -155,6 +155,39 @@ func executeItemsAddToCollectionTestCmdWithFlags(t *testing.T, srv *collectionFi
 	return out.String(), err
 }
 
+func TestItemsAddToCollectionRefusesAmbiguousRecovery(t *testing.T) {
+	srv := newCollectionFilingTestServer(t)
+	srv.ambiguousCollectionCreate = true
+	srv.collectionsGet = func(w http.ResponseWriter, _ *http.Request) {
+		if srv.collectionCreates == 0 {
+			_, _ = fmt.Fprint(w, `[]`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `[{"key":"AAAAAB23","data":{"name":"Inbox"}},{"key":"CLCTAB23","data":{"name":"Inbox"}}]`)
+	}
+	out, err := executeItemsAddToCollectionTestCmdWithFlags(t, srv, &rootFlags{asJSON: true, yes: true, maxChanges: -1}, "ITEMAB23", "--collection-name", "Inbox")
+	env := decodeAddToCollectionEnvelope(t, out)
+	if err == nil || env.Result == nil || len(env.Result.Items) == 0 || srv.collectionCreates != 1 || srv.itemPatchCount != 0 {
+		t.Fatalf("err=%v, creates=%d patches=%d, out=%s", err, srv.collectionCreates, srv.itemPatchCount, out)
+	}
+	reason, _ := env.Result.Items[0].Reason.(map[string]any)
+	if reason["outcome"] != "unknown" || reason["committed"] != true {
+		t.Fatalf("missing uncertain create evidence: %v", reason)
+	}
+}
+
+func TestItemsAddToCollectionRefusesTruncatedListing(t *testing.T) {
+	srv := newCollectionFilingTestServer(t)
+	srv.collectionsGet = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Total-Results", "2")
+		_, _ = fmt.Fprint(w, `[{"key":"OTHERB23","data":{"name":"Other"}}]`)
+	}
+	_, err := executeItemsAddToCollectionTestCmd(t, srv, "ITEMAB23", "--collection-name", "Inbox")
+	if err == nil || srv.collectionCreates != 0 || srv.itemPatchCount != 0 {
+		t.Fatalf("err=%v creates=%d patches=%d; want no writes on an incomplete lookup", err, srv.collectionCreates, srv.itemPatchCount)
+	}
+}
+
 func TestItemsAddToCollectionCreatesOnceAndIsIdempotent(t *testing.T) {
 	srv := newCollectionFilingTestServer(t)
 

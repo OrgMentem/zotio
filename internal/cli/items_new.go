@@ -93,6 +93,9 @@ keeps them too.`,
 			if err := validateItemFields(template, item); err != nil {
 				return usageErr(err)
 			}
+			if err := validateItemLists(item, "items.new"); err != nil {
+				return err
+			}
 			addImportCollection(item, flagCollection)
 
 			items := []map[string]any{item}

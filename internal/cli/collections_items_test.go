@@ -196,6 +196,60 @@ func TestResolveReadCollectionItemsRenderedFormatSkipsWriteThrough(t *testing.T)
 	}
 }
 
+func TestCollectionReadsRejectNegativeStart(t *testing.T) {
+	for name, args := range map[string][]string{
+		"list":  {"list", "--start=-1"},
+		"items": {"items", "CLCTAB23", "--start=-1"},
+		"tags":  {"tags", "CLCTAB23", "--query", "a", "--start=-1"},
+	} {
+		cmd := newCollectionsCmd(&rootFlags{dataSource: "local"})
+		_, err := runSemanticsCmd(cmd, "", args...)
+		if ExitCode(err) != 2 || !strings.Contains(err.Error(), "--start") {
+			t.Errorf("%s: %v, want usage error for --start", name, err)
+		}
+	}
+}
+
+func TestCollectionItemsKeepMirrorAfterExistenceFallback(t *testing.T) {
+	seedCollectionExportStore(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/collections/ROOT" {
+			http.Error(w, "No endpoint found", http.StatusNotFound)
+			return
+		}
+		// The desktop does not know the key, and answers with unrelated items.
+		_, _ = w.Write([]byte(`[{"key":"IELSE"}]`))
+	}))
+	defer srv.Close()
+	t.Setenv("ZOTERO_BASE_URL", srv.URL)
+	cmd := newCollectionsItemsCmd(&rootFlags{dataSource: "auto", asJSON: true, noCache: true})
+	out, err := runSemanticsCmd(cmd, "", "ROOT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := collChildCacheDecodeEnvelope(t, out)
+	if env.Meta.Source != "local" || env.Meta.Reason != "api_unreachable" || !strings.Contains(string(env.Results), "IROOT") || strings.Contains(out, "IELSE") {
+		t.Fatalf("expected the verified mirror scope, got %s", out)
+	}
+}
+
+func TestCollectionItemsContinueTimeoutFallback(t *testing.T) {
+	seedCollectionExportStore(t)
+	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1/api/users/0")
+	ctx, cancel := context.WithDeadline(t.Context(), time.Unix(1, 0))
+	defer cancel()
+	cmd := newCollectionsItemsCmd(&rootFlags{dataSource: "auto", asJSON: true, noCache: true})
+	cmd.SetContext(ctx)
+	out, err := runSemanticsCmd(cmd, "", "ROOT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := collChildCacheDecodeEnvelope(t, out)
+	if env.Meta.Reason != "api_unreachable" || !strings.Contains(string(env.Results), "IROOT") || strings.Contains(out, "IELSE") {
+		t.Fatalf("expected the collection from the mirror after the timeout, got %s", out)
+	}
+}
+
 // Zotero's local API answers /collections/<unknown>/items with the whole
 // library, so an unknown key must be refused before the items are read: exit 3
 // and no output, never another collection's data with exit 0.

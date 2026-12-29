@@ -376,6 +376,29 @@ func TestGroupFanoutReportsOneUnreachableGroupAndKeepsTheRest(t *testing.T) {
 	}
 }
 
+func TestGroupFanoutRefusesNullAsAnEmptyLimitedGroup(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/users/0/groups":
+			fmt.Fprint(w, `[{"id":99}]`)
+		case "/users/0/collections":
+			fmt.Fprint(w, `[{"key":"ABCD2345"}]`)
+		case "/groups/99/collections":
+			fmt.Fprint(w, `null`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	isolateFanoutEnv(t, srv.URL+"/users/0")
+	out, _, err := runFanoutCmd(t, "collections", "list", "--group", "all", "--json", "--data-source", "live", "--limit", "1")
+	report := decodeFanoutReport(t, out)
+	failed := fanoutBlock(t, report, "99")
+	if ExitCode(err) != 13 || failed.Status != "failed" || failed.ExitCode != 5 || len(report.Results) != 1 {
+		t.Fatalf("error = %v, output = %s; want exit 13, one personal row and a failed group", err, out)
+	}
+}
+
 func TestGroupFanoutRunsPreconditionsPerLibrary(t *testing.T) {
 	fx := newFanoutFixture(t, "")
 	dataDir := isolateFanoutEnv(t, fx.server.URL+"/users/0")
@@ -902,6 +925,49 @@ func TestGroupFanoutRefusesNonNumericGroupIDsFromTheAPI(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(dataDir, "data-group-all.db")); statErr == nil {
 		t.Fatal("data-group-all.db was created from an unvalidated group ID")
+	}
+}
+
+func TestGroupFanoutRefusesAnIncompleteLibrarySet(t *testing.T) {
+	for _, body := range []string{`null`, `[{"id":99},{}]`, `[{"id":99},{"id":99}]`} {
+		t.Run(body, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/users/0/groups" {
+					t.Errorf("read %s before proving the library set", r.URL.Path)
+				}
+				fmt.Fprint(w, body)
+			}))
+			defer srv.Close()
+			isolateFanoutEnv(t, srv.URL+"/users/0")
+			out, _, err := runFanoutCmd(t, "collections", "list", "--group", "all", "--json", "--data-source", "live")
+			if ExitCode(err) != 5 || out != "" {
+				t.Fatalf("error = %v, output = %q; want exit 5 and no aggregate", err, out)
+			}
+		})
+	}
+}
+
+func TestGroupFanoutStopsBeforeTheNextLibraryOnCancel(t *testing.T) {
+	fx := newFanoutFixture(t, "")
+	isolateFanoutEnv(t, fx.server.URL+"/users/0")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := &cobra.Command{Use: "prisma"}
+	cmd.SetContext(ctx)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	flags := &rootFlags{asJSON: true, groupFanout: true, timeout: 5 * time.Second}
+	err := runGroupFanout(cmd, nil, flags, func(cmd *cobra.Command, _ []string) error {
+		if flags.group != "" {
+			t.Errorf("ran group %s after interruption", flags.group)
+		}
+		fmt.Fprint(cmd.OutOrStdout(), `[{"key":"personal"}]`)
+		cancel()
+		return nil
+	})
+	report := decodeFanoutReport(t, out.String())
+	if ExitCode(err) != exitInterrupted || report.Meta.LibrariesFail != 2 || len(report.Results) != 1 {
+		t.Fatalf("error = %v, output = %s; want exit 130 and only the completed library", err, out.String())
 	}
 }
 

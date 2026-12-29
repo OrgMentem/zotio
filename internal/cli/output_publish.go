@@ -65,6 +65,11 @@ func withAtomicOutputFile(target string, mode os.FileMode, produce func(io.Write
 	if err != nil {
 		return err
 	}
+	// A long-running producer can outlive the original directory entry.
+	if _, err := checkAtomicOutputTarget(target); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
 	if err := os.Rename(tmpPath, target); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("publishing %s: %w", target, err)
@@ -82,22 +87,28 @@ func stageAtomicOutput(dir string, mode os.FileMode, produce func(io.Writer) err
 		return "", fmt.Errorf("creating temporary output in %s: %w", dir, err)
 	}
 	tmpPath := tmp.Name()
+	// The in-process caller can recover a producer panic. Discard the
+	// unfinished artifact on that path as well as on ordinary errors.
+	defer func() {
+		if tmp != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
 
 	// Set the published mode before any bytes exist, so the artifact is never
 	// briefly readable under a more permissive mode than the caller asked for.
 	if err := tmp.Chmod(mode); err != nil {
-		return "", abortAtomicOutput(tmp, tmpPath, fmt.Errorf("setting permissions on temporary output: %w", err))
+		return "", fmt.Errorf("setting permissions on temporary output: %w", err)
 	}
 
 	if err := produce(tmp); err != nil {
-		// The caller's error is the primary failure and must survive: cleanup
-		// problems are not allowed to mask why the export actually failed.
-		return "", abortAtomicOutput(tmp, tmpPath, err)
+		return "", err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("closing temporary output: %w", err)
 	}
+	tmp = nil
 	return tmpPath, nil
 }
 
@@ -127,15 +138,6 @@ func checkAtomicOutputTarget(target string) (exists bool, err error) {
 	default:
 		return false, fmt.Errorf("refusing to publish over non-regular file %s (mode %s)", target, info.Mode())
 	}
-}
-
-// abortAtomicOutput discards the temporary file and returns primary unchanged.
-// The target is never touched, so a failed publication leaves whatever was
-// already there.
-func abortAtomicOutput(tmp *os.File, tmpPath string, primary error) error {
-	_ = tmp.Close()
-	_ = os.Remove(tmpPath)
-	return primary
 }
 
 // publishedOutputMode reports the mode an atomic publication should use to

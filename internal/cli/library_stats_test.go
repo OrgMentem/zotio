@@ -38,7 +38,7 @@ func TestQueryLibraryItemsAddedGroupsCiteableItems(t *testing.T) {
 	}
 	queryDB := localQueryStore{db}
 
-	months, err := queryLibraryItemsAdded(queryDB, "month")
+	months, err := queryLibraryItemsAdded(t.Context(), queryDB, "month")
 	if err != nil {
 		t.Fatalf("query monthly intake: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestQueryLibraryItemsAddedGroupsCiteableItems(t *testing.T) {
 		t.Fatalf("monthly intake = %+v", months)
 	}
 
-	years, err := queryLibraryItemsAdded(queryDB, "year")
+	years, err := queryLibraryItemsAdded(t.Context(), queryDB, "year")
 	if err != nil {
 		t.Fatalf("query yearly intake: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestQueryLibraryStatsIncludesRequestedIntakeBucket(t *testing.T) {
 		t.Fatalf("seed statistics item: %v", err)
 	}
 
-	stats, err := queryLibraryStats(localQueryStore{db}, 10, 20, "month")
+	stats, err := queryLibraryStats(t.Context(), localQueryStore{db}, 10, 20, "month")
 	if err != nil {
 		t.Fatalf("query library stats: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestLibraryStatsReadsYearsFromFreeformDates(t *testing.T) {
 		json.RawMessage(`{"key":"H","data":{"key":"H","itemType":"book","date":"20210315","collections":["COL"]}}`),
 	})
 
-	stats, err := queryLibraryStats(db, 10, 3, "")
+	stats, err := queryLibraryStats(t.Context(), db, 10, 3, "")
 	if err != nil {
 		t.Fatalf("query library stats: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestLibraryStatsReadsYearsFromFreeformDates(t *testing.T) {
 		t.Fatalf("items_by_year = %+v, want %+v", stats.ItemsByYear, want)
 	}
 
-	total, minYear, maxYear, err := queryCollectionStatsSummary(db, "COL")
+	total, minYear, maxYear, err := queryCollectionStatsSummary(t.Context(), db, "COL")
 	if err != nil {
 		t.Fatalf("query collection stats: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestStatsVenuesTrimWhitespaceAndCountConferenceName(t *testing.T) {
 		json.RawMessage(`{"key":"D","data":{"key":"D","itemType":"conferencePaper","conferenceName":"NeurIPS","publisher":"Curran","collections":["COL"]}}`),
 	})
 
-	stats, err := queryLibraryStats(db, 10, 0, "")
+	stats, err := queryLibraryStats(t.Context(), db, 10, 0, "")
 	if err != nil {
 		t.Fatalf("query library stats: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestStatsVenuesTrimWhitespaceAndCountConferenceName(t *testing.T) {
 		t.Fatalf("library top_venues = %+v, want %+v", stats.TopVenues, want)
 	}
 
-	rows, err := queryCollectionTopVenues(db, "COL", 10)
+	rows, err := queryCollectionTopVenues(t.Context(), db, "COL", 10)
 	if err != nil {
 		t.Fatalf("query collection venues: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestStatsExcludeTrashedItemsAndAttachments(t *testing.T) {
 	})
 	trashInMirror(t, db.Store, "GONE", "PDF")
 
-	stats, err := queryLibraryStats(db, 10, 0, "year")
+	stats, err := queryLibraryStats(t.Context(), db, 10, 0, "year")
 	if err != nil {
 		t.Fatalf("query library stats: %v", err)
 	}
@@ -181,15 +181,15 @@ func TestStatsExcludeTrashedItemsAndAttachments(t *testing.T) {
 		t.Fatalf("library stats count trashed rows: %+v", stats)
 	}
 
-	total, minYear, maxYear, err := queryCollectionStatsSummary(db, "COL")
+	total, minYear, maxYear, err := queryCollectionStatsSummary(t.Context(), db, "COL")
 	if err != nil {
 		t.Fatalf("query collection stats: %v", err)
 	}
-	pdfs, err := queryCollectionPDFCount(db, "COL")
+	pdfs, err := queryCollectionPDFCount(t.Context(), db, "COL")
 	if err != nil {
 		t.Fatalf("query collection pdfs: %v", err)
 	}
-	venues, err := queryCollectionTopVenues(db, "COL", 0)
+	venues, err := queryCollectionTopVenues(t.Context(), db, "COL", 0)
 	if err != nil {
 		t.Fatalf("query collection venues: %v", err)
 	}

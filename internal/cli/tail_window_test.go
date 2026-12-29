@@ -69,6 +69,32 @@ func tailWindowClient(url string) *client.Client {
 	return c
 }
 
+func TestTailOverlappingPagesHoldCursor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Last-Modified-Version", "7")
+		w.Header().Set("Total-Results", "4")
+		switch {
+		case r.URL.Path == "/deleted":
+			_, _ = fmt.Fprint(w, `{"items":[]}`)
+		case r.URL.Query().Get("start") == "0":
+			_, _ = fmt.Fprint(w, `[{"key":"A"},{"key":"B"}]`)
+		default:
+			_, _ = fmt.Fprint(w, `[{"key":"B"},{"key":"C"}]`)
+		}
+	}))
+	defer srv.Close()
+	db := tailTestStore(t)
+	if err := db.SaveLibraryVersion("tail:items", srv.URL, 6); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	_, err := emitChangesWithHook(t.Context(), tailWindowClient(srv.URL), db, "items", "/items", DeliverSink{Scheme: "stdout"}, &out, nil)
+	cursor, cerr := db.GetLibraryVersion("tail:items", srv.URL)
+	if err == nil || out.Len() > 0 || cerr != nil || cursor != 6 {
+		t.Fatalf("overlap: err = %v, delivered %q, cursor = %d (%v); want no delivery and cursor 6", err, out.String(), cursor, cerr)
+	}
+}
+
 func constantVersion(v string) func(int, int) string {
 	return func(int, int) string { return v }
 }

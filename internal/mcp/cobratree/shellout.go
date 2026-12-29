@@ -59,9 +59,8 @@ func releaseMirroredSlot() {
 const maxMirroredErrorBytes = 4096
 
 // StateGuard snapshots process-global CLI state before mirrored command
-// execution and returns a function that restores it. The MCP package sets it
-// to avoid an import cycle with the CLI package.
-var StateGuard func() (restore func())
+// execution and returns a function that restores it.
+var StateGuard = cli.SnapshotGlobals
 
 // inProcessHandler runs a mirrored Cobra command in-process via the shared
 // runMirroredInProcess core, so the MCP server works without a companion zotio

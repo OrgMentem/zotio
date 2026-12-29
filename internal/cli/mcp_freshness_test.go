@@ -33,6 +33,33 @@ func TestFreshnessJSONUnsynced(t *testing.T) {
 	}
 }
 
+func TestFreshnessReportsUnreadableLibraryVersionInsteadOfAnAge(t *testing.T) {
+	seedMCPGraphStore(t)
+	lib := mustResolveMCPLibrary(t)
+	db, err := store.OpenWithContext(t.Context(), lib.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.DB().Exec(`UPDATE sync_state SET last_cursor='100', library_version='bad' WHERE resource_type='items'`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := lib.FreshnessJSON(t.Context())
+	var payload struct {
+		Synced    bool             `json:"synced"`
+		Resources []map[string]any `json:"resources"`
+	}
+	if err != nil || json.Unmarshal(got, &payload) != nil || payload.Synced {
+		t.Fatalf("freshness = %s, %v; want an unsynced mirror", got, err)
+	}
+	for _, resource := range payload.Resources {
+		if resource["resource"] == "items" && resource["error"] != nil && resource["age"] == nil {
+			return
+		}
+	}
+	t.Fatalf("missing items checkpoint error: %s", got)
+}
+
 func TestFreshnessJSONSurfacesSyncStateError(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

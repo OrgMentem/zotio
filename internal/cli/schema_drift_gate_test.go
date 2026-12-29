@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -128,6 +129,33 @@ func TestSchemaDriftFailOnDrift(t *testing.T) {
 	}
 }
 
+func TestSchemaDriftGateDoesNotDiscardAChangedItemTypeList(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "baseline.json")
+	url := gateSchemaServer(t, "100", []string{"title"}, nil)
+	if _, err := runSchemaDrift(t, url, path, true); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	live := versionedSchemaServer("100", []string{"book", "preprint"}, map[string]int{}, &mu)
+	defer live.Close()
+	out, err := runSchemaDrift(t, live.URL, path, true, "--fail-on-drift")
+	if ExitCode(err) != 11 || !bytes.Contains([]byte(out), []byte("preprint")) {
+		t.Fatalf("error = %v, output = %s; want exit 11 and the new item type", err, out)
+	}
+}
+
+func TestSchemaDriftLocalSourceDoesNotContactZotero(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected live request for %s", r.URL.Path)
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "baseline.json")
+	_, _, err := hsRunSchemaDrift(t, srv.URL, &rootFlags{dataSource: "local"}, "--baseline", path)
+	if ExitCode(err) != 2 {
+		t.Fatalf("--data-source local: %v, want exit 2", err)
+	}
+}
+
 func TestSchemaDriftFailOnDriftRefusesMissingBaseline(t *testing.T) {
 	url := gateSchemaServer(t, "100", []string{"title"}, []string{"title"})
 	for _, extra := range [][]string{nil, {"--update"}} {
@@ -138,6 +166,40 @@ func TestSchemaDriftFailOnDriftRefusesMissingBaseline(t *testing.T) {
 		}
 		if entries := hsDirEntries(t, dir); len(entries) != 0 {
 			t.Errorf("args %v: refusal wrote %v", extra, entries)
+		}
+	}
+}
+
+func TestSchemaDriftGateComparesTheSelectedLiveSchema(t *testing.T) {
+	baseline := filepath.Join(t.TempDir(), "baseline.json")
+	url := gateSchemaServer(t, "100", []string{"title"}, []string{"title"})
+	db := filepath.Join(t.TempDir(), "schema.db")
+	seedDeepSchemaCache(t, db, "100", map[string][]string{"book": {"title", "ISBN"}}, map[string][]string{"book": {"author"}})
+	if _, err := runSchemaDrift(t, url, baseline, true, "--deep", "--db", db); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runSchemaDrift(t, url, baseline, true, "--deep", "--fail-on-drift")
+	if ExitCode(err) != 11 || !bytes.Contains([]byte(out), []byte("ISBN")) {
+		t.Fatalf("error = %v, output = %s; want exit 11 for ISBN missing live", err, out)
+	}
+}
+
+func TestSchemaDriftGateRefusesIncompleteBaseline(t *testing.T) {
+	url := gateSchemaServer(t, "100", []string{"title"}, []string{"title"})
+	for _, body := range []string{
+		`{"schema_version":"100","item_types":["book"]}`,
+		`{"schema_version":"100","item_types":["book"],"item_fields":["title"],"creator_fields":["firstName"],"type_fields":{},"type_creators":{"book":["author"]}}`,
+	} {
+		path := filepath.Join(t.TempDir(), "baseline.json")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runSchemaDrift(t, url, path, true, "--deep", "--fail-on-drift", "--update")
+		if ExitCode(err) != 9 || out != "" {
+			t.Fatalf("error = %v, output = %s; want exit 9 and no comparison", err, out)
+		}
+		if after, err := os.ReadFile(path); err != nil || string(after) != body {
+			t.Fatalf("incomplete baseline changed: %s (%v)", after, err)
 		}
 	}
 }

@@ -5,6 +5,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -24,7 +25,7 @@ var olderThanDaysRe = regexp.MustCompile(`^(\d+)d$`)
 func parseOlderThan(raw string) (time.Duration, error) {
 	if m := olderThanDaysRe.FindStringSubmatch(raw); m != nil {
 		days, err := strconv.Atoi(m[1])
-		if err == nil && days > 0 {
+		if err == nil && days > 0 && days <= int(math.MaxInt64/(24*time.Hour)) {
 			return time.Duration(days) * 24 * time.Hour, nil
 		}
 	} else if d, err := time.ParseDuration(raw); err == nil && d > 0 {
@@ -118,9 +119,6 @@ does.`,
 			ops := make([]mutation.Op, 0, len(entries))
 			for _, entry := range sortTrashItems(entries) {
 				key := jsonStringField(entry, "key")
-				if key == "" {
-					continue
-				}
 				trashed, readable := itemTrashState(entry)
 				if desktop && readable && !trashed {
 					continue
@@ -141,6 +139,9 @@ does.`,
 					return preconditionErr(fmt.Errorf("Zotero did not say whether %s is in the trash, so nothing was deleted; check the item in Zotero", key))
 				}
 				version := trashEntryVersion(entry)
+				if version <= 0 && resolveMutationMode(flags).Apply {
+					return apiErr(fmt.Errorf("reading item version for %s: response did not include a version", key))
+				}
 				path := replacePathParam("/items/{itemKey}", "itemKey", key)
 				ops = append(ops, mutation.Op{
 					ID:              "items.trash.empty:" + key,

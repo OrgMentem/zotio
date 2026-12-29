@@ -63,7 +63,7 @@ func newItemsUnfiledCmd(flags *rootFlags) *cobra.Command {
 			defer rawDB.Close()
 			db := localQueryStore{rawDB}
 
-			rows, err := queryUnfiledItems(db, flagItemType, flagLimit)
+			rows, err := queryUnfiledItems(cmd.Context(), db, flagItemType, flagLimit)
 			if err != nil {
 				return fmt.Errorf("querying unfiled items: %w", err)
 			}
@@ -76,7 +76,7 @@ func newItemsUnfiledCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			prov := localProvenance(rawDB, "items", "local_only")
+			prov := localProvenanceContext(cmd.Context(), rawDB, "items", "local_only")
 			printProvenance(cmd, len(rows), prov)
 			return printMirrorRows(cmd, flags, data, prov)
 		},
@@ -90,11 +90,11 @@ func newItemsUnfiledCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func queryUnfiledItems(db localQueryStore, itemType string, limit int) ([]map[string]any, error) {
+func queryUnfiledItems(ctx context.Context, db localQueryStore, itemType string, limit int) ([]map[string]any, error) {
 	query := `
 SELECT
 	i.id AS key,
-	json_extract(i.data, '$.data.title') AS title,
+	COALESCE(json_extract(i.data, '$.data.title'), NULLIF(` + citationTextSQL(savedSearchTextFields["title"]) + `, '')) AS title,
 	json_extract(i.data, '$.data.itemType') AS item_type,
 	json_extract(i.data, '$.data.dateAdded') AS date_added
 FROM resources i
@@ -118,7 +118,7 @@ ORDER BY date_added DESC`
 LIMIT ?`
 		args = append(args, limit)
 	}
-	return db.QueryRaw(query, args...)
+	return db.QueryRawContext(ctx, query, args...)
 }
 
 type unfiledSuggestion struct {
@@ -168,12 +168,18 @@ func addUnfiledSuggestions(ctx context.Context, flags *rootFlags, db localQueryS
 	if len(rows) == 0 {
 		return nil
 	}
+	if limit == 0 {
+		for _, row := range rows {
+			row["suggestions"] = []unfiledSuggestion{}
+		}
+		return nil
+	}
 	// The similarity query loads each regular item once, excluding the trash mirror.
 	records, err := queryItemSimilarCandidates(ctx, db)
 	if err != nil {
 		return err
 	}
-	collections, err := db.QueryRaw(`
+	collections, err := db.QueryRawContext(ctx, `
 SELECT r.id AS key, COALESCE(json_extract(r.data, '$.data.name'), json_extract(r.data, '$.name'), '') AS name
 FROM resources r
 WHERE r.resource_type = 'collections'
@@ -192,39 +198,75 @@ ORDER BY r.id`)
 		key := sqlStringValue(collection["key"])
 		names[normalizeItemSimilarToken(key)] = collectionInfo{key, sqlStringValue(collection["name"])}
 	}
-	byKey := make(map[string]itemSimilarRecord, len(records))
-	filed := make([]itemSimilarRecord, 0, len(records))
+	byKey := make(map[string]int, len(rows))
+	// Only members sharing a signal can score above zero. Count every
+	// member for the mean, but do not scan the library for each inbox row.
+	byTag, byCreator, byVenue := map[string][]int{}, map[string][]int{}, map[string][]int{}
 	memberCounts := make(map[string]int, len(names))
 	// Each signal token maps to the collections its filed items occupy; a
 	// match's vote is split across them (see unfiledSplitJaccard).
 	tagSpread, creatorSpread, venueSpread := unfiledSpread{}, unfiledSpread{}, unfiledSpread{}
-	for _, rec := range records {
-		byKey[rec.Key] = rec
-		if len(rec.Collections) != 0 {
-			filed = append(filed, rec)
-			for key := range rec.Collections {
-				memberCounts[key]++
-				if _, exists := names[key]; !exists {
-					continue
-				}
-				for tag := range rec.Tags {
-					tagSpread.add(tag, key)
-				}
-				for creator := range rec.Creators {
-					creatorSpread.add(creator, key)
-				}
-				if rec.Venue != "" {
-					venueSpread.add(rec.Venue, key)
-				}
+	for i, rec := range records {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(rec.Collections) == 0 {
+			byKey[rec.Key] = i
+			continue
+		}
+		for tag := range rec.Tags {
+			byTag[tag] = append(byTag[tag], i)
+		}
+		for creator := range rec.Creators {
+			byCreator[creator] = append(byCreator[creator], i)
+		}
+		if rec.Venue != "" {
+			byVenue[rec.Venue] = append(byVenue[rec.Venue], i)
+		}
+		for key := range rec.Collections {
+			if _, exists := names[key]; !exists {
+				continue
+			}
+			memberCounts[key]++
+			for tag := range rec.Tags {
+				tagSpread.add(tag, key)
+			}
+			for creator := range rec.Creators {
+				creatorSpread.add(creator, key)
+			}
+			if rec.Venue != "" {
+				venueSpread.add(rec.Venue, key)
 			}
 		}
 	}
-	for _, row := range rows {
+	seen := make([]int, len(records))
+	var candidates []int
+	for rowIndex, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		suggestions := make([]unfiledSuggestion, 0)
-		source, found := byKey[sqlStringValue(row["key"])]
-		if found && limit > 0 {
+		if index, found := byKey[sqlStringValue(row["key"])]; found {
+			source := records[index]
+			candidates = candidates[:0]
+			add := func(indices []int) {
+				for _, i := range indices {
+					if seen[i] != rowIndex+1 {
+						seen[i] = rowIndex + 1
+						candidates = append(candidates, i)
+					}
+				}
+			}
+			for tag := range source.Tags {
+				add(byTag[tag])
+			}
+			for creator := range source.Creators {
+				add(byCreator[creator])
+			}
+			add(byVenue[source.Venue])
 			votes := make(map[string][]unfiledMemberMatch)
-			for _, rec := range filed {
+			for _, i := range candidates {
+				rec := records[i]
 				tags, sharedTags := unfiledSplitJaccard(source.Tags, rec.Tags, tagSpread)
 				people, sharedPeople := unfiledSplitJaccard(source.Creators, rec.Creators, creatorSpread)
 				venue := itemSimilarVenueScore(source, rec) / float64(max(1, len(venueSpread[rec.Venue])))
@@ -264,7 +306,8 @@ ORDER BY r.id`)
 						}
 					}
 				}
-				// The floor applies to the unrounded mean; rounding is display only.
+				// Apply the floor to the unrounded mean, then rank by the
+				// displayed score with the collection key breaking ties.
 				mean := sum / float64(count)
 				score := math.Round(mean*100) / 100
 				if mean > 0 && mean >= minScore {
@@ -311,16 +354,20 @@ func unfiledSplitJaccard(source, candidate map[string]string, spread unfiledSpre
 		return 0, nil
 	}
 	shared := make([]string, 0)
-	evidence := 0.0
-	for key, display := range source {
-		if _, ok := candidate[key]; !ok {
-			continue
+	for key := range source {
+		if _, ok := candidate[key]; ok {
+			shared = append(shared, key)
 		}
-		shared = append(shared, display)
-		evidence += 1 / float64(max(1, len(spread[key])))
 	}
 	if len(shared) == 0 {
 		return 0, nil
+	}
+	// Add fractional votes in a stable order before comparing unrounded scores.
+	sort.Strings(shared)
+	evidence := 0.0
+	for i, key := range shared {
+		evidence += 1 / float64(max(1, len(spread[key])))
+		shared[i] = source[key]
 	}
 	sort.Strings(shared)
 	return evidence / float64(len(source)+len(candidate)-len(shared)), shared

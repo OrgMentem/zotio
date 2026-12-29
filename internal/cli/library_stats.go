@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -91,7 +92,7 @@ func newLibraryStatsCmd(flags *rootFlags) *cobra.Command {
 			}
 			db := localQueryStore{rawDB}
 
-			stats, err := queryLibraryStats(db, flagTop, flagYears, addedBy)
+			stats, err := queryLibraryStats(cmd.Context(), db, flagTop, flagYears, addedBy)
 			if err != nil {
 				return fmt.Errorf("querying library statistics: %w", err)
 			}
@@ -115,24 +116,24 @@ func newLibraryStatsCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func queryLibraryStats(db localQueryStore, top, years int, addedBy string) (libraryStats, error) {
-	itemsByType, err := queryLibraryItemsByType(db)
+func queryLibraryStats(ctx context.Context, db localQueryStore, top, years int, addedBy string) (libraryStats, error) {
+	itemsByType, err := queryLibraryItemsByType(ctx, db)
 	if err != nil {
 		return libraryStats{}, err
 	}
-	itemsByYear, err := queryLibraryItemsByYear(db, years)
+	itemsByYear, err := queryLibraryItemsByYear(ctx, db, years)
 	if err != nil {
 		return libraryStats{}, err
 	}
-	itemsAdded, err := queryLibraryItemsAdded(db, addedBy)
+	itemsAdded, err := queryLibraryItemsAdded(ctx, db, addedBy)
 	if err != nil {
 		return libraryStats{}, err
 	}
-	topVenues, err := queryLibraryTopVenues(db, top)
+	topVenues, err := queryLibraryTopVenues(ctx, db, top)
 	if err != nil {
 		return libraryStats{}, err
 	}
-	pdfCoverage, err := queryLibraryPDFCoverage(db)
+	pdfCoverage, err := queryLibraryPDFCoverage(ctx, db)
 	if err != nil {
 		return libraryStats{}, err
 	}
@@ -146,11 +147,11 @@ func queryLibraryStats(db localQueryStore, top, years int, addedBy string) (libr
 	}, nil
 }
 
-func queryLibraryItemsByType(db localQueryStore) ([]libraryTypeCount, error) {
-	rows, err := db.QueryRaw(`
+func queryLibraryItemsByType(ctx context.Context, db localQueryStore) ([]libraryTypeCount, error) {
+	rows, err := db.QueryRawContext(ctx, `
 SELECT json_extract(data,'$.data.itemType') AS item_type, COUNT(*) AS count
 FROM resources WHERE resource_type='items'
-	AND ` + liveTopLevelItemsPredicate + `
+	AND `+liveTopLevelItemsPredicate+`
 GROUP BY item_type ORDER BY count DESC`)
 	if err != nil {
 		return nil, err
@@ -181,8 +182,8 @@ var leadingYearPattern = regexp.MustCompile(`^[12][0-9]{3}`)
 // venues` reads it: meta.parsedDate, else data.date, as the year the text
 // starts with, else through yearFromDate. An item with no year counts in total
 // only.
-func queryItemYearCounts(db localQueryStore, where string, args ...any) (total int, byYear map[string]int, err error) {
-	rows, err := db.QueryRaw(`
+func queryItemYearCounts(ctx context.Context, db localQueryStore, where string, args ...any) (total int, byYear map[string]int, err error) {
+	rows, err := db.QueryRawContext(ctx, `
 SELECT
 	COALESCE(NULLIF(json_extract(data,'$.meta.parsedDate'),''), json_extract(data,'$.data.date'),'') AS raw_date,
 	COUNT(*) AS count
@@ -211,8 +212,8 @@ GROUP BY raw_date`, args...)
 }
 
 // queryLibraryItemsByYear returns the newest years first; years caps how many.
-func queryLibraryItemsByYear(db localQueryStore, years int) ([]libraryYearCount, error) {
-	_, byYear, err := queryItemYearCounts(db, liveTopLevelItemsPredicate)
+func queryLibraryItemsByYear(ctx context.Context, db localQueryStore, years int) ([]libraryYearCount, error) {
+	_, byYear, err := queryItemYearCounts(ctx, db, liveTopLevelItemsPredicate)
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +228,7 @@ func queryLibraryItemsByYear(db localQueryStore, years int) ([]libraryYearCount,
 	return out, nil
 }
 
-func queryLibraryItemsAdded(db localQueryStore, addedBy string) ([]libraryAddedCount, error) {
+func queryLibraryItemsAdded(ctx context.Context, db localQueryStore, addedBy string) ([]libraryAddedCount, error) {
 	if addedBy == "" {
 		return nil, nil
 	}
@@ -241,13 +242,13 @@ func queryLibraryItemsAdded(db localQueryStore, addedBy string) ([]libraryAddedC
 	default:
 		return nil, fmt.Errorf("unsupported item-intake bucket %q", addedBy)
 	}
-	rows, err := db.QueryRaw(`
-SELECT ` + periodExpression + ` AS period, COUNT(*) AS count
+	rows, err := db.QueryRawContext(ctx, `
+SELECT `+periodExpression+` AS period, COUNT(*) AS count
 FROM resources
 WHERE resource_type='items'
-	AND ` + liveTopLevelItemsPredicate + `
-	AND LENGTH(` + dateAddedExpression + `) = 20
-	AND strftime('%Y-%m-%dT%H:%M:%SZ', ` + dateAddedExpression + `) = ` + dateAddedExpression + `
+	AND `+liveTopLevelItemsPredicate+`
+	AND LENGTH(`+dateAddedExpression+`) = 20
+	AND strftime('%Y-%m-%dT%H:%M:%SZ', `+dateAddedExpression+`) = `+dateAddedExpression+`
 GROUP BY period
 ORDER BY period DESC`)
 	if err != nil {
@@ -263,8 +264,8 @@ ORDER BY period DESC`)
 	return out, nil
 }
 
-func queryLibraryTopVenues(db localQueryStore, top int) ([]libraryVenueCount, error) {
-	rows, err := db.QueryRaw(`
+func queryLibraryTopVenues(ctx context.Context, db localQueryStore, top int) ([]libraryVenueCount, error) {
+	rows, err := db.QueryRawContext(ctx, `
 SELECT
 	`+itemVenueSQL+` AS venue,
 	COUNT(*) AS count
@@ -308,8 +309,8 @@ WHERE i.resource_type='items'
 		'journalArticle','book','bookSection','conferencePaper','report','thesis','preprint','manuscript','document'
 	)`
 
-func queryLibraryPDFCoverage(db localQueryStore) (libraryPDFCoverage, error) {
-	rows, err := db.QueryRaw(libraryPDFCoverageSQL)
+func queryLibraryPDFCoverage(ctx context.Context, db localQueryStore) (libraryPDFCoverage, error) {
+	rows, err := db.QueryRawContext(ctx, libraryPDFCoverageSQL)
 	if err != nil {
 		return libraryPDFCoverage{}, err
 	}

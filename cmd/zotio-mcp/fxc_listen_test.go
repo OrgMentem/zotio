@@ -7,6 +7,24 @@ import (
 	"testing"
 )
 
+func TestEphemeralListenersPublishSeparateTokens(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("ZOTERO_STATE_DIR", stateDir)
+	for _, addr := range []string{"127.0.0.1:0", "127.0.0.1:00"} {
+		token := "token-" + addr
+		var log bytes.Buffer
+		listener, err := listenMCPHTTP(&log, addr, token, "generated", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		path := filepath.Join(stateDir, "mcp-http-token-"+strings.ReplaceAll(listener.Addr().String(), ":", "_"))
+		if got, _, _, err := resolveMCPAuthToken("", path, false); err != nil || got != token || !strings.Contains(log.String(), path) {
+			t.Fatalf("token for %s = %q, %v; log=%s", listener.Addr(), got, err, log.String())
+		}
+	}
+}
+
 // The generated token file is named by the bind address. A second server that
 // cannot bind that address must exit without replacing the live server's token,
 // or every client of the running server loses its credential.

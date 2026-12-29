@@ -385,7 +385,7 @@ func outboundHostIsPrivate(host string) bool {
 // deliverWebhookSpool posts the spooled output as a streamed,
 // length-delimited body without reading it back into memory.
 func deliverWebhookSpool(ctx context.Context, url string, spool *deliverSpool, compact bool) error {
-	body, err := spool.reader()
+	body, err := spool.reader(ctx)
 	if err != nil {
 		return err
 	}

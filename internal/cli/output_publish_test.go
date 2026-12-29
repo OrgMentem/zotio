@@ -96,6 +96,25 @@ func TestWithAtomicOutputFileFailureKeepsPreviousArtifact(t *testing.T) {
 	}
 }
 
+func TestWithAtomicOutputFileProducerPanicDiscardsPartialFile(t *testing.T) {
+	dir, target := tempTargets(t)
+	defer func() {
+		if got := recover(); got != "producer stopped" {
+			t.Fatalf("panic = %v, want producer stopped", got)
+		}
+		if n := countLeftoverTemps(t, dir); n != 0 {
+			t.Errorf("producer panic left %d temporary files", n)
+		}
+		if _, err := os.Stat(target); !os.IsNotExist(err) {
+			t.Errorf("target after producer panic: %v", err)
+		}
+	}()
+	_ = withAtomicOutputFile(target, 0o600, func(w io.Writer) error {
+		_, _ = io.WriteString(w, "unfinished")
+		panic("producer stopped")
+	})
+}
+
 func TestWithAtomicOutputFileFailureLeavesNoFileWhenTargetIsNew(t *testing.T) {
 	dir, target := tempTargets(t)
 	sentinel := errors.New("boom")
@@ -184,6 +203,26 @@ func TestWithAtomicOutputFileRefusesNonRegularTargets(t *testing.T) {
 		}
 		if got, _ := os.ReadFile(referent); string(got) != "referent" {
 			t.Fatalf("referent was modified: %q", got)
+		}
+	})
+
+	t.Run("symlink created during export", func(t *testing.T) {
+		target := filepath.Join(dir, "late-link")
+		err := withAtomicOutputFile(target, 0o600, func(w io.Writer) error {
+			if err := os.Symlink("other.jsonl", target); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			_, err := io.WriteString(w, "result")
+			return err
+		})
+		if err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("error = %v, want symlink refusal", err)
+		}
+		if dest, err := os.Readlink(target); err != nil || dest != "other.jsonl" {
+			t.Fatalf("link = %q, %v; want original link", dest, err)
+		}
+		if n := countLeftoverTemps(t, dir); n != 0 {
+			t.Errorf("left %d temporary files", n)
 		}
 	})
 

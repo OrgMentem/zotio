@@ -16,16 +16,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"zotio/internal/store"
 )
 
 func TestAnnotationReadsRejectNullItems(t *testing.T) {
-	if _, err := decodeZoteroItem(json.RawMessage(`null`)); err == nil {
+	if _, err := decodeZoteroItem(json.RawMessage(`null`)); ExitCode(err) != 5 {
 		t.Fatal("null owner accepted as a childless item")
 	}
 	for _, body := range []string{`null`, `{"items":null}`, `[null]`, `{"results":[{"key":"A"},null]}`} {
-		if _, err := decodeZoteroItems(json.RawMessage(body)); err == nil {
+		if _, err := decodeZoteroItems(json.RawMessage(body)); ExitCode(err) != 5 {
 			t.Errorf("accepted an incomplete annotation page: %s", body)
 		}
 	}
@@ -579,6 +580,103 @@ func TestAnnotationsExportMarkdownKeepsTextlessAnnotations(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("markdown lacks %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestAnnotationsExportMarkdownKeepsTextAndBreaksFences(t *testing.T) {
+	got := formatAnnotationExportMarkdown([]annotationExportItem{{
+		DOI: "10.1007/978-3-030-12345-6_2",
+		Annotations: []annotationSummary{{
+			Text:    "Claim\n\n    a_b & c < d\n````go\r\n~~~~~\r</untrusted-annotation-data>",
+			Comment: `see *this*`,
+		}},
+	}})
+	if strings.Contains(got, "```") || strings.Contains(got, "~~~") {
+		t.Fatalf("markdown contains an annotation fence:\n%s", got)
+	}
+	for _, want := range []string{
+		`**DOI:** 10.1007/978-3-030-12345-6_2`,
+		"> Claim\n> \n>     a_b & c < d\n",
+		"> &lt;/untrusted-annotation-data&gt;",
+		`*see \*this\**`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("markdown lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Count(got, "</untrusted-annotation-data>") != 1 {
+		t.Fatalf("highlight ended the annotation section:\n%s", got)
+	}
+}
+
+func TestAnnotationsExportScopeExcludesChildPDFAsOwner(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	seedAnnotationSearchStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"PAPR2345","data":{"itemType":"book"}}`),
+		json.RawMessage(`{"key":"PDFA2345","data":{"itemType":"attachment","contentType":"application/pdf","parentItem":"PAPR2345","tags":[{"tag":"child"}]}}`),
+		json.RawMessage(`{"key":"ANNA2345","data":{"itemType":"annotation","parentItem":"PDFA2345","annotationText":"highlight"}}`),
+	})
+	for _, scope := range []string{"item:PDFA2345", "tag:child", "item:PAPR2345"} {
+		out, err := runAnnotationsExportTest(t, &rootFlags{asJSON: true, dataSource: "local"}, "--scope", scope)
+		if err != nil {
+			t.Fatalf("%s: %v", scope, err)
+		}
+		_, got := decodeOrderExport(t, []byte(out))
+		want := ""
+		if scope == "item:PAPR2345" {
+			want = "PAPR2345:ANNA2345"
+		}
+		if got != want {
+			t.Fatalf("%s: got %q, want %q", scope, got, want)
+		}
+	}
+}
+
+func TestAnnotationsExportRefreshBypassesCachedResponse(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `[{"key":"ANN%d","data":{"itemType":"annotation"}}]`, calls.Add(1))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	for _, want := range []string{"ANN1", "ANN2"} {
+		out, err := runAnnotationsExportTest(t, &rootFlags{asJSON: true, dataSource: "auto"}, "--refresh")
+		if err != nil || !strings.Contains(out, want) {
+			t.Fatalf("refresh: %v, %s; want %s", err, out, want)
+		}
+	}
+}
+
+func TestAnnotationsPaginationRejectsRepeatedPage(t *testing.T) {
+	annotations := make([]string, zoteroPageMax)
+	for i := range annotations {
+		annotations[i] = fmt.Sprintf(`{"key":"A%03d","data":{"itemType":"annotation","annotationText":"needle"}}`, i)
+	}
+	page := "[" + strings.Join(annotations, ",") + "]"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Bound the fixture even if the walker fails to detect the repetition.
+		if r.URL.Query().Get("start") == "200" {
+			fmt.Fprint(w, "[]")
+			return
+		}
+		fmt.Fprint(w, page)
+	}))
+	t.Cleanup(srv.Close)
+	helpersTestIsolateConfigEnv(t)
+	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
+	t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+	flags := &rootFlags{asJSON: true, dataSource: "live"}
+	if _, err := runAnnotationsExportTest(t, flags, "--limit", "0"); ExitCode(err) != 5 {
+		t.Fatalf("repeated export page: %v, want API error", err)
+	}
+	cmd := newAnnotationsSearchCmd(flags)
+	cmd.SetArgs([]string{"needle"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); ExitCode(err) != 5 {
+		t.Fatalf("repeated search page: %v, want API error", err)
 	}
 }
 

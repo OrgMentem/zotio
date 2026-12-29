@@ -39,6 +39,7 @@ type preprintCheckFixProposal struct {
 	Year    int            `json:"year,omitempty"`
 	Fields  map[string]any `json:"fields"`
 	match   crossrefMatch
+	arxivID string
 	version any
 	// landed is what apply actually wrote, derived from the live item. The
 	// mirror replays it instead of the planned Fields, whose Extra came from
@@ -64,10 +65,6 @@ func newItemsPreprintCheckFixCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Detection reads must execute even under --dry-run, which only previews the
-			// write (same convention as items new's /items/new fetch); otherwise the
-			// client prints the GET instead of running it and the plan can never be built.
-			readClient.DryRun = false
 
 			var writeClient apiMutator
 			ops, skipped, err := buildPreprintCheckFixOps(cmd, flags, readClient, func() apiMutator { return writeClient }, flagLimit)
@@ -118,10 +115,10 @@ func buildPreprintCheckFixOps(cmd *cobra.Command, flags *rootFlags, readClient z
 		lookups++
 
 		match, found, err := lookupCrossrefArxiv(cmd.Context(), httpClient, arxivID)
+		if ctxErr := cmd.Context().Err(); ctxErr != nil {
+			return nil, nil, ctxErr
+		}
 		if err != nil {
-			if cmd.Context().Err() != nil {
-				return nil, nil, err
-			}
 			skipped = append(skipped, preprintCheckFixSkip{Key: key, Title: title, Category: "preprint_check_fix", Reason: preprintFixLookupFailed, Error: err.Error()})
 			continue
 		}
@@ -145,7 +142,7 @@ func buildPreprintCheckFixOps(cmd *cobra.Command, flags *rootFlags, readClient z
 func preprintCheckFixProposalForItem(item map[string]any, match crossrefMatch) (preprintCheckFixProposal, preprintCheckFixSkip, bool) {
 	key := zoteroString(item, "key")
 	title := zoteroString(item, "title")
-	fields, ok := preprintCheckFixFields(zoteroData(item), zoteroString(item, "extra"), match)
+	fields, ok := preprintCheckFixFields(zoteroData(item), jsonStringFieldFromMap(item, "extra"), match)
 	if !ok {
 		return preprintCheckFixProposal{}, preprintCheckFixSkip{Key: key, Title: title, Category: "preprint_check_fix", Reason: "doi_conflict"}, false
 	}
@@ -157,6 +154,7 @@ func preprintCheckFixProposalForItem(item map[string]any, match crossrefMatch) (
 		Year:    match.Year,
 		Fields:  fields,
 		match:   match,
+		arxivID: ownArxivID(item),
 		version: preprintCheckItemVersion(item),
 	}, preprintCheckFixSkip{}, true
 }
@@ -174,8 +172,13 @@ func preprintCheckFixFields(data map[string]any, extra string, match crossrefMat
 	fields = map[string]any{}
 	if _, supportsDOI := data["DOI"]; supportsDOI {
 		currentDOI := normalizeDOI(stringFromMap(data, "DOI"))
-		if currentDOI != "" && !isArxivSelfDOI(currentDOI) {
-			return nil, false
+		if currentDOI != "" {
+			// A URL or Extra can still name the original paper when the
+			// DOI now identifies another. Check both at plan and apply.
+			id := normalizeFindArxivID(arxivPaperID(arxivIDFromSelfDOI(currentDOI)))
+			if !isArxivSelfDOI(currentDOI) || (id != "" && !strings.EqualFold(id, ownArxivID(data))) {
+				return nil, false
+			}
 		}
 		fields["DOI"] = match.DOI
 	}
@@ -189,9 +192,8 @@ func appendPreprintCheckFixProvenance(existing string, match crossrefMatch) stri
 		return existing
 	}
 	line := fmt.Sprintf("zotio preprint-check: published as doi:%s%s on %s", match.DOI, preprintCheckPublicationSuffix(match), time.Now().UTC().Format("2006-01-02"))
-	existing = strings.TrimRight(existing, "\n")
-	if existing == "" {
-		return line
+	if existing == "" || strings.HasSuffix(existing, "\n") {
+		return existing + line
 	}
 	return existing + "\n" + line
 }
@@ -311,6 +313,24 @@ func applyPreprintCheckFixProposal(ctx context.Context, c apiMutator, proposal *
 	if watchPreprintRemediated(liveData, watchPreprintEntry{DOI: proposal.match.DOI}) {
 		return "no_op", map[string]any{"reason": "already_fixed"}, nil
 	}
+	liveID := ownArxivID(liveData)
+	if liveID == "" && proposal.arxivID != "" {
+		self := arxivIDFromSelfDOI(normalizeDOI(stringFromMap(liveData, "DOI")))
+		liveID = normalizeFindArxivID(arxivPaperID(self))
+		if strings.EqualFold(liveID, proposal.arxivID) {
+			// Replacing the only copy would lose the original paper's ID.
+			liveData["extra"] = "arXiv: " + proposal.arxivID + "\n" + stringFromMap(liveData, "extra")
+		}
+	}
+	if liveID == "" && strings.EqualFold(stringFromMap(liveData, "repository"), "arXiv") {
+		liveID = normalizeFindArxivID(stringFromMap(liveData, "archiveID"))
+	}
+	if liveID != "" && proposal.arxivID != "" && !strings.EqualFold(liveID, proposal.arxivID) {
+		return "skipped", map[string]any{
+			"reason":  "arxiv_id_changed",
+			"message": "the write-plane item names another arXiv paper; left unchanged",
+		}, nil
+	}
 	fields, ok := preprintCheckFixFields(liveData, stringFromMap(liveData, "extra"), proposal.match)
 	if !ok {
 		return "skipped", map[string]any{
@@ -345,16 +365,6 @@ func renderPreprintCheckFixMutation(cmd *cobra.Command, flags *rootFlags, env mu
 		journal["skipped"] = skipped
 		env.Journal = journal
 	}
-	if err := renderMutation(cmd, flags, env, nil); err != nil {
-		return err
-	}
-	out := cmd.OutOrStdout()
-	if len(skipped) > 0 && (flags == nil || !flags.asJSON) && isTerminal(out) {
-		fmt.Fprintln(out, "Skips:")
-		for _, skip := range skipped {
-			fmt.Fprintf(out, "- %s %s (%s)\n", skip.Key, sanitizeForTerminal(skip.Title), skip.Reason)
-		}
-	}
 	if runErr == nil {
 		failed := 0
 		for _, skip := range skipped {
@@ -364,6 +374,18 @@ func renderPreprintCheckFixMutation(cmd *cobra.Command, flags *rootFlags, env mu
 		}
 		if failed > 0 {
 			runErr = degradedErr(fmt.Errorf("items preprint-check fix: %d lookup(s) failed; plan incomplete", failed))
+			env.OK = false
+			env.Error = &mutation.Error{Code: "preprint_lookup_failed", Message: runErr.Error()}
+		}
+	}
+	if err := renderMutation(cmd, flags, env, nil); err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	if len(skipped) > 0 && (flags == nil || !flags.asJSON && !flags.quiet) && isTerminal(out) {
+		fmt.Fprintln(out, "Skips:")
+		for _, skip := range skipped {
+			fmt.Fprintf(out, "- %s %s (%s)\n", skip.Key, sanitizeForTerminal(skip.Title), skip.Reason)
 		}
 	}
 	return markRendered(runErr)

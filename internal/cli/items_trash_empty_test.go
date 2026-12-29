@@ -16,6 +16,55 @@ import (
 	"zotio/internal/store"
 )
 
+func TestTrashEmptyRejectsOverflowingAge(t *testing.T) {
+	p := newMultiPlane(t, trashEmptyFixture())
+	cmd := newItemsTrashEmptyCmd(&rootFlags{asJSON: true, yes: true, allowDestructive: true, maxChanges: -1})
+	_, err := runKeyed(t, cmd, "", "--older-than", "106752d")
+	if err == nil || ExitCode(err) != 2 || p.reads != 0 || p.writeCount() != 0 {
+		t.Fatalf("err=%v reads=%d writes=%d; an overflowing age must not select the entire trash", err, p.reads, p.writeCount())
+	}
+}
+
+func TestTrashEmptyRefusesIncompleteSelectionBeforeDeleting(t *testing.T) {
+	rows := make([]map[string]any, zoteroPageMax)
+	for i := range rows {
+		rows[i] = map[string]any{"key": itemsCreateWebTestKey(i), "version": 1, "meta": map[string]int{"numChildren": 0}}
+	}
+	for _, tc := range []struct {
+		name, total string
+		page        []map[string]any
+	}{
+		{"repeated page", "", rows},
+		{"early end", "3", rows[:2]},
+		// With no dates or parent links the keys decide deletion order.
+		// ITEMK222 must come before the unguarded item.
+		{"missing version", "", []map[string]any{rows[0], {"key": "ZZZZAB23", "meta": map[string]int{"numChildren": 0}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			helpersTestIsolateConfigEnv(t)
+			var deletes atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					deletes.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				if tc.total != "" {
+					w.Header().Set("Total-Results", tc.total)
+				}
+				_ = json.NewEncoder(w).Encode(tc.page)
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+			cmd := newItemsTrashEmptyCmd(&rootFlags{asJSON: true, yes: true, allowDestructive: true, maxChanges: -1})
+			_, err := runKeyed(t, cmd, "")
+			if err == nil || deletes.Load() != 0 {
+				t.Fatalf("err=%v DELETEs=%d, want refusal before the first delete", err, deletes.Load())
+			}
+		})
+	}
+}
+
 func TestItemsTrashEmptyJournalsUnresolvedDelete(t *testing.T) {
 	const key = "TRASH001"
 	helpersTestIsolateConfigEnv(t)

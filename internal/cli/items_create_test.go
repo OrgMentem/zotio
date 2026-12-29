@@ -85,6 +85,101 @@ func TestItemsCreateWithoutBodyIsUsageErrorAndSendsNothing(t *testing.T) {
 	}
 }
 
+func TestCreateReplaysLegacyTokensForPaddedTags(t *testing.T) {
+	const input = `{"itemType":"book","title":"T","tags":[" x ",{"tag":" y "}]}`
+	for _, command := range []string{"items new", "items create"} {
+		t.Run(command, func(t *testing.T) {
+			s := newTokenServer(t)
+			s.reply = acceptAll
+			cmd := newItemsCreateCmd(refusedCreateFlags())
+			args := []string{"--stdin"}
+			token := writeToken("zotio.items.create", "", `[{"itemType":"book","tags":[" x ",{"tag":"y"}],"title":"T"}]`)
+			if command == "items new" {
+				cmd = newItemsNewCmd(refusedCreateFlags())
+				args = append(args, "--item-type", "book")
+				token = writeToken("item.create", "", `{"creators":[],"itemType":"book","tags":[" x ",{"tag":" y "}],"title":"T"}`)
+			}
+			s.spent[token] = true // The previous version committed but lost the response.
+			env, err := runKeyed(t, cmd, input, args...)
+			if err == nil || env.Result == nil || env.Result.Summary.Conflicts != 1 || env.Result.Summary.Applied != 0 {
+				t.Fatalf("err=%v result=%+v; retry must not create a second item", err, env.Result)
+			}
+		})
+	}
+}
+
+func TestItemsCreateRefusesTwoRequestBodies(t *testing.T) {
+	s := newTokenServer(t)
+	_, err := runKeyed(t, newItemsCreateCmd(refusedCreateFlags()), `{"itemType":"book","title":"two"}`, "--stdin", "--items", `{"itemType":"book","title":"one"}`)
+	if err == nil || ExitCode(err) != 2 || len(s.tokens) != 0 {
+		t.Fatalf("err=%v posts=%d, want usage refusal without a create", err, len(s.tokens))
+	}
+}
+
+func TestItemsCreateKeepsOnlyConfirmedReceiptKeys(t *testing.T) {
+	for name, body := range map[string]string{
+		"contradiction":     `{"success":{"0":"NEWKEY22","1":"NEWKEY23"},"successful":{"1":{"key":"OTHERKEY"}}}`,
+		"malformed sibling": `{"success":{"0":"NEWKEY22","1":5}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTokenServer(t)
+			s.reply = func(int) (int, string) { return http.StatusOK, body }
+			env, err := runItemsCreateBook(t)
+			if err == nil || env.Result == nil || len(env.Result.Items) != 2 {
+				t.Fatalf("err=%v envelope=%+v", err, env)
+			}
+			first, second := env.Result.Items[0], env.Result.Items[1]
+			reason, _ := second.Reason.(map[string]any)
+			if first.Key != "NEWKEY22" || first.Status != "applied" || second.Status != "conflict" || reason["outcome"] != "unknown" {
+				t.Fatalf("wrong attribution: %+v", env.Result)
+			}
+		})
+	}
+}
+
+func TestItemsCreateRefusesNoncanonicalFailureIndex(t *testing.T) {
+	s := newTokenServer(t)
+	s.reply = func(int) (int, string) {
+		return http.StatusOK, `{"failed":{"00":{"code":400,"message":"bad input"}},"success":{"1":"NEWKEY23"}}`
+	}
+	env, err := runItemsCreateBook(t)
+	if err == nil || env.Result == nil || env.Result.Summary.Applied != 0 || env.Result.Summary.Conflicts != 2 {
+		t.Fatalf("err=%v result=%+v; malformed indices cannot prove an undo target", err, env.Result)
+	}
+}
+
+func TestItemsCreateRefusesMalformedConnectorCollections(t *testing.T) {
+	isolateItemsCreateConnectorEnv(t)
+	flags := &rootFlags{asJSON: true, via: "connector", maxChanges: -1}
+	for _, input := range []string{`{"itemType":"book","collections":"ABCD2345"}`, `{"itemType":"book","collections":[{}]}`} {
+		_, err := runKeyed(t, newItemsCreateCmd(flags), input, "--stdin")
+		if err == nil || ExitCode(err) != 2 || !strings.Contains(err.Error(), "collections") {
+			t.Fatalf("input=%s: err=%v, want a refusal rather than an unfiled create", input, err)
+		}
+	}
+}
+
+func TestItemsCreateKeyedMismatchRetainsUnknownWriteEvidence(t *testing.T) {
+	for name, body := range map[string]string{
+		"failure":   `{"failed":{"0":{"key":"OTHERK23","code":412}}}`,
+		"unchanged": `{"unchanged":{"0":"OTHERK23"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTokenServer(t)
+			s.reply = func(int) (int, string) { return http.StatusOK, body }
+			env, err := runKeyed(t, newItemsCreateCmd(refusedCreateFlags()), `{"itemType":"book","key":"ABCD2345"}`, "--stdin")
+			if err == nil || env.Result == nil || len(env.Result.Items) != 1 {
+				t.Fatalf("err=%v result=%+v", err, env.Result)
+			}
+			item := env.Result.Items[0]
+			reason, _ := item.Reason.(map[string]any)
+			if item.Key != "ABCD2345" || reason["outcome"] != "unknown" || reason["committed"] != true {
+				t.Fatalf("a different key cannot prove this item already existed: %+v", item)
+			}
+		})
+	}
+}
+
 func TestItemsCreateConnectorDryRunDoesNotWrite(t *testing.T) {
 	oldPing := connectorPing
 	defer func() { connectorPing = oldPing }()
@@ -926,7 +1021,7 @@ func TestItemsCreateConnectorBatchSaveItemsErrorIsReconciled(t *testing.T) {
 					if item.Status != "conflict" {
 						t.Fatalf("item %d status = %q, want conflict for an unconfirmed write, not failed", i, item.Status)
 					}
-					if reason["via"] != "connector" || reason["committed"] != true {
+					if reason["via"] != "connector" || reason["committed"] != true || reason["outcome"] != "unknown" {
 						t.Fatalf("item %d reason = %+v, want committed connector evidence", i, reason)
 					}
 					if reason["session"] != fixture.saveSession {
@@ -1616,10 +1711,11 @@ func TestConnectorCreateAmbiguousRecovery(t *testing.T) {
 		via:        "connector",
 		timeout:    time.Second,
 	}
-	res, err := routeCreateItemVia(context.Background(), flags, "connector", nil, map[string]any{
-		"title":    "Ambiguous",
-		"itemType": "journalArticle",
-	}, "", false)
+	item := map[string]any{"title": "Ambiguous", "itemType": "journalArticle"}
+	res, err := routeCreateItemVia(context.Background(), flags, "connector", nil, item, "", false)
+	if _, leaked := item["id"]; leaked {
+		t.Fatalf("connector correlation ID leaked into the recorded item: %v", item)
+	}
 	if err == nil {
 		t.Fatal("routeCreateItemVia succeeded, want ambiguous recovery error")
 	}

@@ -17,6 +17,33 @@ import (
 	"zotio/internal/config"
 )
 
+func TestTailAdvancesOnlyThroughLaggingDeletionFeed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/deleted" {
+			w.Header().Set("Last-Modified-Version", "7")
+			_, _ = fmt.Fprint(w, `{"tags":["   "]}`)
+			return
+		}
+		w.Header().Set("Last-Modified-Version", "8")
+		_, _ = fmt.Fprint(w, `[]`)
+	}))
+	defer srv.Close()
+	db := tailTestStore(t)
+	if err := db.SaveLibraryVersion("tail:tags", srv.URL, 6); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if _, err := emitChangesWithHook(t.Context(), tailTestClient(srv.URL), db, "tags", "/tags", DeliverSink{Scheme: "stdout"}, &out, nil); err != nil {
+		t.Fatal(err)
+	}
+	if events := ndjsonEvents(t, out.String()); len(events) != 1 || events[0]["event"] != "delete" || events[0]["key"] != "   " {
+		t.Fatalf("events = %v; want the literal three-space tag deleted", events)
+	}
+	if cursor, err := db.GetLibraryVersion("tail:tags", srv.URL); err != nil || cursor != 7 {
+		t.Fatalf("cursor = %d, %v; want the feed's version 7, not the listing's 8", cursor, err)
+	}
+}
+
 func TestRtwTailTagIdentityReachesNDJSONAndTrigger(t *testing.T) {
 	for _, deleted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("deleted=%t", deleted), func(t *testing.T) {

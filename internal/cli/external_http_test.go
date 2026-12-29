@@ -322,7 +322,7 @@ func TestDeliverWebhookRevalidatesHostAtDialTime(t *testing.T) {
 
 func TestPostFeedbackRevalidatesHostAtDialTime(t *testing.T) {
 	calls, port, accepted := stubRebindingResolver(t)
-	err := postFeedback("https://feedback-rebind.example.test:"+port+"/hook", FeedbackEntry{Text: "hello"})
+	err := postFeedback(t.Context(), "https://feedback-rebind.example.test:"+port+"/hook", FeedbackEntry{Text: "hello"})
 	assertRebindingRefused(t, "postFeedback", err, calls, accepted)
 }
 

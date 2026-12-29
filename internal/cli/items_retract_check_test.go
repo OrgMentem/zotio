@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -34,7 +35,7 @@ func TestItemsRetractCheckJSONReportsFindingsSummaryAndUnregistered(t *testing.T
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.EscapedPath() == "/works/10.555%2FFlagged" {
-			_, _ = w.Write([]byte(`{"message":{"updated-by":[` +
+			_, _ = w.Write([]byte(`{"message":{"DOI":"10.555/Flagged","updated-by":[` +
 				`{"DOI":"10.555/retract-notice","type":"retraction","label":"Retracted","source":"publisher","updated":{"date-parts":[[2024,5,1]]}},` +
 				`{"DOI":"10.555/concern-notice","type":"expression_of_concern","label":"Expression of concern","source":"crossmark","updated":{"date-parts":[[2023,7]]}},` +
 				`{"DOI":"10.555/correction-notice","type":"correction","label":"Correction","source":"publisher","updated":{"date-parts":[[2022]]}}` +
@@ -212,12 +213,53 @@ func TestLookupCrossrefRetractionNoticesTreats404AsUnregistered(t *testing.T) {
 	}
 }
 
+func TestRetractionFailedRefreshCannotClearANotice(t *testing.T) {
+	const doi = "10.5555/work"
+	now := time.Now()
+	rows := []map[string]any{{"key": "FLAG", "doi": doi}}
+	for _, body := range []string{
+		`null`, `{}`, `{"message":null}`, `{"message":{}}`, `{"message":{"DOI":" "}}`,
+		`{"status":"failed","message":{"DOI":"10.5555/work"}}`,
+		`{"message-type":"work-list","message":{"DOI":"10.5555/work","items":[]}}`,
+	} {
+		cache := &watchRetractionCache{
+			now: func() time.Time { return now },
+			entries: map[string]watchRetractionCacheEntry{
+				doi: {notices: []crossrefUpdateNotice{{Type: "retraction"}}, registered: true, checkedAt: now.Add(-watchRetractionCacheTTL)},
+			},
+		}
+		client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return testHTTPResponse(http.StatusOK, body), nil
+		})}
+		report, err := checkRetractionRows(context.Background(), rows, client, cache)
+		if err != nil || report.Summary.Errors != 1 || len(report.Findings) != 1 || report.Findings[0].Status != "retracted" {
+			t.Errorf("%s: report = %+v, err = %v; want failed refresh and last known retraction", body, report, err)
+		}
+		if _, _, fresh := cache.lookup(doi); fresh {
+			t.Errorf("%s: failed refresh renewed the cache", body)
+		}
+	}
+}
+
+func TestRetractionCancellationDuringLastLookup(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		cancel()
+		return nil, r.Context().Err()
+	})}
+	_, err := checkRetractionRows(ctx, []map[string]any{{"key": "LAST", "doi": "10.5555/work"}}, client, nil)
+	if code := ExitCode(interruptedErr(ctx, err)); !errors.Is(err, context.Canceled) || code != 130 {
+		t.Fatalf("last lookup: err = %v, exit = %d; want cancellation, exit 130", err, code)
+	}
+}
+
 func TestLookupCrossrefRetractionNoticesRedirectPolicy(t *testing.T) {
 	t.Run("refuses cross-origin 307 before target request", func(t *testing.T) {
 		targetContact := make(chan struct{}, 1)
 		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			targetContact <- struct{}{}
-			_, _ = w.Write([]byte(`{"message":{"updated-by":[]}}`))
+			_, _ = w.Write([]byte(`{"message":{"DOI":"10.1/primary","updated-by":[]}}`))
 		}))
 		t.Cleanup(target.Close)
 		source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -242,7 +284,7 @@ func TestLookupCrossrefRetractionNoticesRedirectPolicy(t *testing.T) {
 				http.Redirect(w, r, "/result", http.StatusTemporaryRedirect)
 				return
 			}
-			_, _ = w.Write([]byte(`{"message":{"updated-by":[]}}`))
+			_, _ = w.Write([]byte(`{"message":{"DOI":"10.1/primary","updated-by":[]}}`))
 		}))
 		t.Cleanup(srv.Close)
 		withBase(t, &crossrefRetractionBaseURL, srv.URL)

@@ -149,12 +149,23 @@ func TestCollectionsCreateStdinCannotRename(t *testing.T) {
 		})
 	}
 	writes := semanticsServer(t, nil)
-	if _, err := runSemanticsCmd(newCollectionsCreateCmd(semanticsFlags()), `{"name":"x","key":"ABCD2345"}`, "--stdin"); err != nil {
+	if _, err := runSemanticsCmd(newCollectionsCreateCmd(semanticsFlags()), `{"name":"x","key":"NEWCAB23"}`, "--stdin"); err != nil {
 		t.Fatal(err)
 	}
 	if got := writes(); len(got) != 1 || !strings.Contains(got[0].body, `"version":0`) {
 		t.Fatalf("writes = %+v, want one POST with version 0", got)
 	}
+}
+
+func TestCollectionsCreateRefusesDifferentReceiptKey(t *testing.T) {
+	setupCreateRouteJournal(t)
+	semanticsServer(t, nil) // The server reports NEWCAB23.
+	out, err := runSemanticsCmd(newCollectionsCreateCmd(semanticsFlags()), `{"name":"x","key":"ABCD2345"}`, "--stdin")
+	var env mutation.Envelope
+	if err == nil || json.Unmarshal([]byte(out), &env) != nil {
+		t.Fatalf("err = %v, output = %s; want an unknown outcome", err, out)
+	}
+	assertCreateRouteUnknown(t, env)
 }
 
 func TestCollectionReparentRefusesCycles(t *testing.T) {
@@ -762,6 +773,15 @@ func TestImportApplyTagWarning(t *testing.T) {
 			t.Errorf("%s: warnings = %v, want %d", via, got, want)
 		}
 	}
+}
+
+func TestImportApplyRefusesCollectionBelowTrashedAncestor(t *testing.T) {
+	writes := semanticsServer(t, map[string]string{
+		"/collections/CHILD234": `{"key":"CHILD234","data":{"parentCollection":"MIDDLE23"}}`,
+		"/collections/MIDDLE23": `{"key":"MIDDLE23","data":{"parentCollection":"PARENT23"}}`,
+		"/collections/PARENT23": `{"key":"PARENT23","data":{"deleted":true}}`,
+	})
+	wantRefusal(t, confirmImportApplyCollectionLive(semanticsFlags(), "CHILD234"), writes(), "in the trash")
 }
 
 func TestImportApplyRefusesATrashedCollection(t *testing.T) {

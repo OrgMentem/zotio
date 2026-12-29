@@ -800,12 +800,11 @@ func resolveImportPDFKeys(flags *rootFlags, result *importPDFResult, filename st
 	}
 	result.ItemKey = key
 
-	children, err := c.Get(replacePathParam("/items/{itemKey}/children", "itemKey", key), map[string]string{"itemType": "attachment"})
-	if err != nil {
-		result.KeysNote = "attachment key unresolved: " + err.Error()
-		return
-	}
-	attachmentKey, err := findPDFAttachmentKey(children)
+	var attachmentKey string
+	err = eachParentPDFAttachment(c, key, func(child string) (bool, error) {
+		attachmentKey = child
+		return true, nil
+	})
 	if err != nil {
 		result.KeysNote = "attachment key unresolved: " + err.Error()
 		return

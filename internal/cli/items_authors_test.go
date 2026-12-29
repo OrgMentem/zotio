@@ -78,7 +78,7 @@ func TestQueryItemAuthorsCountsDistinctFilteredItems(t *testing.T) {
 
 	run := func(t *testing.T, creatorType, collection string, top int) []itemAuthorRow {
 		t.Helper()
-		rows, err := queryItemAuthorsScoped(db, creatorType, collection, scopeSelection{}, top)
+		rows, err := queryItemAuthorsScoped(t.Context(), db, creatorType, collection, scopeSelection{}, top)
 		if err != nil {
 			t.Fatalf("queryItemAuthorsScoped(type=%q, collection=%q, top=%d): %v", creatorType, collection, top, err)
 		}
@@ -268,7 +268,7 @@ func TestQueryItemAuthorsTrimsNonSpaceWhitespace(t *testing.T) {
 	}
 	db := seedStoreWithItems(t, items)
 
-	rows, err := queryItemAuthorsScoped(db, "", "", scopeSelection{}, 0)
+	rows, err := queryItemAuthorsScoped(t.Context(), db, "", "", scopeSelection{}, 0)
 	if err != nil {
 		t.Fatalf("queryItemAuthors: %v", err)
 	}

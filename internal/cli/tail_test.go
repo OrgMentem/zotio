@@ -766,13 +766,21 @@ func TestTailStartsAgainWhenTheVersionGoesBack(t *testing.T) {
 }
 
 func TestTailHoldsTheCursorWhenTheDeletionFeedIsNotOne(t *testing.T) {
-	for _, feed := range []string{`{}`, `null`, `{"items":null}`} {
+	for _, tc := range []struct{ feed, version string }{
+		{`{}`, "7"}, {`null`, "7"}, {`{"items":null}`, "7"},
+		{`{"items":[null]}`, "7"}, {`{"items":[""]}`, "7"},
+		{`{"items":[]}`, "6"}, {`{"items":[]}`, ""},
+	} {
+		feed := tc.feed
 		mux := http.NewServeMux()
 		mux.HandleFunc("/items", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Last-Modified-Version", "7")
 			_, _ = io.WriteString(w, `[]`)
 		})
-		mux.HandleFunc("/deleted", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, feed) })
+		mux.HandleFunc("/deleted", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Last-Modified-Version", tc.version)
+			_, _ = io.WriteString(w, feed)
+		})
 		srv := httptest.NewServer(mux)
 		c := client.New(&config.Config{BaseURL: srv.URL}, 5*time.Second, 0)
 		c.NoCache = true

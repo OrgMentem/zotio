@@ -90,6 +90,7 @@ func TestFindRowMatchesExactRejectsPrefixOverMatch(t *testing.T) {
 		{"isbn second of two", "ISBN", "0-262-03384-4 978-0-13-110362-7", findItemsQuery{ISBN: "9780131103627"}, true},
 		{"isbn-10 finds isbn-13", "ISBN", "9780131103627", findItemsQuery{ISBN: "0-13-110362-8"}, true},
 		{"isbn-13 finds isbn-10 with X", "ISBN", "080442957X", findItemsQuery{ISBN: "9780804429573"}, true},
+		{"wrong ISBN-10 check digit", "ISBN", "0-13-110362-9", findItemsQuery{ISBN: "9780131103627"}, false},
 		{"isbn en dashes", "ISBN", "9780262033848", findItemsQuery{ISBN: "978\u20130\u2013262\u201303384\u20138"}, true},
 		{"isbn with its label", "ISBN", "9780262033848", findItemsQuery{ISBN: "ISBN-13: 978-0-262-03384-8"}, true},
 		{"isbn other book", "ISBN", "9780262033848", findItemsQuery{ISBN: "9780131103627"}, false},
@@ -136,6 +137,16 @@ func TestFindRowMatchesExact_ExtraIdentifierSpellings(t *testing.T) {
 			"PMID spaced",
 			map[string]any{"data": `{"data":{"extra":"PMID: 12345678"}}`},
 			"", "12345678", "", true,
+		},
+		{
+			"citation key after a tab",
+			map[string]any{"data": `{"data":{"extra":"Citation Key:\tsmith2023"}}`},
+			"", "", "smith2023", true,
+		},
+		{
+			"citation key field supersedes an outdated Extra value",
+			map[string]any{"data": `{"data":{"citationKey":"new","extra":"Citation Key: old"}}`},
+			"", "", "old", false,
 		},
 		{
 			"citation key colon-tight",
@@ -1576,7 +1587,7 @@ func TestItemsFindKeepsHostileTitleByteIdenticalInJSON(t *testing.T) {
 }
 
 func TestFindQueryRefusesMalformedISBN(t *testing.T) {
-	for _, value := range []string{"978-0-262-03384", "978-0-262-03384-88", "n/a"} {
+	for _, value := range []string{"978-0-262-03384", "978-0-262-03384-88", "n/a", "0-13-110362-9", "978026203384X", "9780262033849"} {
 		if _, err := (findItemsQuery{ISBN: value}).normalized(); err == nil || ExitCode(err) != 2 {
 			t.Errorf("--isbn %q: err = %v, want a usage error", value, err)
 		}

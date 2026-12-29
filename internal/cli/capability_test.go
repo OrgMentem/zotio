@@ -438,8 +438,7 @@ var capabilityOfflineProbes = map[string]capabilityOfflineProbe{
 			"live":  {"searches", "run", "PRBESK22", "--data-source", "live"},
 		},
 	},
-	"items file":               {args: []string{"items", "file", probeItemKey}},
-	"schema new-item-template": {args: []string{"schema", "new-item-template", "--item-type", "journalArticle"}, planeErr: map[string]string{"default": "Zotero API unreachable"}},
+	"items file": {args: []string{"items", "file", probeItemKey}},
 	// The connector commands refuse on the base URL before any request, in
 	// their own wording rather than through the shared envelope.
 	"import reconcile":   {args: []string{"import", "reconcile", "-"}, planeErr: map[string]string{"default": "local Zotero base URL"}},
@@ -623,6 +622,7 @@ var capabilityOfflineExempt = map[string]string{
 	"schema item-type-creator-types":  exemptNoClaim,
 	"schema item-type-fields":         exemptNoClaim,
 	"schema item-types":               exemptNoClaim,
+	"schema new-item-template":        exemptNoClaim,
 	"search":                          exemptLibraryRead,
 	"searches get":                    exemptLibraryRead,
 	"searches list":                   exemptLibraryRead,

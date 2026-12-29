@@ -197,6 +197,7 @@ func TestRmsManuscriptExportRefusesUnattributableRecords(t *testing.T) {
 		{"duplicate", `[{"key":"ITEMA","bibtex":"alpha"},{"key":"ITEMA","bibtex":"alpha"}]`, `item "ITEMA" more than once`},
 		{"unexpected", `[{"key":"OTHER","bibtex":"other"}]`, `unexpected item "OTHER"`},
 		{"missing export", `[{"key":"ITEMA"}]`, `decoding bibtex export for item "ITEMA"`},
+		{"null export", `[{"key":"ITEMA","bibtex":null},{"key":"ITEMB","bibtex":"beta"}]`, `empty bibtex export for item "ITEMA"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -320,6 +321,43 @@ func TestItemsBibliographyRefusesOmittedItems(t *testing.T) {
 			out, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, args)
 			if err == nil || !strings.Contains(err.Error(), tc.missing) || out.Len() != 0 {
 				t.Fatalf("err = %v, output = %q; want an error naming %s and no output", err, out.String(), tc.missing)
+			}
+		})
+	}
+}
+
+func TestItemsBibliographyRefusesPartialScopeAndRender(t *testing.T) {
+	const pair = `[{"key":"A"},{"key":"B"}]`
+	for _, tc := range []struct {
+		name, scope, total, renderTotal, renderVersion string
+		code                                           int
+	}{
+		{"null page", `null`, "", "", "", 5},
+		{"missing key", `[{"key":"A"},{}]`, "", "", "", 5},
+		{"short page", pair, "3", "", "", 5},
+		{"repeated key", `[{"key":"A"},{"key":"A"}]`, "2", "", "", 9},
+		{"omitted during render", pair, "2", "1", "9", 5},
+		{"same count, different snapshot", pair, "2", "2", "10", 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateCSLTestEnv(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("format") == "json" {
+					w.Header().Set("Total-Results", tc.total)
+					w.Header().Set("Last-Modified-Version", "9")
+					_, _ = w.Write([]byte(tc.scope))
+					return
+				}
+				w.Header().Set("Total-Results", tc.renderTotal)
+				w.Header().Set("Last-Modified-Version", tc.renderVersion)
+				_, _ = w.Write([]byte("partial bibliography"))
+			}))
+			defer srv.Close()
+			t.Setenv("ZOTERO_API_KEY", "testkey")
+			t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+			out, err := runCSLItemsCommand(t, &rootFlags{noCache: true}, []string{"bibliography"})
+			if ExitCode(err) != tc.code || out.Len() != 0 {
+				t.Fatalf("err = %v, output = %q; want exit %d and no bibliography", err, out.String(), tc.code)
 			}
 		})
 	}

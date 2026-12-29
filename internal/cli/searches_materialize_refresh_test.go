@@ -220,6 +220,9 @@ func TestSearchesMaterializeRefusesUnsafePruneAndUnreadableCollection(t *testing
 		{"empty_search", `[{"key":"C","data":{"collections":["TARGET22"]}}]`, nil, true, "pruning would empty collection", 9},
 		{"collection_missing", "missing", []string{"A"}, false, "cannot read target collection", 3},
 		{"collection_failure", "unavailable", []string{"A"}, true, "cannot read target collection", 5},
+		{"collection_null", "null", []string{"A"}, true, "cannot read target collection", 5},
+		{"collection_mismatch", "mismatch", []string{"A"}, true, "cannot read target collection", 5},
+		{"changed_between_walks", "changed", []string{"A"}, true, "library changed", 9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var patches int
@@ -231,6 +234,7 @@ func TestSearchesMaterializeRefusesUnsafePruneAndUnreadableCollection(t *testing
 				}
 				switch r.URL.Path {
 				case "/users/0/searches/SEARCH22/items":
+					w.Header().Set("Last-Modified-Version", "0")
 					items := make([]map[string]string, 0, len(tc.search))
 					for _, key := range tc.search {
 						items = append(items, map[string]string{"key": key})
@@ -238,6 +242,10 @@ func TestSearchesMaterializeRefusesUnsafePruneAndUnreadableCollection(t *testing
 					_, _ = fmt.Fprint(w, searchMaterializeJSON(t, items))
 				case "/users/0/collections/TARGET22":
 					switch tc.collection {
+					case "null":
+						fmt.Fprint(w, `null`)
+					case "mismatch":
+						fmt.Fprint(w, `{"key":"OTHER222","data":{}}`)
 					case "missing":
 						http.Error(w, "not found", http.StatusNotFound)
 					case "unavailable":
@@ -247,6 +255,9 @@ func TestSearchesMaterializeRefusesUnsafePruneAndUnreadableCollection(t *testing
 					}
 				case "/users/0/collections/TARGET22/items":
 					switch tc.collection {
+					case "changed":
+						w.Header().Set("Last-Modified-Version", "11")
+						fmt.Fprint(w, `[{"key":"A","data":{"collections":["TARGET22"]}},{"key":"B","data":{"collections":["TARGET22"]}}]`)
 					case "missing":
 						http.Error(w, "not found", http.StatusNotFound)
 					case "unavailable":

@@ -165,6 +165,15 @@ structured bundle; otherwise a readable Markdown brief you can paste into any LL
 			if err := requireMirrorOnlySource(flags, cmd.CommandPath()); err != nil {
 				return err
 			}
+			if err := refuseEmptySelectors(cmd, "scope", "collection"); err != nil {
+				return err
+			}
+			if err := validateLimitFlag("--max-chars", flagMaxChars); err != nil {
+				return err
+			}
+			if err := validateLimitFlag("--max-annotations", flagMaxAnnotations); err != nil {
+				return err
+			}
 			if cmd.Flags().Changed("focus") && strings.TrimSpace(flagFocus) == "" {
 				return usageErr(errors.New("--focus needs search terms"))
 			}
@@ -190,7 +199,7 @@ structured bundle; otherwise a readable Markdown brief you can paste into any LL
 			//
 			// An absent row is a successful probe: the point is that the connection
 			// opened and the schema is readable, and the empty key never matches.
-			if _, err := db.Get("items", ""); err != nil && !errors.Is(err, store.ErrNotFound) {
+			if _, err := db.GetContext(cmd.Context(), "items", ""); err != nil && !errors.Is(err, store.ErrNotFound) {
 				return fmt.Errorf("opening local database: %w", err)
 			}
 
@@ -211,22 +220,28 @@ structured bundle; otherwise a readable Markdown brief you can paste into any LL
 			if flagCollection != "" {
 				return runSummarizeCollection(cmd.Context(), cmd, db, flagCollection, opts, flags)
 			}
-			raw, err := db.Get("items", args[0])
-			if errors.Is(err, store.ErrNotFound) {
-				return notFoundErr(fmt.Errorf("item %s not found locally; run '%s' (or check the key)", args[0], syncCommandFor("zotio sync")))
-			}
+			// The mirror can retain the live row beside a trash entry until
+			// sync. Use the same live-item predicate as a cohort summary.
+			items, err := db.QueryItemsContext(cmd.Context(), store.ItemQuery{Keys: args})
 			if err != nil {
 				return fmt.Errorf("reading item: %w", err)
 			}
+			if len(items) == 0 {
+				return notFoundErr(fmt.Errorf("item %s not found locally; run '%s' (or check the key)", args[0], syncCommandFor("zotio sync")))
+			}
+			raw := items[0]
 
 			var warnings []string
 			if opts.focus != "" {
-				focus, focusWarnings := loadSummarizeFocus(cmd.Context(), db, []string{args[0]}, "item "+args[0], opts)
+				focus, focusWarnings := loadSummarizeFocus(cmd.Context(), db, args, "item "+args[0], opts)
+				if err := cmd.Context().Err(); err != nil {
+					return err
+				}
 				bundle := buildFocusBundle(raw, focus[args[0]], opts)
 				bundle.Warnings = focusWarnings
 				return finishItemSummary(cmd, bundle, flags)
 			}
-			annByKey, err := db.AnnotationsForItems([]string{args[0]})
+			annotations, err := db.AnnotationsForItemContext(cmd.Context(), args[0])
 			if err != nil {
 				warnings = append(warnings, fmt.Sprintf("reading annotations for item %s: %v", args[0], err))
 			}
@@ -235,9 +250,13 @@ structured bundle; otherwise a readable Markdown brief you can paste into any LL
 				fulltext, err = fulltextForItem(cmd.Context(), db, args[0])
 				if err != nil {
 					warnings = append(warnings, fmt.Sprintf("reading fulltext for item %s: %v", args[0], err))
+					opts.noFulltext = true // A failed read proves no gap.
 				}
 			}
-			bundle := buildItemBundle(raw, annByKey[args[0]], fulltext, opts)
+			if err := cmd.Context().Err(); err != nil {
+				return err
+			}
+			bundle := buildItemBundle(raw, annotations, fulltext, opts)
 			bundle.Warnings = warnings
 			return finishItemSummary(cmd, bundle, flags)
 		},
@@ -277,13 +296,18 @@ func runSummarizeCollection(ctx context.Context, cmd *cobra.Command, db *store.S
 	return summarizeCohort(ctx, cmd, db, scopeSelection{Expr: "collection:" + collKey, Type: "collection", Value: collKey}, items, opts, flags)
 }
 
-// runSummarizeCohort is the --scope arm. A cohort is a key set with no SQL
-// predicate behind it, so the items are read in the store's own order and then
-// narrowed. Re-deriving the ordering in Go would be a second implementation of
-// the query planner's ORDER BY, and `--scope collection:KEY` would stop matching
-// `--collection KEY` the moment either changed.
+// Filter in the store so a small cohort does not load the whole library.
+// An empty, non-nil key set selects nothing; nil selects every live item.
 func runSummarizeCohort(ctx context.Context, cmd *cobra.Command, db *store.Store, sel scopeSelection, opts summarizeOpts, flags *rootFlags) error {
+	var keys []string
+	if sel.restricted() {
+		keys = make([]string, 0, len(sel.Keys))
+		for key := range sel.Keys {
+			keys = append(keys, key)
+		}
+	}
 	items, err := db.QueryItemsContext(ctx, store.ItemQuery{
+		Keys:      keys,
 		TopOnly:   true,
 		Sort:      "title",
 		Direction: "asc",
@@ -291,13 +315,7 @@ func runSummarizeCohort(ctx context.Context, cmd *cobra.Command, db *store.Store
 	if err != nil {
 		return fmt.Errorf("querying scoped items: %w", err)
 	}
-	scoped := make([]json.RawMessage, 0, len(items))
-	for _, raw := range items {
-		if sel.allows(vaultItemMeta(raw).Key) {
-			scoped = append(scoped, raw)
-		}
-	}
-	return summarizeCohort(ctx, cmd, db, sel, scoped, opts, flags)
+	return summarizeCohort(ctx, cmd, db, sel, items, opts, flags)
 }
 
 // summarizeCohort assembles the multi-item bundle for an already-selected set,
@@ -305,7 +323,7 @@ func runSummarizeCohort(ctx context.Context, cmd *cobra.Command, db *store.Store
 func summarizeCohort(ctx context.Context, cmd *cobra.Command, db *store.Store, sel scopeSelection, items []json.RawMessage, opts summarizeOpts, flags *rootFlags) error {
 	keys := make([]string, 0, len(items))
 	for _, raw := range items {
-		keys = append(keys, vaultItemMeta(raw).Key)
+		keys = append(keys, jsonStringField(raw, "key"))
 	}
 	var warnings []string
 	var focus map[string]*summarizeFocusHits
@@ -324,9 +342,11 @@ func summarizeCohort(ctx context.Context, cmd *cobra.Command, db *store.Store, s
 		// Batch fulltext once (parent item key -> content) so a cohort does not
 		// re-scan the attachment table per item.
 		if !opts.noFulltext {
-			ftByItem, err = fulltextByParentItemWithErr(ctx, db)
+			ftByItem, err = fulltextByParentItemWithErr(ctx, db, keys, opts.maxChars)
 			if err != nil {
 				warnings = append(warnings, fmt.Sprintf("reading fulltext for scope %s: %v", sel.Expr, err))
+				// Only a failed listing leaves every owner unexamined.
+				opts.noFulltext = ftByItem == nil
 			}
 		}
 	}
@@ -335,8 +355,11 @@ func summarizeCohort(ctx context.Context, cmd *cobra.Command, db *store.Store, s
 	if sel.Type == "collection" {
 		cb.Collection = sel.Value
 	}
-	for _, raw := range items {
-		key := vaultItemMeta(raw).Key
+	for i, raw := range items {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		key := keys[i]
 		if opts.focus != "" {
 			cb.Items = append(cb.Items, buildFocusBundle(raw, focus[key], opts))
 			continue
@@ -412,15 +435,16 @@ func buildItemBundle(raw json.RawMessage, annRows []json.RawMessage, fulltext st
 		b.Annotations = anns
 	}
 
-	content := strings.TrimSpace(fulltext.Content)
-	hasFulltext := content != ""
+	if !fulltext.cut {
+		fulltext.Content, fulltext.cut = truncateRunes(strings.TrimSpace(fulltext.Content), opts.maxChars)
+	}
+	hasFulltext := fulltext.Content != ""
 	if hasFulltext {
-		excerpt, cut := truncateRunes(content, opts.maxChars)
-		b.Fulltext = excerpt
-		b.Truncated.Fulltext = cut || fulltext.partial()
+		b.Fulltext = fulltext.Content
+		b.Truncated.Fulltext = fulltext.cut || fulltext.partial()
 	}
 
-	b.Gaps = itemGaps(meta, hasFulltext, opts.noFulltext)
+	b.Gaps = itemGaps(meta, hasFulltext, opts.noFulltext || fulltext.readFailed)
 	return b
 }
 
@@ -485,8 +509,8 @@ func loadSummarizeFocus(ctx context.Context, db *store.Store, keys []string, lab
 			if len(summaries) == 0 {
 				continue
 			}
-			// The store matches a standalone attachment by its own key, and
-			// then reports no parent item.
+			// The owner is the parent item or the standalone attachment.
+			// Fall back to the attachment key if the mirror lacks the owner.
 			owner := hit.ItemKey
 			if owner == "" {
 				owner = summaries[0].ParentItem
@@ -622,40 +646,50 @@ func itemGaps(meta vaultMeta, hasFulltext, fulltextSkipped bool) []string {
 	return gaps
 }
 
-// fulltextByParentItemWithErr maps each parent item key, and each standalone
-// attachment's own key, to its stored full text. One attachment listing serves
-// the whole cohort.
-func fulltextByParentItemWithErr(ctx context.Context, db *store.Store) (map[string]storedFulltext, error) {
+// One attachment listing serves the whole cohort. Only fetch text for
+// selected owners, including standalone attachments selected by their own key.
+func fulltextByParentItemWithErr(ctx context.Context, db *store.Store, keys []string, maxChars int) (map[string]storedFulltext, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	owners := scopeSelection{Keys: make(map[string]bool, len(keys))}
+	for _, key := range keys {
+		owners.Keys[key] = true
+	}
 	attachments, err := db.QueryItemsContext(ctx, store.ItemQuery{ItemType: "attachment"})
 	if err != nil {
 		return nil, fmt.Errorf("listing attachments: %w", err)
 	}
-	return pickStoredFulltext(db, attachments)
+	return pickStoredFulltext(ctx, db, attachments, owners, maxChars)
 }
 
 func fulltextForItem(ctx context.Context, db *store.Store, itemKey string) (storedFulltext, error) {
-	ft, ok, err := db.Fulltext(itemKey)
+	ft, ok, err := readStoredFulltext(db, itemKey)
 	if err != nil {
 		return storedFulltext{}, fmt.Errorf("reading item %s: %w", itemKey, err)
 	}
 	if ok {
-		return parseStoredFulltext(ft), nil
+		return ft, nil
 	}
 	attachments, err := db.QueryItemsContext(ctx, store.ItemQuery{ItemType: "attachment", Parent: itemKey})
 	if err != nil {
 		return storedFulltext{}, fmt.Errorf("listing attachments: %w", err)
 	}
-	byOwner, err := pickStoredFulltext(db, attachments)
+	byOwner, err := pickStoredFulltext(ctx, db, attachments, scopeSelection{}, 0)
 	return byOwner[itemKey], err
 }
 
 // pickStoredFulltext chooses one text for each parent of attachments: that of
 // its first PDF with stored text, else of its first other attachment with
 // stored text. A standalone attachment is its own owner.
-func pickStoredFulltext(db *store.Store, attachments []json.RawMessage) (map[string]storedFulltext, error) {
+func pickStoredFulltext(ctx context.Context, db *store.Store, attachments []json.RawMessage, owners scopeSelection, maxChars int) (map[string]storedFulltext, error) {
 	out := make(map[string]storedFulltext)
+	var failures []error
 	for _, pdfs := range []bool{true, false} {
 		for _, raw := range attachments {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if (jsonStringField(raw, "contentType") == "application/pdf") != pdfs {
 				continue
 			}
@@ -663,19 +697,31 @@ func pickStoredFulltext(db *store.Store, attachments []json.RawMessage) (map[str
 			if owner == "" {
 				owner = key
 			}
-			if _, done := out[owner]; done || key == "" {
+			if out[owner].Content != "" || key == "" || !owners.allows(owner) {
 				continue
 			}
-			ft, ok, err := db.Fulltext(key)
+			stored, ok, err := readStoredFulltext(db, key)
 			if err != nil {
-				return nil, fmt.Errorf("reading attachment %s: %w", key, err)
+				failures = append(failures, fmt.Errorf("reading attachment %s for item %s: %w", key, owner, err))
+				out[owner] = storedFulltext{readFailed: true}
+				continue
 			}
-			if stored := parseStoredFulltext(ft); ok && strings.TrimSpace(stored.Content) != "" {
-				out[owner] = stored
+			if !ok {
+				continue
 			}
+			stored.Content = strings.TrimSpace(stored.Content)
+			if stored.Content == "" {
+				continue
+			}
+			stored.Content, stored.cut = truncateRunes(stored.Content, maxChars)
+			if stored.cut {
+				// A substring would retain the entire document for every item.
+				stored.Content = strings.Clone(stored.Content)
+			}
+			out[owner] = stored
 		}
 	}
-	return out, nil
+	return out, errors.Join(failures...)
 }
 
 // fulltextForPDFAttachment finds the first PDF child with stored full text.
@@ -717,6 +763,8 @@ type storedFulltext struct {
 	TotalPages   int    `json:"totalPages"`
 	IndexedChars int    `json:"indexedChars"`
 	TotalChars   int    `json:"totalChars"`
+	cut          bool   // Content already holds the budgeted cohort excerpt.
+	readFailed   bool   // No readable fallback after an attachment read failed.
 }
 
 // partial reports that Zotero's index limit cut the document short, so
@@ -726,16 +774,24 @@ func (f storedFulltext) partial() bool {
 		(f.IndexedChars > 0 && f.IndexedChars < f.TotalChars)
 }
 
-func parseStoredFulltext(raw json.RawMessage) storedFulltext {
-	var f storedFulltext
-	if json.Unmarshal(raw, &f) != nil {
-		return storedFulltext{}
+func readStoredFulltext(db *store.Store, key string) (storedFulltext, bool, error) {
+	raw, ok, err := db.Fulltext(key)
+	if err != nil || !ok {
+		return storedFulltext{}, false, err
 	}
-	return f
+	var f storedFulltext
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return storedFulltext{}, false, fmt.Errorf("decoding stored fulltext: %w", err)
+	}
+	return f, true, nil
 }
 
 func fulltextContent(raw json.RawMessage) string {
-	return parseStoredFulltext(raw).Content
+	var f storedFulltext
+	if json.Unmarshal(raw, &f) != nil {
+		return ""
+	}
+	return f.Content
 }
 
 func extractVenue(raw json.RawMessage) string {
@@ -793,7 +849,7 @@ func citationAuthors(authors []string) string {
 // truncateRunes caps s at max characters (runes) without splitting a UTF-8
 // rune; the bool reports whether anything was cut.
 func truncateRunes(s string, max int) (string, bool) {
-	if max <= 0 || utf8.RuneCountInString(s) <= max {
+	if max <= 0 || len(s) <= max {
 		return s, false
 	}
 	// Advance by rune index to honor --max-chars as a character contract;

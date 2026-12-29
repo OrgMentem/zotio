@@ -262,7 +262,7 @@ func newItemsDuplicatesCmd(flags *rootFlags) *cobra.Command {
 				}
 				if len(scan.groups) > 0 {
 					fmt.Fprintf(cmd.ErrOrStderr(), "note: %s found and not shown in this format; re-run with --json to see them.\n",
-						pluralCount(len(scan.groups), "near-duplicate title group", "near-duplicate title groups"))
+						pluralCount(scan.total, "near-duplicate title group", "near-duplicate title groups"))
 				}
 				printNearTitleScanGap(cmd.ErrOrStderr(), scan)
 				return nil
@@ -761,7 +761,10 @@ ORDER BY normalized_title, item_type`)
 	units := buildNearTitleUnits(normalizeDuplicateRows(rows))
 	collector := &nearTitleGroupCollector{}
 	nearTitleFoldGroups(units, collector)
-	skipped := nearTitleScoredGroups(units, collector)
+	skipped, err := nearTitleScoredGroups(ctx, units, collector)
+	if err != nil {
+		return nearTitleScan{}, err
+	}
 	return nearTitleScan{groups: collector.ranked(), total: collector.total, skippedCommonWords: skipped}, nil
 }
 
@@ -878,10 +881,13 @@ func nearTitleFoldGroups(units []nearTitleUnit, collector *nearTitleGroupCollect
 //
 // The count it returns is nearTitleBlocks's: how many words were too common to
 // pair on, which is the pass's own account of what it did not compare.
-func nearTitleScoredGroups(units []nearTitleUnit, collector *nearTitleGroupCollector) int {
+func nearTitleScoredGroups(ctx context.Context, units []nearTitleUnit, collector *nearTitleGroupCollector) (int, error) {
 	compared := make(map[[2]int]struct{})
 	blocks, skippedCommonWords := nearTitleBlocks(units)
 	for _, block := range blocks {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		for i := range block {
 			for j := i + 1; j < len(block); j++ {
 				left, right := block[i], block[j]
@@ -913,7 +919,7 @@ func nearTitleScoredGroups(units []nearTitleUnit, collector *nearTitleGroupColle
 			}
 		}
 	}
-	return skippedCommonWords
+	return skippedCommonWords, nil
 }
 
 // nearTitleBlocks buckets units by their rarest SHARED informative words, so

@@ -551,6 +551,12 @@ func TestStoredUploadRefusedWhenProfileCannotBeEvaluated(t *testing.T) {
 		t.Fatalf("detail = %q, want the read failure named", verdict.detail)
 	}
 
+	report := map[string]any{}
+	addDoctorFileStorageReport(t.Context(), report, &rootFlags{allowZoteroCloud: true})
+	if desc, _ := report["file_storage"].(string); strings.Contains(desc, "refused") || !strings.Contains(desc, "--allow-zotero-cloud") {
+		t.Fatalf("file_storage = %q, want the override even when no profile could be read", desc)
+	}
+
 	// The override still works, so a cloud user is never stuck.
 	if got := storedUploadRefusal(t.Context(), &rootFlags{allowZoteroCloud: true}, storedUploadToExistingItem); got != "" {
 		t.Fatalf("override refused anyway: %q", got)
@@ -630,6 +636,11 @@ user_pref("extensions.zotero.sync.storage.url", "nas.example.com/zotero");
 
 	report := map[string]any{}
 	addDoctorFileStorageReport(t.Context(), report, &rootFlags{allowZoteroCloud: true})
+
+	group := storedUploadDecision(t.Context(), &rootFlags{group: "42"}, storedUploadToExistingItem)
+	if !group.refused() || !strings.Contains(group.detail, "group-library file syncing") || strings.Contains(group.detail, "WebDAV") {
+		t.Fatalf("group refusal = %q, want unknown sync status, not a WebDAV risk", group.detail)
+	}
 
 	// Premise: no refusal here, so nothing else can supply the paths.
 	if desc, _ := report["file_storage"].(string); strings.Contains(desc, "refused") {
@@ -1167,6 +1178,12 @@ func TestRefusalNamesWhyTheLocalRouteIsUnavailable(t *testing.T) {
 		t.Fatalf("create refusal = %q, must not claim the item already exists", forced)
 	}
 
+	verdict := storedUploadDecision(t.Context(), &rootFlags{via: "web"},
+		storedUploadCreateFellBack(createRoute{via: "web", cause: webRouteCauseExplicitWeb}))
+	if steps := strings.Join(storedUploadRefusalSteps(verdict), " "); !strings.Contains(steps, "import apply") || strings.Contains(steps, "temporary parent") {
+		t.Fatalf("new-item remediation = %q, want a direct create, not a move to an existing parent", steps)
+	}
+
 	// The apply-time backstop serves callers on both sides, so it must claim
 	// neither.
 	unknown := storedUploadRefusal(t.Context(), &rootFlags{}, storedUploadRouteUnknown)
@@ -1233,6 +1250,11 @@ func TestConnectorPingFailureIsClassifiedNotCollapsed(t *testing.T) {
 	refused := &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}
 	if got := describeConnectorPingFailure(context.Background(), refused); !strings.Contains(got, "not running") {
 		t.Fatalf("connection refused = %q, want the desktop reported as not running", got)
+	}
+
+	reset := &net.OpError{Op: "read", Err: syscall.ECONNRESET}
+	if got := describeConnectorPingFailure(t.Context(), reset); strings.Contains(got, "not running") || !strings.Contains(got, reset.Error()) {
+		t.Fatalf("reset after a connection = %q, want the reset rather than a stopped desktop", got)
 	}
 
 	cancelled, cancel := context.WithCancel(context.Background())

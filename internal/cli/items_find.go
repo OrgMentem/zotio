@@ -126,7 +126,7 @@ func newItemsFindCmd(flags *rootFlags) *cobra.Command {
 			}
 			// Item lookup has no live API equivalent, so it always reads the
 			// local mirror. Use the shared envelope to keep `.results` stable.
-			prov := localProvenance(rawDB, "items", "local_only")
+			prov := localProvenanceContext(cmd.Context(), rawDB, "items", "local_only")
 			// Inside meta, not beside it: these annotate the read rather than
 			// adding data, and `extra` is reserved for top-level sibling
 			// payloads.
@@ -671,9 +671,12 @@ func (q findItemsQuery) normalized() (findItemsQuery, error) {
 	if rawArXiv != "" && q.ArXiv == "" {
 		return findItemsQuery{}, usageErr(fmt.Errorf("--arxiv must be an ID such as 2401.00001 or an arxiv.org abs/pdf URL"))
 	}
-	q.ISBN = isbnLabelRE.ReplaceAllString(strings.TrimSpace(q.ISBN), "")
-	if bare := isbnSeparators.Replace(isbnDashes.Replace(q.ISBN)); q.ISBN != "" && (len(isbnKeys(q.ISBN)) == 0 || len(bare) != 10 && len(bare) != 13) {
-		return findItemsQuery{}, usageErr(fmt.Errorf("--isbn must be an ISBN of 10 or 13 digits, with or without hyphens"))
+	q.ISBN = strings.TrimSpace(q.ISBN)
+	if q.ISBN != "" {
+		q.ISBN = isbnSeparators.Replace(isbnDashes.Replace(isbnLabelRE.ReplaceAllString(q.ISBN, "")))
+		if err := validateISBNArg(q.ISBN); err != nil {
+			return findItemsQuery{}, err
+		}
 	}
 	q.PMID = strings.TrimSpace(q.PMID)
 	q.Citekey = strings.TrimSpace(q.Citekey)
@@ -975,14 +978,8 @@ func findRowMatchesExact(row map[string]any, query findItemsQuery) bool {
 			return true
 		}
 	}
-	if query.Citekey != "" {
-		if strings.TrimSpace(d.CitationKey) == query.Citekey {
-			return true
-		}
-		if extraContainsExactToken(d.Extra, "Citation Key: ", query.Citekey) ||
-			extraContainsExactToken(d.Extra, "Citation Key:", query.Citekey) {
-			return true
-		}
+	if query.Citekey != "" && resolveCiteKey(d.CitationKey, d.Extra) == query.Citekey {
+		return true
 	}
 	if query.URL != "" && normalizeFindURL(d.URL) == query.URL {
 		return true
@@ -1040,6 +1037,11 @@ func isbnKeys(value string) []string {
 	for _, match := range isbnPattern.FindAllString(isbnDashes.Replace(value), -1) {
 		digits := isbnSeparators.Replace(match)
 		if len(digits) == 10 {
+			// Conversion drops the check digit. Do not turn a mistyped
+			// ISBN-10 in the mirror into an exact match for a valid ISBN-13.
+			if validateISBNArg(digits) != nil {
+				continue
+			}
 			digits = "978" + digits[:9]
 			sum := 0
 			for i := range len(digits) {

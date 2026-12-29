@@ -244,8 +244,6 @@ var capabilityOverrides = map[string]capabilityEntry{
 			{Via: "citekey", Requires: []string{preconditionSyncedStore, preconditionBetterBibTeX}},
 		},
 	},
-	// Schema templates are built from global endpoints served by the local API.
-	"schema new-item-template": {Requires: []string{preconditionLiveLocalAPI}},
 	// Mutations: auto-routed to the Web API, so they need a key.
 	"items create":            connectorCreateCapability,
 	"items update":            {Operation: "write", WriteTarget: "web_api", Requires: []string{preconditionWebAPIKey}},

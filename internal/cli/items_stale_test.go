@@ -50,7 +50,7 @@ func TestItemsStaleFiltersAndLimit(t *testing.T) {
 		{"limit after age ordering", true, true, 2, []string{"OLD", "NONPDF"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rows, err := queryStaleItems(db, 30, tc.noPDF, tc.noAnno, tc.limit)
+			rows, err := queryStaleItems(t.Context(), db, 30, tc.noPDF, tc.noAnno, tc.limit)
 			if err != nil {
 				t.Fatal(err)
 			}

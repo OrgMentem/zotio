@@ -33,8 +33,8 @@ var ErrCommitted = errors.New("connector write committed")
 
 // ErrOutcomeUnknown marks an error after the request was dispatched whose
 // outcome the desktop never confirmed: the connection dropped, the caller was
-// canceled, or Zotero answered 5xx (which can follow a committed write). The
-// write may or may not exist, so a replay can duplicate it.
+// canceled, or Zotero answered with an unexpected 2xx or a 5xx. The write
+// may or may not exist, so a replay can duplicate it.
 var ErrOutcomeUnknown = errors.New("connector write outcome unknown")
 
 // markedError keeps the original message and wraps it, and also answers
@@ -267,7 +267,7 @@ func (c *Client) SaveStandaloneAttachment(ctx context.Context, sessionID, title,
 	c.setVersion(req)
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("X-Metadata", meta)
-	body, err := c.expectStatus(req, "saveStandaloneAttachment", http.StatusCreated)
+	body, err := c.expectStatus(req, "saveStandaloneAttachment", http.StatusCreated, true)
 	if err != nil {
 		return false, err
 	}
@@ -316,9 +316,18 @@ func (c *Client) GetRecognizedItem(ctx context.Context, sessionID string) (Recog
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
+		// A decoder can accept the first object before a broken transfer or
+		// trailing data. Only a complete reply proves recognition finished.
+		data, err := readConnectorSuccessBody(resp.Body, 8192)
+		if err != nil {
+			return RecognizedItem{}, false, fmt.Errorf("connector getRecognizedItem: %w", err)
+		}
 		var item RecognizedItem
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&item); err != nil {
+		if err := json.Unmarshal(data, &item); err != nil {
 			return RecognizedItem{}, false, fmt.Errorf("decoding connector getRecognizedItem response: %w", err)
+		}
+		if strings.TrimSpace(item.ItemType) == "" {
+			return RecognizedItem{}, false, errors.New("decoding connector getRecognizedItem response: missing itemType")
 		}
 		return item, true, nil
 	case http.StatusNoContent:
@@ -346,7 +355,7 @@ func (c *Client) HasAttachmentResolvers(ctx context.Context, sessionID, itemID s
 	}
 	c.setVersion(req)
 	req.Header.Set("Content-Type", "application/json")
-	respBody, err := c.expectStatus(req, "hasAttachmentResolvers", http.StatusOK)
+	respBody, err := c.expectStatus(req, "hasAttachmentResolvers", http.StatusOK, false)
 	if err != nil {
 		return false, err
 	}
@@ -374,7 +383,7 @@ func (c *Client) SaveAttachmentFromResolver(ctx context.Context, sessionID, item
 	}
 	c.setVersion(req)
 	req.Header.Set("Content-Type", "application/json")
-	respBody, err := c.expectStatus(req, "saveAttachmentFromResolver", http.StatusCreated)
+	respBody, err := c.expectStatus(req, "saveAttachmentFromResolver", http.StatusCreated, true)
 	if err != nil {
 		return "", err
 	}
@@ -398,13 +407,16 @@ func (c *Client) Import(ctx context.Context, sessionID string, data []byte, cont
 	}
 	c.setVersion(req)
 	req.Header.Set("Content-Type", contentType)
-	body, err := c.expectStatus(req, "import", http.StatusCreated)
+	body, err := c.expectStatus(req, "import", http.StatusCreated, true)
 	if err != nil {
 		return nil, err
 	}
 	var items []json.RawMessage
 	if err := json.Unmarshal(body, &items); err != nil {
 		return nil, committed(fmt.Errorf("decoding connector import response: %w", err))
+	}
+	if items == nil {
+		return nil, committed(errors.New("decoding connector import response: expected an array, got null"))
 	}
 	return items, nil
 }
@@ -437,13 +449,24 @@ func (c *Client) SelectedCollection(ctx context.Context) (SelectedCollection, er
 	}
 	c.setVersion(req)
 	req.Header.Set("Content-Type", "application/json")
-	body, err := c.expectStatus(req, "getSelectedCollection", http.StatusOK)
+	body, err := c.expectStatus(req, "getSelectedCollection", http.StatusOK, false)
 	if err != nil {
 		return SelectedCollection{}, err
 	}
 	var selected SelectedCollection
 	if err := json.Unmarshal(body, &selected); err != nil {
 		return SelectedCollection{}, fmt.Errorf("decoding connector getSelectedCollection response: %w", err)
+	}
+	if selected.Targets == nil {
+		return SelectedCollection{}, errors.New("decoding connector getSelectedCollection response: missing targets array")
+	}
+	// Library rows delimit each library's collections. Skipping a malformed
+	// row could make a group collection look like a personal one.
+	for i := range selected.Targets {
+		id := selected.Targets[i].ID
+		if len(id) < 2 || (id[0] != 'L' && id[0] != 'C') || strings.Trim(id[1:], "0123456789") != "" {
+			return SelectedCollection{}, fmt.Errorf("decoding connector getSelectedCollection response: target %d has an invalid id", i)
+		}
 	}
 	return selected, nil
 }
@@ -471,7 +494,7 @@ func (c *Client) UpdateSession(ctx context.Context, sessionID, target string, ta
 	}
 	c.setVersion(req)
 	req.Header.Set("Content-Type", "application/json")
-	_, err = c.expectStatus(req, "updateSession", http.StatusOK)
+	_, err = c.expectStatus(req, "updateSession", http.StatusOK, true)
 	return err
 }
 
@@ -501,13 +524,21 @@ func (c *Client) DetectTranslators(ctx context.Context, pageURL, html string) ([
 	}
 	c.setVersion(req)
 	req.Header.Set("Content-Type", "application/json")
-	respBody, err := c.expectStatus(req, "detect", http.StatusOK)
+	respBody, err := c.expectStatus(req, "detect", http.StatusOK, false)
 	if err != nil {
 		return nil, err
 	}
 	var translators []Translator
 	if err := json.Unmarshal(respBody, &translators); err != nil {
 		return nil, fmt.Errorf("decoding connector detect response: %w", err)
+	}
+	if translators == nil {
+		return nil, errors.New("decoding connector detect response: expected an array, got null")
+	}
+	for i := range translators {
+		if strings.TrimSpace(translators[i].TranslatorID) == "" {
+			return nil, fmt.Errorf("decoding connector detect response: translator %d has no translatorID", i)
+		}
 	}
 	return translators, nil
 }
@@ -539,7 +570,7 @@ func (c *Client) setVersion(req *http.Request) {
 }
 
 func (c *Client) expectCreated(req *http.Request, endpoint string) error {
-	_, err := c.expectStatus(req, endpoint, http.StatusCreated)
+	_, err := c.expectStatus(req, endpoint, http.StatusCreated, true)
 	return err
 }
 
@@ -565,7 +596,8 @@ func metadataHeaderJSON(v any) (string, error) {
 	return b.String(), nil
 }
 
-func (c *Client) expectStatus(req *http.Request, endpoint string, want int) ([]byte, error) {
+// Connector reads are POSTs too. Only a write may carry a commit marker.
+func (c *Client) expectStatus(req *http.Request, endpoint string, want int, write bool) ([]byte, error) {
 	// Cancellation before Do cannot represent a committed write.
 	if err := req.Context().Err(); err != nil {
 		return nil, err
@@ -575,7 +607,7 @@ func (c *Client) expectStatus(req *http.Request, endpoint string, want int) ([]b
 		wrapped := fmt.Errorf("connector %s: %w", endpoint, err)
 		// A refused dial never reached Zotero, so nothing was written.
 		var opErr *net.OpError
-		if errors.As(err, &opErr) && opErr.Op == "dial" {
+		if !write || errors.As(err, &opErr) && opErr.Op == "dial" {
 			return nil, wrapped
 		}
 		return nil, outcomeUnknown(wrapped)
@@ -583,17 +615,19 @@ func (c *Client) expectStatus(req *http.Request, endpoint string, want int) ([]b
 	defer resp.Body.Close()
 	var body []byte
 	if resp.StatusCode == want {
-		body, err = readConnectorSuccessBody(resp.Body)
+		body, err = readConnectorSuccessBody(resp.Body, connectorSuccessBodyLimit)
 		if err != nil {
-			return nil, committed(fmt.Errorf("connector %s: %w", endpoint, err))
+			readErr := fmt.Errorf("connector %s: %w", endpoint, err)
+			if write {
+				return nil, committed(readErr)
+			}
+			return nil, readErr
 		}
 	} else {
 		body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		if err != nil {
 			readErr := fmt.Errorf("connector %s: HTTP %d: reading response body: %w", endpoint, resp.StatusCode, err)
-			// A 5xx can follow a committed write, so an unreadable 5xx body
-			// leaves the outcome as unknown as the intact one does.
-			if resp.StatusCode >= 500 {
+			if write && uncertainConnectorStatus(resp.StatusCode) {
 				return nil, outcomeUnknown(readErr)
 			}
 			return nil, readErr
@@ -601,7 +635,7 @@ func (c *Client) expectStatus(req *http.Request, endpoint string, want int) ([]b
 	}
 	if resp.StatusCode != want {
 		statusErr := fmt.Errorf("connector %s: HTTP %d: %s", endpoint, resp.StatusCode, strings.TrimSpace(string(body)))
-		if resp.StatusCode >= 500 {
+		if write && uncertainConnectorStatus(resp.StatusCode) {
 			return nil, outcomeUnknown(statusErr)
 		}
 		return nil, statusErr
@@ -609,13 +643,19 @@ func (c *Client) expectStatus(req *http.Request, endpoint string, want int) ([]b
 	return body, nil
 }
 
-func readConnectorSuccessBody(r io.Reader) ([]byte, error) {
-	body, err := io.ReadAll(io.LimitReader(r, connectorSuccessBodyLimit+1))
+// A 5xx can follow a commit, and a different 2xx (e.g. 202 instead of
+// 201) is not a rejection either. Neither permits a blind replay.
+func uncertainConnectorStatus(status int) bool {
+	return status >= 500 || status >= 200 && status < 300
+}
+
+func readConnectorSuccessBody(r io.Reader, limit int) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(body) > connectorSuccessBodyLimit {
-		return nil, fmt.Errorf("response body exceeds %d bytes", connectorSuccessBodyLimit)
+	if len(body) > limit {
+		return nil, fmt.Errorf("response body exceeds %d bytes", limit)
 	}
 	return body, nil
 }

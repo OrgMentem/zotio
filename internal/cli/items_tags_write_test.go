@@ -17,6 +17,37 @@ import (
 	"zotio/internal/mutation"
 )
 
+func TestBatchTagsChecksEachReceiptAgainstItsRequest(t *testing.T) {
+	for name, body := range map[string]string{
+		"wrong success key":  `{"success":{"0":"WRONGAA2"},"unchanged":{"1":"ITEMAAA3"}}`,
+		"contradictory keys": `{"success":{"0":"ITEMAAA2"},"successful":{"0":{"key":"WRONGAA2"}},"unchanged":{"1":"ITEMAAA3"}}`,
+		"wrong failure key":  `{"failed":{"0":{"key":"WRONGAA2","code":412}},"unchanged":{"1":"ITEMAAA3"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			helpersTestIsolateConfigEnv(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					writeBatchTagFixtureGet(w, r)
+					return
+				}
+				_, _ = io.WriteString(w, body)
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv("ZOTERO_BASE_URL", srv.URL+"/users/0")
+			cmd := newItemsTagsCmd(&rootFlags{asJSON: true, yes: true, maxChanges: -1})
+			env, err := runKeyed(t, cmd, "", "add", "--batch", "--tag", "sweep", "ITEMAAA2", "ITEMAAA3")
+			if err == nil || env.Result == nil || len(env.Result.Items) != 2 {
+				t.Fatalf("err=%v envelope=%+v", err, env)
+			}
+			first, second := env.Result.Items[0], env.Result.Items[1]
+			reason, _ := first.Reason.(map[string]any)
+			if first.Status != "failed" || reason["outcome"] != "unknown" || second.Status != "no_op" || env.Result.Summary.Applied != 0 {
+				t.Fatalf("wrong key must stay unknown and unchanged must not become an edit: %+v", env.Result)
+			}
+		})
+	}
+}
+
 type itemTagTestServer = writePlaneTestServer
 
 func newItemTagTestServer(t *testing.T, versions map[string]string, tags map[string][]map[string]any) *itemTagTestServer {

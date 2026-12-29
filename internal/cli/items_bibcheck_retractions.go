@@ -32,7 +32,7 @@ type bibcheckItemResolver func(bibcheckOccurrence) []citekeyItem
 // key table does: a key held by several items is ambiguous.
 func bibcheckCiteKeyResolver(items []citekeyItem) bibcheckItemResolver {
 	byCiteKey := bibcheckItemsByCiteKey(items)
-	return func(o bibcheckOccurrence) []citekeyItem { return byCiteKey[o.CiteKey] }
+	return func(o bibcheckOccurrence) []citekeyItem { return byCiteKey[o.indexKey()] }
 }
 
 // bibcheckCitedItem is one library item the manuscript cites, with every
@@ -64,7 +64,7 @@ func collectBibcheckCitedItems(occurrences []bibcheckOccurrence, resolve bibchec
 		var ambiguous []string
 		if len(matches) > 1 {
 			// Item keys are alphanumeric, so this cannot collide with one.
-			itemKey = "@" + occurrence.CiteKey
+			itemKey = "@" + occurrence.indexKey()
 			for _, match := range matches {
 				ambiguous = append(ambiguous, match.Key)
 			}
@@ -130,13 +130,11 @@ func runBibcheckRetractionCheck(ctx context.Context, flags *rootFlags, db localQ
 		ctx = context.Background()
 	}
 	citedByKey := make(map[string]*bibcheckCitedItem, len(cited))
-	keys := make(map[string]bool, len(cited))
 	for _, item := range cited {
 		if item.ItemKey == "" {
 			continue
 		}
 		citedByKey[item.ItemKey] = item
-		keys[item.ItemKey] = true
 	}
 
 	// Decide whether there is anything to ask before touching the network: a
@@ -145,7 +143,9 @@ func runBibcheckRetractionCheck(ctx context.Context, flags *rootFlags, db localQ
 	if err != nil {
 		return result, fmt.Errorf("querying DOI-bearing items: %w", err)
 	}
-	withDOI := 0
+	// Keep the selected rows instead of querying the mirror again after
+	// the probe: a concurrent sync can change the DOI or remove the item.
+	selected := rows[:0]
 	hasDOI := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		if normalizeDOI(sqlStringValue(row["doi"])) == "" {
@@ -153,8 +153,8 @@ func runBibcheckRetractionCheck(ctx context.Context, flags *rootFlags, db localQ
 		}
 		key := sqlStringValue(row["key"])
 		hasDOI[key] = true
-		if keys[key] {
-			withDOI++
+		if citedByKey[key] != nil {
+			selected = append(selected, row)
 		}
 	}
 	// An ambiguous key with a DOI behind it may cite a retracted work, so it is
@@ -175,7 +175,7 @@ func runBibcheckRetractionCheck(ctx context.Context, flags *rootFlags, db localQ
 			},
 		})
 	}
-	if withDOI == 0 {
+	if len(selected) == 0 {
 		result.Summary.Unchecked = len(cited)
 		return result, nil
 	}
@@ -193,7 +193,7 @@ func runBibcheckRetractionCheck(ctx context.Context, flags *rootFlags, db localQ
 		result.Skipped = append(result.Skipped, healthSkip{
 			Kind:         bibcheckRetractedKind,
 			Precondition: "external_crossref",
-			Detail:       fmt.Sprintf("CrossRef retraction checking is not reachable (%s); the %d cited DOI(s) were not checked, so this report cannot certify that no cited work is retracted.", err, withDOI),
+			Detail:       fmt.Sprintf("CrossRef retraction checking is not reachable (%s); the %d cited DOI(s) were not checked, so this report cannot certify that no cited work is retracted.", err, len(selected)),
 			Remediation: []healthRemediation{
 				{Action: "retry_check_retractions", Text: "Re-run items bibcheck with --check-retractions after network access is restored."},
 			},
@@ -201,7 +201,7 @@ func runBibcheckRetractionCheck(ctx context.Context, flags *rootFlags, db localQ
 		return result, nil
 	}
 
-	report, err := runRetractionCheckCached(ctx, db, httpClient, 0, "", nil, keys)
+	report, err := checkRetractionRows(ctx, selected, httpClient, nil)
 	if err != nil {
 		return result, err
 	}

@@ -123,6 +123,9 @@ ready for write, and 0 otherwise.`,
 				// editing policy, which is near-always non-empty and would
 				// over-claim write for read-only keys and admin-only groups.
 				canWrite, keyKnown := keyGroupWriteAccess(cmd.Context(), cfg, flags.timeout, groupID)
+				if err := cmd.Context().Err(); err != nil {
+					return err
+				}
 				readyForWrite := keyKnown && canWrite
 				switch {
 				case !keyKnown:

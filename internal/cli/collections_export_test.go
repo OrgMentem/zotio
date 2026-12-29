@@ -61,6 +61,99 @@ func TestExportCollectionRejectsMalformedSubcollections(t *testing.T) {
 	}
 }
 
+func TestExportCollectionRejectsIncompleteChildListing(t *testing.T) {
+	for _, page := range []string{`[{"key":"SUB"},{}]`, `[{"key":"SUB"},{"key":"SUB"}]`} {
+		c := exportClientStub{
+			"/collections/ROOT/items":       {data: json.RawMessage(`[]`)},
+			"/collections/ROOT/collections": {data: json.RawMessage(page)},
+			"/collections/SUB/items":        {data: json.RawMessage(`[]`)},
+			"/collections/SUB/collections":  {data: json.RawMessage(`[]`)},
+		}
+		var out bytes.Buffer
+		err := exportCollection(t.Context(), c, &out, "ROOT", "csljson", false, 0)
+		if err == nil || !strings.Contains(err.Error(), "subcollection") || out.Len() != 0 {
+			t.Errorf("children %s: err=%v output=%q, want refusal without output", page, err, out.String())
+		}
+	}
+}
+
+func TestExportCollectionSkipsTrashedSubtree(t *testing.T) {
+	c := exportClientStub{
+		"/collections/ROOT/items":       {data: json.RawMessage(`[]`)},
+		"/collections/ROOT/collections": {data: json.RawMessage(`[{"key":"BIN","data":{"deleted":true}},{"key":"LIVE"}]`)},
+		"/collections/LIVE/items":       {data: json.RawMessage(`[{"key":"PAPER"}]`)},
+		"/collections/LIVE/collections": {data: json.RawMessage(`[]`)},
+	}
+	var items []json.RawMessage
+	if err := newCollectionWalk(t.Context(), c, false, 0).collectItems("ROOT", &items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || exportItemKey(items[0]) != "PAPER" {
+		t.Fatalf("got %s, want only the live branch", items)
+	}
+}
+
+func TestCollectionsExportRejectsShortOrChangedChildListing(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	for _, version := range []string{"4", "5"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/collections/ROOT":
+				_, _ = w.Write([]byte(`{"key":"ROOT"}`))
+				return
+			case "/collections/ROOT/items":
+				w.Header().Set("Last-Modified-Version", "4")
+			case "/collections/ROOT/collections":
+				w.Header().Set("Last-Modified-Version", version)
+				if version == "4" {
+					w.Header().Set("Total-Results", "1")
+				}
+			default:
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		}))
+		t.Setenv("ZOTERO_BASE_URL", srv.URL)
+		out, err := runCollectionsExportCmd(t, &rootFlags{dataSource: "live"}, "ROOT", "--format", "json")
+		srv.Close()
+		if err == nil || out != "" || !strings.Contains(err.Error(), "collections") {
+			t.Fatalf("version %s: err=%v output=%q, want refusal without a partial export", version, err, out)
+		}
+	}
+}
+
+func TestCollectionsExportClassifiesItemPageRefusal(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/collections/ROOT" {
+			_, _ = w.Write([]byte(`{"key":"ROOT"}`))
+			return
+		}
+		http.Error(w, "permission denied", http.StatusForbidden)
+	}))
+	defer srv.Close()
+	t.Setenv("ZOTERO_BASE_URL", srv.URL)
+	for _, format := range []string{"json", "bibtex"} {
+		out, err := runCollectionsExportCmd(t, &rootFlags{dataSource: "live"}, "ROOT", "--format", format)
+		if ExitCode(err) != 4 || out != "" {
+			t.Fatalf("%s: err=%v output=%q, want auth exit 4 and no output", format, err, out)
+		}
+	}
+}
+
+func TestCollectionsExportNeedsSyncedChildrenUnlessFlat(t *testing.T) {
+	seedCommandMirror(t, true, `{"key":"PAPER","data":{"itemType":"book","collections":["COL"]}}`)
+	flags := &rootFlags{dataSource: "local"}
+	if out, err := runCollectionsExportCmd(t, flags, "COL", "--format", "json"); ExitCode(err) != 9 || out != "" {
+		t.Fatalf("unsynced children: err=%v output=%q, want refusal", err, out)
+	}
+	out, err := runCollectionsExportCmd(t, flags, "COL", "--format", "json", "--flat")
+	if err != nil || !strings.Contains(out, "PAPER") {
+		t.Fatalf("flat export: err=%v output=%q, want the direct member", err, out)
+	}
+}
+
 func TestExportCollectionPropagatesRecursiveFailure(t *testing.T) {
 	client := exportClientStub{
 		"/collections/ROOT/items":       {data: json.RawMessage(`[]`)},
@@ -175,11 +268,6 @@ func (s *exportPageStub) resolve(path string, params map[string]string) (json.Ra
 		return body, strconv.Itoa(len(children)), err
 	}
 	return nil, "", errors.New("unexpected path: " + path)
-}
-
-func (s *exportPageStub) Get(path string, params map[string]string) (json.RawMessage, error) {
-	data, _, err := s.resolve(path, params)
-	return data, err
 }
 
 func (s *exportPageStub) GetWithResponseHeadersContext(_ context.Context, path string, params map[string]string) (json.RawMessage, http.Header, error) {

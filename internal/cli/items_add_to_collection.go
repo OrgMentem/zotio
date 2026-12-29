@@ -213,11 +213,11 @@ func createCollectionByName(c *client.Client, name string) (string, error) {
 		// A precondition failure can mean the client retried after the server
 		// accepted the create but lost its response. Reconcile the write token
 		// replay against the collection list instead of attempting another POST.
-		collections, readErr := collectionsByName(c)
+		key, readErr := topLevelCollectionKey(c, name)
 		if readErr != nil {
 			return "", &unconfirmedCreateError{fmt.Errorf("creating collection %q: outcome is ambiguous and reconciliation failed: %w", name, errors.Join(err, readErr))}
 		}
-		if key := collections[name]; key != "" {
+		if key != "" {
 			return key, nil
 		}
 		// A used token with no collection of that name left means the earlier
@@ -240,11 +240,11 @@ func createCollectionByName(c *client.Client, name string) (string, error) {
 
 	// Zotero's Web API normally returns successful[index] -> collection key.
 	// Re-read for compatible local/proxy responses that omit that envelope.
-	collections, err := collectionsByName(c)
+	key, err := topLevelCollectionKey(c, name)
 	if err != nil {
 		return "", &unconfirmedCreateError{fmt.Errorf("creating collection %q returned no key and reading the collections failed: %w", name, err)}
 	}
-	if key := collections[name]; key != "" {
+	if key != "" {
 		return key, nil
 	}
 	return "", &unconfirmedCreateError{fmt.Errorf("creating collection %q did not return a collection key", name)}
@@ -281,19 +281,6 @@ func topLevelCollectionKey(c *client.Client, name string) (string, error) {
 	}
 }
 
-// collectionsByName maps each top-level collection name to its lowest key.
-func collectionsByName(c *client.Client) (map[string]string, error) {
-	byName, err := topLevelCollectionsByName(c)
-	if err != nil {
-		return nil, err
-	}
-	result := make(map[string]string, len(byName))
-	for name, keys := range byName {
-		result[name] = keys[0]
-	}
-	return result, nil
-}
-
 // topLevelCollectionsByName maps each top-level collection name to the sorted
 // keys that carry it. Nested collections are skipped: a name alone does not
 // identify one, and creates here are always top-level.
@@ -313,8 +300,12 @@ func topLevelCollectionsByName(c *client.Client) (map[string][]string, error) {
 	// same-named collection is absent, otherwise a later-page match can create
 	// a duplicate.
 	byName := make(map[string][]string)
-	for start := 0; ; start += 100 {
-		raw, err := c.Get("/collections", map[string]string{"limit": "100", "start": fmt.Sprintf("%d", start)})
+	seen := make(map[string]bool)
+	var totals pageTotals
+	var firstVersion int
+	for start := 0; ; start += zoteroPageMax {
+		params := map[string]string{"limit": fmt.Sprint(zoteroPageMax), "start": fmt.Sprint(start)}
+		raw, version, total, err := c.GetWithVersionAndHeaderContext(c.Context(), "/collections", params, "Total-Results")
 		if err != nil {
 			return nil, err
 		}
@@ -322,7 +313,20 @@ func topLevelCollectionsByName(c *client.Client) (map[string][]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		if start == 0 {
+			firstVersion = version
+		} else if version != firstVersion {
+			return nil, preconditionErr(fmt.Errorf("the library changed while reading collections; try again"))
+		}
+		if err := totals.observe(total, start, len(rows)); err != nil {
+			return nil, err
+		}
 		for _, row := range rows {
+			key := strings.TrimSpace(row.Key)
+			if key == "" || seen[key] {
+				return nil, fmt.Errorf("collections page at start %d has a missing or repeated key %q", start, key)
+			}
+			seen[key] = true
 			// The API lists trashed collections; nothing may be filed into one.
 			if deletedFlagTruthy(row.Data.Deleted) {
 				continue
@@ -334,12 +338,15 @@ func topLevelCollectionsByName(c *client.Client) (map[string][]string, error) {
 			if name == "" {
 				name = strings.TrimSpace(row.Name)
 			}
-			key := strings.TrimSpace(row.Key)
-			if name != "" && key != "" {
-				byName[name] = append(byName[name], key)
+			if name == "" {
+				return nil, fmt.Errorf("collection %s has no name", key)
 			}
+			byName[name] = append(byName[name], key)
 		}
-		if len(rows) < 100 {
+		if len(rows) < zoteroPageMax || totals.known && len(seen) == totals.total {
+			if err := totals.finish(len(seen)); err != nil {
+				return nil, err
+			}
 			break
 		}
 	}
@@ -351,12 +358,8 @@ func topLevelCollectionsByName(c *client.Client) (map[string][]string, error) {
 
 func createdCollectionKey(raw json.RawMessage) string {
 	var response struct {
-		// Zotero array-write envelope: keys live in "success"; "successful"
-		// maps indices to full collection objects.
-		Success    map[string]string          `json:"success"`
-		Successful map[string]json.RawMessage `json:"successful"`
-		Key        string                     `json:"key"`
-		Data       struct {
+		Key  string `json:"key"`
+		Data struct {
 			Key string `json:"key"`
 		} `json:"data"`
 	}
@@ -369,23 +372,9 @@ func createdCollectionKey(raw json.RawMessage) string {
 	if response.Data.Key != "" {
 		return response.Data.Key
 	}
-	var keys []string
-	for _, key := range response.Success {
-		if key = strings.TrimSpace(key); key != "" {
-			keys = append(keys, key)
-		}
-	}
-	for _, rawObj := range response.Successful {
-		var obj struct {
-			Key string `json:"key"`
-		}
-		if json.Unmarshal(rawObj, &obj) == nil && strings.TrimSpace(obj.Key) != "" {
-			keys = append(keys, strings.TrimSpace(obj.Key))
-		}
-	}
-	if len(keys) == 0 {
+	var receipts batchReceipts
+	if receipts.decode(raw, 1) != nil {
 		return ""
 	}
-	sort.Strings(keys)
-	return keys[0]
+	return receipts.createdKey("0")
 }

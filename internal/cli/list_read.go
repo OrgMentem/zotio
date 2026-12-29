@@ -52,13 +52,29 @@ func fetchLiveListPages(ctx context.Context, c *client.Client, path string, para
 	if limitErr != nil || startErr != nil || (params["format"] != "" && params["format"] != "json") ||
 		(limit > 0 && limit <= zoteroPageMax) {
 		data, err := c.GetWithHeadersContext(ctx, path, params, nil)
-		if err == nil && isTagListing(path) && (params["format"] == "" || params["format"] == "json") {
-			page, pageErr := decodeListPage[json.RawMessage](data, "tag listing")
-			if pageErr != nil {
+		if err == nil && params["format"] == "csljson" && !isLocalZoteroAPI(c.Plane()) {
+			if _, err := webCSLPage(data, path, start); err != nil {
+				return nil, err
+			}
+		}
+		if err == nil && (params["format"] == "" || params["format"] == "json") {
+			// The caller checks JSON syntax. Check the list shape here too,
+			// before null or an error object can become a successful window.
+			if trimmed := bytes.TrimSpace(data); len(trimmed) == 0 || trimmed[0] != '[' {
+				if err := validateJSONReadBody(data, params); err != nil {
+					return nil, err
+				}
+				_, pageErr := decodeListPage[json.RawMessage](data, path)
 				return nil, pageErr
 			}
-			if err := validateTagRows(page, start, nil); err != nil {
-				return nil, apiErr(err)
+			if isTagListing(path) {
+				page, pageErr := decodeListPage[json.RawMessage](data, "tag listing")
+				if pageErr != nil {
+					return nil, pageErr
+				}
+				if err := validateTagRows(page, start, nil); err != nil {
+					return nil, apiErr(err)
+				}
 			}
 		}
 		return data, err
@@ -77,6 +93,28 @@ func isRenderedListFormat(format string) bool {
 	return true
 }
 
+// Like rewriteCSLJSONCiteKeys, accept an items envelope, a bare array or a
+// single CSL entry. An empty items array is valid; a null array is not.
+func webCSLPage(data json.RawMessage, path string, start int) ([]json.RawMessage, error) {
+	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '[' {
+		return decodeListPage[json.RawMessage](data, path)
+	}
+	var page struct {
+		ID    json.RawMessage   `json:"id"`
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(data, &page); err != nil {
+		return nil, apiErr(fmt.Errorf("%s returned unusable csljson at start %d: %w", path, start, err))
+	}
+	if page.Items != nil {
+		return page.Items, nil
+	}
+	if len(page.ID) != 0 && !bytes.Equal(page.ID, []byte("null")) {
+		return []json.RawMessage{data}, nil
+	}
+	return nil, apiErr(fmt.Errorf("%s returned csljson without an items array at start %d", path, start))
+}
+
 // fetchRenderedListPages reads a rendered listing (bibtex, ris, csljson, ...)
 // from the Web API, which returns 25 records unless asked for more and at most
 // 100. The body is opaque, so Total-Results is the only evidence of what a page
@@ -86,50 +124,56 @@ func isRenderedListFormat(format string) bool {
 func fetchRenderedListPages(ctx context.Context, c *client.Client, path string, params map[string]string, start, limit int) (json.RawMessage, error) {
 	format := params["format"]
 	var (
-		text        bytes.Buffer
-		cslItems    []json.RawMessage
-		citekeys    = map[string]bool{}
-		total       int
-		pageParams  = make(map[string]string, len(params)+2)
-		offset, end = start, start + limit
+		text         bytes.Buffer
+		cslItems     = []json.RawMessage{}
+		citekeys     = map[string]bool{}
+		total        int
+		firstVersion pageVersion
+		pageParams   = make(map[string]string, len(params)+2)
+		offset, end  = start, 0
 	)
 	for key, value := range params {
 		pageParams[key] = value
 	}
 	for {
 		want := zoteroPageMax
-		if limit > 0 {
+		if offset != start && limit > 0 {
 			want = min(want, end-offset)
 		}
 		pageParams["start"], pageParams["limit"] = strconv.Itoa(offset), strconv.Itoa(want)
-		data, header, err := c.GetWithHeaderContext(ctx, path, pageParams, "Total-Results")
+		data, headers, err := c.GetWithResponseHeadersContext(ctx, path, pageParams)
 		if err != nil {
 			return nil, err
 		}
-		pageTotal, present, err := parseTotalResults(header)
+		pageTotal, present, err := parseTotalResults(headers.Get("Total-Results"))
 		if err != nil {
 			return nil, apiErr(fmt.Errorf("%s: %w", path, err))
 		}
 		if offset == start {
 			total = pageTotal
-			if limit == 0 || end > total {
-				end = total
-			}
-			if !present || end-start <= want {
-				return data, nil
+			end = total
+			if limit > 0 && limit < total-start {
+				end = start + limit
 			}
 		} else if !present || pageTotal != total {
 			return nil, apiErr(fmt.Errorf("%s changed while its pages were read (%d records, then %d); run the command again", path, total, pageTotal))
 		}
+		if err := firstVersion.check(path, headers.Get("Last-Modified-Version")); err != nil {
+			return nil, err
+		}
+		var items []json.RawMessage
+		if format == "csljson" {
+			items, err = webCSLPage(data, path, offset)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if offset == start && (!present || end-start <= want) {
+			return data, nil
+		}
 		switch format {
 		case "csljson":
-			var page struct {
-				Items []json.RawMessage `json:"items"`
-			}
-			if err := json.Unmarshal(data, &page); err != nil {
-				return nil, apiErr(fmt.Errorf("%s returned unusable csljson at start %d: %w", path, offset, err))
-			}
-			cslItems = append(cslItems, page.Items...)
+			cslItems = append(cslItems, items...)
 		case "bibtex", "biblatex", "ris", "refer", "wikipedia", "coins":
 			page := strings.TrimSpace(string(data))
 			if format == "bibtex" || format == "biblatex" {
@@ -145,10 +189,10 @@ func fetchRenderedListPages(ctx context.Context, c *client.Client, path string, 
 		default:
 			return nil, usageErr(fmt.Errorf("--format %s is one document of at most %d records per request, and %d match; read it in parts with --limit (1-%d) and --start", format, zoteroPageMax, end-start, zoteroPageMax))
 		}
-		offset += want
-		if offset >= end {
+		if want >= end-offset {
 			break
 		}
+		offset += want
 	}
 	if format == "csljson" {
 		return json.Marshal(map[string][]json.RawMessage{"items": cslItems})
@@ -157,17 +201,42 @@ func fetchRenderedListPages(ctx context.Context, c *client.Client, path string, 
 	return text.Bytes(), nil
 }
 
+// Zotero 10 starts its local change counter at zero (ADR 0007).
+type pageVersion struct {
+	value    int
+	reported bool
+}
+
+func readPageVersion(header string) pageVersion {
+	n, err := strconv.Atoi(strings.TrimSpace(header))
+	if err != nil {
+		return pageVersion{}
+	}
+	return pageVersion{value: n, reported: true}
+}
+
+func (first *pageVersion) check(path, header string) error {
+	next := readPageVersion(header)
+	if !first.reported {
+		*first = next
+	} else if next.reported && first.value != next.value {
+		return preconditionErr(fmt.Errorf("%s changed while its pages were read (Last-Modified-Version %d, then %d); run the command again", path, first.value, next.value))
+	}
+	return nil
+}
+
 // A client-side filter limits matches, not rows fetched from the server.
 func walkLiveListPages(ctx context.Context, c *client.Client, path string, params map[string]string, start, limit int, match func(json.RawMessage) bool) (json.RawMessage, error) {
 	var (
-		rows    []json.RawMessage
-		first   json.RawMessage
-		prev    []byte
-		totals  pageTotals
-		tags    = isTagListing(path)
-		tagWalk *zeroTotalTagWalk
-		offset  = start
-		natural bool
+		rows         []json.RawMessage
+		first        json.RawMessage
+		prev         []byte
+		totals       pageTotals
+		tags         = isTagListing(path)
+		tagWalk      *zeroTotalTagWalk
+		offset       = start
+		natural      bool
+		firstVersion pageVersion
 	)
 	end := 0
 	if limit > 0 && match == nil {
@@ -205,6 +274,9 @@ func walkLiveListPages(ctx context.Context, c *client.Client, path string, param
 			resp := read.get(pageParams)
 			data, err = resp.body, resp.err
 			totalHeader = resp.total
+			if err == nil {
+				err = firstVersion.check(path, resp.headers.Get("Last-Modified-Version"))
+			}
 		}
 		if err != nil {
 			return nil, err

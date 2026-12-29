@@ -53,6 +53,117 @@ func totalsItems(keys ...string) string {
 	return "[" + strings.Join(rows, ",") + "]"
 }
 
+func TestSyncRejectsRowsWithoutIdentityBeforeCheckpoint(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	for _, tc := range []struct {
+		body, reason string
+		count        any
+	}{
+		{`[{"key":"GOOD2345"},null]`, "primary_key_unresolved", float64(1)},
+		{`[{"key":"GOOD2345"},42]`, "primary_key_unresolved", float64(1)},
+		{`[{"key":"GOOD2345"},{"message":"missing object"}]`, "primary_key_unresolved", float64(1)},
+		{`[{},{}]`, "all_items_failed_id_extraction", nil},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			var script atomic.Pointer[func(string) totalsReply]
+			script.Store(totalsConstant(totalsReply{body: tc.body, total: "2", version: "20"}))
+			c := syncTestClient(totalsServer(t, &script).URL)
+			db := syncTestOpenStore(t)
+			defer db.Close()
+			var output strings.Builder
+			ctx := context.WithValue(t.Context(), syncEventWriterContextKey{}, &output)
+			res := syncResource(ctx, c, db, "items", 0, false, 0, false)
+			if ExitCode(res.Err) != 13 {
+				t.Fatalf("invalid page: %v, want degraded sync", res.Err)
+			}
+			var anomaly map[string]any
+			for line := range strings.Lines(output.String()) {
+				var event map[string]any
+				if err := json.Unmarshal([]byte(line), &event); err != nil {
+					t.Fatal(err)
+				}
+				if event["event"] == "sync_anomaly" {
+					anomaly = event
+				}
+			}
+			if anomaly["resource"] != "items" || anomaly["reason"] != tc.reason || anomaly["count"] != tc.count ||
+				anomaly["consumed"] != float64(2) || anomaly["stored"] != float64(0) {
+				t.Fatalf("missing extraction details for the rejected page: %s", output.String())
+			}
+			if ok, err := db.HasSyncBaselineContext(t.Context(), "items", c.Plane()); err != nil || ok {
+				t.Fatalf("baseline = %t, %v; an unread object must keep the first pass incomplete", ok, err)
+			}
+		})
+	}
+}
+
+func TestSyncExactPageAtCapCompletesWithVerifiedTotal(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	var script atomic.Pointer[func(string) totalsReply]
+	script.Store(totalsConstant(totalsReply{body: syncTestItemsJSON("p", 100), total: "100", version: "20"}))
+	c := syncTestClient(totalsServer(t, &script).URL)
+	db := syncTestOpenStore(t)
+	defer db.Close()
+	res := syncResource(t.Context(), c, db, "items", 0, false, 1, false)
+	if res.Err != nil || res.Incomplete != "" || res.Count != 100 {
+		t.Fatalf("sync = %+v; the first page covers all 100 objects", res)
+	}
+	if v, err := db.GetLibraryVersion("items", c.Plane()); err != nil || v != 20 {
+		t.Fatalf("checkpoint = %d, %v; want 20", v, err)
+	}
+}
+
+func TestSyncResumeDoesNotCompleteOnRepeatedFullPage(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	var script atomic.Pointer[func(string) totalsReply]
+	script.Store(totalsConstant(totalsReply{body: syncTestItemsJSON("same", 100), total: "200", version: "20"}))
+	c := syncTestClient(totalsServer(t, &script).URL)
+	db := syncTestOpenStore(t)
+	defer db.Close()
+	if res := syncResource(t.Context(), c, db, "items", 0, false, 1, false); res.Err != nil || res.Incomplete == "" {
+		t.Fatalf("first page = %+v, want a capped pass", res)
+	}
+	res := syncResource(t.Context(), c, db, "items", 0, false, 2, false)
+	if res.Err == nil || !strings.Contains(res.Err.Error(), "past Total-Results") {
+		t.Fatalf("resume = %+v, want a refusal when the server keeps ignoring start", res)
+	}
+	if ok, err := db.HasSyncBaselineContext(t.Context(), "items", c.Plane()); err != nil || ok {
+		t.Fatalf("baseline = %t, %v; only 100 of 200 objects arrived", ok, err)
+	}
+}
+
+func TestSyncLatestOnlyReportsUnreadHead(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	var script atomic.Pointer[func(string) totalsReply]
+	// One object is missing, and the server ignores format=keys.
+	script.Store(totalsConstant(totalsReply{body: totalsItems("SAME2345", "SAME2345"), total: "2", version: "20"}))
+	srv := totalsServer(t, &script)
+	events, err := runDeletedFeedSync(t, srv.URL+"/users/0", t.TempDir()+"/sync.db", "--resources", "searches", "--latest-only")
+	if ExitCode(err) != 13 {
+		t.Fatalf("unread search: %v, want exit 13", err)
+	}
+	if summary := deletedFeedSummary(t, events); summary["success"] != float64(0) || summary["errored"] != float64(1) {
+		t.Fatalf("summary = %v, want no success and one error", summary)
+	}
+}
+
+func TestSyncRejectsRepeatedPageWithoutTotal(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	var script atomic.Pointer[func(string) totalsReply]
+	script.Store(totalsConstant(totalsReply{body: syncTestItemsJSON("same", 100), version: "20"}))
+	c := syncTestClient(totalsServer(t, &script).URL)
+	db := syncTestOpenStore(t)
+	defer db.Close()
+	// A finite cap keeps this test bounded even if the endpoint ignores start.
+	res := syncResource(t.Context(), c, db, "items", 0, false, 3, false)
+	if ExitCode(res.Err) != 13 || !strings.Contains(res.Err.Error(), "no new keys") {
+		t.Fatalf("sync = %+v, want a repeated-page error", res)
+	}
+	if cursor, _, _, err := db.GetSyncState("items"); err != nil || cursor != "0" {
+		t.Fatalf("cursor = %q, %v; repeating the page cannot justify a resume offset", cursor, err)
+	}
+}
+
 // A full pass sweeps every mirrored row its listing omits and checkpoints the
 // response's library version. A 200 whose array holds only A while
 // Total-Results says 2 is a partial listing, not a library with one item:

@@ -1291,6 +1291,9 @@ func TestLocalItemReadsShareTheTrashPredicate(t *testing.T) {
 		json.RawMessage(`{"key":"LIVE2345","version":5,"data":{"key":"LIVE2345","itemType":"book","title":"Okapi live"}}`),
 		json.RawMessage(`{"key":"NOTE2345","version":5,"data":{"key":"NOTE2345","itemType":"note","parentItem":"TRSH2345","note":"Okapi note"}}`),
 		json.RawMessage(`{"key":"ATTD2345","version":5,"data":{"key":"ATTD2345","itemType":"attachment","parentItem":"LIVE2345","title":"Okapi pdf","deleted":1}}`),
+		json.RawMessage(`{"key":"FLAG2345","data":{"itemType":"book","deleted":1}}`),
+		json.RawMessage(`{"key":"FILE2345","data":{"itemType":"attachment","parentItem":"FLAG2345"}}`),
+		json.RawMessage(`{"key":"ANNO2345","data":{"itemType":"annotation","parentItem":"FILE2345","annotationText":"Okapi highlight"}}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1333,6 +1336,10 @@ func TestLocalItemReadsShareTheTrashPredicate(t *testing.T) {
 	}
 	if got := keys(hits); len(got) != 1 || got[0] != "LIVE2345" {
 		t.Errorf("search = %v, want [LIVE2345]", got)
+	}
+	annotations, err := s.SearchAnnotationsContext(ctx, AnnotationSearch{Query: "okapi"})
+	if err != nil || len(annotations) != 0 {
+		t.Errorf("annotations under a deleted grandparent = %+v, %v; want none", annotations, err)
 	}
 	text, err := s.SearchFulltextContext(ctx, FulltextSearch{Query: "okapi"})
 	if err != nil {

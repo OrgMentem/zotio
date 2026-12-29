@@ -111,6 +111,11 @@ func TestResolveKeys(t *testing.T) {
 			fileContent: ptr(`[{"key":"KEYAAAA2"},{"key":"short"}]`),
 			wantErr:     `--keys-from entry 2 is not a Zotero item key`,
 		},
+		{
+			name:        "blank JSON key cannot silently narrow a selection",
+			fileContent: ptr(`["KEYAAAA2","  "]`),
+			wantErr:     `--keys-from entry 2 is not a Zotero item key`,
+		},
 	}
 
 	for _, tt := range cases {

@@ -839,7 +839,7 @@ Examples:
 
 ```bash
 zotio creators audit
-  zotio creators audit --scope collection:ABCD1234
+  zotio creators audit --scope collection:ABCD2345
   zotio creators audit --orcid --json
 ```
 
@@ -3599,7 +3599,7 @@ Examples:
   zotio search "calibration feedback" --fulltext --data-source local
 
   # Search PDF text only inside one collection
-  zotio search "calibration feedback" --fulltext --scope collection:ABCD1234 --limit 5
+  zotio search "calibration feedback" --fulltext --scope collection:ABCD2345 --limit 5
 
   # JSON output for piping
   zotio search "critical" --json --limit 20
@@ -3763,7 +3763,8 @@ prerequisite is stale.
 Exit codes & warnings:
   Resources the API denies access to (HTTP 403, or HTTP 400 with an
   access-policy body) are reported as warnings rather than failing the
-  run, except items and items-trash: the run then exits 4. In --json mode each is emitted as a {"event":"sync_warning",...}
+  run, except items, items-top and items-trash: the run then exits 4.
+  In --json mode each is emitted as a {"event":"sync_warning",...}
   line carrying status, reason, and message fields, and a final
   {"event":"sync_summary",...} aggregates the run.
 
@@ -3777,8 +3778,8 @@ Exit codes & warnings:
   the next run retries the same window. The sync_summary event reports
   reaped (removed rows per resource) and deleted_upstream.
   A full sync exits non-zero when any
-  selected resource does not complete. The items and items-trash resources are
-  critical: when either fails the run exits 13 and reports 'Sync incomplete',
+  selected resource does not complete. The items, items-top and items-trash
+  resources are critical: if any fails, the run exits 13 and reports 'Sync incomplete',
   regardless of --strict. Exit 0 otherwise when at least one resource synced. Pass
   --strict to exit non-zero on any other per-resource failure. Exit is always
   non-zero when every selected resource failed, regardless of --strict.

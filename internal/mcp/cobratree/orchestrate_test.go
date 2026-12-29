@@ -94,6 +94,16 @@ func TestOrchCommandSearchListsMirrorableCommands(t *testing.T) {
 	}
 }
 
+func TestOrchCommandSearchRejectsMalformedFilters(t *testing.T) {
+	h := commandSearchHandler(orchNewRoot)
+	for _, key := range []string{"name", "query"} {
+		res, err := h(t.Context(), workflowSubmitRequest(map[string]any{key: false}))
+		if err != nil || !res.IsError || !strings.Contains(orchResText(res), key+" must be a string") {
+			t.Fatalf("%s: result = %+v, %v; want a type error instead of the whole catalog", key, res, err)
+		}
+	}
+}
+
 func TestOrchCommandSearchDetailsExposesOnlyLocalSafeFlags(t *testing.T) {
 	h := commandSearchHandler(orchNewRoot)
 	req := mcplib.CallToolRequest{}

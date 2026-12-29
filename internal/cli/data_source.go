@@ -239,14 +239,16 @@ func resolveReadViaClient(ctx context.Context, c *client.Client, flags *rootFlag
 		}
 		// Network error or the local API answering "No endpoint found" (the
 		// Zotero desktop API lacks the route) — try the local fallback. The
-		// live attempt may have consumed the caller's deadline, so the mirror
-		// read runs detached from it: a timeout that still failed the fallback
-		// would make the documented offline resilience unreachable.
-		// Cancellation never reaches this branch (it is not a network error),
-		// so detaching only drops an already-expired timeout, never a user
-		// interrupt.
-		fallbackData, fallbackProv, fallbackErr := resolveLocal(context.WithoutCancel(ctx), resourceType, isList, path, params, "api_unreachable")
+		// live attempt may have consumed the caller's deadline. Drop only an
+		// expired deadline so a later user interrupt still cancels the read.
+		if ctx.Err() == context.DeadlineExceeded {
+			ctx = context.WithoutCancel(ctx)
+		}
+		fallbackData, fallbackProv, fallbackErr := resolveLocal(ctx, resourceType, isList, path, params, "api_unreachable")
 		if fallbackErr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, DataProvenance{}, ctxErr
+			}
 			var coded *cliError
 			if errors.As(fallbackErr, &coded) {
 				switch coded.code {
@@ -617,8 +619,8 @@ func resolveLocal(ctx context.Context, resourceType string, isList bool, path st
 		// A key absent from a synced mirror does not exist there (exit 3); a
 		// resource that was never synced says nothing about the key, so the
 		// store itself is the missing precondition (exit 9).
-		if _, lastSynced, _, syncErr := db.GetSyncStateContext(ctx, resourceType); syncErr == nil && lastSynced.IsZero() {
-			return nil, DataProvenance{}, preconditionErr(fmt.Errorf("no local data for %q. Run '%s' first", resourceType, syncCommandFor("zotio sync")))
+		if syncErr := requireLocalResourceSynced(ctx, db, resourceType); syncErr != nil {
+			return nil, DataProvenance{}, syncErr
 		}
 		return nil, DataProvenance{}, notFoundErr(fmt.Errorf("resource %q with ID %q not found in local store (not in the local mirror)", resourceType, id))
 	}
@@ -851,17 +853,15 @@ func resolveLocalCollectionChildren(ctx context.Context, db *store.Store, path s
 	if err != nil {
 		return nil, true, err
 	}
+	// A cached parent alone cannot establish that it has no children.
+	if err := requireLocalResourceSynced(ctx, db, "collections"); err != nil {
+		return nil, true, err
+	}
 	children, err := db.QueryCollectionChildrenContext(ctx, store.CollectionQuery{Parent: parentKey, Limit: limit, Start: start})
 	if err != nil {
 		return nil, true, fmt.Errorf("local subcollection query: %w", err)
 	}
 	if len(children) == 0 {
-		// A collection with no children is a valid answer, but an unsynced
-		// mirror is not: both look like zero rows, so the sync checkpoint
-		// decides which one this is.
-		if err := requireLocalResourceHydrated(ctx, db, "collections"); err != nil {
-			return nil, true, err
-		}
 		return json.RawMessage("[]"), true, nil
 	}
 	data, err := json.Marshal(children)
@@ -894,6 +894,10 @@ func requireLocalResourceHydrated(ctx context.Context, db *store.Store, resource
 	if totalRows > 0 {
 		return nil
 	}
+	return requireLocalResourceSynced(ctx, db, resourceType)
+}
+
+func requireLocalResourceSynced(ctx context.Context, db *store.Store, resourceType string) error {
 	_, lastSynced, _, err := db.GetSyncStateContext(ctx, resourceType)
 	if err != nil {
 		return fmt.Errorf("querying local %s sync state: %w", resourceType, err)

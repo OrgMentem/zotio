@@ -104,7 +104,7 @@ func newCollectionsGapsCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			report, err := buildCollectionGapsReportWithCache(cmd.Context(), localQueryStore{rawDB}, &http.Client{Timeout: enrichTimeout(flags.timeout)}, newProviderJSONCache(flags.noCache), args[0], flagLimit, flagTop)
+			report, err := buildCollectionGapsReportWithCache(cmd.Context(), localQueryStore{rawDB}, &http.Client{Timeout: enrichTimeout(flags.timeout)}, newProviderJSONCache(flags.noCache || flags.dryRun), args[0], flagLimit, flagTop)
 			if err != nil {
 				return err
 			}
@@ -138,7 +138,7 @@ func newCollectionsGapsCmd(flags *rootFlags) *cobra.Command {
 
 // aggregate references, exclude whole-library DOI holdings, and rank missing cited DOIs.
 func buildCollectionGapsReportWithCache(ctx context.Context, db localQueryStore, httpClient *http.Client, providerCache *providerJSONCache, collectionKey string, limit int, top int) (collectionGapsReport, error) {
-	items, err := queryCollectionGapItems(db, collectionKey)
+	items, err := queryCollectionGapItems(ctx, db, collectionKey)
 	if err != nil {
 		return collectionGapsReport{}, fmt.Errorf("querying collection DOI items: %w", err)
 	}
@@ -146,7 +146,7 @@ func buildCollectionGapsReportWithCache(ctx context.Context, db localQueryStore,
 	if limit > 0 && doiItems > limit {
 		items = items[:limit]
 	}
-	libraryDOIs, err := queryLibraryDOISet(db)
+	libraryDOIs, err := queryLibraryDOISet(ctx, db)
 	if err != nil {
 		return collectionGapsReport{}, fmt.Errorf("querying library DOIs: %w", err)
 	}
@@ -177,6 +177,9 @@ func buildCollectionGapsReportWithCache(ctx context.Context, db localQueryStore,
 		rows[i].Rank = i + 1
 		if rows[i].Title == "" {
 			rows[i].Title = fetchGapTitleFromCrossRef(ctx, httpClient, rows[i].DOI, providerCache)
+			if err := ctx.Err(); err != nil {
+				return collectionGapsReport{}, err
+			}
 		}
 	}
 
@@ -207,8 +210,8 @@ func buildCollectionGapsReportWithCache(ctx context.Context, db localQueryStore,
 	}, nil
 }
 
-func queryCollectionGapItems(db localQueryStore, collectionKey string) ([]collectionGapItem, error) {
-	rows, err := db.QueryRaw(`
+func queryCollectionGapItems(ctx context.Context, db localQueryStore, collectionKey string) ([]collectionGapItem, error) {
+	rows, err := db.QueryRawContext(ctx, `
 SELECT
 	id AS key,
 	json_extract(data, '$.data.title') AS title,
@@ -233,12 +236,12 @@ ORDER BY json_extract(data, '$.data.dateModified') DESC, id ASC`, collectionKey)
 	return items, nil
 }
 
-func queryLibraryDOISet(db localQueryStore) (map[string]bool, error) {
-	rows, err := db.QueryRaw(`
+func queryLibraryDOISet(ctx context.Context, db localQueryStore) (map[string]bool, error) {
+	rows, err := db.QueryRawContext(ctx, `
 SELECT json_extract(data, '$.data.DOI') AS doi, json_extract(data, '$.data.extra') AS extra
 FROM resources
 WHERE resource_type = 'items'
-	AND ` + store.ItemNotTrashedSQL("resources") + `
+	AND `+store.ItemNotTrashedSQL("resources")+`
 	AND (NULLIF(TRIM(COALESCE(json_extract(data, '$.data.DOI'), '')), '') IS NOT NULL
 		OR COALESCE(json_extract(data, '$.data.extra'), '') LIKE '%doi%')`)
 	if err != nil {

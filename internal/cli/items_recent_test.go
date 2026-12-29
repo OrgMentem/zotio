@@ -157,6 +157,22 @@ func recentItemsResultKeys(t *testing.T, data json.RawMessage) []string {
 	return keys
 }
 
+func TestRecentShortPageRequiresTotalUnlessLimitReached(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Total-Results", "2")
+		_, _ = io.WriteString(w, `[{"key":"FIRST"}]`)
+	}))
+	defer srv.Close()
+	c := client.New(&config.Config{BaseURL: srv.URL + "/users/0"}, 5*time.Second, 0)
+	flags := &rootFlags{dataSource: "live"}
+	if data, _, err := fetchRecentItems(t.Context(), c, flags, 0, 0, ""); data != nil || ExitCode(err) != 5 {
+		t.Fatalf("short page = %s, %v; want an API error without a partial result", data, err)
+	}
+	if data, _, err := fetchRecentItems(t.Context(), c, flags, 1, 0, ""); err != nil || !slices.Equal(recentItemsResultKeys(t, data), []string{"FIRST"}) {
+		t.Fatalf("one requested row = %s, %v; want FIRST", data, err)
+	}
+}
+
 // TestFetchRecentItemsPaginator walks the fetchRecentItems paginator over
 // staged /items pages and pins all four of its exits, plus the query it sends.
 // The four exits are: a short page ends the loop, the requested limit counts
@@ -207,6 +223,48 @@ func TestFetchRecentItemsPaginator(t *testing.T) {
 		wantTypeParam string
 		wantErr       string
 	}{
+		{
+			name:          "the type check accepts alternatives before the limit",
+			itemType:      "BOOK || journalArticle",
+			bodies:        []string{recentItemsBody(t, recentItemsRows("OR", 4, alternatingType, minutesAgo))},
+			limit:         2,
+			wantKeys:      []string{"OR000", "OR002"},
+			wantStarts:    []string{"0"},
+			wantTypeParam: "BOOK || journalArticle",
+		},
+		{
+			name:          "negated item type",
+			itemType:      "-attachment",
+			bodies:        []string{recentItemsBody(t, recentItemsRows("NOT", 4, alternatingType, minutesAgo))},
+			wantKeys:      []string{"NOT000", "NOT002"},
+			wantStarts:    []string{"0"},
+			wantTypeParam: "-attachment",
+		},
+		{
+			name:       "a lookback longer than a duration does not wrap into the future",
+			days:       110000,
+			bodies:     []string{recentItemsBody(t, secondPage)},
+			wantKeys:   recentItemsRowKeys(secondPage),
+			wantStarts: []string{"0"},
+		},
+		{
+			name:       "null is not a terminal page",
+			bodies:     []string{recentItemsBody(t, firstPage), "null"},
+			wantStarts: []string{"0", "100"},
+			wantErr:    "JSON null",
+		},
+		{
+			name:       "an ignored offset cannot duplicate the first page",
+			bodies:     []string{recentItemsBody(t, firstPage), recentItemsBody(t, firstPage)},
+			wantStarts: []string{"0", "100"},
+			wantErr:    "ignored start 100",
+		},
+		{
+			name:       "a shifted offset repeats one item without repeating a whole page",
+			bodies:     []string{recentItemsBody(t, firstPage), recentItemsBody(t, firstPage[99:])},
+			wantStarts: []string{"0", "100"},
+			wantErr:    "duplicate item key",
+		},
 		{
 			// A full page must not end the walk; the short second page must.
 			name:       "full page is followed by the next page at start 100",

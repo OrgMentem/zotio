@@ -829,7 +829,7 @@ func TestResolveReadLocalTrashedItemGet(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), `"TRASHED1"`) {
 		t.Fatalf("get trashed item = %s, %v", data, err)
 	}
-	if err := requireParentItem(context.Background(), nil, flags, "TRASHED1"); err != nil {
+	if _, err := requireParentItem(context.Background(), nil, flags, "TRASHED1"); err != nil {
 		t.Errorf("requireParentItem = %v, want the trashed parent accepted", err)
 	}
 }
@@ -1435,10 +1435,28 @@ func seedLocalSubcollectionTree(t *testing.T) *rootFlags {
 	if _, _, err := db.UpsertBatch("collections", localSubcollectionTree); err != nil {
 		t.Fatalf("seed collections: %v", err)
 	}
+	if err := db.SaveSyncState("collections", "", len(localSubcollectionTree)); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	return &rootFlags{dataSource: "local", noCache: true, timeout: time.Second}
+}
+
+func TestLocalSubcollectionsRequireMoreThanCachedParent(t *testing.T) {
+	db, err := store.OpenWithContext(t.Context(), filepath.Join(t.TempDir(), "mirror.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, _, err := db.UpsertBatch("collections", []json.RawMessage{json.RawMessage(`{"key":"ROOT","data":{"name":"Parent"}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = resolveLocalCollectionChildren(t.Context(), db, "/collections/ROOT/collections", nil)
+	if ExitCode(err) != 9 {
+		t.Fatalf("cached parent: got %v, want exit 9", err)
+	}
 }
 
 func localSubcollectionKeys(t *testing.T, data json.RawMessage) []string {

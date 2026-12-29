@@ -48,29 +48,51 @@ exist yet).`,
 	return cmd
 }
 
+func validateCollectionWindow(limit, start int) error {
+	if err := validateLimitFlag("--limit", limit); err != nil {
+		return err
+	}
+	if start < 0 {
+		return usageErr(fmt.Errorf("invalid --start %d: must be 0 or greater", start))
+	}
+	return nil
+}
+
 // verifyCollectionExists reads /collections/<key> through the caller's data
 // source and maps a miss to exit 3. Zotero's local API answers
 // /collections/<bad>/items with the whole library instead of a 404, so every
 // collection-scoped command runs this first. c may be nil under
 // --data-source local, which never touches the client.
-func verifyCollectionExists(ctx context.Context, c *client.Client, flags *rootFlags, key string) error {
+func verifyCollectionExists(ctx context.Context, c *client.Client, flags *rootFlags, key string) (context.Context, *rootFlags, error) {
 	path := replacePathParam("/collections/{collectionKey}", "collectionKey", key)
-	_, _, err := resolveRead(ctx, c, flags, "collections", false, path, map[string]string{}, nil)
+	_, prov, err := resolveRead(ctx, c, flags, "collections", false, path, map[string]string{}, nil)
 	if err == nil {
-		return nil
+		// A fallback proved the key only in the mirror. If the desktop
+		// comes back now it might not have that key at all.
+		if prov.Source == "local" && flags.dataSource != "local" {
+			// The live attempt can consume the deadline. Continue the
+			// fallback without it, but never detach an explicit cancellation.
+			if ctx.Err() == context.DeadlineExceeded {
+				ctx = context.WithoutCancel(ctx)
+			}
+			local := *flags
+			local.dataSource = "local"
+			return ctx, &local, nil
+		}
+		return ctx, flags, nil
 	}
 	var typed *cliError
 	if errors.As(err, &typed) {
-		return err
+		return ctx, nil, err
 	}
 	msg := err.Error()
 	if strings.Contains(msg, "not found in local store") {
-		return notFoundErr(collectionMissingFromMirror(key))
+		return ctx, nil, notFoundErr(collectionMissingFromMirror(key))
 	}
 	if strings.Contains(msg, "no local data") {
-		return preconditionErr(err)
+		return ctx, nil, preconditionErr(err)
 	}
-	return classifyAPIError(err, flags)
+	return ctx, nil, classifyAPIError(err, flags)
 }
 
 // verifyMirrorCollectionExists is verifyCollectionExists for the commands that
@@ -81,7 +103,9 @@ func verifyMirrorCollectionExists(ctx context.Context, db *store.Store, key stri
 			// Same rule as a keyed mirror read: a key absent from a synced
 			// mirror does not exist there (exit 3); collections that were
 			// never synced say nothing about the key (exit 9).
-			if _, lastSynced, _, syncErr := db.GetSyncStateContext(ctx, "collections"); syncErr == nil && lastSynced.IsZero() {
+			if _, lastSynced, _, syncErr := db.GetSyncStateContext(ctx, "collections"); syncErr != nil {
+				return fmt.Errorf("checking the collections sync state: %w", syncErr)
+			} else if lastSynced.IsZero() {
 				return preconditionErr(fmt.Errorf("no local data for %q. Run '%s' first", "collections", syncCommandFor("zotio sync")))
 			}
 			return notFoundErr(collectionMissingFromMirror(key))
@@ -102,6 +126,11 @@ func printCollectionsRead(cmd *cobra.Command, flags *rootFlags, data json.RawMes
 	out := cmd.OutOrStdout()
 	if flags.quiet {
 		return nil
+	}
+	// The existence check may have pinned an automatic read to the mirror.
+	// This is still a fallback, not an explicit --data-source local request.
+	if prov.Source == "local" && flags.dataSource != "local" && prov.Reason == "user_requested" {
+		prov.Reason = "api_unreachable"
 	}
 	printProvenance(cmd, countResultItems(data), prov)
 	if wantsJSONEnvelope(out, flags) {
@@ -202,23 +231,30 @@ func refuseTrashedTargets(flags *rootFlags, missingOK bool, keys ...string) erro
 	}
 	c.NoCache = true
 	c.DryRun = false
-	for _, key := range keys {
-		// An import asks for each of its entries.
-		if flags.checkedTargets[flags.group+"/"+key] {
-			continue
+	for _, target := range keys {
+		// The Web API flags only the topmost trashed collection. Cache a
+		// target only after its whole ancestry has passed the check.
+		seen := map[string]bool{}
+		for key := target; key != "" && !flags.checkedTargets[flags.group+"/"+key]; {
+			if seen[key] {
+				return collectionCycleErr(key)
+			}
+			seen[key] = true
+			data, _, err := c.GetWithVersion(replacePathParam("/collections/{collectionKey}", "collectionKey", key), nil)
+			if missingOK && key == target && isNotFoundOrLag(err) {
+				break
+			}
+			if err != nil {
+				return classifyAPIError(err, flags)
+			}
+			if itemAlreadyTrashed(data) {
+				return trashedTargetErr(key)
+			}
+			key = jsonStringField(data, "parentCollection")
 		}
-		data, _, err := c.GetWithVersion(replacePathParam("/collections/{collectionKey}", "collectionKey", key), nil)
-		if missingOK && isNotFoundOrLag(err) {
+		for key := range seen {
 			flags.rememberTarget(key)
-			continue
 		}
-		if err != nil {
-			return classifyAPIError(err, flags)
-		}
-		if itemAlreadyTrashed(data) {
-			return trashedTargetErr(key)
-		}
-		flags.rememberTarget(key)
 	}
 	return nil
 }
@@ -236,6 +272,21 @@ func trashedTargetErr(key string) error {
 	return usageErr(fmt.Errorf("collection %s %w", key, errTrashedTarget))
 }
 
+func collectionCycleErr(key string) error {
+	return preconditionErr(fmt.Errorf("collection %s occurs twice in its parent chain; resolve the cycle in Zotero before writing", key))
+}
+
+func validateCollectionParentField(parent any) error {
+	if parent == nil || parent == false {
+		return nil
+	}
+	key, ok := parent.(string)
+	if !ok {
+		return usageErr(errors.New("parentCollection must be a collection key or false for top-level"))
+	}
+	return validateKeyArg("collection", key)
+}
+
 // checkCollectionParent reads parent and its ancestors on the write plane and
 // refuses a move of moved under itself or a descendant: the server answers the
 // latter by silently moving the descendant to the top level. A trashed
@@ -244,7 +295,10 @@ func checkCollectionParent(c *client.Client, flags *rootFlags, moved, parent str
 	// A cached chain could predate the move that would close the cycle.
 	c.NoCache = true
 	seen := map[string]bool{}
-	for key := parent; key != "" && !seen[key]; {
+	for key := parent; key != ""; {
+		if seen[key] {
+			return collectionCycleErr(key)
+		}
 		if key == moved {
 			return usageErr(fmt.Errorf("cannot move collection %s under %s: the new parent is the collection itself or one of its descendants", moved, parent))
 		}

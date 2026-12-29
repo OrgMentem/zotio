@@ -25,8 +25,47 @@ const (
 	bibliographyBibLimit  = 150
 )
 
-type bibliographyGetter interface {
-	Get(path string, params map[string]string) (json.RawMessage, error)
+// Keep selection and rendering on one library version. In particular a
+// scope-wide bib request repeats the filter, not the selected keys, so even
+// an unchanged count need not mean it rendered the same works.
+type bibliographyReader struct {
+	client        *client.Client
+	flags         *rootFlags
+	pin           exportCheckpoint
+	versionPinned bool
+}
+
+func (r *bibliographyReader) read(path string, params map[string]string, start int) (json.RawMessage, string, error) {
+	data, headers, err := r.client.GetWithResponseHeadersContext(r.client.Context(), path, params)
+	if err != nil {
+		return nil, "", classifyAPIError(err, r.flags)
+	}
+	if headers.Get("Last-Modified-Version") != "" {
+		if err := pinExportVersion(&r.pin, &r.versionPinned, path, start, headers, "rerun items bibliography"); err != nil {
+			return nil, "", err
+		}
+	}
+	return data, headers.Get("Total-Results"), nil
+}
+
+// Rendered text has no item identities to check. Hold it to the count from
+// selection when the Web API reports one, including on the final batch.
+func (r *bibliographyReader) render(path string, params map[string]string, count int) (json.RawMessage, error) {
+	data, header, err := r.read(path, params, 0)
+	if err != nil {
+		return nil, err
+	}
+	total, present, err := parseTotalResults(header)
+	if err != nil {
+		return nil, apiErr(err)
+	}
+	if present && total != count {
+		return nil, apiErr(fmt.Errorf("nothing rendered: the Zotero Web API reports %d items for a bibliography request for %d", total, count))
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, apiErr(fmt.Errorf("empty bibliography response for %d selected items", count))
+	}
+	return data, nil
 }
 
 type bibliographyReport struct {
@@ -151,6 +190,7 @@ and line and exits 11.`,
 				return err
 			}
 
+			reader := &bibliographyReader{client: wc, flags: flags}
 			var selection bibliographySelection
 			if len(flagManuscripts) > 0 {
 				keys, err := bibliographyManuscriptKeys(cmd, flags, flagManuscripts, flagFollowIncludes)
@@ -200,7 +240,7 @@ and line and exits 11.`,
 					}
 					selection = bibliographySelection{Keys: resolved.Keys}
 				default:
-					selection, err = bibliographyScopeSelection(wc, spec, flags)
+					selection, err = bibliographyScopeSelection(reader, spec)
 					if err != nil {
 						return err
 					}
@@ -211,7 +251,7 @@ and line and exits 11.`,
 			// drops keys it does not have, and notes and attachments are not
 			// bibliography entries.
 			if selection.ItemTypes == nil {
-				selection, err = fetchBibliographySelection(wc, selection.Keys, flags)
+				selection, err = fetchBibliographySelection(reader, selection.Keys)
 				if err != nil {
 					return err
 				}
@@ -246,9 +286,9 @@ and line and exits 11.`,
 			// A style sorts and numbers only within one request, so more keys
 			// than one itemKey batch must not be rendered in pieces.
 			if format == "bib" && len(renderKeys) > bibliographyChunkSize {
-				bibliography, err = renderBibliographyFeed(wc, selection.Feed, len(renderKeys), flagStyle, flags)
+				bibliography, err = renderBibliographyFeed(reader, selection.Feed, len(renderKeys), flagStyle)
 			} else {
-				bibliography, err = renderedBibliography(wc, renderKeys, format, flagStyle, selection.CiteKeys, len(flagManuscripts) > 0, flags)
+				bibliography, err = renderedBibliography(reader, renderKeys, format, flagStyle, selection.CiteKeys, len(flagManuscripts) > 0)
 			}
 			if err != nil {
 				return err
@@ -313,7 +353,7 @@ func bibliographyManuscriptKeys(cmd *cobra.Command, flags *rootFlags, paths []st
 			remediationFor(cmd.Context(), flags, preconditionSyncedStore))
 	}
 	defer rawDB.Close()
-	items, err := loadCitekeyItems(localQueryStore{rawDB})
+	items, err := loadCitekeyItemsContext(cmd.Context(), localQueryStore{rawDB})
 	if err != nil {
 		return nil, err
 	}
@@ -407,7 +447,7 @@ func normalizeBibliographyFormat(format string) (string, error) {
 	}
 }
 
-func bibliographyScopeSelection(c bibliographyGetter, spec scopeSpec, flags *rootFlags) (bibliographySelection, error) {
+func bibliographyScopeSelection(c *bibliographyReader, spec scopeSpec) (bibliographySelection, error) {
 	switch spec.Type {
 	case "item":
 		return bibliographySelection{Keys: []string{spec.Value}}, nil
@@ -422,33 +462,40 @@ func bibliographyScopeSelection(c bibliographyGetter, spec scopeSpec, flags *roo
 		CiteKeys:  make(map[string]string),
 		ItemTypes: make(map[string]string),
 	}
+	var totals pageTotals
 	for start := 0; ; {
 		pageParams := cloneStringMap(params)
 		pageParams["format"] = "json"
-		pageParams["limit"] = "100"
+		pageParams["limit"] = strconv.Itoa(zoteroPageMax)
 		if start > 0 {
 			pageParams["start"] = strconv.Itoa(start)
 		}
-		data, err := c.Get(path, pageParams)
+		data, total, err := c.read(path, pageParams, start)
 		if err != nil {
-			return bibliographySelection{}, classifyAPIError(err, flags)
+			return bibliographySelection{}, err
 		}
 		page, err := decodeBibliographySelection(data)
 		if err != nil {
 			return bibliographySelection{}, err
 		}
-		if len(page.Keys) == 0 {
-			break
+		if err := totals.observe(total, start, len(page.Keys)); err != nil {
+			return bibliographySelection{}, apiErr(fmt.Errorf("reading bibliography scope: %w", err))
 		}
-		selection.Keys = append(selection.Keys, page.Keys...)
-		for key, citeKey := range page.CiteKeys {
-			selection.CiteKeys[key] = citeKey
+		for _, key := range page.Keys {
+			if _, seen := selection.ItemTypes[key]; seen {
+				return bibliographySelection{}, preconditionErr(fmt.Errorf("bibliography scope repeated item %s at start %d; the listing changed or ignored start", key, start))
+			}
+			selection.Keys = append(selection.Keys, key)
+			selection.CiteKeys[key] = page.CiteKeys[key]
 			selection.ItemTypes[key] = page.ItemTypes[key]
 		}
-		if len(page.Keys) < 100 {
+		start += len(page.Keys)
+		if len(page.Keys) < zoteroPageMax || (totals.known && start == totals.total) {
+			if err := totals.finish(start); err != nil {
+				return bibliographySelection{}, apiErr(fmt.Errorf("reading bibliography scope: %w", err))
+			}
 			break
 		}
-		start += len(page.Keys)
 	}
 	selection.Feed = &bibliographyFeed{path: path, params: params}
 	return selection, nil
@@ -488,9 +535,9 @@ func bibliographyScopePath(spec scopeSpec) (string, map[string]string, error) {
 }
 
 func decodeBibliographySelection(data json.RawMessage) (bibliographySelection, error) {
-	var rows []map[string]any
-	if err := json.Unmarshal(data, &rows); err != nil {
-		return bibliographySelection{}, fmt.Errorf("decoding scoped items: %w", err)
+	rows, err := decodeListPage[map[string]any](data, "bibliography scope")
+	if err != nil {
+		return bibliographySelection{}, err
 	}
 	selection := bibliographySelection{
 		Keys:      make([]string, 0, len(rows)),
@@ -500,7 +547,7 @@ func decodeBibliographySelection(data json.RawMessage) (bibliographySelection, e
 	for _, row := range rows {
 		key := strings.TrimSpace(jsonStringFieldFromMap(row, "key"))
 		if key == "" {
-			continue
+			return bibliographySelection{}, apiErr(errors.New("bibliography scope returned an item without a key"))
 		}
 		selection.Keys = append(selection.Keys, key)
 		selection.CiteKeys[key] = resolveCiteKey(
@@ -561,7 +608,7 @@ func bibliographyItemTypeIsCiteable(itemType string) bool {
 	}
 }
 
-func fetchBibliographySelection(c bibliographyGetter, keys []string, flags *rootFlags) (bibliographySelection, error) {
+func fetchBibliographySelection(c *bibliographyReader, keys []string) (bibliographySelection, error) {
 	selection := bibliographySelection{
 		Keys:      keys,
 		CiteKeys:  make(map[string]string, len(keys)),
@@ -578,9 +625,9 @@ func fetchBibliographySelection(c bibliographyGetter, keys []string, flags *root
 			"itemKey": strings.Join(keys[start:end], ","),
 			"limit":   strconv.Itoa(end - start),
 		}
-		data, err := c.Get("/items", params)
+		data, _, err := c.read("/items", params, 0)
 		if err != nil {
-			return bibliographySelection{}, classifyAPIError(err, flags)
+			return bibliographySelection{}, err
 		}
 		page, err := decodeBibliographySelection(data)
 		if err != nil {
@@ -600,7 +647,7 @@ func fetchBibliographySelection(c bibliographyGetter, keys []string, flags *root
 	return selection, nil
 }
 
-func renderedBibliography(c bibliographyGetter, keys []string, format, style string, citeKeys map[string]string, manuscriptOrder bool, flags *rootFlags) (json.RawMessage, error) {
+func renderedBibliography(c *bibliographyReader, keys []string, format, style string, citeKeys map[string]string, manuscriptOrder bool) (json.RawMessage, error) {
 	if format == "csljson" {
 		merged := make([]json.RawMessage, 0, len(keys))
 		for start := 0; start < len(keys); start += bibliographyChunkSize {
@@ -613,9 +660,9 @@ func renderedBibliography(c bibliographyGetter, keys []string, format, style str
 				"itemKey": strings.Join(keys[start:end], ","),
 				"limit":   strconv.Itoa(end - start),
 			}
-			data, err := c.Get("/items", params)
+			data, err := c.render("/items", params, end-start)
 			if err != nil {
-				return nil, classifyAPIError(err, flags)
+				return nil, err
 			}
 			page, err := rewriteCSLJSONCiteKeys(data, citeKeys, keys[start:end])
 			if err != nil {
@@ -655,9 +702,9 @@ func renderedBibliography(c bibliographyGetter, keys []string, format, style str
 			params["format"] = "json"
 			params["include"] = format
 		}
-		data, err := c.Get("/items", params)
+		data, err := c.render("/items", params, end-start)
 		if err != nil {
-			return nil, classifyAPIError(err, flags)
+			return nil, err
 		}
 		if manuscriptOrder && format != "bib" {
 			exports, err := decodeBibliographyExports(data, format, keys[start:end])
@@ -696,7 +743,7 @@ func renderedBibliography(c bibliographyGetter, keys []string, format, style str
 
 // renderBibliographyFeed renders a selection too large for one itemKey batch
 // with a single request over its scope listing, or refuses.
-func renderBibliographyFeed(c bibliographyGetter, feed *bibliographyFeed, entries int, style string, flags *rootFlags) (json.RawMessage, error) {
+func renderBibliographyFeed(c *bibliographyReader, feed *bibliographyFeed, entries int, style string) (json.RawMessage, error) {
 	if feed == nil || entries > bibliographyBibLimit {
 		return nil, usageErr(fmt.Errorf("cannot render %d entries as one sorted bibliography: the Zotero Web API takes %d item keys per request, and %d items only for a library, collection, tag or query scope; narrow the selection, or export it with --format csljson and render it with Pandoc (pandoc --citeproc --bibliography FILE), which has no entry limit; bibtex, biblatex and ris have none either", entries, bibliographyChunkSize, bibliographyBibLimit))
 	}
@@ -708,11 +755,7 @@ func renderBibliographyFeed(c bibliographyGetter, feed *bibliographyFeed, entrie
 	if style = strings.TrimSpace(style); style != "" {
 		params["style"] = style
 	}
-	data, err := c.Get(feed.path, params)
-	if err != nil {
-		return nil, classifyAPIError(err, flags)
-	}
-	return data, nil
+	return c.render(feed.path, params, entries)
 }
 
 func decodeBibliographyExports(data json.RawMessage, format string, keys []string) (map[string]string, error) {
@@ -738,6 +781,9 @@ func decodeBibliographyExports(data json.RawMessage, format string, keys []strin
 		}
 		if err := json.Unmarshal(entry[format], &text); err != nil {
 			return nil, fmt.Errorf("decoding %s export for item %q: %w", format, key, err)
+		}
+		if strings.TrimSpace(text) == "" {
+			return nil, apiErr(fmt.Errorf("empty %s export for item %q", format, key))
 		}
 		byKey[key] = text
 	}

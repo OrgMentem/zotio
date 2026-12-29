@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -128,6 +129,19 @@ func TestDataSourceAutoFallsBackOnTimeout(t *testing.T) {
 	}
 	if len(got) != 3 {
 		t.Fatalf("fallback keys = %v, want exactly the seeded [A B C]", got)
+	}
+}
+
+func TestDataSourceAutoInterruptedFallback(t *testing.T) {
+	seedLocalQueryPlannerDB(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, _, err := resolveReadViaClient(ctx, nil, &rootFlags{dataSource: "auto"}, "items", true, "/items", nil, func() (json.RawMessage, error) {
+		cancel()
+		return nil, syscall.ECONNREFUSED
+	})
+	if code := ExitCode(interruptedErr(ctx, err)); code != exitInterrupted {
+		t.Fatalf("interrupted fallback: got exit %d (%v), want %d", code, err, exitInterrupted)
 	}
 }
 

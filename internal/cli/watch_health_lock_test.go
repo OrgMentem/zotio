@@ -63,7 +63,7 @@ func TestWatchHealthLookupsRunWithoutWriterLock(t *testing.T) {
 		} else if err := lock.Release(); err != nil {
 			t.Errorf("release: %v", err)
 		}
-		_, _ = io.WriteString(w, `{"message":{}}`)
+		_, _ = io.WriteString(w, `{"message":{"DOI":"10.777/ret"}}`)
 	})
 	root := RootCmd()
 	log := &watchtailLog{lines: make(chan string, 100)}

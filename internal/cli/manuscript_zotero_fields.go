@@ -47,6 +47,7 @@ const (
 )
 
 var zoteroFieldItemKeyRE = regexp.MustCompile(`^[A-Z0-9]{8}$`)
+var zoteroItemCodeRE = regexp.MustCompile(`^(?:(?i:ADDIN)\s+)?ZOTERO_ITEM(?:\s|$)`)
 
 // zoteroRawField is one Zotero citation field code and the 1-based paragraph
 // it sits in.
@@ -131,7 +132,9 @@ func xmlAttr(attrs []xml.Attr, local string) string {
 }
 
 func isZoteroItemCode(code string) bool {
-	return strings.Contains(code, "ZOTERO_ITEM") && strings.Contains(code, "CSL_CITATION")
+	// Keep even a truncated instruction. zoteroFieldOccurrences reports a
+	// missing or incomplete CSL_CITATION payload as an unknown citation.
+	return zoteroItemCodeRE.MatchString(strings.TrimSpace(code))
 }
 
 // ---- .docx ----
@@ -191,6 +194,7 @@ func zoteroDocxFields(zr *zip.Reader) ([]zoteroRawField, error) {
 type docxField struct {
 	instr  strings.Builder
 	result bool
+	para   int
 }
 
 // scanDocxPart walks one WordprocessingML part. A field is a begin / instrText
@@ -220,10 +224,20 @@ func scanDocxPart(data []byte, notes bool, props map[string]string) ([]zoteroPar
 		}
 		body = append(body, e)
 	}
-	emit := func(code string) {
+	emit := func(code string, paragraph int) {
 		if isZoteroItemCode(code) {
-			add(zoteroPartElem{field: &zoteroRawField{code: code, para: para}})
+			add(zoteroPartElem{field: &zoteroRawField{code: code, para: paragraph}})
 		}
+	}
+	// Each note owns a separate field stack. Flush it while add can
+	// still attribute a truncated instruction to its note.
+	finishFields := func() {
+		for _, f := range stack {
+			if isZoteroItemCode(f.instr.String()) {
+				add(zoteroPartElem{field: &zoteroRawField{para: f.para}})
+			}
+		}
+		stack = nil
 	}
 	for {
 		tok, err := dec.Token()
@@ -247,6 +261,11 @@ func scanDocxPart(data []byte, notes bool, props map[string]string) ([]zoteroPar
 				continue
 			}
 			switch t.Name.Local {
+			case "del", "moveFrom":
+				// Track Changes keeps removed runs and the source of a move.
+				if err := dec.Skip(); err != nil {
+					return nil, nil, err
+				}
 			case "p":
 				para++
 			case "footnote", "endnote":
@@ -262,7 +281,7 @@ func scanDocxPart(data []byte, notes bool, props map[string]string) ([]zoteroPar
 					body = append(body, zoteroPartElem{noteKind: kind, noteID: xmlAttr(t.Attr, "id"), para: para})
 				}
 			case "fldSimple":
-				emit(xmlAttr(t.Attr, "instr"))
+				emit(xmlAttr(t.Attr, "instr"), para)
 			case "bookmarkStart":
 				// A bookmark that names a Zotero citation but has no readable
 				// code is reported as unreadable, never dropped: it is still a
@@ -278,14 +297,14 @@ func scanDocxPart(data []byte, notes bool, props map[string]string) ([]zoteroPar
 			case "fldChar":
 				switch xmlAttr(t.Attr, "fldCharType") {
 				case "begin":
-					stack = append(stack, &docxField{})
+					stack = append(stack, &docxField{para: para})
 				case "separate":
 					if n := len(stack); n > 0 {
 						stack[n-1].result = true
 					}
 				case "end":
 					if n := len(stack); n > 0 {
-						emit(stack[n-1].instr.String())
+						emit(stack[n-1].instr.String(), stack[n-1].para)
 						stack = stack[:n-1]
 					}
 				}
@@ -311,17 +330,13 @@ func scanDocxPart(data []byte, notes bool, props map[string]string) ([]zoteroPar
 				inInstr = false
 			case "footnote", "endnote":
 				if notes {
+					finishFields()
 					curNote = ""
 				}
 			}
 		}
 	}
-	// Fields still open at EOF are truncated; report each Zotero one as unreadable.
-	for _, f := range stack {
-		if strings.Contains(f.instr.String(), "ZOTERO_ITEM") {
-			add(zoteroPartElem{field: &zoteroRawField{code: "", para: para}})
-		}
-	}
+	finishFields()
 	return body, byID, nil
 }
 
@@ -611,14 +626,14 @@ func zoteroLibraryMatches(lib, group string) bool {
 // bibcheckUndefinedTitle titles an unresolved citation: a Zotero field cites
 // an item key, a TeX or Pandoc file cites a citekey.
 func bibcheckUndefinedTitle(citeKey string) string {
-	if strings.HasPrefix(citeKey, zoteroFieldKeyPrefix) {
-		return fmt.Sprintf("Unknown Zotero item %s", strings.TrimPrefix(citeKey, zoteroFieldKeyPrefix))
+	if item, ok := strings.CutPrefix(citeKey, bibcheckFieldIndex+zoteroFieldKeyPrefix); ok {
+		return fmt.Sprintf("Unknown Zotero item %s", item)
 	}
 	return fmt.Sprintf("Undefined citekey %s", citeKey)
 }
 
 func bibcheckUndefinedAction(citeKey string, def *RecommendedAction) *RecommendedAction {
-	if strings.HasPrefix(citeKey, zoteroFieldKeyPrefix) {
+	if strings.HasPrefix(citeKey, bibcheckFieldIndex) {
 		return &RecommendedAction{Text: "Restore the item in Zotero (it is missing, deleted, trashed, or in another library), or refresh or remove the citation in the document"}
 	}
 	return def

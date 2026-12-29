@@ -466,7 +466,7 @@ func (h *tailTriggerHook) pendingPath(resource, source string) string {
 // loadTailPendingTrigger reads the owed events. A missing record owes
 // nothing. An unreadable one fails the poll before anything is delivered:
 // guessing would drop events the workflow never ran for.
-func loadTailPendingTrigger(path string) (tailChangeBatch, error) {
+func loadTailPendingTrigger(path, resource string) (tailChangeBatch, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return tailChangeBatch{}, nil
@@ -475,10 +475,28 @@ func loadTailPendingTrigger(path string) (tailChangeBatch, error) {
 		return tailChangeBatch{}, fmt.Errorf("reading the pending workflow trigger %s: %w", path, err)
 	}
 	var batch tailChangeBatch
-	if err := json.Unmarshal(data, &batch); err != nil {
+	err = json.Unmarshal(data, &batch)
+	if err == nil && len(batch.Events) == 0 {
+		err = errors.New("missing delivered events")
+	}
+	if err == nil {
+		for i, event := range batch.Events {
+			validKind := event.Event == "upsert" || event.Event == "delete" || (resource == "items" && event.Event == "trash")
+			if !validKind || event.Resource != resource || !validTailKey(resource, event.Key) {
+				err = fmt.Errorf("invalid delivered event at index %d", i)
+				break
+			}
+		}
+	}
+	if err != nil {
 		return tailChangeBatch{}, fmt.Errorf("parsing the pending workflow trigger %s: %w; it lists delivered events the workflow has not run for, so repair it, or delete it to drop them", path, err)
 	}
 	return batch, nil
+}
+
+// A tag key is its literal name, including any whitespace.
+func validTailKey(resource, key string) bool {
+	return key != "" && (resource == "tags" || strings.TrimSpace(key) != "")
 }
 
 // settleCompleted finishes an acknowledgement a crash cut short. The owed
@@ -757,7 +775,7 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 	var pendingPath string
 	if hook != nil {
 		pendingPath = hook.pendingPath(resource, c.BaseURL)
-		if owed, err = loadTailPendingTrigger(pendingPath); err != nil {
+		if owed, err = loadTailPendingTrigger(pendingPath, resource); err != nil {
 			return 0, fmt.Errorf("tail %s: %w", resource, err)
 		}
 		if owed, err = hook.settleCompleted(pendingPath, owed); err != nil {
@@ -829,7 +847,16 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 		}
 	}
 
+	// Matching the advertised row count is not sufficient if pages overlap.
+	// Old desktops already track the same keys in nowSeen.
+	var listed map[string]bool
+	if !readAll && resource != "tags" {
+		listed = make(map[string]bool, len(items))
+	}
 	for i, item := range items {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		var obj map[string]any
 		if err := json.Unmarshal(item, &obj); err != nil {
 			return 0, fmt.Errorf("tail %s: decoding change object %d: %w", resource, i, err)
@@ -850,11 +877,14 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 			// /deleted identifies tags by name, not the mirror's name/type ID.
 			key = fmt.Sprintf("%v", store.LookupFieldValue(obj, "tag"))
 		}
+		if _, repeated := nowSeen[key]; repeated || listed[key] {
+			return 0, fmt.Errorf("tail %s: duplicate change object at offset %d; holding the cursor", resource, i)
+		}
+		if listed != nil {
+			listed[key] = true
+		}
 		if readAll {
 			fingerprint := tailFingerprint(item)
-			if _, repeated := nowSeen[key]; repeated {
-				continue
-			}
 			nowSeen[key] = fingerprint
 			if cursor > 0 && !lastSeen.changed(key, fingerprint, obj, cursor) {
 				continue
@@ -899,7 +929,7 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 	//     at-least-once contract a change feed is allowed to have.
 	deletionsIncomplete := false
 	if cursor > 0 {
-		delBody, _, derr := c.GetWithVersionContext(ctx, "/deleted", params)
+		delBody, deletedVersion, derr := c.GetWithVersionContext(ctx, "/deleted", params)
 		if derr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return 0, ctxErr
@@ -922,7 +952,28 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 				// Reading it as empty would lose the deletions of this window.
 				return 0, fmt.Errorf("tail %s: the deletion feed has no list of %s", resource, resource)
 			}
+			if deletedVersion < newVer {
+				if deletedVersion <= cursor {
+					return 0, fmt.Errorf("tail %s: /deleted version %d does not advance the cursor at %d", resource, deletedVersion, cursor)
+				}
+				// Later upserts can repeat, but we must not skip deletions
+				// between the feed's snapshot and the listing's.
+				newVer = deletedVersion
+			}
 			for _, k := range buckets[resource] {
+				if err := ctx.Err(); err != nil {
+					return 0, err
+				}
+				if !validTailKey(resource, k) {
+					return 0, fmt.Errorf("tail %s: the deletion feed contains an empty key", resource)
+				}
+				// A restore can recreate an erased key. Keep the listing's
+				// event. If the feed names a real deletion after the listing,
+				// the next poll sees it because we save the lower version.
+				// Tag names do not identify distinct tag types.
+				if _, present := nowSeen[k]; present || listed[k] {
+					continue
+				}
 				event := map[string]any{
 					"event":     "delete",
 					"resource":  resource,
@@ -958,6 +1009,9 @@ func emitChangesWithHook(ctx context.Context, c *client.Client, db *store.Store,
 	// sink here and never again through root.go; postDeliverWebhook makes a
 	// single POST attempt with no application retry, so no hidden retry can
 	// deliver after the cursor has moved.
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	out := buf.Bytes()
 	if len(out) > 0 {
 		if _, err := w.Write(out); err != nil {

@@ -131,6 +131,10 @@ func runTranslatorCollectionExport(cmd *cobra.Command, flags *rootFlags, collKey
 	if isNetworkError(err) {
 		return refuseTranslatorExport(cmd, flags, format, "Zotero desktop's local API is unreachable")
 	}
+	var response *client.APIError
+	if errors.As(err, &response) {
+		return classifyAPIError(err, flags)
+	}
 	return err
 }
 
@@ -138,7 +142,7 @@ func runTranslatorCollectionExport(cmd *cobra.Command, flags *rootFlags, collKey
 // subtree through resolveRead, so --data-source, provenance, and the auto
 // fallback to the mirror match every other list read.
 func runMirrorCollectionExport(cmd *cobra.Command, flags *rootFlags, collKey, output string, flat bool, pageSize int) error {
-	reader := &dataSourceItemReader{ctx: cmd.Context(), flags: flags}
+	reader := &dataSourceItemReader{}
 	if flags.dataSource != "local" {
 		c, err := flags.newClient()
 		if err != nil {
@@ -146,13 +150,15 @@ func runMirrorCollectionExport(cmd *cobra.Command, flags *rootFlags, collKey, ou
 		}
 		reader.c = c
 	}
-	if err := verifyCollectionExists(cmd.Context(), reader.c, flags, collKey); err != nil {
+	ctx, readFlags, err := verifyCollectionExists(cmd.Context(), reader.c, flags, collKey)
+	if err != nil {
 		return err
 	}
+	reader.flags = readFlags
 	items := make([]json.RawMessage, 0)
 	if err := writeCollectionExport(cmd, flags, exportFormatJSON, output, func(w io.Writer) error {
 		items = items[:0]
-		if err := newCollectionWalk(cmd.Context(), reader, flat, pageSize).collectItems(collKey, &items); err != nil {
+		if err := newCollectionWalk(ctx, reader, flat, pageSize).collectItems(collKey, &items); err != nil {
 			return err
 		}
 		return json.NewEncoder(w).Encode(items)
@@ -292,16 +298,9 @@ func refuseTranslatorExport(cmd *cobra.Command, flags *rootFlags, format, detail
 // single-shot export truncated a large collection without reporting it.
 const zoteroPageMax = 100
 
-// collectionItemReader is the read surface the subcollection walk needs.
-type collectionItemReader interface {
-	Get(path string, params map[string]string) (json.RawMessage, error)
-}
-
-// collectionExportClient is the read surface of an item walk. The response
-// headers bound the walk (BibTeX and RIS come back as one opaque document) and
-// show a library that changes under it. A mirror-served page has none.
+// collectionExportClient reads item and subcollection listings. The headers
+// bound each listing and detect changes during the walk. A mirror page has none.
 type collectionExportClient interface {
-	collectionItemReader
 	GetWithResponseHeadersContext(ctx context.Context, path string, params map[string]string) (json.RawMessage, http.Header, error)
 }
 
@@ -311,15 +310,9 @@ type collectionExportClient interface {
 // the source for the whole export: live and mirror offsets do not address the
 // same rows.
 type dataSourceItemReader struct {
-	ctx   context.Context
 	c     *client.Client
 	flags *rootFlags
 	prov  DataProvenance
-}
-
-func (r *dataSourceItemReader) Get(path string, params map[string]string) (json.RawMessage, error) {
-	data, _, err := r.GetWithResponseHeadersContext(r.ctx, path, params)
-	return data, err
 }
 
 func (r *dataSourceItemReader) GetWithResponseHeadersContext(ctx context.Context, path string, params map[string]string) (json.RawMessage, http.Header, error) {
@@ -342,7 +335,12 @@ func (r *dataSourceItemReader) GetWithResponseHeadersContext(ctx context.Context
 		return body, err
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, classifyAPIError(err, &flags)
+	}
+	// A keyed read can cache the collection without ever syncing its
+	// children. Never publish a subtree from that cache or a partial sync.
+	if prov.Source == "local" && (prov.SyncedAt == nil || prov.unfinishedPass != "") {
+		return nil, nil, snapshotNeedsSync(resource)
 	}
 	if r.prov.Source == "" {
 		r.prov = prov
@@ -379,7 +377,7 @@ func subcollectionKey(sub map[string]any) string {
 	return ""
 }
 
-// collectionWalk is one export of a collection subtree.
+// collectionWalk follows one collection subtree for an export or delete preview.
 type collectionWalk struct {
 	ctx      context.Context
 	c        collectionExportClient
@@ -393,13 +391,14 @@ type collectionWalk struct {
 	// the collection being walked.
 	pin           exportCheckpoint
 	versionPinned bool
+	childVersion  string
 }
 
 func newCollectionWalk(ctx context.Context, c collectionExportClient, flat bool, pageSize int) *collectionWalk {
 	return &collectionWalk{ctx: ctx, c: c, flat: flat, pageSize: exportPageSize(pageSize), visited: make(map[string]bool), seenItems: make(map[string]bool)}
 }
 
-// readPage reads one page of an item listing and refuses it when the library
+// readPage reads one page of a listing and refuses it when the library
 // changed since the walk started. totals pins the listing's Total-Results.
 func (w *collectionWalk) readPage(path string, start int, params map[string]string, totals *exportCheckpoint) (json.RawMessage, error) {
 	data, headers, err := w.c.GetWithResponseHeadersContext(w.ctx, path, params)
@@ -477,7 +476,7 @@ func (w *collectionWalk) walk(collKey, format string, visit func([]json.RawMessa
 		return nil
 	}
 
-	subcols, err := fetchSubcollectionKeys(w.c, collKey)
+	subcols, err := w.subcollectionKeys(collKey, false)
 	if err != nil {
 		return err
 	}
@@ -661,37 +660,58 @@ func (w *collectionWalk) collectItems(collKey string, items *[]json.RawMessage) 
 	})
 }
 
-// fetchSubcollectionKeys returns every child collection key. The subcollection
-// read was previously unpaginated, so the API's default page size silently
-// dropped whole subtrees from a broad collection's export.
-func fetchSubcollectionKeys(c collectionItemReader, collKey string) ([]string, error) {
-	// url-encode path param to prevent segment injection.
+func (w *collectionWalk) subcollectionKeys(collKey string, includeTrashed bool) ([]string, error) {
 	path := "/collections/" + url.PathEscape(collKey) + "/collections"
 	var keys []string
-	var prev []byte
+	listed := make(map[string]bool)
+	var totals pageTotals
 	for start := 0; ; start += zoteroPageMax {
-		data, err := c.Get(path, map[string]string{
+		data, headers, err := w.c.GetWithResponseHeadersContext(w.ctx, path, map[string]string{
 			"limit": strconv.Itoa(zoteroPageMax),
 			"start": strconv.Itoa(start),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("fetching subcollections for %s: %w", collKey, err)
 		}
-		if repeatedPage(prev, data) {
-			return nil, fmt.Errorf("pagination for subcollections of %s ignored start %d", collKey, start)
+		// Not every endpoint supplies a version. Compare those that do
+		// across all parents, including the item listing during an export.
+		if version := strings.TrimSpace(headers.Get("Last-Modified-Version")); version != "" {
+			if w.childVersion == "" {
+				w.childVersion = w.pin.LibraryVersion
+			}
+			if w.childVersion != "" && w.childVersion != version {
+				return nil, preconditionErr(fmt.Errorf("the library changed while listing subcollections of %s (version %s, then %s); rerun the command", collKey, w.childVersion, version))
+			}
+			w.childVersion = version
 		}
-		prev = data
-
 		page, err := decodeListPage[map[string]any](data, fmt.Sprintf("subcollections for %s at start %d", collKey, start))
 		if err != nil {
 			return nil, err
 		}
 		for _, sub := range page {
-			if key := subcollectionKey(sub); key != "" {
-				keys = append(keys, key)
+			key := subcollectionKey(sub)
+			if key == "" {
+				return nil, apiErr(fmt.Errorf("a subcollection of %s has no key", collKey))
 			}
+			if listed[key] {
+				return nil, preconditionErr(fmt.Errorf("pagination for subcollections of %s repeated %s: the library changed or the server ignored start %d", collKey, key, start))
+			}
+			listed[key] = true
+			if !includeTrashed {
+				fields, _ := sub["data"].(map[string]any)
+				if trashed, _ := trashFlagState(fields["deleted"]); trashed {
+					continue
+				}
+			}
+			keys = append(keys, key)
 		}
-		if len(page) < zoteroPageMax {
+		if err := totals.observe(headers.Get("Total-Results"), start, len(page)); err != nil {
+			return nil, apiErr(fmt.Errorf("subcollections of %s: %w", collKey, err))
+		}
+		if len(page) < zoteroPageMax || (totals.known && start+len(page) == totals.total) {
+			if err := totals.finish(start + len(page)); err != nil {
+				return nil, apiErr(fmt.Errorf("subcollections of %s: %w", collKey, err))
+			}
 			return keys, nil
 		}
 	}

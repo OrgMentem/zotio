@@ -173,11 +173,15 @@ func newItemsBibcheckCmd(flags *rootFlags) *cobra.Command {
 		Annotations: map[string]string{"mcp:read-only": "true"},
 		Args:        cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireMirrorOnlySource(flags, cmd.CommandPath()); err != nil {
+				return err
+			}
 			if err := requireTabularOutput(flags, cmd.CommandPath()); err != nil {
 				return err
 			}
 			gate := ""
-			if strings.TrimSpace(failOn) != "" {
+			// A profile sets the value without marking the flag changed.
+			if failOn != "" || cmd.Flags().Changed("fail-on") {
 				parsed, err := parseFailOnSeverity("fail-on", failOn)
 				if err != nil {
 					return err
@@ -226,7 +230,7 @@ func newItemsBibcheckCmd(flags *rootFlags) *cobra.Command {
 			}
 			db := localQueryStore{rawDB}
 
-			items, err := loadCitekeyItems(db)
+			items, err := loadCitekeyItemsContext(cmd.Context(), db)
 			if err != nil {
 				return err
 			}
@@ -237,7 +241,7 @@ func newItemsBibcheckCmd(flags *rootFlags) *cobra.Command {
 
 			var source FindingSource
 			source.Kind = "local"
-			if _, lastSynced, _, err := db.GetSyncState("items"); err == nil && !lastSynced.IsZero() {
+			if _, lastSynced, _, err := db.GetSyncStateContext(cmd.Context(), "items"); err == nil && !lastSynced.IsZero() {
 				syncedAt := lastSynced
 				source.SyncedAt = &syncedAt
 			}
@@ -259,6 +263,9 @@ func newItemsBibcheckCmd(flags *rootFlags) *cobra.Command {
 				report.Findings = append(report.Findings, retractions.Findings...)
 				report.Retractions = &retractions.Summary
 				report.Skipped = retractions.Skipped
+			}
+			if err := cmd.Context().Err(); err != nil {
+				return err
 			}
 			scopeFindingCommands(flags, report.Findings)
 			if err := printBibcheckReport(cmd, flags, report); err != nil {
@@ -377,6 +384,7 @@ func latexCitationOccurrences(path, text, source string) []bibcheckOccurrence {
 		i += 1 + len(name)
 		shape, ok := latexCiteCommands[name]
 		if name == "begin" {
+			i = skipTexSpace(text, i)
 			if rest, found := strings.CutPrefix(text[i:], "{"); found {
 				if env, _, closed := strings.Cut(rest, "}"); closed {
 					if shape, ok = latexCiteEnvironments[env]; ok {
@@ -417,8 +425,9 @@ func latexCiteKeyGroups(text, source string, pos int, shape latexCiteShape, clos
 		pos = end + 1
 		return text[p+1 : end], true
 	}
+	pos = skipTexSpace(text, pos)
 	if pos < len(text) && text[pos] == '*' {
-		pos++
+		pos = skipTexSpace(text, pos+1)
 	}
 	// A beamer overlay or an apacite prefix: \cite<2->{key}.
 	if pos < len(text) && text[pos] == '<' {
@@ -799,6 +808,15 @@ func texLineCode(line string) string {
 		}
 		name := texControlWord(line, i)
 		if name == "" {
+			// The second slash of a line break cannot begin an \input or
+			// \begin. Hide it from both regexes but keep a control symbol
+			// here so that the citation scanner still consumes two bytes.
+			if i+1 < len(line) && line[i+1] == '\\' {
+				if masked == nil {
+					masked = []byte(line)
+				}
+				masked[i+1] = ' '
+			}
 			i += 2
 			continue
 		}
@@ -1024,7 +1042,9 @@ func markdownFencedBlockEnd(content string, start int, misses map[markdownFenceK
 			}
 			line = strings.TrimLeft(line, "> \t")
 		}
-		if c, m, fence := bibcheckMarkdownFence(line); fence && c == ch && m >= n {
+		// Only the opener may have an info string. A code example can
+		// itself contain a line such as ```python.
+		if len(line) >= n && countSameByte(line, 0, ch) == len(line) {
 			return end
 		}
 	}
@@ -1252,12 +1272,24 @@ func buildBibcheckReportFromOccurrences(paths []string, formats map[string]strin
 	return report
 }
 
+// "zotero:ABCD1234" is also a valid literal Better BibTeX key. Keep
+// Word/LibreOffice fields in a separate index namespace; a NUL cannot
+// occur in a Zotero key. Reports keep the original spelling.
+const bibcheckFieldIndex = "\x00"
+
+func (o bibcheckOccurrence) indexKey() string {
+	if o.Format == zoteroFieldsFormat {
+		return bibcheckFieldIndex + o.CiteKey
+	}
+	return o.CiteKey
+}
+
 func bibcheckItemsByCiteKey(items []citekeyItem) map[string][]citekeyItem {
 	byCiteKey := make(map[string][]citekeyItem, 2*len(items))
 	for _, item := range items {
 		// Zotero Word/LibreOffice fields cite by item key, not citekey, so
 		// every item is addressable that way even without a Better BibTeX key.
-		byCiteKey[zoteroFieldKeyPrefix+item.Key] = []citekeyItem{item}
+		byCiteKey[bibcheckFieldIndex+zoteroFieldKeyPrefix+item.Key] = []citekeyItem{item}
 		if item.CiteKey == "" {
 			continue
 		}
@@ -1268,8 +1300,9 @@ func bibcheckItemsByCiteKey(items []citekeyItem) map[string][]citekeyItem {
 	merged := make(map[string][]citekeyItem)
 	for _, item := range items {
 		for _, old := range item.Replaces {
-			if _, live := byCiteKey[zoteroFieldKeyPrefix+old]; !live {
-				merged[zoteroFieldKeyPrefix+old] = append(merged[zoteroFieldKeyPrefix+old], item)
+			key := bibcheckFieldIndex + zoteroFieldKeyPrefix + old
+			if _, live := byCiteKey[key]; !live {
+				merged[key] = append(merged[key], item)
 			}
 		}
 	}
@@ -1291,12 +1324,13 @@ func summarizeBibcheckOccurrences(occurrences []bibcheckOccurrence) ([]string, m
 		if occurrence.CiteKey == "" {
 			continue
 		}
-		if counts[occurrence.CiteKey] == 0 {
-			order = append(order, occurrence.CiteKey)
+		key := occurrence.indexKey()
+		if counts[key] == 0 {
+			order = append(order, key)
 		}
-		counts[occurrence.CiteKey]++
+		counts[key]++
 		if occurrence.File != "" {
-			locationsByCiteKey[occurrence.CiteKey] = append(locationsByCiteKey[occurrence.CiteKey], bibcheckLocation{File: occurrence.File, Line: occurrence.Line})
+			locationsByCiteKey[key] = append(locationsByCiteKey[key], bibcheckLocation{File: occurrence.File, Line: occurrence.Line})
 			occurrencesByFile[occurrence.File] = append(occurrencesByFile[occurrence.File], occurrence)
 		}
 	}
@@ -1321,13 +1355,13 @@ func buildBibcheckKeyResults(order []string, counts map[string]int, byCiteKey ma
 	for _, key := range order {
 		matches := byCiteKey[key]
 		result := bibcheckKeyResult{
-			CiteKey:     key,
+			CiteKey:     strings.TrimPrefix(key, bibcheckFieldIndex),
 			Occurrences: counts[key],
 		}
 		switch len(matches) {
 		case 0:
 			result.Status = "unknown"
-			if !strings.HasPrefix(key, zoteroFieldKeyPrefix) {
+			if !strings.HasPrefix(key, bibcheckFieldIndex) {
 				result.Suggestions = rankNearCiteKeys(key, candidates(), nearCiteKeyMatchLimit)
 			}
 			summary.Unknown++
@@ -1373,10 +1407,10 @@ func resolveManuscriptCitations(occurrences []bibcheckOccurrence, items []citeke
 	keys, _ := buildBibcheckKeyResults(order, counts, byCiteKey)
 	var out manuscriptCitationResolution
 	seen := make(map[string]bool, len(keys))
-	for _, key := range keys {
+	for i, key := range keys {
 		if key.Status != "ok" {
 			var loc bibcheckLocation
-			if locations := locationsByCiteKey[key.CiteKey]; len(locations) > 0 {
+			if locations := locationsByCiteKey[order[i]]; len(locations) > 0 {
 				loc = locations[0]
 			}
 			out.Unresolved = append(out.Unresolved, manuscriptUnresolvedCitation{Key: key, Location: loc})
@@ -1434,7 +1468,7 @@ func parseManuscriptFiles(paths []string, followIncludes bool) ([]bibcheckOccurr
 func bibcheckCiteKeyCandidates(byCiteKey map[string][]citekeyItem) []citeKeyCandidate {
 	candidates := make([]citeKeyCandidate, 0, len(byCiteKey))
 	for citeKey, items := range byCiteKey {
-		if strings.HasPrefix(citeKey, zoteroFieldKeyPrefix) {
+		if strings.HasPrefix(citeKey, bibcheckFieldIndex) {
 			continue
 		}
 		if len(items) == 0 {
@@ -1462,18 +1496,19 @@ func buildBibcheckFindings(order []string, locationsByCiteKey map[string][]bibch
 	incompleteAction := &RecommendedAction{Command: "zotio items enrich --missing-citation --keys-from -"}
 	findings := make([]Finding, 0)
 	incompleteByFile := make(map[string]int)
-	for _, citeKey := range order {
-		matches := byCiteKey[citeKey]
-		locations := locationsByCiteKey[citeKey]
+	for _, key := range order {
+		matches := byCiteKey[key]
+		locations := locationsByCiteKey[key]
+		citeKey := strings.TrimPrefix(key, bibcheckFieldIndex)
 		if len(matches) == 0 {
 			findings = append(findings, Finding{
 				Kind:              "undefined_citekey",
 				Severity:          sevHigh,
-				Title:             bibcheckUndefinedTitle(citeKey),
+				Title:             bibcheckUndefinedTitle(key),
 				Evidence:          bibcheckEvidence(citeKey, locations, nil, ""),
 				Source:            source,
 				Autofixable:       false,
-				RecommendedAction: bibcheckUndefinedAction(citeKey, undefinedAction),
+				RecommendedAction: bibcheckUndefinedAction(key, undefinedAction),
 			})
 			continue
 		}

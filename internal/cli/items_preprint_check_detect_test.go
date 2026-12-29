@@ -151,7 +151,7 @@ func TestCheckPreprintCandidateResolvesPublished(t *testing.T) {
 			if got := req.URL.Query().Get("id_list"); got != "2301.00001" {
 				return nil, fmt.Errorf("arXiv id_list = %q, want 2301.00001 for PUB1", got)
 			}
-			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<arxiv:doi>10.1145/1234567.890123</arxiv:doi>`)), nil
+			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<id>http://arxiv.org/abs/2301.00001v2</id><arxiv:doi>10.1145/1234567.890123</arxiv:doi>`)), nil
 		case "api.crossref.org":
 			// lookupCrossrefDOI escapes the DOI into the path, so the slash
 			// arrives as %2F; pin the escaped form to catch a wrong DOI too.
@@ -186,7 +186,7 @@ func TestCheckPreprintCandidateResolvesPublished(t *testing.T) {
 				if got := req.URL.Query().Get("id_list"); got != "2301.00002" {
 					return nil, fmt.Errorf("arXiv id_list = %q, want 2301.00002 for DRAFT1", got)
 				}
-				return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(``)), nil
+				return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<id>http://arxiv.org/abs/2301.00002</id>`)), nil
 			}
 			t.Fatalf("unexpected host %q (no external DOI means no CrossRef call)", req.URL.Hostname())
 			return nil, nil
@@ -260,7 +260,7 @@ func runPreprintCheckCmd(t *testing.T, providers roundTripFunc) (string, error) 
 func TestItemsPreprintCheckReportsPublishedPreprints(t *testing.T) {
 	out, err := runPreprintCheckCmd(t, func(req *http.Request) (*http.Response, error) {
 		if req.URL.Host == "export.arxiv.org" {
-			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<arxiv:doi>10.2000/published</arxiv:doi>`)), nil
+			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<id>http://arxiv.org/abs/2401.00001</id><arxiv:doi>10.2000/published</arxiv:doi>`)), nil
 		}
 		return testHTTPResponse(http.StatusOK, crossrefWorkJSON("10.2000/published", "Journal", 2025)), nil
 	})
@@ -429,7 +429,7 @@ func TestFetchArxivPreprintCandidatesSelectsBibliographicItemsAcrossPages(t *tes
 func TestCheckPreprintCandidateDropsRemediatedItem(t *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Hostname() == "export.arxiv.org" {
-			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<arxiv:doi>10.2000/published</arxiv:doi>`)), nil
+			return testHTTPResponse(http.StatusOK, arxivAtomFeedXML(`<id>http://arxiv.org/abs/2401.00001</id><arxiv:doi>10.2000/published</arxiv:doi>`)), nil
 		}
 		return testHTTPResponse(http.StatusOK, crossrefWorkJSON("10.2000/published", "Journal", 2025)), nil
 	})}

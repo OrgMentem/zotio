@@ -15,6 +15,7 @@ func TestDisplayWidth(t *testing.T) {
 		want int
 	}{
 		{"plain ascii", "hello", 5},
+		{"decomposed name", "Mu\u0308ller", 6},
 		{"empty", "", 0},
 		{"ansi bold stripped", "\033[1mKEY\033[0m", 3},
 		{"ansi dim with text around", "a\033[2mbb\033[0mc", 4},

@@ -301,6 +301,28 @@ func decodeAuditFindings(t *testing.T, raw json.RawMessage) []Finding {
 	return findings
 }
 
+func TestAuditMissingTagsNeedsDOIForSubjectEnrichment(t *testing.T) {
+	auditIsolateEnv(t, "")
+	auditSeedDB(t, []json.RawMessage{json.RawMessage(`{"key":"BOOK","data":{"itemType":"book"}}`)})
+	out, _, err := runItemsAudit(t, &rootFlags{asJSON: true}, "--missing-tags")
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings := decodeAuditFindings(t, decodeAuditMap(t, out)["findings"])
+	if len(findings) != 1 || findings[0].ItemKey != "BOOK" || findings[0].Autofixable || findings[0].RecommendedAction != nil {
+		t.Fatalf("book without a DOI should not offer subject enrichment: %+v", findings)
+	}
+}
+
+func TestAuditEmptyScopeDoesNotSelectTheLibrary(t *testing.T) {
+	auditIsolateEnv(t, "")
+	auditSeedDB(t, []json.RawMessage{json.RawMessage(`{"key":"BOOK","data":{"itemType":"book"}}`)})
+	out, _, err := runItemsAudit(t, &rootFlags{asJSON: true}, "--scope", " ", "--missing-tags")
+	if ExitCode(err) != 2 || out != "" {
+		t.Fatalf("empty scope: output %q, err %v; want usage error and no findings", out, err)
+	}
+}
+
 // TestItemsAuditCmd executes the real Cobra command against a seeded local store.
 // It covers flag routing, default summary, JSON finding fields, severity, verify-files
 // and human output without ever reaching localhost:23119.
@@ -471,6 +493,9 @@ func TestItemsAuditCmd(t *testing.T) {
 				}
 				if findings[0].Kind != tc.checkName {
 					t.Fatalf("finding kind = %q, want %q", findings[0].Kind, tc.checkName)
+				}
+				if f := findings[0]; f.Kind == "missing_tags" && (!f.Autofixable || f.RecommendedAction == nil || f.RecommendedAction.Command != "zotio items enrich --missing-subjects --keys-from -") {
+					t.Errorf("untagged article has no subject enrichment action: %+v", f)
 				}
 
 				otherFlags := map[string]string{

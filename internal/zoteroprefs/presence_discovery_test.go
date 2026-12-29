@@ -49,6 +49,15 @@ func TestDataDirFollowsUseDataDirLikeZotero(t *testing.T) {
 	})
 }
 
+func TestDataDirDoesNotGuessWhenAChoiceCannotBeRead(t *testing.T) {
+	for _, pref := range []string{"", `user_pref("extensions.zotero.dataDir", "/broken\uXX11");`, `user_pref("extensions.zotero.dataDir", "/bad\0name");`} {
+		dir := writeProfile(t, `user_pref("extensions.zotero.useDataDir", true);`+"\n"+pref)
+		if got, err := DataDir(dir); err == nil || got != "" {
+			t.Fatalf("choice %q: DataDir = %q, %v; want unknown, not a directory to watch", pref, got, err)
+		}
+	}
+}
+
 // A pre-5.0 persistent descriptor (or any relative value) names no location
 // this package can use; guessing one would watch the wrong directory.
 func TestDataDirRefusesANonAbsoluteChoice(t *testing.T) {

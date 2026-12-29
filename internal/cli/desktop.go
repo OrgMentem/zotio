@@ -114,6 +114,9 @@ Profiles are discovered from profiles.ini in the platform's Zotero directory
 				return err
 			}
 			st := prober.Probe(cmd.Context())
+			if err := cmd.Context().Err(); err != nil {
+				return err
+			}
 			if flags.quiet {
 				return nil
 			}
@@ -280,6 +283,9 @@ var desktopWait = desktop.Wait
 // the status rather than failing it, because the profile lock still answers
 // whether Zotero runs.
 func newDesktopProber(flags *rootFlags) (*desktop.Prober, error) {
+	if err := demoLiveRefusal("desktop presence checks"); err != nil {
+		return nil, err
+	}
 	cfg, err := config.Load(flags.configPath)
 	if err != nil {
 		return nil, configErr(err)

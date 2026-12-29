@@ -20,14 +20,15 @@ func newCollectionsItemsCmd(flags *rootFlags) *cobra.Command {
 		Annotations: map[string]string{"zotio:endpoint": "collections.items", "zotio:method": "GET", "zotio:path": "/collections/{collectionKey}/items", "mcp:read-only": "true"},
 		Args:        cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateLimitFlag("--limit", flagLimit); err != nil {
+			if err := validateCollectionWindow(flagLimit, flagStart); err != nil {
 				return err
 			}
 			c, err := flags.newClient()
 			if err != nil {
 				return err
 			}
-			if err := verifyCollectionExists(cmd.Context(), c, flags, args[0]); err != nil {
+			ctx, readFlags, err := verifyCollectionExists(cmd.Context(), c, flags, args[0])
+			if err != nil {
 				return err
 			}
 
@@ -43,7 +44,7 @@ func newCollectionsItemsCmd(flags *rootFlags) *cobra.Command {
 			if flagFormat != "" {
 				params["format"] = fmt.Sprintf("%v", flagFormat)
 			}
-			data, prov, err := resolveListRead(cmd.Context(), c, flags, "collections", false, path, params)
+			data, prov, err := resolveListRead(ctx, c, readFlags, "collections", false, path, params)
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -162,6 +163,44 @@ func TestSearchesRunRefusesUnexecutableSearchWithPrecondition(t *testing.T) {
 	for _, key := range library {
 		if strings.Contains(out, key) {
 			t.Fatalf("unfiltered library item %s leaked into searches run output: %q", key, out)
+		}
+	}
+}
+
+func TestSearchesRunLiveResultsAfterDefinitionFallback(t *testing.T) {
+	seedSearchesRunStore(t, `[]`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/users/0/searches/SK":
+			http.Error(w, "No endpoint found", http.StatusNotFound)
+		case "/users/0/searches/SK/items":
+			fmt.Fprint(w, `[{"key":"LIVE2222"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	out, _, err := runSearchesRunTestCmd(t, &searchesRunTestServer{server: srv}, "SK")
+	var result struct {
+		Meta DataProvenance `json:"meta"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.Meta.Source != "live" || !strings.Contains(out, "LIVE2222") {
+		t.Fatalf("error = %v, output = %s; want live result provenance", err, out)
+	}
+}
+
+func TestSearchesRunLocalEvaluationRespectsCancellation(t *testing.T) {
+	seedSearchesRunStore(t, `[{"condition":"title","operator":"is","value":"Book"}]`, json.RawMessage(`{"key":"ABCD2345","data":{"title":"Book","itemType":"book"}}`))
+	for _, reason := range []string{"user_requested", savedSearchWebUnsupportedReason} {
+		cmd := newSearchesRunCmd(&rootFlags{})
+		ctx, cancel := context.WithCancel(context.Background())
+		cmd.SetContext(ctx)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cancel()
+		served, _, err := emitSavedSearchLocalResults(cmd, &rootFlags{asJSON: true}, []byte(`{"data":{"conditions":[]}}`), reason)
+		if served || !errors.Is(err, context.Canceled) || out.Len() != 0 {
+			t.Fatalf("%s: served=%v err=%v output=%s; want only cancellation", reason, served, err, out.String())
 		}
 	}
 }

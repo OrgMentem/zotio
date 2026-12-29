@@ -33,19 +33,18 @@ func resolveKeys(ctx context.Context, args []string, keysFrom string, stdin io.R
 	where := ""
 	seen := make(map[string]struct{})
 	addKey := func(key string) {
-		if key == "" {
+		if badKey != nil {
 			return
 		}
 		if _, ok := seen[key]; ok {
 			return
 		}
-		if badKey == nil {
-			if err := validateKeyArg("item", key); err != nil {
-				badKey = err
-				if where != "" {
-					badKey = usageErr(resolveKeysError(where + " is not a Zotero item key: keys are exactly 8 characters from 2-9 and A-Z (no 0, 1 or O)"))
-				}
+		if err := validateKeyArg("item", key); err != nil {
+			badKey = err
+			if where != "" {
+				badKey = usageErr(resolveKeysError(where + " is not a Zotero item key: keys are exactly 8 characters from 2-9 and A-Z (no 0, 1 or O)"))
 			}
+			return
 		}
 		seen[key] = struct{}{}
 		keys = append(keys, key)
@@ -108,12 +107,14 @@ func keysInputIsJSON(data []byte) bool {
 }
 
 func addLineKeys(data []byte, addKey func(string), atLine func(int)) error {
-	scanner := bufio.NewScanner(strings.NewReader(string(data)))
+	scanner := bufio.NewScanner(bytes.NewReader(data))
 	line := 0
 	for scanner.Scan() {
 		line++
-		atLine(line)
-		addKey(strings.TrimSpace(scanner.Text()))
+		if key := strings.TrimSpace(scanner.Text()); key != "" {
+			atLine(line)
+			addKey(key)
+		}
 	}
 	return scanner.Err()
 }

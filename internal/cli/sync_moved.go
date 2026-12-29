@@ -74,7 +74,7 @@ func unseenKeys(listed, seen map[string]bool) []string {
 // endsKeyedReads reports whether err would meet the next keyed read too, as
 // opposed to belonging to the object that was asked for.
 func endsKeyedReads(ctx context.Context, err error) bool {
-	if ctx.Err() != nil || isNetworkError(err) {
+	if ctx.Err() != nil || syncLibraryGuardFrom(ctx).refused() != nil || isNetworkError(err) {
 		return true
 	}
 	var apiErr *client.APIError

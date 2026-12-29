@@ -116,6 +116,10 @@ func TestTailReportsTrashRestoreAndErase(t *testing.T) {
 	lib.set("LIVEITEM", false)
 	expect("restore", "upsert", "LIVEITEM")
 
+	lib.erase("LIVEITEM")
+	lib.set("LIVEITEM", false)
+	expect("erase and recreate before the poll", "upsert", "LIVEITEM")
+
 	lib.set("LIVEITEM", true)
 	expect("second trash", "trash", "LIVEITEM")
 	lib.erase("LIVEITEM")
@@ -127,6 +131,45 @@ func TestTailReportsTrashRestoreAndErase(t *testing.T) {
 	lib.set("OLDTRASH", true)
 	lib.set("NEWLIVE1", false)
 	expect("version went back", "upsert", "NEWLIVE1")
+}
+
+func TestTailDeletionFeedAheadOfListing(t *testing.T) {
+	// Both keys exist at 11. A was erased at 10 and restored at 11.
+	// B is erased at 12, between the listing and the first /deleted.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		since := r.URL.Query().Get("since")
+		w.Header().Set("Last-Modified-Version", "12")
+		switch {
+		case r.URL.Path == "/deleted" && since == "9":
+			_, _ = w.Write([]byte(`{"items":["A","B"]}`))
+		case r.URL.Path == "/deleted" && since == "11":
+			_, _ = w.Write([]byte(`{"items":["B"]}`))
+		case since == "9":
+			w.Header().Set("Last-Modified-Version", "11")
+			_, _ = w.Write([]byte(`[{"key":"A","version":11},{"key":"B","version":11}]`))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer srv.Close()
+	db := tailTestStore(t)
+	if err := db.SaveLibraryVersion("tail:items", srv.URL, 9); err != nil {
+		t.Fatal(err)
+	}
+	c := tailTestClient(srv.URL)
+	var out bytes.Buffer
+	for range 2 {
+		if _, err := emitChangesWithHook(t.Context(), c, db, "items", "/items", DeliverSink{Scheme: "stdout"}, &out, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var events []string
+	for _, event := range ndjsonEvents(t, out.String()) {
+		events = append(events, event["event"].(string)+" "+event["key"].(string))
+	}
+	if !reflect.DeepEqual(events, []string{"upsert A", "upsert B", "delete B"}) {
+		t.Fatalf("events = %v; want A kept and B deleted once", events)
+	}
 }
 
 // Only item windows ask for the trash; the stub rejects it anywhere else.

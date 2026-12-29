@@ -128,7 +128,7 @@ The machine-readable registry classifies each command by operation, write target
 | `schema item-type-creator-types` | read |  |  |  |  |
 | `schema item-type-fields` | read |  |  |  |  |
 | `schema item-types` | read |  |  |  |  |
-| `schema new-item-template` | read |  |  | `live_local_api` |  |
+| `schema new-item-template` | read |  |  |  |  |
 | `search` | read |  |  |  |  |
 | `searches get` | read |  |  |  |  |
 | `searches list` | read |  |  |  |  |

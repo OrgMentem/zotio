@@ -156,6 +156,37 @@ func TestWaitCancellationTakesPrecedenceOverProbeOutcome(t *testing.T) {
 	}
 }
 
+func TestCanceledPingCannotCompleteAStall(t *testing.T) {
+	in := newInstall(t)
+	startLockHolder(t, in.profile)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	var secondPing time.Time
+	st, err := Wait(ctx, WaitOptions{
+		Prober: &Prober{
+			Install:       Install{Profiles: []string{in.profile}},
+			StartupWindow: time.Nanosecond,
+			Ping: func(context.Context) error {
+				calls++
+				if calls == 2 {
+					secondPing = time.Now()
+					cancel()
+					return context.Canceled
+				}
+				return errNoAnswer
+			},
+		},
+		StallChecks: 2, StallSpan: time.Nanosecond, StallRecheck: time.Millisecond,
+	})
+	if !errors.Is(err, context.Canceled) || st.State != StateBusy {
+		t.Fatalf("Wait = %+v, %v; want cancellation without a hang verdict", st, err)
+	}
+	if st.StalledSince == nil || !st.StalledSince.Before(secondPing) {
+		t.Fatalf("stalled_since = %v; want the stall observed before the second ping at %v", st.StalledSince, secondPing)
+	}
+}
+
 func TestWaitWithNoProfileAndNoConnectorFailsWithErrNoProfile(t *testing.T) {
 	conn := &fakeConnector{}
 	st, err := Wait(t.Context(), WaitOptions{Prober: &Prober{Ping: conn.ping}})

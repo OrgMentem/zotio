@@ -645,6 +645,11 @@ func TestNearTitleGroupCollectorRanksATiedCorpusTheSameEveryRun(t *testing.T) {
 		t.Fatalf("reported rows = %d, want the rank cap %d", len(first.groups), nearDuplicateTitleGroupLimit)
 	}
 	want := nearTitleRowFingerprint(first.groups)
+	seedDuplicateResolveStore(t, items)
+	_, note := runItemsDuplicatesReport(t, &rootFlags{plain: true}, "--by", "title")
+	if !strings.Contains(note, fmt.Sprintf("%d near-duplicate title groups found", first.total)) {
+		t.Errorf("plain note = %q, want all %d groups before the rank cap", note, first.total)
+	}
 	for run := range 4 {
 		again, againErr := queryNearDuplicateTitles(context.Background(), db)
 		if againErr != nil {

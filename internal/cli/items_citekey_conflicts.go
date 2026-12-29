@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -69,7 +70,7 @@ func newItemsCitekeyConflictsCmd(flags *rootFlags) *cobra.Command {
 			defer rawDB.Close()
 			db := localQueryStore{rawDB}
 
-			items, err := loadCitekeyItems(db)
+			items, err := loadCitekeyItemsContext(cmd.Context(), db)
 			if err != nil {
 				return err
 			}
@@ -100,8 +101,8 @@ func newItemsCitekeyConflictsCmd(flags *rootFlags) *cobra.Command {
 // Centralize Better BibTeX citekey loading so
 // manuscript checks, citekey conflicts, and library health share the same query
 // and Extra-field parsing.
-func loadCitekeyItems(db localQueryStore) ([]citekeyItem, error) {
-	rows, err := db.QueryRaw(citekeyAuditQuery)
+func loadCitekeyItemsContext(ctx context.Context, db localQueryStore) ([]citekeyItem, error) {
+	rows, err := db.QueryRawContext(ctx, citekeyAuditQuery)
 	if err != nil {
 		return nil, fmt.Errorf("querying citation keys: %w", err)
 	}
@@ -209,7 +210,9 @@ func buildCitekeyConflictRowsFromItems(items []citekeyItem, missingOnly, conflic
 			}
 			continue
 		}
-		byCiteKey[item.CiteKey] = append(byCiteKey[item.CiteKey], item)
+		if showConflicts {
+			byCiteKey[item.CiteKey] = append(byCiteKey[item.CiteKey], item)
+		}
 	}
 
 	sort.Slice(missing, func(i, j int) bool {
@@ -274,8 +277,8 @@ func citekeyConflictFindings(rows []citekeyConflictRow) []Finding {
 }
 
 func citekeyItemLess(a, b citekeyItem) bool {
-	if !strings.EqualFold(a.Title, b.Title) {
-		return strings.ToLower(a.Title) < strings.ToLower(b.Title)
+	if left, right := strings.ToLower(a.Title), strings.ToLower(b.Title); left != right {
+		return left < right
 	}
 	return a.Key < b.Key
 }

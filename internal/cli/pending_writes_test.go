@@ -38,6 +38,10 @@ func pendingWritesTestPlane(t *testing.T, body string) *client.Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		var rows []json.RawMessage
+		if json.Unmarshal([]byte(body), &rows) == nil {
+			w.Header().Set("Total-Results", fmt.Sprint(len(rows)))
+		}
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)

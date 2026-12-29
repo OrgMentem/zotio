@@ -296,6 +296,34 @@ func TestBibcheckCommandMultiFileJSONAggregatesFilesAndFindings(t *testing.T) {
 	}
 }
 
+func TestBibcheckRejectsEmptyGateAndLiveSource(t *testing.T) {
+	for _, tc := range []struct{ source, arg string }{
+		{"", "--fail-on="}, {"", "--fail-on=   "}, {"live", "--fail-on=high"},
+	} {
+		cmd := newItemsBibcheckCmd(&rootFlags{dataSource: tc.source})
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs([]string{"paper.tex", tc.arg})
+		err := cmd.Execute()
+		if ExitCode(err) != 2 || !strings.Contains(err.Error(), "fail-on") && !strings.Contains(err.Error(), "data-source") {
+			t.Fatalf("%+v: err = %v; want usage error for unsupported gate or source", tc, err)
+		}
+	}
+}
+
+func TestBibcheckProfileSeverityGate(t *testing.T) {
+	home := bibcheckIncludeFixture(t, map[string]string{"paper.tex": `\cite{missing}`})
+	cmd := newItemsBibcheckCmd(&rootFlags{asJSON: true})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetArgs([]string{filepath.Join(home, "paper.tex")})
+	if err := ApplyProfileToFlags(cmd, &Profile{Values: map[string]string{"fail-on": "high"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Execute(); ExitCode(err) != 11 {
+		t.Fatalf("err = %v; want exit 11 for the profile's high gate", err)
+	}
+}
+
 func TestBibcheckFailOnSeverityGate(t *testing.T) {
 	home := bibcheckIsolatedHome(t)
 	seedBibcheckItems(t, []json.RawMessage{
@@ -997,6 +1025,8 @@ func TestBibcheckLatexCitationCommandCoverage(t *testing.T) {
 		`\begin{displaycquote}[p.~1]{a}text\end{displaycquote} \begin{quote}`: {"a"},
 		`\onlinecite{a} \citeA{b} \shortciteNP{c} \citeA<e.g.,>[p. 4]{d}`:     {"a", "b", "c", "d"},
 		`\cite<2->{a} \parencite*<1>[x]{b}`:                                   {"a", "b"},
+		"\\citep *[p.~1]{a} \\cite % overlay\n <2->{b}":                       {"a", "b"},
+		`line\\begin{verbatim} \cite{a} \begin {displaycquote}{b}`:            {"a", "b"},
 		`\shortcites{no} \defcitealias{no2}{Paper I}`:                         {},
 		`line\\cite{no} \citetext{priv. comm.} \citestyle{plain}`:             {},
 		"\\newcommand{\\c}[1]{\\cite{#1}}\n\\renewcommand\\cite[1]{[#1]}":     {},
@@ -1018,7 +1048,7 @@ func TestBibcheckLatexCitationCommandCoverage(t *testing.T) {
 
 func TestBibcheckLatexURLPercentDoesNotHideInclude(t *testing.T) {
 	home := bibcheckIncludeFixture(t, map[string]string{
-		"root.tex":    "\\url{http://x.org/a%20b} \\input{chapter}\n\\verb|\\input{absent}|\n",
+		"root.tex":    "\\url{http://x.org/a%20b} \\input{chapter}\n\\verb|\\input{absent}|\nline\\\\input{notAnInclude}\n",
 		"chapter.tex": "\n\\cite{inChapter}\n",
 	})
 	got, findings, err := parseManuscriptFiles([]string{filepath.Join(home, "root.tex")}, true)
@@ -1045,6 +1075,7 @@ func TestBibcheckPandocCiteKeyGrammar(t *testing.T) {
 		"`<!--` @a -->":                                                  {"a"},
 		"```\n<!--\n```\n@a -->":                                         {"a"},
 		"```x``` is code\n\n@a":                                          {"a"},
+		"```text\n```python\n@hidden\n```\n@a":                           {"a"},
 		"`` a ` @no `` @a":                                               {"a"},
 		"\\`@a` and \\\\@b":                                              {"a", "b"},
 		"wrapped `code\n@no` then @a":                                    {"a"},

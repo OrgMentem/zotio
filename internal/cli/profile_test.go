@@ -10,6 +10,16 @@ import (
 	"testing"
 )
 
+func TestProfileSaveRefusesUnselectableName(t *testing.T) {
+	paIsolate(t)
+	if _, _, err := paRunRoot(t, "", "profile", "save", "", "--json"); ExitCode(err) != 2 {
+		t.Fatalf("save with empty profile name = %v, want usage error", err)
+	}
+	if data := paProfileStoreBytes(t); len(data) != 0 {
+		t.Fatalf("empty profile name created a store: %s", data)
+	}
+}
+
 func TestListProfileNamesCorruptStoreWarns(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

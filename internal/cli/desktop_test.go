@@ -32,6 +32,7 @@ func desktopTestEnv(t *testing.T, pin bool, up bool) (flags *rootFlags, profile 
 	t.Setenv("APPDATA", filepath.Join(home, "AppData"))
 	t.Setenv("ZOTERO_BASE_URL", "")
 	t.Setenv("ZOTERO_CONFIG", "")
+	t.Setenv("ZOTIO_DEMO", "")
 	t.Setenv(zoteroprefs.ProfileDirEnv, "")
 	if pin {
 		profile = t.TempDir()
@@ -75,6 +76,39 @@ func desktopJSONKeys(m map[string]any) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+func TestDesktopDemoNeverProbesTheRealConnector(t *testing.T) {
+	flags, _ := desktopTestEnv(t, true, true)
+	t.Setenv("ZOTIO_DEMO", "1")
+	connectorPing = func(context.Context, *connector.Client) error {
+		t.Fatal("demo mode probed the connector")
+		return nil
+	}
+	for _, subcommand := range []string{"status", "wait"} {
+		if _, out, err := runDesktopCmd(t, flags, "", subcommand); ExitCode(err) != 9 || !strings.Contains(err.Error(), "ZOTIO_DEMO") || out != "" {
+			t.Errorf("%s: output %q, err %v; want a demo refusal", subcommand, out, err)
+		}
+	}
+}
+
+func TestDesktopStatusDoesNotReportStoppedOnCancellation(t *testing.T) {
+	flags, _ := desktopTestEnv(t, true, false)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	connectorPing = func(context.Context, *connector.Client) error {
+		cancel()
+		return context.Canceled
+	}
+	cmd := newDesktopStatusCmd(flags)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{})
+	cmd.SilenceUsage = true
+	if err := cmd.ExecuteContext(ctx); !errors.Is(err, context.Canceled) || out.Len() != 0 {
+		t.Fatalf("status: output %q, err %v; want only the cancellation", out.String(), err)
+	}
 }
 
 // papio parses this object; its field names and meanings are the contract.

@@ -123,9 +123,12 @@ func loadWatchWorkflowOwed(path string) (watchWorkflowOwed, error) {
 	if err != nil {
 		return watchWorkflowOwed{Unknown: true}, fmt.Errorf("reading %s: %w", path, err)
 	}
-	var file watchWorkflowOwedFile
+	var file *watchWorkflowOwedFile
 	if err := json.Unmarshal(data, &file); err != nil {
 		return watchWorkflowOwed{Unknown: true}, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	if file == nil {
+		return watchWorkflowOwed{Unknown: true}, fmt.Errorf("parsing %s: expected a workflow marker, got null", path)
 	}
 	return watchWorkflowOwed{
 		Upserted: file.Upserted,

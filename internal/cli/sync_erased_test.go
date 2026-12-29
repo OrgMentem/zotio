@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -361,6 +362,60 @@ func TestReadByKeyOnTheDesktopPlaneNeverTakesAHiddenKeyForErased(t *testing.T) {
 	}
 }
 
+func TestDesktopRechecksMissingKeyAfterLibraryVersionChanges(t *testing.T) {
+	var at atomic.Int32
+	at.Store(7)
+	routeLocalAPIToHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		version := int(at.Load())
+		w.Header().Set("Last-Modified-Version", fmt.Sprint(version))
+		key := strings.TrimPrefix(r.URL.Path, "/api/users/0/items/")
+		switch {
+		case r.URL.Query().Get("format") == "keys":
+			if key == "trash" && version != 7 {
+				w.Header().Set("Total-Results", "1")
+				if version == 8 {
+					_, _ = io.WriteString(w, "TRSH2345")
+				} else {
+					_, _ = io.WriteString(w, "TRSH2346")
+				}
+				return
+			}
+			w.Header().Set("Total-Results", "0")
+		case key == "TRSH2345" || key == "TRSH2346":
+			_, _ = io.WriteString(w, deletedFeedItem(key, version, `"itemType":"book","deleted":1`).raw)
+		case r.URL.Path == "/api/users/0/items":
+			_, _ = io.WriteString(w, `[]`)
+		default:
+			t.Errorf("unexpected single GET for an absent key at version %d: %s", version, r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	reader := &keyReader{c: syncTestClient("http://localhost:23119/api/users/0")}
+	read := func(k string) json.RawMessage {
+		t.Helper()
+		rows, err := reader.read(t.Context(), "/items", "itemKey", map[string]string{"includeTrashed": "1"}, []string{k}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows[k]
+	}
+	if read("GONE2345") != nil {
+		t.Fatal("a key missing from both listings should be absent")
+	}
+	for _, tc := range []struct {
+		version int32
+		key     string
+	}{{8, "TRSH2345"}, {6, "TRSH2346"}} {
+		at.Store(tc.version)
+		if !planeItemTrashed(read(tc.key)) {
+			t.Errorf("a stale listing cannot rule out a trashed item at version %d", tc.version)
+		}
+		if read("GONE2346") != nil {
+			t.Errorf("a key absent from both refreshed listings should be absent at version %d", tc.version)
+		}
+	}
+}
+
 // The desktop lists the children of a trashed item in the trash. Restoring the
 // parent leaves such a child unchanged, so only a read by key shows it is live.
 func TestSyncDesktopRestoreKeepsLeafNote(t *testing.T) {
@@ -528,6 +583,7 @@ func TestReapErasedFulltextKeepsProgressPastAFailingBatch(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Total-Results", "0")
 		_, _ = w.Write([]byte("[]"))
 	}))
 	defer srv.Close()

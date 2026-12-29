@@ -19,14 +19,15 @@ func newCollectionsSubcollectionsCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := verifyCollectionExists(cmd.Context(), c, flags, args[0]); err != nil {
+			ctx, readFlags, err := verifyCollectionExists(cmd.Context(), c, flags, args[0])
+			if err != nil {
 				return err
 			}
 
 			path := "/collections/{collectionKey}/collections"
 			path = replacePathParam(path, "collectionKey", args[0])
 			params := map[string]string{}
-			data, prov, err := resolveListRead(cmd.Context(), c, flags, "collections", false, path, params)
+			data, prov, err := resolveListRead(ctx, c, readFlags, "collections", false, path, params)
 			if err != nil {
 				return classifyAPIError(err, flags)
 			}

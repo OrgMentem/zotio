@@ -102,7 +102,7 @@ func TestDataHealthPartialRetractionsRemainInReport(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.EscapedPath() {
 		case "/works/10.777%2Fretracted":
-			_, _ = w.Write([]byte(`{"message":{"updated-by":[{"DOI":"10.777/notice","type":"retraction","label":"Retracted","source":"publisher"}]}}`))
+			_, _ = w.Write([]byte(`{"message":{"DOI":"10.777/retracted","updated-by":[{"DOI":"10.777/notice","type":"retraction","label":"Retracted","source":"publisher"}]}}`))
 		case "/works/10.777%2Ffailed":
 			http.Error(w, "unavailable", http.StatusTooManyRequests)
 		default:

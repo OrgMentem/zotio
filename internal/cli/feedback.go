@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,29 +53,25 @@ func feedbackFilePath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolving home dir: %w", err)
 	}
-	dir := filepath.Join(home, ".zotio")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("creating state dir: %w", err)
-	}
-	return filepath.Join(dir, "feedback.jsonl"), nil
+	return filepath.Join(home, ".zotio", "feedback.jsonl"), nil
 }
 
 // FeedbackEndpointConfigured reports whether an upstream feedback URL
 // is available. Surfaced via agent-context so introspecting agents know
 // whether their feedback will ship upstream.
-func FeedbackEndpointConfigured() bool {
-	endpoint, err := feedbackEndpoint()
+func FeedbackEndpointConfigured(ctx context.Context) bool {
+	endpoint, err := feedbackEndpoint(ctx)
 	return err == nil && endpoint != ""
 }
 
-func feedbackEndpoint() (string, error) {
+func feedbackEndpoint(ctx context.Context) (string, error) {
 	endpoint := strings.TrimSpace(os.Getenv("ZOTERO_FEEDBACK_ENDPOINT"))
 	if endpoint == "" {
 		return "", nil
 	}
 	// feedback sends may contain
 	// private CLI context, so only HTTPS public endpoints are accepted.
-	if err := validateExternalHTTPURL(endpoint, true); err != nil {
+	if err := validateExternalHTTPURLWithContext(ctx, endpoint, true); err != nil {
 		return "", err
 	}
 	return endpoint, nil
@@ -97,6 +94,9 @@ func appendFeedback(entry FeedbackEntry) error {
 	line, err := json.Marshal(entry)
 	if err != nil {
 		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return fmt.Errorf("creating state dir: %w", err)
 	}
 	// A killed earlier append leaves a final fragment with no newline; appending
 	// after it would glue this entry onto it and lose both.
@@ -124,17 +124,17 @@ func isCompleteFeedbackLine(line []byte) bool {
 	return json.Unmarshal(line, &entry) == nil
 }
 
-func postFeedback(endpoint string, entry FeedbackEntry) error {
+func postFeedback(ctx context.Context, endpoint string, entry FeedbackEntry) error {
 	// keep direct helper calls as
 	// constrained as feedbackEndpoint().
-	if err := validateExternalHTTPURL(endpoint, true); err != nil {
+	if err := validateExternalHTTPURLWithContext(ctx, endpoint, true); err != nil {
 		return err
 	}
 	body, err := json.Marshal(entry)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("building feedback request: %w", err)
 	}
@@ -206,7 +206,7 @@ maintainer sees it.`,
 			}
 			// --dry-run records nothing and sends nothing.
 			if flags.dryRun {
-				willSend := send || feedbackAutoSend()
+				willSend := (send || feedbackAutoSend()) && strings.TrimSpace(os.Getenv("ZOTERO_FEEDBACK_ENDPOINT")) != ""
 				if flags.asJSON {
 					return printJSONFiltered(cmd.OutOrStdout(), map[string]any{
 						"recorded":   false,
@@ -232,7 +232,8 @@ maintainer sees it.`,
 			upstreamResult := map[string]any{"sent": false}
 			var upstreamErr error
 			if send || feedbackAutoSend() {
-				endpoint, endpointErr := feedbackEndpoint()
+				ctx := commandContext(cmd)
+				endpoint, endpointErr := feedbackEndpoint(ctx)
 				switch {
 				case endpointErr != nil:
 					upstreamErr = configErr(fmt.Errorf("feedback recorded locally but not sent: ZOTERO_FEEDBACK_ENDPOINT is unusable: %w", endpointErr))
@@ -241,7 +242,7 @@ maintainer sees it.`,
 						upstreamErr = configErr(errors.New("feedback recorded locally but not sent: --send requires ZOTERO_FEEDBACK_ENDPOINT set to a public https:// URL"))
 					}
 				default:
-					if err := postFeedback(endpoint, entry); err != nil {
+					if err := postFeedback(ctx, endpoint, entry); err != nil {
 						upstreamErr = apiErr(fmt.Errorf("feedback recorded locally but upstream POST failed: %w", err))
 					} else {
 						upstreamResult["sent"] = true

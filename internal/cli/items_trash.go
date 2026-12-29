@@ -145,13 +145,23 @@ func fetchTrashPages(ctx context.Context, c *client.Client, path string) (entrie
 	const maxTrashPages = 500 // 50k rows; trash never approaches this
 	seen := make(map[string]bool, zoteroPageMax)
 	all := []json.RawMessage{}
-	for page := range maxTrashPages {
+	var totals pageTotals
+	var firstVersion int
+	for page := 0; ; page++ {
 		start := page * zoteroPageMax
 		params := map[string]string{
 			"limit": strconv.Itoa(zoteroPageMax),
 			"start": strconv.Itoa(start),
 		}
-		pageData, err := c.GetWithHeadersContext(ctx, path, params, nil)
+		var pageData json.RawMessage
+		var version int
+		var total string
+		if c.NoCache {
+			// A permanent delete needs a complete selection from one snapshot.
+			pageData, version, total, err = c.GetWithVersionAndHeaderContext(ctx, path, params, "Total-Results")
+		} else {
+			pageData, err = c.GetWithHeadersContext(ctx, path, params, nil)
+		}
 		if err != nil {
 			return nil, page == 0, err
 		}
@@ -162,29 +172,29 @@ func fetchTrashPages(ctx context.Context, c *client.Client, path string) (entrie
 		if err != nil {
 			return nil, false, err
 		}
-		if len(pageItems) == 0 {
-			break
+		if page == 0 {
+			firstVersion = version
+		} else if version != firstVersion {
+			return nil, false, preconditionErr(fmt.Errorf("the library changed while reading the trash; try again"))
 		}
-		added := 0
+		if err := totals.observe(total, start, len(pageItems)); err != nil {
+			return nil, false, err
+		}
+		if page == maxTrashPages && len(pageItems) > 0 {
+			return nil, false, fmt.Errorf("trash listing exceeds %d items", maxTrashPages*zoteroPageMax)
+		}
 		for _, entry := range pageItems {
 			key := jsonStringField(entry, "key")
-			if key != "" && seen[key] {
-				continue
+			if key == "" || seen[key] {
+				return nil, false, fmt.Errorf("trash page at start %d has a missing or repeated item key %q", start, key)
 			}
-			if key != "" {
-				seen[key] = true
-			}
+			seen[key] = true
 			all = append(all, entry)
-			added++
 		}
-		if added == 0 {
-			break
-		}
-		if len(pageItems) < zoteroPageMax {
-			break
+		if len(pageItems) < zoteroPageMax || totals.known && len(all) == totals.total {
+			return all, false, totals.finish(len(all))
 		}
 	}
-	return all, false, nil
 }
 
 // unionMirroredTrash appends items the local mirror lists as trashed but the read

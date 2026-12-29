@@ -138,6 +138,10 @@ func TestCollectAgentCommandsSkipsHiddenAndSelfAndSortsRecursively(t *testing.T)
 	nestedHidden.Hidden = true
 	parent.AddCommand(nestedHidden)
 
+	parent.Flags().String("old-name", "", "")
+	if err := parent.Flags().MarkHidden("old-name"); err != nil {
+		t.Fatal(err)
+	}
 	topHidden := newLeaf("top-hidden")
 	topHidden.Hidden = true
 
@@ -172,6 +176,11 @@ func TestCollectAgentCommandsSkipsHiddenAndSelfAndSortsRecursively(t *testing.T)
 	for i, c := range got {
 		if c.Name != []string{"bravo", "parent", "zulu"}[i] {
 			t.Fatalf("top level = %+v, want bravo, parent, zulu", got)
+		}
+	}
+	for _, f := range got[1].Flags {
+		if f.Name == "old-name" {
+			t.Fatal("agent-context advertised a hidden compatibility flag")
 		}
 	}
 	if len(got[1].Subcommands) != 2 {

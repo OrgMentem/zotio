@@ -91,6 +91,62 @@ func TestItemsUpdateEscapesItemKeyExactlyOnce(t *testing.T) {
 		t.Fatalf("request path = %q, want %q (single escape)", gotPath, want)
 	}
 }
+func TestItemsUpdateRefusesInvalidGuardsAndReplacementLists(t *testing.T) {
+	g := newItemsUpdateArgGuardServer(t)
+	t.Setenv("ZOTERO_BASE_URL", g.server.URL+"/users/0")
+	for _, body := range []string{
+		`null`,
+		`{"collections":[null]}`,
+		`{"title":"changed","version":3.5}`,
+		`{"title":"changed","version":3.0000000000000001}`,
+		`{"title":"changed","version":null}`,
+		`{"title":"changed","version":"3"}`,
+		`{"title":"changed","version":9223372036854775808}`,
+		`{"tags":null}`,
+		`{"tags":[null]}`,
+		`{"tags":[{}]}`,
+		`{"tags":["  "]}`,
+		`{"collections":"ABCD2345"}`,
+	} {
+		for _, yes := range []bool{false, true} {
+			cmd := newItemsUpdateCmd(&rootFlags{asJSON: true, yes: yes, maxChanges: -1})
+			_, err := runKeyed(t, cmd, body, "K1", "--stdin")
+			if err == nil || ExitCode(err) != 2 || g.requests != 0 {
+				t.Fatalf("yes=%v body=%s: err=%v requests=%d; want usage refusal before any request", yes, body, err, g.requests)
+			}
+		}
+	}
+}
+
+func TestItemsUpdateAcceptsExactIntegralVersions(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	g := newItemsUpdateArgGuardServer(t)
+	t.Setenv("ZOTERO_BASE_URL", g.server.URL+"/users/0")
+	for _, number := range []string{"7.0", "7e0", "0.07e2"} {
+		cmd := newItemsUpdateCmd(&rootFlags{asJSON: true, maxChanges: -1})
+		env, err := runKeyed(t, cmd, `{"title":"changed","version":`+number+`}`, "K1", "--stdin")
+		if err != nil || len(env.Plan.Operations) != 1 || env.Plan.Operations[0].ExpectedVersion != 7 {
+			t.Fatalf("version %s: err=%v plan=%+v; want the supplied version, not the live version 3", number, err, env.Plan)
+		}
+	}
+}
+
+func TestItemsUpdateTrimsStringTagsWithoutChangingTheirShape(t *testing.T) {
+	helpersTestIsolateConfigEnv(t)
+	writes := semanticsServer(t, map[string]string{
+		"/items/ITEMAB23": `{"key":"ITEMAB23","version":7,"data":{"tags":[]}}`,
+	})
+	_, err := runKeyed(t, newItemsUpdateCmd(semanticsFlags()), "", "ITEMAB23", "--tags", `["  first ",{"tag":" second ","type":1}]`)
+	got := writes()
+	var sent struct {
+		Tags []any `json:"tags"`
+	}
+	want := []any{"first", map[string]any{"tag": "second", "type": float64(1)}}
+	if err != nil || len(got) != 1 || json.Unmarshal([]byte(got[0].body), &sent) != nil || !reflect.DeepEqual(sent.Tags, want) {
+		t.Fatalf("err=%v writes=%+v, want both trimmed names and the original tag type", err, got)
+	}
+}
+
 func TestItemsUpdateStdinUsesMutationEnvelopeAndJournalID(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	mutationJournalRecorder = recordMutationJournal

@@ -49,14 +49,11 @@ type batchItemUpdater struct {
 	// objects is index-aligned with the caller's ops.
 	objects []map[string]any
 
-	done      map[int]bool              // chunk start index -> executed
-	failed    map[int]batchWriteFailure // absolute object index -> failure; Malformed means unknown outcome
-	transport map[int]error             // chunk start index -> request failure
-	// unattributable marks a chunk whose response cannot prove its objects'
-	// outcomes: it named an index that cannot belong to the chunk, or it was
-	// not the batch envelope at all. Every object in that chunk has an unknown
-	// outcome.
-	unattributable map[int]bool
+	done           map[int]bool              // chunk start index -> executed
+	failed         map[int]batchWriteFailure // absolute object index -> failure; Malformed means unknown outcome
+	transport      map[int]error             // chunk start index -> request failure
+	unattributable map[int]bool              // absolute index -> missing or contradictory receipt
+	unchanged      map[int]bool              // an unchanged object must not be journaled as an edit
 
 	// err aggregates whatever the command should return as its own error.
 	err error
@@ -133,11 +130,11 @@ func (b *batchItemUpdater) outcome(index int) (string, any, error) {
 		}
 		return "failed", detail, batchRefusal(fmt.Sprintf("%s: %s", b.operation, failure.detail(strconv.Itoa(index))), failure.Code)
 	}
-	if b.unattributable[start] {
-		// The response named an index this request cannot own, so the absence
-		// of a failure for this object proves nothing. Reporting "applied"
-		// here would turn an unparseable response into a success envelope.
+	if b.unattributable[index] {
 		return "failed", unknownWriteOutcome("batch response could not be attributed; this item's outcome is unknown", b.objects[index]), nil
+	}
+	if b.unchanged[index] {
+		return "no_op", nil, nil
 	}
 	return "applied", nil, nil
 }
@@ -156,32 +153,47 @@ func (b *batchItemUpdater) send(start int) {
 	// error page, a singleton object, or truncated JSON. Decoding only Failed
 	// would read all of those as zero failures and report the whole chunk
 	// applied, so the envelope must be verified first.
-	if envErr := checkBatchEnvelope(data, end-start); envErr != nil {
-		b.unattributable[start] = true
+	var receipts batchReceipts
+	if envErr := receipts.decode(data, end-start); envErr != nil {
+		for i := start; i < end; i++ {
+			b.unattributable[i] = true
+		}
 		if b.err == nil {
 			b.err = fmt.Errorf("%s: %w; the outcome of the %d item(s) in that request is unknown", b.operation, envErr, end-start)
 		}
 		return
 	}
-	// checkBatchEnvelope already proved the union of claimed indices covers the
-	// chunk, so this loop only distributes failures. The range guard stays as
-	// defence in depth: a response that contradicts the verified envelope
-	// must fail the chunk, never poison the failure map.
-	for index, failure := range decodeBatchWriteResponse(data).Failed {
-		offset, convErr := strconv.Atoi(index)
-		// Compare inside the chunk: start+offset would overflow for an
-		// offset near MaxInt and wrap past this bound.
-		if convErr != nil || offset < 0 || offset >= end-start {
-			b.unattributable[start] = true
-			if b.err == nil {
-				b.err = fmt.Errorf("%s: batch response reported unattributable index %q; the outcome of the %d item(s) in that request is unknown", b.operation, index, end-start)
+	// An index identifies the request slot, but a key that contradicts it
+	// proves nothing about that item. Keep every independently proven sibling.
+	for i := start; i < end; i++ {
+		index := strconv.Itoa(i - start)
+		key, _ := b.objects[i]["key"].(string)
+		if raw := receipts.Failed[index]; raw != nil {
+			failure := decodeBatchWriteFailure(raw)
+			if failure.Key == "" || failure.Key == key {
+				if failure.Malformed && b.err == nil {
+					b.err = fmt.Errorf("%s: batch response reported a malformed failure for index %q; that item's outcome is unknown", b.operation, index)
+				}
+				b.failed[i] = failure
+				continue
 			}
+		} else if raw := receipts.Unchanged[index]; raw != nil {
+			if snapshotReceiptKeyMatches(raw, key, false) {
+				if b.unchanged == nil {
+					b.unchanged = make(map[int]bool)
+				}
+				b.unchanged[i] = true
+				continue
+			}
+		} else if full, compact := receipts.Successful[index], receipts.Success[index]; (full == nil || snapshotReceiptKeyMatches(full, key, false)) &&
+			(compact == nil || snapshotReceiptKeyMatches(compact, key, false)) {
+			// Only the verify-mode synthetic response can omit both.
 			continue
 		}
-		if failure.Malformed && b.err == nil {
-			b.err = fmt.Errorf("%s: batch response reported a malformed failure for index %q; that item's outcome is unknown", b.operation, index)
+		b.unattributable[i] = true
+		if b.err == nil {
+			b.err = fmt.Errorf("%s: batch response did not confirm key %s for index %q; that item's outcome is unknown", b.operation, key, index)
 		}
-		b.failed[start+offset] = failure
 	}
 }
 
@@ -201,6 +213,11 @@ func (b *batchItemUpdater) send(start int) {
 // The verify-mode synthetic response is the only exception: no write reached
 // Zotero, so its simulated applied result needs no per-object indices.
 func checkBatchEnvelope(data []byte, want int) error {
+	var receipts batchReceipts
+	return receipts.decode(data, want)
+}
+
+func (r *batchReceipts) decode(data []byte, want int) error {
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(data, &body); err != nil {
 		return fmt.Errorf("batch response is not valid JSON: %w", err)
@@ -211,28 +228,26 @@ func checkBatchEnvelope(data []byte, want int) error {
 		return nil
 	}
 	present := false
-	for _, field := range []string{"successful", "success", "unchanged", "failed"} {
-		if raw, ok := body[field]; ok && string(raw) != "null" {
-			present = true
-			break
-		}
-	}
-	if !present {
-		return fmt.Errorf("batch response is not a batch envelope: missing successful/success/unchanged/failed")
-	}
 	seen := make(map[int]string, want)
-	for _, field := range []string{"successful", "success", "unchanged", "failed"} {
+	for _, part := range []struct {
+		name string
+		dest *map[string]json.RawMessage
+	}{
+		{"successful", &r.Successful}, {"success", &r.Success},
+		{"unchanged", &r.Unchanged}, {"failed", &r.Failed},
+	} {
+		field := part.name
 		raw, ok := body[field]
 		if !ok || string(raw) == "null" {
 			continue
 		}
-		var entries map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &entries); err != nil {
+		present = true
+		if err := json.Unmarshal(raw, part.dest); err != nil {
 			return fmt.Errorf("batch response field %q is not an object", field)
 		}
-		for key := range entries {
+		for key := range *part.dest {
 			offset, convErr := strconv.Atoi(key)
-			if convErr != nil || offset < 0 || offset >= want {
+			if convErr != nil || offset < 0 || offset >= want || key != strconv.Itoa(offset) {
 				return fmt.Errorf("batch response reported unattributable index %q", key)
 			}
 			if prev, dup := seen[offset]; dup {
@@ -243,6 +258,9 @@ func checkBatchEnvelope(data []byte, want int) error {
 			}
 			seen[offset] = field
 		}
+	}
+	if !present {
+		return fmt.Errorf("batch response is not a batch envelope: missing successful/success/unchanged/failed")
 	}
 	if len(seen) != want {
 		return fmt.Errorf("batch response attributed %d of %d object(s)", len(seen), want)

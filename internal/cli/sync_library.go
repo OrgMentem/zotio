@@ -35,8 +35,9 @@ type syncLibraryRun struct {
 	resources []string
 	// replace is set for a full pass that no option narrows: the only kind
 	// that removes every row the served library does not have.
-	replace bool
-	dbFlag  string
+	replace  bool
+	fulltext bool
+	dbFlag   string
 }
 
 type syncLibraryGuardKey struct{}
@@ -60,13 +61,22 @@ func (g *syncLibraryGuard) check(rows []json.RawMessage) error {
 	if g == nil {
 		return nil
 	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.err != nil {
+		return g.err
+	}
 	for _, row := range rows {
-		if served := rowLibraryIdentity(row); served != "" && !slices.Contains(g.libraries, served) {
-			err := foreignLibraryErr(g.libraries, served, g.dbFlag)
-			g.mu.Lock()
-			g.err = err
-			g.mu.Unlock()
-			return err
+		served := rowLibraryIdentity(row)
+		if served == "" {
+			continue
+		}
+		// An empty mirror has no identity until the first worker sees one.
+		if len(g.libraries) == 0 {
+			g.libraries = []string{served}
+		} else if !slices.Contains(g.libraries, served) {
+			g.err = foreignLibraryErr(g.libraries, served, g.dbFlag)
+			return g.err
 		}
 	}
 	return nil
@@ -87,13 +97,19 @@ func (g *syncLibraryGuard) refused() error {
 // page of the run. A mirror that already mixes the served library with another
 // keeps syncing, as it always has, with a warning that names the repair.
 func guardSyncLibrary(ctx context.Context, c syncHTTPClient, db *store.Store, run syncLibraryRun) (context.Context, error) {
-	if !slices.ContainsFunc(run.resources, func(r string) bool { return !isSchemaSyncResource(r) }) {
-		return ctx, nil // the schema is the same for every library
+	if !run.fulltext && !slices.ContainsFunc(run.resources, func(r string) bool { return !isSchemaSyncResource(r) }) {
+		// Even a schema run can owe a keyed restore after a cascade.
+		keys, err := db.CascadedBelowLiveContext(ctx)
+		if err != nil || len(keys) == 0 {
+			return ctx, err
+		}
 	}
 	mirrored, err := mirroredLibraryResources(ctx, db)
 	if err != nil {
 		return ctx, err
 	}
+	guard := &syncLibraryGuard{dbFlag: run.dbFlag}
+	ctx = context.WithValue(ctx, syncLibraryGuardKey{}, guard)
 	if len(mirrored) == 0 {
 		return ctx, nil
 	}
@@ -107,9 +123,13 @@ func guardSyncLibrary(ctx context.Context, c syncHTTPClient, db *store.Store, ru
 	}
 	slices.Sort(libraries)
 	served := servedLibraryIdentity(ctx, c)
-	if replaces {
+	guard.libraries = libraries
+	if replaces && served != "" {
+		// Only the library selected at preflight may supply replacement
+		// rows, even if the desktop switches again during the walk.
+		guard.libraries = []string{served}
 		previous := slices.DeleteFunc(libraries, func(library string) bool { return library == served })
-		if served == "" || len(previous) == 0 {
+		if len(previous) == 0 {
 			return ctx, nil
 		}
 		return ctx, prepareLibraryReplacement(ctx, db, strings.Join(previous, ", "), served)
@@ -121,7 +141,7 @@ func guardSyncLibrary(ctx context.Context, c syncHTTPClient, db *store.Store, ru
 		warnSyncLibrary(ctx, "mirror_holds_other_library", fmt.Sprintf("the local mirror holds objects of more than one library (%s), and this sync does not remove the others; run '%s' to keep only the library the API serves",
 			strings.Join(libraries, ", "), replaceLibraryCommand(run.dbFlag)))
 	}
-	return context.WithValue(ctx, syncLibraryGuardKey{}, &syncLibraryGuard{libraries: libraries, dbFlag: run.dbFlag}), nil
+	return ctx, nil
 }
 
 func warnSyncLibrary(ctx context.Context, reason, message string) {

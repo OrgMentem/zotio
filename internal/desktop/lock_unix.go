@@ -43,7 +43,8 @@ func probeLock(profileDir string) LockProbe {
 	}
 	// Closing any descriptor drops every fcntl lock THIS process holds on the
 	// file. This process holds none, so the close cannot release Zotero's.
-	defer syscall.Close(fd)
+	file := os.NewFile(uintptr(fd), path)
+	defer file.Close()
 
 	// F_GETLK reports a conflicting lock held by ANOTHER process; a lock this
 	// process held would read as unlocked, which is why tests hold it from a
@@ -55,6 +56,11 @@ func probeLock(profileDir string) LockProbe {
 	if lk.Type == syscall.F_UNLCK {
 		return LockProbe{State: LockFree}
 	}
-	// The lock open truncates the file, so its mtime is the lock time.
-	return LockProbe{State: LockHeld, PID: int(lk.Pid), Since: info.ModTime()}
+	// Zotero may have started and truncated the file after Lstat. Read
+	// the time from the descriptor whose lock we actually observed.
+	result := LockProbe{State: LockHeld, PID: int(lk.Pid)}
+	if current, err := file.Stat(); err == nil {
+		result.Since = current.ModTime()
+	}
+	return result
 }

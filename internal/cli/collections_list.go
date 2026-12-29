@@ -18,7 +18,7 @@ func newCollectionsListCmd(flags *rootFlags) *cobra.Command {
 		Example:     "  zotio collections list --limit 50",
 		Annotations: map[string]string{"zotio:endpoint": "collections.list", "zotio:method": "GET", "zotio:path": "/collections", "mcp:read-only": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateLimitFlag("--limit", flagLimit); err != nil {
+			if err := validateCollectionWindow(flagLimit, flagStart); err != nil {
 				return err
 			}
 			c, err := flags.newClient()
