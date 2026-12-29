@@ -648,7 +648,11 @@ func attachmentIsLiveWithHash(c *client.Client, key, wantParent, md5hex string) 
 	if version <= 0 {
 		return false, fmt.Errorf("attachment %s was read without a version", key)
 	}
-	if itemAlreadyTrashed(body) {
+	trashed, readable := itemTrashState(body)
+	if !readable {
+		return false, fmt.Errorf("attachment %s has an unreadable trash state", key)
+	}
+	if trashed {
 		return false, nil
 	}
 	var row struct {
@@ -1716,10 +1720,10 @@ func markedTemporaryParents(c *client.Client, targetKey string, addedBefore time
 		rows, err := decodeListPage[struct {
 			Key  string `json:"key"`
 			Data struct {
-				ItemType     string `json:"itemType"`
-				AbstractNote string `json:"abstractNote"`
-				Deleted      int    `json:"deleted"`
-				DateAdded    string `json:"dateAdded"`
+				ItemType     string    `json:"itemType"`
+				AbstractNote string    `json:"abstractNote"`
+				Deleted      trashFlag `json:"deleted"`
+				DateAdded    string    `json:"dateAdded"`
 			} `json:"data"`
 		}](data, fmt.Sprintf("recent items at start %d", start))
 		if err != nil {

@@ -38,7 +38,11 @@ ambiguous or the local Web API collection key cannot be mapped automatically.`,
 			}
 			rows := make([][]string, 0, len(targets))
 			for _, target := range targets {
-				rows = append(rows, []string{target.ID, target.Path, fmt.Sprintf("%t", target.FilesEditable)})
+				path := target.Path
+				if path == "" {
+					path = "(unresolved path) " + target.Name
+				}
+				rows = append(rows, []string{target.ID, path, fmt.Sprintf("%t", target.FilesEditable)})
 			}
 			return flags.printTable(cmd, []string{"ID", "PATH", "FILES"}, rows)
 		},

@@ -11,9 +11,9 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 ### Fixed
 
 - PDF imports recognize a file that the matching item already stores. After a partial import, `import reconcile` can confirm individual deliveries without lifting the retry guard.
-- Connector imports refuse a collection whose parent is missing from the library's collection list or forms a loop. Attachment moves stop if the file changed or went to the trash.
+- Connector imports with `--to` refuse a collection when its full path is unclear: a parent is missing from the library's collection list or from Zotero's list of save targets, or the parents form a loop. Attachment moves stop if the file changed or went to the trash.
 - `tags prune` requires a completed items sync. Local search and the MCP `search` tool no longer report zero matches from an incomplete first sync.
-- Duplicate resolution accepts boolean trash flags. Metadata lookups reject records with a conflicting DOI.
+- Duplicate resolution and attachment moves read every form of the trash flag and refuse an unknown one. `items trash empty --via local` also refuses an unknown one. Metadata lookups reject records with a conflicting DOI.
 - Snapshot recovery checks the data against its manifest before publication. RIS snapshots end every record with a line break. JSON exports preserve large integers.
 - Workflow cancellation stops later steps. The journal keeps earlier writes when operation IDs repeat.
 - Copied vault notes keep separate conflict records. A late field update no longer restores a permanently deleted item in local search.

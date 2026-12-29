@@ -641,6 +641,10 @@ func duplicateResolveItemFromRaw(fallbackKey string, raw json.RawMessage) (dupli
 	if key == "" {
 		key = fallbackKey
 	}
+	deleted, err := duplicateResolveDeleted(obj)
+	if err != nil {
+		return duplicateResolveItem{}, fmt.Errorf("duplicate item %s: %w", key, err)
+	}
 	collections, err := itemCollections(raw)
 	if err != nil {
 		return duplicateResolveItem{}, err
@@ -657,7 +661,7 @@ func duplicateResolveItemFromRaw(fallbackKey string, raw json.RawMessage) (dupli
 		Tags:         tags,
 		Completeness: duplicateResolveCompleteness(dataObj),
 		HasDOI:       strings.TrimSpace(jsonStringFieldFromMap(obj, "DOI")) != "",
-		Deleted:      duplicateResolveDeleted(obj),
+		Deleted:      deleted,
 	}, nil
 }
 
@@ -1495,7 +1499,11 @@ func duplicateResolveMirrorRow(db *store.Store, key string, raw json.RawMessage,
 	if err != nil {
 		return err
 	}
-	if duplicateResolveDeleted(item) {
+	deleted, err := duplicateResolveDeleted(item)
+	if err != nil {
+		return err
+	}
+	if deleted {
 		if _, err := db.UpsertKeyed("items-trash", []string{key}, []json.RawMessage{row}); err != nil {
 			return err
 		}
@@ -1553,9 +1561,13 @@ func duplicateResolveCheckPlannedChildren(c *client.Client, kept duplicateResolv
 			if err := json.Unmarshal(raw, &item); err != nil {
 				return "failed", fmt.Errorf("reading current state of child %s: %w", key, err)
 			}
+			deleted, err := duplicateResolveDeleted(item)
+			if err != nil {
+				return "failed", fmt.Errorf("reading current state of child %s: %w", key, err)
+			}
 			data, _ := item["data"].(map[string]any)
 			parent := stringFromMap(data, "parentItem")
-			if item["key"] == key && (duplicateResolveDeleted(item) ||
+			if item["key"] == key && (deleted ||
 				(parent != "" && parent != kept.Key && parent != dup.Key)) {
 				continue
 			}
@@ -1804,29 +1816,21 @@ func duplicateResolveVersion(obj map[string]any) int {
 	return 0
 }
 
-func duplicateResolveDeleted(obj map[string]any) bool {
-	if duplicateResolveTruthy(obj["deleted"]) {
-		return true
+// duplicateResolveDeleted reads the trash flag of an item row. It refuses a
+// value it cannot read: a merge onto a trashed item, or a second trash of one,
+// must not follow from a guess.
+func duplicateResolveDeleted(obj map[string]any) (bool, error) {
+	data, _ := obj["data"].(map[string]any)
+	for _, value := range []any{obj["deleted"], data["deleted"]} {
+		trashed, readable := trashFlagState(value)
+		if !readable {
+			return false, fmt.Errorf("unreadable deleted flag %v", value)
+		}
+		if trashed {
+			return true, nil
+		}
 	}
-	if dataObj, ok := obj["data"].(map[string]any); ok {
-		return duplicateResolveTruthy(dataObj["deleted"])
-	}
-	return false
-}
-
-func duplicateResolveTruthy(value any) bool {
-	switch v := value.(type) {
-	case bool:
-		return v
-	case float64:
-		return v != 0
-	case int:
-		return v != 0
-	case string:
-		return v == "1" || strings.EqualFold(v, "true")
-	default:
-		return false
-	}
+	return false, nil
 }
 
 func itemsDuplicatesResolveSingleLine(env mutation.Envelope) string {

@@ -2504,6 +2504,37 @@ func TestMarkedTemporaryParentsPagesPastTheNewestFiveHundred(t *testing.T) {
 	}
 }
 
+// One page can hold several spellings of the trash flag. A trashed parent is
+// never resumed, and an unknown flag stops the lookup.
+func TestMarkedTemporaryParentsReadsEveryTrashFlagSpelling(t *testing.T) {
+	flags := map[string]any{"LIVE0001": false, "LIVE0002": "0", "GONE0001": true, "GONE0002": "1", "GONE0003": 1}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rows := make([]map[string]any, 0, len(flags))
+		for key, deleted := range flags {
+			rows = append(rows, map[string]any{"key": key, "data": map[string]any{
+				"itemType": "document", "deleted": deleted,
+				"abstractNote": connectorTempParentMarker("deadbeefdeadbeef", "TARGET01"),
+			}})
+		}
+		_ = json.NewEncoder(w).Encode(rows)
+	}))
+	defer srv.Close()
+	c, err := reparentFlags(t, srv).newClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.NoCache = true
+	got, err := markedTemporaryParents(c, "TARGET01", time.Time{})
+	slices.Sort(got)
+	if err != nil || !slices.Equal(got, []string{"LIVE0001", "LIVE0002"}) {
+		t.Fatalf("got %v, %v; want the two live parents", got, err)
+	}
+	flags["ODD00001"] = "maybe"
+	if got, err := markedTemporaryParents(c, "TARGET01", time.Time{}); err == nil {
+		t.Fatalf("unknown trash flag: got %v, want an error", got)
+	}
+}
+
 // Only documents can carry the marker. A library with many articles but a
 // single document should need one page to find its temporary parent.
 func TestMarkedTemporaryParentsSkipsUnrelatedPages(t *testing.T) {

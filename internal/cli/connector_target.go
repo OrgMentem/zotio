@@ -366,32 +366,35 @@ func collectionParentKey(raw any) string {
 	return strings.TrimSpace(fmt.Sprint(raw))
 }
 
+// connectorTargetPaths gives each collection in desktop's target tree its full
+// path. The path is empty when desktop did not list every ancestor with a
+// name: a shorter path would name another collection.
 func connectorTargetPaths(selected connector.SelectedCollection) []connectorTargetInfo {
 	paths := make([]connectorTargetInfo, 0, len(selected.Targets))
-	stack := map[int]string{}
+	ancestors := map[int]string{} // level -> full path, "" when unresolved
 	for _, target := range selected.Targets {
-		name := strings.TrimSpace(target.Name)
 		if strings.HasPrefix(target.ID, "L") {
-			stack[0] = name
+			clear(ancestors)
 			continue
 		}
-		level := target.Level
-		if level < 1 {
-			level = 1
+		name := strings.TrimSpace(target.Name)
+		level := max(target.Level, 1)
+		path := name
+		if level > 1 {
+			parent := ancestors[level-1]
+			if parent == "" || name == "" {
+				path = ""
+			} else {
+				path = parent + "/" + name
+			}
 		}
-		stack[level] = name
-		for stale := range stack {
+		for stale := range ancestors {
 			if stale > level {
-				delete(stack, stale)
+				delete(ancestors, stale)
 			}
 		}
-		parts := make([]string, 0, level)
-		for i := 1; i <= level; i++ {
-			if part := stack[i]; part != "" {
-				parts = append(parts, part)
-			}
-		}
-		paths = append(paths, connectorTargetInfo{ID: target.ID, Name: name, Path: strings.Join(parts, "/"), Level: target.Level, FilesEditable: target.FilesEditable})
+		ancestors[level] = path
+		paths = append(paths, connectorTargetInfo{ID: target.ID, Name: name, Path: path, Level: target.Level, FilesEditable: target.FilesEditable})
 	}
 	return paths
 }

@@ -983,6 +983,44 @@ func TestItemsEnrichCancelledBeforeWorkQueueReportsInterruption(t *testing.T) {
 	}
 }
 
+// The part of the plan built before a cancellation can already exceed the
+// change cap. The result still names the interruption, not the cap.
+func TestItemsEnrichCancelledOverCapReportsInterruption(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "10.1") {
+			cancel() // the abstract lookup, after the DOI category finished
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"message":{"items":[{"title":["Found By CrossRef"],"DOI":"10.1/found"}]}}`))
+	}))
+	t.Cleanup(srv.Close)
+	withBase(t, &enrichCrossRefBase, srv.URL)
+	_ = seedEnrichWorkQueueStore(t, []json.RawMessage{
+		json.RawMessage(`{"key":"FOUND234","version":1,"data":{"key":"FOUND234","itemType":"journalArticle","title":"Found By CrossRef"}}`),
+		json.RawMessage(`{"key":"ABST2345","version":1,"data":{"key":"ABST2345","itemType":"journalArticle","title":"No abstract","DOI":"10.1/x"}}`),
+	})
+	cmd := newItemsEnrichCmd(&rootFlags{asJSON: true, maxChanges: 0})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{"--missing-doi", "--missing-abstract", "--no-openalex", "--no-semantic-scholar"})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	err := cmd.ExecuteContext(ctx)
+	if ExitCode(err) != 1 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("exit = %d (err %v), want 1 for the cancellation", ExitCode(err), err)
+	}
+	var env mutation.Envelope
+	if decodeErr := json.Unmarshal(out.Bytes(), &env); decodeErr != nil {
+		t.Fatalf("decode %q: %v", out.String(), decodeErr)
+	}
+	if env.Plan.Summary.Planned != 1 || env.OK || env.Error == nil || env.Error.Code != "enrich_interrupted" {
+		t.Fatalf("planned = %d, ok = %v, error = %+v; want one planned change and enrich_interrupted", env.Plan.Summary.Planned, env.OK, env.Error)
+	}
+}
+
 // Items still queued when the run is cancelled are reported as skips that
 // name the cancellation, not dropped: the fan-out never starts them.
 func TestBuildEnrichProposalsSkipsItemsQueuedAtCancellation(t *testing.T) {

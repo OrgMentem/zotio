@@ -121,10 +121,9 @@ does.`,
 				if key == "" {
 					continue
 				}
-				if desktop {
-					if trashed, readable := itemTrashState(entry); readable && !trashed {
-						continue
-					}
+				trashed, readable := itemTrashState(entry)
+				if desktop && readable && !trashed {
+					continue
 				}
 				if wanted != nil {
 					if !wanted[key] {
@@ -137,6 +136,9 @@ does.`,
 					if !ok || !modified.Before(cutoff) {
 						continue
 					}
+				}
+				if desktop && !readable {
+					return preconditionErr(fmt.Errorf("Zotero did not say whether %s is in the trash, so nothing was deleted; check the item in Zotero", key))
 				}
 				version := trashEntryVersion(entry)
 				path := replacePathParam("/items/{itemKey}", "itemKey", key)

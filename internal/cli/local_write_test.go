@@ -495,6 +495,19 @@ func TestLocalTrashEmptyLeavesChildrenThatAreNotInTheTrash(t *testing.T) {
 	}
 }
 
+// The desktop lists live children beside trashed items, so an entry with an
+// unknown flag may be live and must not be erased.
+func TestLocalTrashEmptyRefusesAnUnreadableTrashFlag(t *testing.T) {
+	f := startZotero10Fake(t)
+	f.grant(t)
+	trashedBookWithPDF(f)
+	f.items["TRSH2222"]["deleted"] = "maybe"
+	_, text, err := runLocalWrite(t, "items", "trash", "empty", "--via", "local", "--yes", "--allow-destructive")
+	if ExitCode(err) != 9 || len(f.writes) != 0 {
+		t.Fatalf("writes = %v, err = %v; want exit 9 without a delete\n%s", f.writes, err, text)
+	}
+}
+
 func TestLocalTrashEmptyWarnsThatAnnotationsAreNotCounted(t *testing.T) {
 	f := startZotero10Fake(t)
 	f.grant(t)

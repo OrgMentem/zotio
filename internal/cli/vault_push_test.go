@@ -243,6 +243,29 @@ func TestCreateChildNoteRefusesUnresolvedOrAmbiguousReplay(t *testing.T) {
 	}
 }
 
+// A trashed copy of the note is not the note that a lost create made, however
+// the server spells the flag.
+func TestReconcileChildNoteCreateReadsEveryTrashFlagSpelling(t *testing.T) {
+	const parentKey = "PARENTK2"
+	const noteHTML = "<h1>Obsidian notes — cite</h1><p>body</p>"
+	rows := make([]map[string]any, 0, 4)
+	for key, deleted := range map[string]any{"NTKEYAB2": false, "NTKEYAB3": true, "NTKEYAB4": "1", "NTKEYAB5": 1} {
+		rows = append(rows, map[string]any{"key": key, "data": map[string]any{
+			"itemType": "note", "parentItem": parentKey, "note": noteHTML, "deleted": deleted,
+		}})
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(rows)
+	}))
+	t.Cleanup(srv.Close)
+	c := client.New(&config.Config{BaseURL: srv.URL}, time.Second, 0)
+	c.NoCache = true
+	got, err := reconcileChildNoteCreate(c, parentKey, noteHTML, errors.New("connection lost"))
+	if err != nil || got.Key != "NTKEYAB2" || !got.Reconciled {
+		t.Fatalf("reconcile = %+v, %v; want the only live note", got, err)
+	}
+}
+
 func TestWriteNoteStateAppendThenReplace(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "n.md")
 	writeFile(t, path, "## Notes\n"+vaultNotesBegin+"\nmine\n"+vaultNotesEnd+"\n")

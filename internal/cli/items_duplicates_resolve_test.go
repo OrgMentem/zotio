@@ -56,6 +56,16 @@ type duplicateResolveTestServer struct {
 	keyedReadStatus int
 }
 
+// duplicateResolveTruthy reads the trash flag of a fixture, which holds a Go
+// int before it is encoded.
+func duplicateResolveTruthy(value any) bool {
+	if n, ok := value.(int); ok {
+		return n != 0
+	}
+	trashed, _ := trashFlagState(value)
+	return trashed
+}
+
 func newDuplicateResolveTestServer(t *testing.T, versions map[string]int, items map[string]map[string]any) *duplicateResolveTestServer {
 	t.Helper()
 	ts := &duplicateResolveTestServer{

@@ -1668,10 +1668,10 @@ func findChildNoteCreate(c *client.Client, parentKey, noteHTML string, createErr
 		rows, err := decodeListPage[struct {
 			Key  string `json:"key"`
 			Data struct {
-				ItemType   string `json:"itemType"`
-				ParentItem string `json:"parentItem"`
-				Note       string `json:"note"`
-				Deleted    int    `json:"deleted"`
+				ItemType   string    `json:"itemType"`
+				ParentItem string    `json:"parentItem"`
+				Note       string    `json:"note"`
+				Deleted    trashFlag `json:"deleted"`
 			} `json:"data"`
 		}](data, fmt.Sprintf("child notes of %s at start %d while reconciling a possibly committed create", parentKey, start))
 		if err != nil {

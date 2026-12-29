@@ -682,7 +682,9 @@ Providers, partial results and the lookup cache:
 			// failure, unless part of the plan already landed.
 			if ctxErr := cmd.Context().Err(); ctxErr != nil && (env.Result == nil || env.Result.Summary.Applied == 0) {
 				env.OK = false
-				if env.Error == nil {
+				// A gate that refused the partial plan (no Result) is not why
+				// the run stopped.
+				if env.Error == nil || env.Result == nil {
 					env.Error = &mutation.Error{Code: "enrich_interrupted", Message: ctxErr.Error()}
 				}
 				runErr = fmt.Errorf("enrichment interrupted: %w", ctxErr)

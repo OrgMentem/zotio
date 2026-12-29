@@ -49,6 +49,34 @@ func TestDuplicateResolveMergeLibraryGuardCatchesLateNote(t *testing.T) {
 	}
 }
 
+// The mirror still shows both items live. The Web API says one is trashed, or
+// answers a flag nobody can read; neither may lead to a write.
+func TestDuplicateResolveMergeReadsParentTrashFlags(t *testing.T) {
+	for _, tc := range []struct {
+		key  string
+		flag any
+		want string
+	}{
+		{resolveKept, "2", "is in the trash"},
+		{resolveSource, "2", "is in the trash"},
+		{resolveKept, "maybe", "unreadable deleted flag"},
+		{resolveSource, map[string]any{}, "unreadable deleted flag"},
+	} {
+		t.Run(fmt.Sprintf("%s %v", tc.key, tc.flag), func(t *testing.T) {
+			items := dupMergeRecords()
+			srv := dupMergeFixture(t, items)
+			items[tc.key]["deleted"] = tc.flag
+			env, err := dupMergeRun(t, srv, true)
+			if err == nil || len(srv.writeRequests) != 0 {
+				t.Fatalf("error = %v, writes = %+v; want a refusal without writes", err, srv.writeRequests)
+			}
+			if raw, _ := json.Marshal(env); !strings.Contains(string(raw), tc.want) {
+				t.Fatalf("envelope = %s, want %q", raw, tc.want)
+			}
+		})
+	}
+}
+
 func TestDuplicateResolveMergeRetriesLibraryConflictWithinLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

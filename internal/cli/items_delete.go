@@ -430,7 +430,8 @@ func itemTrashState(body json.RawMessage) (trashed, readable bool) {
 }
 
 // trashFlagState reads one decoded deleted value. Zotero's planes and older
-// mirror rows spell it as an integer, a boolean or a numeric string.
+// mirror rows spell it as an integer, a boolean or either one as a string. The
+// mirror's own queries read an empty string as live, and so does this.
 func trashFlagState(value any) (trashed, readable bool) {
 	switch v := value.(type) {
 	case nil:
@@ -440,8 +441,14 @@ func trashFlagState(value any) (trashed, readable bool) {
 	case float64:
 		return v != 0, true
 	case string:
-		n, err := strconv.ParseInt(v, 10, 64)
-		return err == nil && n != 0, err == nil
+		if v == "" {
+			return false, true
+		}
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			return n != 0, true
+		}
+		b, err := strconv.ParseBool(strings.ToLower(v))
+		return b, err == nil
 	}
 	return false, false
 }

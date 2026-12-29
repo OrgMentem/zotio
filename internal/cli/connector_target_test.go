@@ -42,6 +42,32 @@ func TestConnectorTargetPaths(t *testing.T) {
 	}
 }
 
+// A collection whose ancestors desktop did not list in full has no path. A
+// shorter one would match a different collection of that name.
+func TestConnectorTargetPathsUnresolvedAncestors(t *testing.T) {
+	got := connectorTargetPaths(connector.SelectedCollection{Targets: []connector.SelectedTarget{
+		{ID: "L1", Name: "My Library"},
+		{ID: "C1", Name: "Reading", Level: 2},
+		{ID: "C2", Name: "Deeper", Level: 3},
+		{ID: "C3", Name: "Top", Level: 1},
+		{ID: "C4", Name: "Skipped", Level: 3},
+		{ID: "C5", Name: "Child", Level: 2},
+		{ID: "C6", Name: " ", Level: 1},
+		{ID: "C7", Name: "Under blank", Level: 2},
+		{ID: "C8", Name: "Last", Level: 1},
+		{ID: "L2", Name: "Group"},
+		{ID: "C9", Name: "Orphan", Level: 2},
+	}})
+	paths := map[string]string{}
+	for _, target := range got {
+		paths[target.ID] = target.Path
+	}
+	want := map[string]string{"C1": "", "C2": "", "C3": "Top", "C4": "", "C5": "Top/Child", "C6": "", "C7": "", "C8": "Last", "C9": ""}
+	if !reflect.DeepEqual(paths, want) {
+		t.Fatalf("paths = %#v, want %#v", paths, want)
+	}
+}
+
 func TestAPICollectionPaths(t *testing.T) {
 	rows := []apiCollectionRow{
 		collectionRow("PARENT", "Parent", nil),
@@ -343,6 +369,11 @@ func TestResolveConnectorTargetRouting(t *testing.T) {
 		{id: "C3", name: "Top", level: 1},
 		{id: "C4", name: "Child", level: 2},
 	}
+	// Desktop left out the level-1 parent of a nested collection named Top.
+	gapTree := []fakeConnectorTarget{
+		{id: "L1", name: "My Library", level: 0},
+		{id: "C5", name: "Top", level: 2},
+	}
 	unrelatedTree := []fakeConnectorTarget{
 		{id: "L1", name: "My Library", level: 0},
 		{id: "C9", name: "Somewhere Else", level: 1},
@@ -426,6 +457,14 @@ func TestResolveConnectorTargetRouting(t *testing.T) {
 			collectionKey:      "CHILDKEY",
 			targets:            unrelatedTree,
 			wantErr:            `collection CHILDKEY maps to path "Top/Child", but no desktop connector target matched it`,
+			wantCollectionReqs: 1,
+			wantConnectorReqs:  1,
+		},
+		{
+			name:               "a nested desktop collection without its parent is not a root collection",
+			collectionKey:      "TOPKEY",
+			targets:            gapTree,
+			wantErr:            `collection TOPKEY maps to path "Top", but no desktop connector target matched it`,
 			wantCollectionReqs: 1,
 			wantConnectorReqs:  1,
 		},

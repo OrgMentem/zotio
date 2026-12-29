@@ -42,15 +42,21 @@ func TestItemsRestoreOfLiveItemIsNoOp(t *testing.T) {
 
 func TestItemTrashStateShapes(t *testing.T) {
 	for body, want := range map[string]struct{ trashed, readable bool }{
-		`{"data":{"deleted":1}}`:     {true, true},
-		`{"data":{"deleted":true}}`:  {true, true},
-		`{"data":{"deleted":"1"}}`:   {true, true},
-		`{"data":{"deleted":0}}`:     {false, true},
-		`{"data":{"deleted":false}}`: {false, true},
-		`{"data":{}}`:                {false, true},
-		`{"data":{"deleted":{}}}`:    {false, false},
-		`{}`:                         {false, false},
-		`not json`:                   {false, false},
+		`{"data":{"deleted":1}}`:       {true, true},
+		`{"data":{"deleted":true}}`:    {true, true},
+		`{"data":{"deleted":"1"}}`:     {true, true},
+		`{"data":{"deleted":"2"}}`:     {true, true},
+		`{"data":{"deleted":"tRuE"}}`:  {true, true},
+		`{"data":{"deleted":"0"}}`:     {false, true},
+		`{"data":{"deleted":"false"}}`: {false, true},
+		`{"data":{"deleted":""}}`:      {false, true},
+		`{"data":{"deleted":"maybe"}}`: {false, false},
+		`{"data":{"deleted":0}}`:       {false, true},
+		`{"data":{"deleted":false}}`:   {false, true},
+		`{"data":{}}`:                  {false, true},
+		`{"data":{"deleted":{}}}`:      {false, false},
+		`{}`:                           {false, false},
+		`not json`:                     {false, false},
 	} {
 		trashed, readable := itemTrashState([]byte(body))
 		if trashed != want.trashed || readable != want.readable {
