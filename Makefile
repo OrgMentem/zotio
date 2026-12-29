@@ -1,4 +1,4 @@
-.PHONY: build test test-race lint vet audit secrets verify ci tidy format cross-build docs-drift notices notices-drift lockstep install clean build-mcp install-mcp build-all docs-deps docs-gen docs-build docs-serve demos hooks
+.PHONY: build test test-race lint vet audit secrets verify ci tidy format cross-build docs-drift notices notices-drift lockstep registry-manifest install clean build-mcp install-mcp build-all docs-deps docs-gen docs-build docs-serve demos hooks
 
 # Stamp local builds the way GoReleaser stamps releases (.goreleaser.yaml uses
 # -X zotio/internal/cli.version). Without this every locally built binary
@@ -7,7 +7,7 @@
 # The leading "v" is stripped because GoReleaser's {{ .Version }} has none:
 # a release binary says "0.19.0", so a local one must not say "v0.19.0".
 # "-dirty" is kept deliberately - an uncommitted build should admit it.
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
+VERSION ?= $(shell { git describe --tags --always --dirty 2>/dev/null || echo dev; } | sed 's/^v//')
 LDFLAGS := -s -w -X zotio/internal/cli.version=$(VERSION)
 
 build:
@@ -49,6 +49,7 @@ secrets:
 # ci.yml: tidy. Rewrites go.mod/go.sum, then fails if that changed anything.
 tidy:
 	go mod tidy
+	git ls-files --error-unmatch -- go.mod go.sum >/dev/null
 	git diff --exit-code go.mod go.sum
 	go mod verify
 
@@ -59,13 +60,14 @@ format:
 # ci.yml: docs-drift. Regenerates first, so it fails only on real drift.
 docs-drift: docs-gen
 	git diff --exit-code docs/reference
-	@new="$$(git ls-files --others --exclude-standard docs/reference)"; test -z "$$new" || { echo "untracked generated pages:"; echo "$$new"; exit 1; }
+	@new="$$(git ls-files --others --exclude-standard docs/reference)" || exit 1; test -z "$$new" || { echo "untracked generated pages:"; echo "$$new"; exit 1; }
 
 # ci.yml: notices-drift. Regenerates the third-party attribution file first, so
 # it fails only on real drift — i.e. when a dependency was added, removed, or
 # bumped without regenerating. Every release channel ships this file, so drift
 # means shipping incomplete attribution.
 notices-drift: notices
+	git ls-files --error-unmatch -- THIRD_PARTY_LICENSES.txt >/dev/null
 	git diff --exit-code THIRD_PARTY_LICENSES.txt
 
 # ci.yml: tidy, lockstep step. modernc.org/sqlite carries a transpiled C
@@ -74,7 +76,12 @@ notices-drift: notices
 # libc that builds cleanly and then faults at run time (upstream reports SIGBUS
 # in the WAL index under concurrent access). See gitlab.com/cznic/sqlite#177.
 lockstep:
-	@selected="$$(go list -m -f '{{.Version}}' modernc.org/libc)"; \
+	@replaced="$$(go list -m -f '{{if .Replace}}{{.Path}}{{end}}' modernc.org/sqlite modernc.org/libc)" || exit 1; \
+	if [ -n "$$replaced" ]; then \
+		echo "modernc.org/libc lockstep: remove module replacements for $$replaced" >&2; \
+		exit 1; \
+	fi; \
+	selected="$$(go list -m -f '{{.Version}}' modernc.org/libc)" || exit 1; \
 	pinned="$$(awk '$$1=="modernc.org/libc"{print $$2; exit} $$1=="require" && $$2=="modernc.org/libc"{print $$3; exit}' "$$(go list -m -f '{{.GoMod}}' modernc.org/sqlite)")"; \
 	if [ -z "$$selected" ] || [ -z "$$pinned" ]; then \
 		echo "modernc.org/libc lockstep: could not read the selected or the pinned version"; \
@@ -181,4 +188,4 @@ demos: build
 	ZOTIO_DEMO=1 ./bin/zotio demo --reset > /dev/null
 	mkdir -p docs/assets/demos
 	TZ=UTC ZOTIO_DEMO=1 ./bin/zotio library wrapped --year 2026 --card docs/assets/demos/wrapped-card.svg --card-style cycle > /dev/null
-	cd docs/tapes && for t in *.tape; do vhs $$t; done
+	cd docs/tapes && for t in *.tape; do vhs "$$t" || exit 1; done

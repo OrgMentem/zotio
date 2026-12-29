@@ -46,6 +46,7 @@ jobs:
       # binaries that fault at run time.
       - name: Notices and dependency-invariant gate
         run: |
+          git ls-files --error-unmatch -- go.mod go.sum THIRD_PARTY_LICENSES.txt >/dev/null
           go run ./cmd/notices-gen
           git diff --exit-code THIRD_PARTY_LICENSES.txt
           make lockstep
@@ -118,39 +119,44 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          mkdir -p dist/mcpb
           # GitHub's release-by-tag view can lag asset uploads: on v0.27.0 the
           # assets endpoint listed all files at once while `gh release download`
           # flip-flopped between none and all for ~41 minutes, with no incident
           # declared. Poll for up to 60 minutes instead of failing the first
           # attempt, and accept only the full set: one .mcpb per release target
           # (six), so a partial view cannot produce a partial server.json.
-          # --clobber lets a retry overwrite files a failed attempt left behind.
+          # Never count files left by an earlier, partial download.
           targets=(darwin_amd64 darwin_arm64 linux_amd64 linux_arm64 windows_amd64 windows_arm64)
           expected_mcpb=${#targets[@]}
           attempt=1
           max_attempts=120
           while :; do
+            rm -rf dist/mcpb
+            mkdir -p dist/mcpb
             if gh release download "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
-              --pattern '*.mcpb' \
-              --dir dist/mcpb \
-              --clobber; then
+              --pattern '*.mcpb' --pattern checksums.txt \
+              --dir dist/mcpb; then
               found=$(find dist/mcpb -maxdepth 1 -name '*.mcpb' | wc -l)
-              if [ "$found" -eq "$expected_mcpb" ]; then
-                for target in "${targets[@]}"; do
-                  bundle="dist/mcpb/zotio-mcp_${RELEASE_TAG#v}_${target}.mcpb"
-                  if [ ! -s "$bundle" ]; then
-                    echo "missing or empty release bundle: $bundle" >&2
-                    exit 1
-                  fi
-                done
+              if [ "$found" -eq "$expected_mcpb" ] && [ -s dist/mcpb/checksums.txt ]; then
+                (
+                  cd dist/mcpb
+                  for target in "${targets[@]}"; do
+                    bundle="zotio-mcp_${RELEASE_TAG#v}_${target}.mcpb"
+                    if [ ! -s "$bundle" ]; then
+                      echo "missing or empty release bundle: $bundle" >&2
+                      exit 1
+                    fi
+                    # An absent entry must fail too: sha256sum -c rejects empty input.
+                    awk -v name="$bundle" '$2 == name {print}' checksums.txt | sha256sum -c -
+                  done
+                )
                 break
               fi
-              echo "found $found of $expected_mcpb MCPB assets for $RELEASE_TAG" >&2
+              echo "found $found of $expected_mcpb MCPB assets for $RELEASE_TAG; need all bundles and checksums.txt" >&2
             fi
             if [ "$attempt" -ge "$max_attempts" ]; then
-              echo "error: the $expected_mcpb MCPB assets for $RELEASE_TAG were still not downloadable after $max_attempts attempts (30s apart); check https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG, then use 'Re-run failed jobs' (dev/releasing.md, Footguns)" >&2
+              echo "error: could not download all $expected_mcpb MCPB assets and checksums.txt for $RELEASE_TAG after $max_attempts attempts (30s apart); check https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG, then use 'Re-run failed jobs' (dev/releasing.md, Footguns)" >&2
               exit 1
             fi
             echo "MCPB assets for $RELEASE_TAG not yet visible (attempt $attempt/$max_attempts); waiting 30s..." >&2

@@ -26,6 +26,7 @@ jobs:
       - name: Check module drift
         run: |
           go mod tidy
+          git ls-files --error-unmatch -- go.mod go.sum >/dev/null
           git diff --exit-code go.mod go.sum
       - name: Verify modules
         run: go mod verify
@@ -81,7 +82,9 @@ jobs:
       - name: Regenerate notices
         run: go run ./cmd/notices-gen
       - name: Check for drift
-        run: git diff --exit-code THIRD_PARTY_LICENSES.txt
+        run: |
+          git ls-files --error-unmatch -- THIRD_PARTY_LICENSES.txt >/dev/null
+          git diff --exit-code THIRD_PARTY_LICENSES.txt
 
   # The MCP Registry rejects a description over 100 characters, and it does so in
   # release.yml's publish_registry job — after GoReleaser has already shipped the

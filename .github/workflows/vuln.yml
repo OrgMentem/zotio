@@ -93,7 +93,7 @@ jobs:
           # asserts the transpile carries exactly one SQLITE_VERSION.
           embedded="$(grep -rhoE 'SQLITE_VERSION = "[0-9.]+"' "$dir/lib" | grep -oE '[0-9.]+' | sort -u)"
           # download.html carries machine-readable PRODUCT lines. SQLite encodes
-          # X.Y.Z in the autoconf tarball name as X*1000000 + Y*10000 + Z*100,
+          # X.Y.Z.W in the autoconf tarball name as X*1000000 + Y*10000 + Z*100 + W,
           # so decode arithmetically rather than by slicing digits: slicing
           # silently misreads any release whose field widths differ.
           encoded="$(curl -sSfL https://sqlite.org/download.html \
@@ -104,6 +104,9 @@ jobs:
           fi
           n=$(( 10#$encoded ))
           upstream="$(( n / 1000000 )).$(( (n / 10000) % 100 )).$(( (n / 100) % 100 ))"
+          if [ "$(( n % 100 ))" -ne 0 ]; then
+            upstream="${upstream}.$(( n % 100 ))"
+          fi
           echo "embedded=$embedded upstream=$upstream"
           if [ "$embedded" != "$upstream" ]; then
             echo "::warning::modernc.org/sqlite embeds SQLite $embedded; upstream is $upstream. Check the SQLite release notes for security content, then bump modernc.org/sqlite and modernc.org/libc together."

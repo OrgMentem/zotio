@@ -14,8 +14,8 @@ GitHub Actions OIDC), then publishes in one pass: the **GitHub release**
 bundles), the **Homebrew tap** (`OrgMentem/homebrew-tap`), the **Scoop bucket**
 (`OrgMentem/scoop-bucket`), and a **WinGet PR** (`OrgMentem/winget-pkgs` fork →
 `microsoft/winget-pkgs`). After that job succeeds, the dependent
-`publish_registry` job downloads the published MCPB assets, regenerates their
-hashes in `server.json`, and publishes `io.github.OrgMentem/zotio` to the
+`publish_registry` job checks each downloaded MCPB against `checksums.txt`,
+regenerates the hashes in `server.json`, and publishes `io.github.OrgMentem/zotio` to the
 **Official MCP Registry**. CI builds the *tagged commit* from a clean checkout,
 so local uncommitted changes never enter a release.
 
@@ -125,8 +125,11 @@ so local uncommitted changes never enter a release.
 
 **Tag & push**
 4. `git commit` your release changes (stage specific files — never `git add -A`
-   into a tree with foreign WIP).
-5. `git tag -a vX.Y.Z -m "..."` && `git push origin main && git push origin vX.Y.Z`.
+   into a tree with foreign WIP). Record the SHA with `git rev-parse main`.
+   Push the commit with `git push origin main`.
+5. Wait for `ci` and `vuln` to pass on that exact SHA. Then run
+   `git tag -a vX.Y.Z -m "..." <approved-sha>`. Push the tag separately:
+   `git push origin vX.Y.Z`.
 
 **Watch**
 6. Watch the three jobs: `verify` (tests and gates, read-only token), `release`
@@ -139,17 +142,24 @@ so local uncommitted changes never enter a release.
    A green job does not mean every channel published. Confirm no publisher
    silently no-op'd:
    ```
-   gh run view <run-id> -R OrgMentem/zotio --log \
-     | grep -i "pipe skipped" | grep -v "disabled during snapshot mode"
+   (
+     set -eu
+     log="$(mktemp)"
+     trap 'rm -f "$log"' EXIT
+     gh run view RUN_ID -R OrgMentem/zotio --log > "$log"
+     test -s "$log"
+     awk 'tolower($0) ~ /pipe skipped/ && !/disabled during snapshot mode/' "$log"
+   )
    ```
+   Replace `RUN_ID` with the Actions run ID. Require exit status 0.
    Expect no output for a stable tag; a `-rc`/`-beta` tag logs one line, for
-   `winget.skip_upload`. The `grep -v` is required, not cosmetic: the "Build
+   `winget.skip_upload`. Keep the snapshot exclusion: the "Build
    snapshot for version smoke test" step legitimately logs a skip on every
    release, and a check that fires every time is a check nobody reads — which
    is how the `skip_upload` footgun below survived six releases.
 
-**Validate distribution** (post-publish, from a Linux box with `gh`, `jq`,
-`curl`, and `sha256sum`)
+**Validate distribution** (post-publish, with `gh`, `jq`, `curl`, Python 3
+and `sha256sum`; on macOS substitute `shasum -a 256` for `sha256sum`)
 7. GitHub release: `gh release view vX.Y.Z --repo OrgMentem/zotio --json isDraft,assets`
    (expect not-draft, `.deb`/`.rpm`/`.apk`, `checksums.txt.sigstore.json`).
    The release workflow's "Smoke-test version stamp" step already gated this,
@@ -158,27 +168,40 @@ so local uncommitted changes never enter a release.
    ldflag both builds share in `.goreleaser.yaml`).
 8. Official MCP Registry: fetch the exact version, not `latest`, and compare
    every published package identifier and SHA-256 with a freshly generated
-   manifest over the GitHub release assets. `diff` must produce no output:
+   manifest over the GitHub release assets. Require exit status 0 and no `diff` output:
    ```
-   version=X.Y.Z
-   workdir="$(mktemp -d)"
-   mkdir -p "$workdir/mcpb"
-   gh release download "v${version}" --repo OrgMentem/zotio \
-     --pattern '*.mcpb' --dir "$workdir/mcpb"
-   python3 scripts/gen_server_json.py "$version" \
-     --mcpb-dir "$workdir/mcpb" --out "$workdir/server.json"
-   gh release view "v${version}" --repo OrgMentem/zotio --json assets --jq \
-     '.assets[] | select(.name | endswith(".mcpb")) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' \
-     > "$workdir/mcpb.sha256"
-   (cd "$workdir/mcpb" && sha256sum -c "$workdir/mcpb.sha256")
-   curl -fsS \
-     "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OrgMentem%2Fzotio/versions/${version}" \
-     -o "$workdir/registry.json"
-   test "$(jq -r '.server.version' "$workdir/registry.json")" = "$version"
-   diff -u \
-     <(jq -S '[.packages[] | {identifier,fileSha256}] | sort_by(.identifier)' "$workdir/server.json") \
-     <(jq -S '[.server.packages[] | {identifier,fileSha256}] | sort_by(.identifier)' "$workdir/registry.json")
-   rm -rf "$workdir"
+   (
+     set -eu
+     version=X.Y.Z
+     assets_only=false
+     workdir="$(mktemp -d)"
+     trap 'rm -rf "$workdir"' EXIT
+     mkdir "$workdir/mcpb"
+     gh release download "v${version}" --repo OrgMentem/zotio \
+       --pattern '*.mcpb' --dir "$workdir/mcpb"
+     python3 scripts/gen_server_json.py "$version" \
+       --mcpb-dir "$workdir/mcpb" --out "$workdir/server.json"
+     jq -e '.packages | length == 6' "$workdir/server.json" >/dev/null
+     gh api "repos/OrgMentem/zotio/releases/tags/v${version}" > "$workdir/release.json"
+     for target in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64 windows_amd64 windows_arm64; do
+       bundle="zotio-mcp_${version}_${target}.mcpb"
+       test -s "$workdir/mcpb/$bundle"
+       jq -er --arg name "$bundle" \
+         '.assets[] | select(.name == $name) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' \
+         "$workdir/release.json" >> "$workdir/mcpb.sha256"
+     done
+     (cd "$workdir/mcpb" && sha256sum -c "$workdir/mcpb.sha256")
+     if [ "$assets_only" = true ]; then exit 0; fi
+     curl -fsS \
+       "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OrgMentem%2Fzotio/versions/${version}" \
+       -o "$workdir/registry.json"
+     jq -e --arg version "$version" '.server.version == $version' "$workdir/registry.json" >/dev/null
+     jq -eS '[.packages[] | {identifier,fileSha256}] | sort_by(.identifier)' \
+       "$workdir/server.json" > "$workdir/expected.json"
+     jq -eS '[.server.packages[] | {identifier,fileSha256}] | sort_by(.identifier)' \
+       "$workdir/registry.json" > "$workdir/actual.json"
+     diff -u "$workdir/expected.json" "$workdir/actual.json"
+   )
    ```
 9. Scoop: read `https://raw.githubusercontent.com/OrgMentem/scoop-bucket/master/bucket/zotio.json`
    — version matches, both arches, both binaries.
@@ -255,19 +278,24 @@ so local uncommitted changes never enter a release.
   for up to 60 minutes and requires all six `.mcpb` files; if it still fails,
   confirm the assets exist with `gh api repos/OrgMentem/zotio/releases/<id>/assets`
   and follow the recovery entry below. If the release-target count changes,
-  update `expected_mcpb` in `release.yml` in the same review.
+  update `targets` in `release.yml` and the count and targets in step 8 together.
 - **Recovery after GitHub succeeds but registry publication fails.** Do not
   recreate the tag, delete/recreate the GitHub release, or re-run GoReleaser.
-  First use the commands in validation step 8 through the `sha256sum -c` line:
-  they download the existing release's MCPB assets, regenerate `server.json` for
-  that exact version, and check the files against the digests GitHub recorded. In the
-  failed tag-triggered Actions run, choose **Re-run failed jobs**, not “Re-run
-  all jobs.” The workflow's job boundary is intentional: only
-  `publish_registry` reruns, downloads those same existing assets, regenerates
-  `server.json`, obtains a fresh approved `github-oidc` identity, and republishes.
-  Then run all of validation step 8 against the exact-version Registry endpoint.
-  GitHub Actions cannot rerun an individual step; do not rerun the `release` job
-  or substitute a workstation/PAT publication.
+  Run step 8 with `assets_only=true` to check all six bundles against GitHub's
+  digests. Stop on any mismatch. Check the exact Registry version before retrying:
+  if the Registry already lists it, validate it with step 8 instead of publishing again.
+  - For a transient failure of `publish_registry` after a successful `release`,
+    choose **Re-run failed jobs** in the tag run. Only `publish_registry` reruns.
+    Never choose “Re-run all jobs.”
+  - If the generator or workflow needs a fix, first merge it to `main` and wait
+    for CI. Rerunning the tag job would use the old code. Choose **Actions →
+    release → Run workflow**, select `main`, and enter the existing `vX.Y.Z`
+    tag. This runs only `publish_registry`. It requires `checksums.txt` to
+    include every MCPB, so it cannot recover older tags without those entries.
+
+  Both paths use the existing release assets and GitHub OIDC. Do not publish
+  from a workstation or with a PAT. After publication, repeat step 8 with
+  `assets_only=false` against the exact Registry version.
 - **Upgrading `mcp-publisher` requires upgrading its checksum in the same
   review.** Choose a specific publisher release (never `latest`) and obtain the
   Linux amd64 asset digest from the official GitHub release metadata:
