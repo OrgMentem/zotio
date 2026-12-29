@@ -428,6 +428,22 @@ func TestConnectorReparentKeepsBothCopiesWhenWinnerLosesHash(t *testing.T) {
 	}
 }
 
+func TestMovableAttachmentReadsEveryTrashFlagSpelling(t *testing.T) {
+	for flag, movable := range map[string]bool{
+		`false`: true, `0`: true, `"0"`: true, `null`: true,
+		`true`: false, `1`: false, `"1"`: false, `"maybe"`: false, `{}`: false,
+	} {
+		body := json.RawMessage(`{"key":"ATTACH01","data":{"itemType":"attachment","parentItem":"TEMP0001","deleted":` + flag + `}}`)
+		row, err := movableAttachment(body, "ATTACH01", "deadbeef")
+		if (err == nil) != movable {
+			t.Errorf("deleted %s: err = %v, want movable = %v", flag, err, movable)
+		}
+		if movable && row.Data.ParentItem != "TEMP0001" {
+			t.Errorf("deleted %s: parent = %q, want TEMP0001", flag, row.Data.ParentItem)
+		}
+	}
+}
+
 func TestConnectorReparentRefusesChangedChild(t *testing.T) {
 	for name, data := range map[string]map[string]any{
 		"trashed":  {"itemType": "attachment", "parentItem": "TEMP0001", "deleted": 1},

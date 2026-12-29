@@ -483,18 +483,27 @@ func TestSearchLocalUnsyncedMirrorEmptyAnswerIsAPrecondition(t *testing.T) {
 	if _, _, err := db.UpsertBatch("items", []json.RawMessage{json.RawMessage(`{"key":"CACHED22","data":{"title":"unrelated"}}`)}); err != nil {
 		t.Fatal(err)
 	}
+	// Nor does it establish that a collection has no members.
+	if err := db.Upsert("collections", "EMPTY234", json.RawMessage(`{"key":"EMPTY234","data":{"key":"EMPTY234","name":"Empty"}}`)); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
 	t.Setenv("ZOTERO_BASE_URL", "http://127.0.0.1:1/api/users/0")
 	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
 
-	cmd := newSearchCmd(&rootFlags{asJSON: true, dataSource: "local", noCache: true, timeout: time.Second})
-	cmd.SetArgs([]string{"anything", "--db", dbPath})
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	if err := cmd.Execute(); err == nil || ExitCode(err) != 9 {
-		t.Fatalf("Execute() error = %v (exit %d), want precondition exit 9", err, ExitCode(err))
+	for _, args := range [][]string{
+		{"anything", "--db", dbPath},
+		{"anything", "--db", dbPath, "--fulltext", "--scope", "collection:EMPTY234"},
+	} {
+		cmd := newSearchCmd(&rootFlags{asJSON: true, dataSource: "local", noCache: true, timeout: time.Second})
+		cmd.SetArgs(args)
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		if err := cmd.Execute(); err == nil || ExitCode(err) != 9 {
+			t.Fatalf("%v: error = %v (exit %d), want precondition exit 9", args, err, ExitCode(err))
+		}
 	}
 }
 

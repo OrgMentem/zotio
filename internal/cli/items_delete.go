@@ -426,7 +426,13 @@ func itemTrashState(body json.RawMessage) (trashed, readable bool) {
 	if err := json.Unmarshal(body, &envelope); err != nil || envelope.Data == nil {
 		return false, false
 	}
-	switch v := envelope.Data["deleted"].(type) {
+	return trashFlagState(envelope.Data["deleted"])
+}
+
+// trashFlagState reads one decoded deleted value. Zotero's planes and older
+// mirror rows spell it as an integer, a boolean or a numeric string.
+func trashFlagState(value any) (trashed, readable bool) {
+	switch v := value.(type) {
 	case nil:
 		return false, true
 	case bool:
@@ -438,4 +444,25 @@ func itemTrashState(body json.RawMessage) (trashed, readable bool) {
 		return err == nil && n != 0, err == nil
 	}
 	return false, false
+}
+
+// trashFlag decodes a child row's deleted field in every spelling that
+// trashFlagState reads. It refuses any other value rather than treating an
+// unknown trash state as live.
+type trashFlag int
+
+func (f *trashFlag) UnmarshalJSON(raw []byte) error {
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	trashed, readable := trashFlagState(value)
+	if !readable {
+		return fmt.Errorf("unreadable deleted flag %s", raw)
+	}
+	*f = 0
+	if trashed {
+		*f = 1
+	}
+	return nil
 }

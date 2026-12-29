@@ -162,15 +162,16 @@ func (l nativeLibrary) handleSearch(ctx context.Context, req mcplib.CallToolRequ
 		if err != nil {
 			return mcplib.NewToolResultError(fmt.Sprintf("search failed: %v", err)), nil
 		}
-		if len(results) == 0 {
-			// Zero hits in a mirror without the library say nothing about it.
-			ready, readyErr := cli.ItemsMirrorReady(ctx, db)
-			if readyErr != nil {
-				return mcplib.NewToolResultError(fmt.Sprintf("checking the items mirror: %v", readyErr)), nil
-			}
-			if !ready {
-				return mcplib.NewToolResultError("no match, but the items mirror has no completed sync pass, so this does not show that the library lacks it; run `zotio sync`, then search again"), nil
-			}
+	}
+	if len(results) == 0 {
+		// Zero hits in a mirror without the library say nothing about it, and
+		// neither does an empty scope: its members may not be mirrored yet.
+		ready, readyErr := cli.ItemsMirrorReady(ctx, db)
+		if readyErr != nil {
+			return mcplib.NewToolResultError(fmt.Sprintf("checking the items mirror: %v", readyErr)), nil
+		}
+		if !ready {
+			return mcplib.NewToolResultError("no match, but the items mirror has no completed sync pass, so this does not show that the library lacks it; run `zotio sync`, then search again"), nil
 		}
 	}
 

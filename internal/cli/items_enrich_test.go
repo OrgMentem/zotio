@@ -2980,10 +2980,13 @@ func TestEnrichAbstractRejectsContradictoryDOI(t *testing.T) {
 	withBase(t, &enrichCrossRefBase, srv.URL)
 	withBase(t, &enrichOpenAlexBase, srv.URL)
 	s := testEnrichSession(srv.Client())
-	if text, found, err := resolveAbstractViaCrossRef(t.Context(), s, "10.1/x"); err == nil || found || text != "" {
+	// The outcome report names the provider from the typed error.
+	var lookup *enrichLookupError
+	if text, found, err := resolveAbstractViaCrossRef(t.Context(), s, "10.1/x"); !errors.As(err, &lookup) || lookup.Provider != "CrossRef" || found || text != "" {
 		t.Errorf("CrossRef mismatch: text=%q found=%v err=%v", text, found, err)
 	}
-	if text, found, err := resolveAbstractViaOpenAlex(t.Context(), s, "10.1/x", ""); err == nil || found || text != "" {
+	lookup = nil
+	if text, found, err := resolveAbstractViaOpenAlex(t.Context(), s, "10.1/x", ""); !errors.As(err, &lookup) || lookup.Provider != "OpenAlex" || found || text != "" {
 		t.Errorf("OpenAlex mismatch: text=%q found=%v err=%v", text, found, err)
 	}
 }

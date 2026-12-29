@@ -255,7 +255,7 @@ func TestEnrichConcurrencyLimitIsHonoured(t *testing.T) {
 				break
 			}
 		}
-	}, `{"message":{"title":["T"],"DOI":"10.1/x"}}`, map[string]string{"X-Concurrency-Limit": "1"})
+	}, `{"message":{"title":["T"]}}`, map[string]string{"X-Concurrency-Limit": "1"})
 	withBase(t, &enrichCrossRefBase, srv.URL)
 	s := newFakeEnrichClock().session(http.DefaultClient)
 	s.provider(providerCrossRef).concurrency = 2

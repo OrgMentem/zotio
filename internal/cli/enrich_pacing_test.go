@@ -124,7 +124,7 @@ func TestEnrichCrossRefAdoptsAdvertisedRateLimit(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Rate-Limit-Limit", "10")
 		w.Header().Set("X-Rate-Limit-Interval", "1s")
-		_, _ = w.Write([]byte(`{"message":{"title":["T"],"DOI":"10.1/x"}}`))
+		_, _ = w.Write([]byte(`{"message":{"title":["T"]}}`))
 	}))
 	t.Cleanup(srv.Close)
 	withBase(t, &enrichCrossRefBase, srv.URL)
@@ -147,7 +147,7 @@ func TestEnrichCrossRefAdoptsAdvertisedRateLimit(t *testing.T) {
 // Without headers CrossRef stays at its conservative start.
 func TestEnrichCrossRefStartsConservative(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"message":{"title":["T"],"DOI":"10.1/x"}}`))
+		_, _ = w.Write([]byte(`{"message":{"title":["T"]}}`))
 	}))
 	t.Cleanup(srv.Close)
 	withBase(t, &enrichCrossRefBase, srv.URL)

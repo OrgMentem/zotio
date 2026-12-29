@@ -493,6 +493,11 @@ func TestImportResolveManifestReclassifiesEditedCreateAgainstLibrary(t *testing.
 			Path: book, Classification: "new", Action: "create", Status: "resolved",
 			IdentifierType: "doi", Identifier: "10.1234/book",
 			Item: map[string]any{"itemType": "book", "title": "Book", "DOI": "10.1234/book"},
+		}, {
+			// The bytes are stored alone; the item that owns the DOI has no PDF.
+			Path: book, Classification: "new", Action: "create", Status: "resolved",
+			IdentifierType: "doi", Identifier: "10.1/nopdf",
+			Item: map[string]any{"itemType": "journalArticle", "title": "Bare", "DOI": "10.1/nopdf"},
 		}},
 	}); err != nil {
 		t.Fatalf("encode manifest: %v", err)
@@ -525,6 +530,9 @@ func TestImportResolveManifestReclassifiesEditedCreateAgainstLibrary(t *testing.
 	}
 	if stored := got.Entries[3]; stored.Action != "skip" || stored.MatchedKey != "BKPDF222" || stored.Item != nil {
 		t.Fatalf("create for stored file = %+v, want a skipped duplicate of BKPDF222", stored)
+	}
+	if bare := got.Entries[4]; bare.Classification != "attach_candidate" || bare.Action != "attach" || bare.MatchedKey != "NOPDF222" || bare.Item != nil {
+		t.Fatalf("file for an item without a PDF = %+v, want it attached to NOPDF222", bare)
 	}
 }
 

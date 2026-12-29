@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"slices"
@@ -64,9 +65,16 @@ func completedSnapshotManifest(ctx context.Context, flags *rootFlags, output, ch
 	return &lf, nil
 }
 
+// errLegacyRISOutput reports a RIS file that matches its companion records but
+// was rendered before every record ended with a newline. The verified records
+// can render it again.
+var errLegacyRISOutput = errors.New("published RIS lacks a line break after a record; rerun without --resume")
+
+// validateCompletedSnapshotPair returns errLegacyRISOutput only after every
+// other check of the pair passed.
 func validateCompletedSnapshotPair(output, checkpoint string, lf exportLockfile, cp *exportCheckpoint) error {
 	var items []json.RawMessage
-	var err error
+	var err, legacy error
 	if lf.Format == "jsonl" {
 		if cp != nil && cp.DataBytes != nil {
 			info, err := os.Stat(output)
@@ -83,7 +91,9 @@ func validateCompletedSnapshotPair(output, checkpoint string, lf exportLockfile,
 		// file survives the final rename and is removed after the checkpoint.
 		items, err = readJSONLItems(checkpoint + ".items.jsonl")
 		if err == nil {
-			if err := validateCompletedTranslatorOutput(output, lf.Format, items); err != nil {
+			if err := validateCompletedTranslatorOutput(output, lf.Format, items); errors.Is(err, errLegacyRISOutput) {
+				legacy = err
+			} else if err != nil {
 				return err
 			}
 		}
@@ -120,7 +130,50 @@ func validateCompletedSnapshotPair(output, checkpoint string, lf exportLockfile,
 			}
 		}
 	}
-	return nil
+	return legacy
+}
+
+// rebuildLegacyRIS replaces the staged data of a pair that passed every check
+// except the record separators.
+func rebuildLegacyRIS(output, checkpoint string) error {
+	items, err := readJSONLItems(checkpoint + ".items.jsonl")
+	if err != nil {
+		return err
+	}
+	rendered, _, _, err := snapshotPageBytes(items, "ris", nil)
+	if err != nil {
+		return err
+	}
+	return withAtomicOutputFile(snapshotPartialPath(output), exportOutputFileMode, func(w io.Writer) error {
+		_, err := w.Write(rendered)
+		return err
+	})
+}
+
+// isLegacyRIS reports whether data is the plain concatenation of the records
+// in items, without the line break that rendering now adds.
+func isLegacyRIS(data []byte, items []json.RawMessage) bool {
+	for _, item := range items {
+		_, entries, _, err := snapshotPageBytes([]json.RawMessage{item}, "ris", nil)
+		if err != nil {
+			return false
+		}
+		if entries == 0 {
+			continue
+		}
+		var record struct {
+			RIS string `json:"ris"`
+		}
+		if json.Unmarshal(item, &record) != nil {
+			return false
+		}
+		rest, ok := bytes.CutPrefix(data, []byte(record.RIS))
+		if !ok {
+			return false
+		}
+		data = rest
+	}
+	return len(data) == 0
 }
 
 func validateCompletedTranslatorOutput(output, format string, items []json.RawMessage) error {
@@ -139,6 +192,9 @@ func validateCompletedTranslatorOutput(output, format string, items []json.RawMe
 		data = data[1 : len(data)-1]
 	}
 	if !bytes.Equal(data, rendered) {
+		if format == "ris" && isLegacyRIS(data, items) {
+			return errLegacyRISOutput
+		}
 		return fmt.Errorf("published %s does not match the completed checkpoint", format)
 	}
 	return nil

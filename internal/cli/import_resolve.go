@@ -342,21 +342,14 @@ func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m import
 	sources := make([]importManifestRefreshSource, 0, len(m.Entries))
 	for i := range m.Entries {
 		entry := &m.Entries[i]
-		if (entry.Action == "recognize" || entry.Action == "create") && entry.Path != "" {
-			// An apply since then may have stored it. A file that cannot be
-			// read fails there with its own reason.
-			if same, err := idx.storedFile(entry.Path); err == nil && same.key != "" {
-				entry.Classification, entry.Action, entry.Status = "duplicate", manifestActionForStatus("duplicate"), "resolved"
-				entry.MatchedKey, entry.Title, entry.Note = same.key, same.title, importStoredFileNote
-				entry.Item = nil
-				continue
-			}
-		}
-		if entry.Action != "create" || entry.Identifier == "" {
+		if entry.Action != "create" && entry.Action != "recognize" {
 			continue
 		}
+		create := entry.Action == "create"
 		doi := normalizeDOI(entry.Identifier)
-		if ok && (entry.IdentifierType == "" || entry.IdentifierType == "doi") {
+		// The item that owns the DOI decides first: another item can store the
+		// same bytes while this one still lacks them.
+		if create && ok && doi != "" && (entry.IdentifierType == "" || entry.IdentifierType == "doi") {
 			if li, found := idx.byDOI[strings.ToLower(doi)]; found {
 				status := "attach_candidate"
 				if li.hasPDF || entry.Path == "" { // nothing to attach without a file
@@ -371,6 +364,19 @@ func refreshImportManifestCreates(cmd *cobra.Command, flags *rootFlags, m import
 				entry.Note = fmt.Sprintf("DOI %s is already in the library as item %s", doi, li.key)
 				continue
 			}
+		}
+		if entry.Path != "" {
+			// An apply since then may have stored it. A file that cannot be
+			// read fails there with its own reason.
+			if same, err := idx.storedFile(entry.Path, ""); err == nil && same.key != "" {
+				entry.Classification, entry.Action, entry.Status = "duplicate", manifestActionForStatus("duplicate"), "resolved"
+				entry.MatchedKey, entry.Title, entry.Note = same.key, same.title, importStoredFileNote
+				entry.Item = nil
+				continue
+			}
+		}
+		if !create || entry.Identifier == "" {
+			continue
 		}
 		if entry.Status == "resolved" && entry.Item != nil && importManifestItemMatchesDOI(entry.Item, doi) {
 			continue

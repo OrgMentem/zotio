@@ -337,11 +337,18 @@ func recoverPendingSnapshot(cmd *cobra.Command, flags *rootFlags, outputFile, di
 	} else if !exists {
 		data = outputFile
 	}
-	if err := validateCompletedSnapshotPair(data, checkpointFile, lf, cp); err != nil {
-		return true, preconditionErr(fmt.Errorf("cannot publish the pending snapshot: %w", err))
+	pairErr := validateCompletedSnapshotPair(data, checkpointFile, lf, cp)
+	legacyRIS := errors.Is(pairErr, errLegacyRISOutput)
+	if pairErr != nil && !legacyRIS {
+		return true, preconditionErr(fmt.Errorf("cannot publish the pending snapshot: %w", pairErr))
 	}
 	if preview {
 		return true, nil
+	}
+	if legacyRIS {
+		if err := rebuildLegacyRIS(outputFile, checkpointFile); err != nil {
+			return true, fmt.Errorf("rendering the pending RIS snapshot again: %w", err)
+		}
 	}
 	if err := commitSnapshot(outputFile); err != nil {
 		return true, err

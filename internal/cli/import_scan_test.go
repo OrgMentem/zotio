@@ -1029,6 +1029,39 @@ func TestScanFindsAStoredFileWithoutADOI(t *testing.T) {
 	if err != nil || !match.sameFile || match.ItemKey != "BOOK2345" || match.Status != "duplicate" {
 		t.Fatalf("stored PDF with known DOI = %+v, %v; want exact duplicate", match, err)
 	}
+	// The bytes belong to BOOK2345, so they say nothing about whether another
+	// item that owns the DOI has this file.
+	for _, tc := range []struct {
+		hasPDF bool
+		status string
+	}{{false, "attach_candidate"}, {true, "duplicate"}} {
+		idx.byDOI["10.1234/book"] = libItem{key: "PAPR2345", title: "The Paper", hasPDF: tc.hasPDF}
+		match, err := classifyPDFWithErr(context.Background(), renamed, idx, nil)
+		if err != nil || match.sameFile || match.ItemKey != "PAPR2345" || match.Title != "The Paper" || match.Status != tc.status {
+			t.Fatalf("DOI owner with hasPDF=%v = %+v, %v; want %s on PAPR2345", tc.hasPDF, match, err, tc.status)
+		}
+	}
+	// A file whose digest cannot be read must not lose its known DOI.
+	unreadable := filepath.Join(dir, "gone", "10.1234%2Fbook.pdf")
+	if match, err := classifyPDFWithErr(context.Background(), unreadable, idx, nil); err != nil || match.Status != "duplicate" || match.ItemKey != "PAPR2345" || match.sameFile {
+		t.Fatalf("unreadable file with a known DOI = %+v, %v; want a duplicate of PAPR2345", match, err)
+	}
+	// Both items store the same bytes; whichever owns the DOI has this file.
+	shared, err := fileMD5(renamed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paper, stored := libItem{key: "PAPR2345", title: "The Paper", hasPDF: true}, idx.byMD5[shared]
+	for _, owners := range [][]libItem{{paper, stored[0]}, {stored[0], paper}} {
+		idx.byMD5[shared] = owners
+		for _, key := range []string{"PAPR2345", "BOOK2345"} {
+			idx.byDOI["10.1234/book"] = libItem{key: key, hasPDF: true}
+			if match, err := classifyPDFWithErr(context.Background(), renamed, idx, nil); err != nil || !match.sameFile || match.ItemKey != key {
+				t.Fatalf("bytes shared by two items, DOI on %s = %+v, %v; want an exact duplicate", key, match, err)
+			}
+		}
+	}
+	idx.byMD5[shared] = stored
 	for path, want := range map[string]scanResult{
 		child: {Status: "duplicate", ItemKey: "BOOK2345", Title: "The Book"},
 		alone: {Status: "duplicate", ItemKey: "ALNE2345", Title: "scan.pdf"},

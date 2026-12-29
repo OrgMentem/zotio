@@ -46,6 +46,9 @@ func fsSeedScopedFulltextStore(t *testing.T) string {
 	}); err != nil {
 		t.Fatalf("seed full text: %v", err)
 	}
+	if err := db.SaveSyncState("items", "", 6); err != nil {
+		t.Fatalf("seed items completion: %v", err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}

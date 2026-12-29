@@ -264,14 +264,15 @@ type libItem struct {
 
 type libraryDOIIndex struct {
 	byDOI map[string]libItem // key: lowercased DOI
-	// byMD5 finds a stored PDF by its content: the item it belongs to, or
+	// byMD5 finds a stored PDF by its content: every item it belongs to, or
 	// the attachment itself when it stands alone. A book or a scan has no DOI
-	// to be recognized by on the next pass over its folder.
-	byMD5 map[string]libItem
+	// to be recognized by on the next pass over its folder. The last entry
+	// stands for the file.
+	byMD5 map[string][]libItem
 }
 
 func buildLibraryDOIIndex(ctx context.Context, db *store.Store) (libraryDOIIndex, error) {
-	idx := libraryDOIIndex{byDOI: map[string]libItem{}, byMD5: map[string]libItem{}}
+	idx := libraryDOIIndex{byDOI: map[string]libItem{}, byMD5: map[string][]libItem{}}
 	items, err := db.QueryItemsContext(ctx, store.ItemQuery{TopOnly: true})
 	if err != nil {
 		return idx, err
@@ -279,9 +280,6 @@ func buildLibraryDOIIndex(ctx context.Context, db *store.Store) (libraryDOIIndex
 	withPDF, owners, err := itemsWithPDFSet(ctx, db)
 	if err != nil {
 		return idx, fmt.Errorf("indexing PDF attachments: %w", err)
-	}
-	for sum, owner := range owners {
-		idx.byMD5[sum] = libItem{key: owner, hasPDF: true}
 	}
 	titles := map[string]string{}
 	// Of several items with one DOI, the one that has a PDF stands for the
@@ -327,9 +325,10 @@ func buildLibraryDOIIndex(ctx context.Context, db *store.Store) (libraryDOIIndex
 			add(byArxiv, arxivSelfDOICanonicalPrefix+arxivID, item)
 		}
 	}
-	for sum, item := range idx.byMD5 {
-		item.title = titles[item.key]
-		idx.byMD5[sum] = item
+	for sum, keys := range owners {
+		for _, key := range keys {
+			idx.byMD5[sum] = append(idx.byMD5[sum], libItem{key: key, title: titles[key], hasPDF: true})
+		}
 	}
 	// An item that holds the DOI itself comes before one that names the paper.
 	for doi, item := range byArxiv {
@@ -341,10 +340,10 @@ func buildLibraryDOIIndex(ctx context.Context, db *store.Store) (libraryDOIIndex
 }
 
 // itemsWithPDFSet returns the set of parent item keys that have a live PDF
-// attachment, and for the MD5 of each stored PDF the key of its parent, or its
-// own when it has none.
-func itemsWithPDFSet(ctx context.Context, db *store.Store) (map[string]bool, map[string]string, error) {
-	set, owners := map[string]bool{}, map[string]string{}
+// attachment, and for the MD5 of each stored PDF the keys of its parents. One
+// attachment without a parent can come first; it counts only when alone.
+func itemsWithPDFSet(ctx context.Context, db *store.Store) (map[string]bool, map[string][]string, error) {
+	set, owners := map[string]bool{}, map[string][]string{}
 	atts, err := db.QueryItemsContext(ctx, store.ItemQuery{ItemType: "attachment"})
 	if err != nil {
 		return nil, nil, err
@@ -365,18 +364,21 @@ func itemsWithPDFSet(ctx context.Context, db *store.Store) (map[string]bool, map
 		if parent != "" {
 			set[parent] = true
 		}
-		if sum, _ := stringValue(data["md5"]); sum != "" && (parent != "" || owners[strings.ToLower(sum)] == "") {
-			if parent == "" {
-				parent, _ = stringValue(data["key"])
+		if sum, _ := stringValue(data["md5"]); sum != "" {
+			sum = strings.ToLower(sum)
+			if parent != "" {
+				owners[sum] = append(owners[sum], parent)
+			} else if key, _ := stringValue(data["key"]); key != "" && owners[sum] == nil {
+				owners[sum] = []string{key}
 			}
-			owners[strings.ToLower(sum)] = parent
 		}
 	}
 	return set, owners, nil
 }
 
 // storedFile returns the item that already stores the file at path, or none.
-func (idx libraryDOIIndex) storedFile(path string) (libItem, error) {
+// Several items can store the same bytes; prefer names the one to report.
+func (idx libraryDOIIndex) storedFile(path, prefer string) (libItem, error) {
 	if len(idx.byMD5) == 0 {
 		return libItem{}, nil
 	}
@@ -384,7 +386,13 @@ func (idx libraryDOIIndex) storedFile(path string) (libItem, error) {
 	if err != nil {
 		return libItem{}, err
 	}
-	return idx.byMD5[sum], nil
+	var stored libItem
+	for _, stored = range idx.byMD5[sum] {
+		if stored.key == prefer {
+			break
+		}
+	}
+	return stored, nil
 }
 
 func classifyPDF(ctx context.Context, path string, idx libraryDOIIndex, httpClient *http.Client) scanResult {
@@ -402,28 +410,27 @@ func classifyPDFWithErr(ctx context.Context, path string, idx libraryDOIIndex, h
 	if err != nil {
 		return res, err
 	}
-	// A DOI match alone cannot tell --on-duplicate attach whether this is
-	// another document or the very file the library already stores.
-	same, err := idx.storedFile(path)
-	if err != nil {
-		return res, err
+	owner, known := idx.byDOI[strings.ToLower(res.DOI)]
+	if known && !owner.hasPDF {
+		// Another item can store these bytes; this one still lacks them.
+		res.Status, res.ItemKey, res.Title = "attach_candidate", owner.key, owner.title
+		return res, nil
 	}
-	if same.key != "" {
-		res.Status, res.ItemKey, res.Title, res.sameFile = "duplicate", same.key, same.title, true
+	// A DOI match alone cannot tell --on-duplicate attach whether this is
+	// another document or the very file the item already stores.
+	same, err := idx.storedFile(path, owner.key)
+	if err != nil && !known {
+		return res, err // a known DOI stays a duplicate without the digest
+	}
+	if !known {
+		owner = same
+	}
+	if owner.key != "" {
+		res.Status, res.ItemKey, res.Title, res.sameFile = "duplicate", owner.key, owner.title, same.key == owner.key
 		return res, nil
 	}
 	if res.DOI == "" {
 		res.Status = "unidentified"
-		return res, nil
-	}
-	if li, known := idx.byDOI[strings.ToLower(res.DOI)]; known {
-		res.ItemKey = li.key
-		res.Title = li.title
-		if li.hasPDF {
-			res.Status = "duplicate"
-		} else {
-			res.Status = "attach_candidate"
-		}
 		return res, nil
 	}
 	res.Status = "new"

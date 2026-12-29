@@ -600,19 +600,21 @@ Providers, partial results and the lookup cache:
 					queueKeys = repairFilter
 				}
 				p, s, buildErr := buildEnrichProposals(cmd.Context(), db, run, category.name, flagLimit, flagCollection, queueKeys, flagEmail, useOpenAlex, useSemanticScholar, category.attachMode, category.pdfDir)
-				if err := cmd.Context().Err(); err != nil {
-					return err
-				}
 				proposals, skipped = append(proposals, p...), append(skipped, s...)
 				if buildErr != nil {
 					proposalErrs = append(proposalErrs, buildErr)
+				}
+				if cmd.Context().Err() != nil {
+					break // the envelope below reports the interruption
 				}
 			}
 
 			// Preserve proposal building and route preview/apply through the shared mutation helper.
 			mode := resolveMutationMode(flags)
 			var mutator apiMutator
-			if mode.Apply && enrichNeedsAPIMutator(proposals) {
+			// The engine starts no operation once the context is cancelled, so
+			// an interrupted run needs no write client and no planning read.
+			if mode.Apply && cmd.Context().Err() == nil && enrichNeedsAPIMutator(proposals) {
 				newClient := flags.newClient
 				if flagBatch || wantsPDF && attachMode == "linked-file" {
 					// The batched planning read and the linked-file check for an
@@ -638,7 +640,7 @@ Providers, partial results and the lookup cache:
 			}
 			var updater *batchItemUpdater
 			var runOptions []func(*mutation.Options)
-			if flagBatch && mode.Apply {
+			if flagBatch && mode.Apply && cmd.Context().Err() == nil {
 				c, _ := mutator.(*client.Client)
 				updater, err = enrichBatchOps(c, proposals, ops, flags)
 				if err != nil {
@@ -2825,7 +2827,7 @@ func lookupCrossRefWork(ctx context.Context, s *enrichSession, doi, field string
 	if !found {
 		resp.Message = crossRefWork{}
 	} else if !enrichWorkDOIAgrees(doi, resp.Message.DOI) {
-		return crossRefWork{}, false, errors.New("CrossRef: work lookup returned a different DOI")
+		return crossRefWork{}, false, s.provider(providerCrossRef).lookupErr(0, errors.New("work lookup returned a different DOI"))
 	}
 	// Enrichment never reads the reference list; leave it out of the cache.
 	resp.Message.Reference = nil
@@ -3247,7 +3249,7 @@ func lookupOpenAlexWork(ctx context.Context, s *enrichSession, doi, email, field
 			return (len(resp.Results) == 1 || candidate.DOI != "") && enrichWorkDOIAgrees(doi, candidate.DOI)
 		})
 		if i < 0 {
-			return openAlexWork{}, false, errors.New("OpenAlex: work lookup returned no matching DOI")
+			return openAlexWork{}, false, s.provider(providerOpenAlex).lookupErr(0, errors.New("work lookup returned no matching DOI"))
 		}
 		match := resp.Results[i]
 		work = openAlexWork{ID: match.ID, DOI: match.DOI, Title: match.Title, AbstractInvertedIndex: match.AbstractInvertedIndex, Concepts: match.Concepts}

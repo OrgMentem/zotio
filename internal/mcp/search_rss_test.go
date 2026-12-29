@@ -40,6 +40,24 @@ func TestRssSearchFulltextCollectionScopeBeforeLimit(t *testing.T) {
 		t.Fatalf("close store: %v", err)
 	}
 
+	// Without a completed items sync an empty scope proves nothing, as in the CLI.
+	unsynced := mcplib.CallToolRequest{}
+	unsynced.Params.Arguments = map[string]any{"query": "calibration", "fulltext": true, "scope": "collection:EMPTY"}
+	refused, err := mustLibrary(t).handleSearch(t.Context(), unsynced)
+	if err != nil || refused == nil || !refused.IsError || !strings.Contains(toolResultText(t, refused), "no completed sync pass") {
+		t.Fatalf("empty scope on an unsynced mirror = %+v, %v; want a sync refusal", refused, err)
+	}
+	db, err = store.OpenWithContext(t.Context(), mustDBPath(t))
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	if err := db.SaveSyncState("items", "", 4); err != nil {
+		t.Fatalf("seed items completion: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
 	for _, tc := range []struct {
 		name  string
 		scope string

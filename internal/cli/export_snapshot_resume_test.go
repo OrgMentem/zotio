@@ -219,6 +219,71 @@ func TestExportSnapshotRecoveryRejectsMismatchedData(t *testing.T) {
 	}
 }
 
+// An older run staged or published RIS records without a line break between
+// them. Recovery renders the verified records again; it must not refuse them.
+func TestExportSnapshotRecoveryRebuildsLegacyRIS(t *testing.T) {
+	items := []json.RawMessage{
+		json.RawMessage(`{"key":"A","data":{"itemType":"book"},"ris":"TY  - BOOK\nER  -"}`),
+		json.RawMessage(`{"key":"N","data":{"itemType":"note"},"ris":""}`),
+		json.RawMessage(`{"key":"B","data":{"itemType":"book"},"ris":"TY  - JOUR\nER  -\n"}`),
+		json.RawMessage(`{"key":"C","data":{"itemType":"book"},"ris":"TY  - CONF\nER  -"}`),
+		json.RawMessage(`{"key":"D","data":{"itemType":"book"},"ris":"\nTY  - THES\nER  -"}`),
+	}
+	const (
+		legacy = "TY  - BOOK\nER  -TY  - JOUR\nER  -\nTY  - CONF\nER  -\nTY  - THES\nER  -"
+		want   = "TY  - BOOK\nER  -\nTY  - JOUR\nER  -\nTY  - CONF\nER  -\n\nTY  - THES\nER  -\n"
+	)
+	for _, tc := range []struct {
+		name, suffix, data string
+		recovers           bool
+	}{
+		{"staged", ".partial", legacy, true},
+		{"data already published", "", legacy, true},
+		{"other records", ".partial", "TY  - BOOK\nER  -TY  - GONE\nER  -\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "library.ris")
+			lf, err := buildExportLockfile("library", "ris", items)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lf.SchemaVersion = 2
+			if err := stageSnapshotManifest(output, lf); err != nil {
+				t.Fatal(err)
+			}
+			var companion strings.Builder
+			for _, item := range items {
+				companion.Write(item)
+				companion.WriteByte('\n')
+			}
+			for path, content := range map[string]string{
+				output + tc.suffix: tc.data,
+				snapshotCheckpointPath(output) + ".items.jsonl": companion.String(),
+			} {
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = runSnapshotFormat(output, "ris", true)
+			if !tc.recovers {
+				if ExitCode(err) != 9 {
+					t.Fatalf("recovery of other records: %v, want exit 9", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("recovery: %v", err)
+			}
+			if got, err := os.ReadFile(output); err != nil || string(got) != want {
+				t.Fatalf("published RIS = %q, %v; want %q", got, err, want)
+			}
+			if _, err := os.Stat(snapshotManifestPath(output)); err != nil {
+				t.Fatalf("manifest was not published: %v", err)
+			}
+		})
+	}
+}
+
 // The data file and the manifest are one generation. A run that dies between
 // the two renames leaves new data beside the old manifest; --resume must finish
 // publishing the staged manifest without refetching, and a run without
