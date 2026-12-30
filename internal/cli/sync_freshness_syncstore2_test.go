@@ -25,9 +25,10 @@ func TestSyncCriticalResourceFailureIsIncomplete(t *testing.T) {
 		t.Run(resource, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				failedPath := "/users/0/items"
-				if resource == "items-trash" {
+				switch resource {
+				case "items-trash":
 					failedPath += "/trash"
-				} else if resource == "items-top" {
+				case "items-top":
 					failedPath += "/top"
 				}
 				if r.URL.Path == failedPath {

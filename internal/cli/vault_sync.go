@@ -638,7 +638,7 @@ func syncDirectory(dir string) error {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
-	d, err := os.Open(dir)
+	d, err := os.Open(dir) //nolint:gosec // G703: the directory of a file this process just wrote.
 	if err != nil {
 		return err
 	}

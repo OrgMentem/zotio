@@ -1054,6 +1054,13 @@ func (f *importApplySessionFake) newSessionParent(title, url string) importApply
 	return parent
 }
 
+// waitAborted orders the writes of a handler that aborted its response before
+// the test's reads: no response does that for them.
+func (f *importApplySessionFake) waitAborted() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+}
+
 func startImportApplySessionFake(t *testing.T, failTitle string, md5ByTitle map[string]string) *importApplySessionFake {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:23119")

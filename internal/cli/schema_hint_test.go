@@ -34,6 +34,10 @@ func TestListNarrowHintNamesOnlyAcceptedFlags(t *testing.T) {
 			fmt.Fprint(w, "["+strings.Join(annotations, ",")+"]")
 			return
 		}
+		if r.URL.Path == "/users/0/items/trash" {
+			fmt.Fprint(w, strings.ReplaceAll("["+strings.Join(rows, ",")+"]", `{"field":`, `{"key":`))
+			return
+		}
 		if r.URL.Path == "/users/0/collections/ABCD2345" {
 			fmt.Fprint(w, `{"key":"ABCD2345","data":{"name":"Test"}}`)
 			return

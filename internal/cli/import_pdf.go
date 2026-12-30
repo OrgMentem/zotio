@@ -430,7 +430,7 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 					result := importPDFResult{File: path, Session: sessionID, Status: "recognition_unknown", ImportedAfter: importedAfter.Format(time.RFC3339)}
 					return importPDFCommittedConflict(result, resolveKeys, opts, err, errors.Is(err, connector.ErrCommitted))
 				}
-				_ = os.Remove(pendingPath)
+				_ = os.Remove(pendingPath) //nolint:gosec // G703: the path is a content hash under the state directory.
 				return "failed", nil, err
 			}
 			result := importPDFResult{File: path, Session: sessionID, Status: "standalone", CanRecognize: canRecognize,

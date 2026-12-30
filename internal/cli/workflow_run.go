@@ -1422,7 +1422,7 @@ func workflowRunCheckpointExists(path string) (bool, error) {
 }
 
 func readWorkflowRunCheckpoint(path string) (workflowRunCheckpoint, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G703: the checkpoint path is the user's own.
 	if err != nil {
 		return workflowRunCheckpoint{}, fmt.Errorf("read workflow checkpoint %q: %w", path, err)
 	}

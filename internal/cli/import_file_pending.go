@@ -54,7 +54,7 @@ func importFilePendingPathIn(dir string, content []byte, format string) (path, i
 
 // readImportFilePending returns the unreconciled record at path, or nil.
 func readImportFilePending(path string) (*importFilePending, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) //nolint:gosec // G703: the path is a content hash under the state directory.
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -90,7 +90,7 @@ func newImportFilePending(session, identity, format string, records int, target 
 // call still leaves the guard; that is the deliberate fail-closed state, since
 // the connector cannot report whether a session committed.
 func retireImportIntent(path string) error {
-	if err := os.Remove(path); err != nil {
+	if err := os.Remove(path); err != nil { //nolint:gosec // G703: the path is a content hash under the state directory.
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -113,7 +113,7 @@ func importIntentsExist() bool {
 	}
 	defer f.Close()
 	_, err = f.Readdirnames(1)
-	return err != io.EOF
+	return !errors.Is(err, io.EOF)
 }
 
 // refuseUnconfirmedPDFImport refuses a stored create for a PDF that import pdf

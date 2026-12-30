@@ -155,7 +155,7 @@ func TestSearchCommandLiveFiltersEmptyResults(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{}, {"key":"ITEM1","version":1,"data":{"title":"Paper One","itemType":"journalArticle"}}, {"document":{"slug":"wrapped-paper"}}]}`))
+		_, _ = w.Write([]byte(`[{}, {"key":"ITEM1","version":1,"data":{"title":"Paper One","itemType":"journalArticle"}}, {"document":{"slug":"wrapped-paper"}}]`))
 	}))
 	defer server.Close()
 

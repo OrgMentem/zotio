@@ -46,6 +46,7 @@ func TestImportReconcile(t *testing.T) {
 			args := []string{"--attach-mode", "stored", writeImportApplyTestManifest(t, m)}
 			if scenario != "missing record" {
 				_, _, err := runImportApplyTestCmdWithFlags(t, flags, args)
+				fake.waitAborted()
 				if (err != nil) != fake.loseAttachmentResponse || len(intent) == 0 {
 					t.Fatalf("initial import: %v, intent=%s", err, intent)
 				}
@@ -91,6 +92,7 @@ func TestImportReconcile(t *testing.T) {
 			case "same parent twice":
 				m.Entries = append(m.Entries, m.Entries[0])
 			}
+			fake.waitAborted()
 			saves, children := fake.saveItems, len(fake.created)
 			flags.yes, flags.agent = false, true
 			out, err := runSemanticsCmd(RootCmd(), "", "import", "reconcile", writeImportApplyTestManifest(t, m), "--agent", "--config", flags.configPath)
