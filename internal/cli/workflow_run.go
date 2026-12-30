@@ -31,12 +31,18 @@ const (
 	workflowRunOutputLimit             = 64 * 1024
 	workflowRunModePreview             = "preview"
 	workflowRunModeApply               = "apply"
-	workflowRunCheckpointSchemaVersion = 6
+	workflowRunCheckpointSchemaVersion = 7
+	// Version 6 checkpoints do not say that the base URL alone named the group:
+	// their steps with a --config of their own did not inherit it. An older
+	// zotio refuses version 7, because it would send those steps to the group.
 	// Version 5 checkpoints do not record the inherited --config: their steps
 	// used the default configuration.
 	// Version 4 checkpoints record the approved group but not the library;
 	// they are still resumed for the personal library.
 	workflowRunGroupCheckpointVersion = 4
+	// workflowRunScopeCheckpointVersion is the first that always records the
+	// group of a group run, also of one that only the base URL named.
+	workflowRunScopeCheckpointVersion = 7
 	// Older incomplete checkpoints lack an approved group and trigger owner.
 	// Still read their completion records so tail and watch can acknowledge them.
 	workflowRunOldestCompletionVersion = 2
@@ -117,7 +123,10 @@ type workflowRunInvocation struct {
 	Agent            bool
 	NoInput          bool
 	Group            string
-	Config           string // --config path the steps inherit
+	// GroupFromBase says that no selector chose Group: the base URL of Config
+	// names it. A step with its own --config then does not inherit it.
+	GroupFromBase bool
+	Config        string // --config path the steps inherit
 	// MaxChanges caps every mutation of the run; nil leaves each step to its
 	// own --max-changes and the default cap.
 	MaxChanges   *int
@@ -219,6 +228,7 @@ A key the runner does not know is refused with exit 2 before any step runs.
 				Agent:            flags.agent,
 				NoInput:          flags.noInput,
 				Group:            flags.group,
+				GroupFromBase:    flags.groupFromBase,
 				Config:           flags.configPath,
 				MaxChanges:       workflowRunMaxChanges(flags),
 				VarOverrides:     varOverrides,
@@ -287,6 +297,7 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 		Vars:             resolvedVars,
 		Trigger:          trigger,
 		Group:            inv.Group,
+		GroupFromBase:    inv.GroupFromBase,
 		Config:           configPath,
 		MaxChanges:       inv.MaxChanges,
 		AllowDestructive: inv.AllowDestructive,
@@ -321,6 +332,7 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 			Vars:          cloneWorkflowRunVars(resolvedVars),
 			Trigger:       trigger,
 			Group:         inv.Group,
+			GroupFromBase: inv.GroupFromBase,
 			Config:        configPath,
 			Library:       library,
 			OwnerKind:     inv.OwnerKind,
@@ -357,7 +369,7 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 			}
 			// A step can name its own --group or --config; its account can
 			// have changed since it ran, and its output is reused as is.
-			stepWarnings, err := requireWorkflowRunStepTargets(checkpointPath, completed, spec.Steps, inv.Group)
+			stepWarnings, err := requireWorkflowRunStepTargets(checkpointPath, completed, spec.Steps, workflowRunExecution{Group: checkpoint.Group, GroupFromBase: checkpoint.GroupFromBase})
 			if err != nil {
 				return workflowRunReport{}, err
 			}
@@ -438,6 +450,7 @@ func runWorkflowRunFile(ctx context.Context, specPath string, inv workflowRunInv
 			CheckpointPath:   checkpointPath,
 			Trigger:          trigger,
 			Group:            checkpoint.Group,
+			GroupFromBase:    checkpoint.GroupFromBase,
 			Config:           configPath,
 			MaxChanges:       inv.MaxChanges,
 		}
@@ -911,6 +924,9 @@ type workflowRunCheckpoint struct {
 	SpecSHA256    string            `json:"spec_sha256"`
 	Vars          map[string]string `json:"vars,omitempty"`
 	Group         string            `json:"group"`
+	// GroupFromBase is workflowRunInvocation.GroupFromBase. A resume keeps it,
+	// so the remaining steps reach the libraries the run was approved for.
+	GroupFromBase bool `json:"group_from_base,omitempty"`
 	// Config is the absolute --config path the steps inherited; empty for the
 	// default configuration.
 	Config string `json:"config,omitempty"`
@@ -1169,6 +1185,20 @@ func workflowRunStepFlagValue(args []string, flag string) string {
 	return value
 }
 
+// workflowRunStepSetsConfig reports whether a step chooses its own
+// configuration, also with an empty --config=. The command parses the
+// arguments in a tree of its own, because only its flag definitions tell
+// --config from the value of another flag. Arguments it cannot parse choose
+// nothing: the step fails on them.
+func workflowRunStepSetsConfig(newRoot func() *cobra.Command, args []string) bool {
+	defer snapshotCLIGlobals()()
+	command, rest, err := newRoot().Find(args)
+	if err != nil || command.ParseFlags(rest) != nil {
+		return false
+	}
+	return command.Flags().Changed("config")
+}
+
 // workflowRunStepProfileGroup returns the group stored in the profile a step
 // names with --profile. An unknown profile is left to the step to report.
 func workflowRunStepProfileGroup(args []string) (string, error) {
@@ -1209,10 +1239,11 @@ func workflowRunStepTargetFor(args []string) *workflowRunStepTarget {
 // step whose output it reuses recorded a library its selectors now prove to be
 // another. A library zotio cannot derive again offline is used as recorded,
 // with a warning.
-func requireWorkflowRunStepTargets(path string, completed []workflowRunCheckpointStep, steps []workflowRunStepSpec, inherited string) ([]string, error) {
+func requireWorkflowRunStepTargets(path string, completed []workflowRunCheckpointStep, steps []workflowRunStepSpec, run workflowRunExecution) ([]string, error) {
 	var warnings []string
 	for _, step := range completed {
-		if err := requireWorkflowRunStepProfileGroup(path, step, steps[step.Index-1].Args, inherited); err != nil {
+		args := steps[step.Index-1].Args
+		if err := requireWorkflowRunStepProfileGroup(path, step, args, run.inheritedGroup(RootCmd, args)); err != nil {
 			return nil, err
 		}
 		if step.Target == nil || step.Target.Library == "" || step.Status == "failed" || step.Status == "blocked" {
@@ -1243,6 +1274,9 @@ func requireWorkflowRunStepProfileGroup(path string, step workflowRunCheckpointS
 	ran, name := canonicalGroupID(inherited), ""
 	if step.Target != nil {
 		ran, name = step.Target.Group, step.Target.Profile
+		if inherits := canonicalGroupID(inherited); ran == "" && inherits != "" && step.Target.Library == "groups/"+inherits {
+			ran = inherits // An earlier version left the base URL to name it.
+		}
 	} else if workflowRunStepFlagValue(args, "--group") == "" {
 		name = workflowRunStepFlagValue(args, "--profile")
 	}
@@ -1274,8 +1308,20 @@ type workflowRunExecution struct {
 	CheckpointPath   string
 	Trigger          *workflowRunTrigger
 	Group            string
+	GroupFromBase    bool
 	Config           string
 	MaxChanges       *int
+}
+
+// inheritedGroup is the group a step with these arguments gets from the run. A
+// group that only the run's base URL names belongs to the run's configuration:
+// steps are pinned to it, so a later change of that URL cannot split a run, but
+// a step with its own --config reaches the library of that configuration.
+func (e workflowRunExecution) inheritedGroup(newRoot func() *cobra.Command, args []string) string {
+	if e.GroupFromBase && workflowRunStepSetsConfig(newRoot, args) {
+		return ""
+	}
+	return e.Group
 }
 
 // workflowRunMaxChanges is the --max-changes value a workflow invocation sets,
@@ -1359,7 +1405,10 @@ func requireWorkflowRunCheckpointLibrary(path string, checkpoint workflowRunChec
 // (the returned warning says so), while an unfinished one may be another
 // library's run and is not resumed beside. A missing shared file is no
 // checkpoint; one that cannot be read is refused (exit 9) rather than taken
-// as absent.
+// as absent. A run that reached the group through the base URL used the shared
+// file too, and records the group as its library. Before version 7 it could
+// also record neither (a base URL such as /groups/0222), like a personal run on
+// the desktop base: such a checkpoint stops a group run until it is settled.
 func migrateLegacyGroupWorkflowRunCheckpoint(specPath, group string) (string, error) {
 	if group == "" {
 		return "", nil
@@ -1372,7 +1421,7 @@ func migrateLegacyGroupWorkflowRunCheckpoint(specPath, group string) (string, er
 	if err != nil {
 		return "", unreadableWorkflowRunCheckpointErr(path, err)
 	}
-	if checkpoint.Library != "" {
+	if checkpoint.Library != "" && checkpoint.Library != "groups/"+group {
 		return "", nil
 	}
 	warning := ""
@@ -1381,6 +1430,8 @@ func migrateLegacyGroupWorkflowRunCheckpoint(specPath, group string) (string, er
 		return "", fmt.Errorf("workflow checkpoint %q is from an earlier zotio version and records no group, so it may be this group's unfinished run; either resume it with that earlier zotio version and --group %s, or reconcile the writes of its completed steps by hand, or delete %q (after reconciling, or if its run finished) and run the workflow again", path, group, path)
 	case checkpoint.SchemaVersion < workflowRunGroupCheckpointVersion:
 		warning = fmt.Sprintf("workflow checkpoint %q is from an earlier zotio version and records no group; its completed run is taken as this group's", path)
+	case checkpoint.Group == "" && checkpoint.Library == "" && checkpoint.SchemaVersion < workflowRunScopeCheckpointVersion:
+		return "", preconditionErr(fmt.Errorf("workflow checkpoint %q is from an earlier zotio version and records no library, so it may be a run of group %s; if it is a run of the personal library, finish it there first (workflow run with the personal base URL, no group, and --yes --resume); otherwise reconcile the writes of its completed steps by hand and delete it; then run the workflow again", path, group))
 	case canonicalGroupID(checkpoint.Group) != group:
 		return "", nil
 	}
@@ -1438,6 +1489,12 @@ func readWorkflowRunCheckpoint(path string) (workflowRunCheckpoint, error) {
 	var checkpoint workflowRunCheckpoint
 	if err := json.Unmarshal(data, &checkpoint); err != nil {
 		return workflowRunCheckpoint{}, fmt.Errorf("parse workflow checkpoint %q: %w", path, err)
+	}
+	if group, ok := strings.CutPrefix(checkpoint.Library, "groups/"); ok && checkpoint.Group == "" {
+		// An earlier version recorded only the library of a run whose group
+		// the base URL named.
+		checkpoint.Group, checkpoint.GroupFromBase = group, true
+		checkpoint.SchemaVersion = workflowRunCheckpointSchemaVersion
 	}
 	return checkpoint, nil
 }
@@ -1750,7 +1807,7 @@ func executeWorkflowRunSpecWithRootFactory(ctx context.Context, spec workflowRun
 				continue
 			}
 			if group == "" {
-				group = execution.Group
+				group = execution.inheritedGroup(newRoot, args)
 			}
 			if workflowRunStepFlagValue(args, "--group") == "" {
 				profile = workflowRunStepFlagValue(args, "--profile")

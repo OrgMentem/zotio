@@ -131,6 +131,9 @@ releases feed at most once a day.`,
 				redactedBaseURL = cliutil.RedactURL(cfg.BaseURL)
 				report["config_path"] = cfg.Path
 				report["base_url"] = redactedBaseURL
+				if flags.libraryScopeErr != nil {
+					report["config"] = fmt.Sprintf("error: %s", flags.libraryScopeErr)
+				}
 			}
 
 			// Check auth. Zotero's local desktop API (localhost:23119) does not
@@ -318,14 +321,27 @@ releases feed at most once a day.`,
 			if err := cmd.Context().Err(); err != nil {
 				return err
 			}
-			cacheReport := collectCacheReport(cmd.Context(), "")
+			var cacheReport map[string]any
+			if flags.libraryScopeErr != nil {
+				// No library, so no mirror: the personal one would be a guess.
+				cacheReport = map[string]any{"status": "unknown", "hint": "Correct the configuration first; it names no library whose cache can be checked."}
+			} else {
+				cacheReport = collectCacheReport(cmd.Context(), "")
+			}
+			if flags.groupFromBase {
+				if notice := legacyGroupMirrorNotice(flags.group); notice != "" {
+					cacheReport["hint"] = notice
+				}
+			}
 			report["cache"] = cacheReport
 			report["updates"] = collectUpdateReport(cmd.Context(), cfg)
 
 			report["version"] = version
 			// surface which library this invocation targets so
 			// "which library am I on" is answerable; db_path already reflects it.
-			if gid := activeGroupIDLocked(); gid != "" {
+			if gid := activeGroupIDLocked(); flags.libraryScopeErr != nil {
+				report["library"] = "unknown"
+			} else if gid != "" {
 				report["library"] = "group:" + gid
 			} else {
 				report["library"] = "personal"

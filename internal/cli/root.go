@@ -74,8 +74,17 @@ type rootFlags struct {
 	freshnessMeta  any
 	// numeric group ID selected via --group ("" = personal). Under --group all
 	// the fan-out wrapper owns this field: it holds the library currently being
-	// executed, never the "all" sentinel.
+	// executed, never the "all" sentinel. When no selector names a group, it is
+	// the one the base URL names.
 	group string
+	// groupFlag is the --group value from the command line or a profile. Each
+	// run sets group from it, so a group the run derived is never read back.
+	groupFlag string
+	// groupFromBase says that group comes from the base URL alone.
+	groupFromBase bool
+	// libraryScopeErr says why the base URL names no usable library, for a
+	// command that runs without one.
+	libraryScopeErr error
 	// groupFanout records that --group named every library rather than one.
 	// The sentinel is kept here instead of in group so that newClient and
 	// defaultDBPath, which read group directly, can never see a value that is
@@ -566,7 +575,7 @@ See README.md or the bundled SKILL.md for recipes.`,
 	rootCmd.PersistentFlags().Float64Var(&flags.rateLimit, "rate-limit", 0, "Max requests per second (0 to disable)")
 	// operate on a group library instead of the personal one, or on every
 	// accessible library at once for reads and diagnostics.
-	rootCmd.PersistentFlags().StringVar(&flags.group, "group", "", "Operate on a Zotero group library by numeric group ID, or 'all' to fan one read/diagnostic out across the personal library and every accessible group (default: personal library)")
+	rootCmd.PersistentFlags().StringVar(&flags.groupFlag, "group", "", "Operate on a Zotero group library by numeric group ID, or 'all' to fan one read/diagnostic out across the personal library and every accessible group (default: the library in the base URL)")
 	// route item creates through the desktop connector when local.
 	rootCmd.PersistentFlags().StringVar(&flags.via, "via", "auto", "Write route: auto (creates use the connector when local+reachable, edits use the Web API), connector (creates through the desktop), web (api.zotero.org), or local (edits and items create through the Zotero 10 local API; run 'zotio auth local' once)")
 	rootCmd.PersistentFlags().StringVar(&flags.connectorTarget, "connector-target", "", "Desktop connector save target ID (for example C78); overrides --collection target mapping")
@@ -619,6 +628,7 @@ See README.md or the bundled SKILL.md for recipes.`,
 		if err := validateCommandUsage(cmd, args); err != nil {
 			return err
 		}
+		flags.group, flags.groupFromBase, flags.libraryScopeErr = flags.groupFlag, false, nil
 		if !cmd.Flags().Changed("group") {
 			if v := strings.TrimSpace(os.Getenv("ZOTERO_GROUP")); v != "" {
 				flags.group = v
@@ -728,6 +738,10 @@ See README.md or the bundled SKILL.md for recipes.`,
 			flags.group = ""
 		case flags.group != "" && !isAllDigits(flags.group):
 			return usageErr(fmt.Errorf("invalid --group value %q: expected a numeric Zotero group ID or 'all'", flags.group))
+		case flags.group == "":
+			if err := flags.adoptBaseURLGroup(cmd); err != nil {
+				return err
+			}
 		}
 		setActiveGroupID(flags.group)
 		switch flags.dataSource {

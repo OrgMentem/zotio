@@ -147,6 +147,9 @@ preprint-check fix.`,
 				if owedPath, pathErr = watchWorkflowOwedPath(workflowPath); pathErr != nil {
 					return pathErr
 				}
+				if err := refuseLegacyGroupWatch(cmd, flags, workflowPath, owedPath); err != nil {
+					return err
+				}
 			}
 			// cycle runs under the installation writer lock. It sets synced when
 			// its sync succeeded, which makes the health step due.
@@ -254,6 +257,8 @@ preprint-check fix.`,
 							AllowDestructive: flags.allowDestructive,
 							Agent:            flags.agent,
 							NoInput:          flags.noInput,
+							Group:            flags.group,
+							GroupFromBase:    flags.groupFromBase,
 							Config:           flags.configPath,
 							MaxChanges:       workflowRunMaxChanges(flags),
 							RunID:            runID,
@@ -448,9 +453,6 @@ func acknowledgeWatchWorkflowRun(cmd *cobra.Command, flags *rootFlags, specPath,
 func runTriggeredWorkflowE(ctx context.Context, cmd *cobra.Command, source, specPath string, inv workflowRunInvocation) error {
 	if inv.RunID != "" {
 		inv.OwnerKind = source
-	}
-	if group := cmd.Flags().Lookup("group"); group != nil {
-		inv.Group = group.Value.String()
 	}
 	report, err := runWorkflowRunFile(ctx, specPath, inv)
 	mode := report.Mode

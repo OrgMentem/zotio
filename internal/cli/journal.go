@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -52,7 +53,6 @@ var journalWriteTargets sync.Map // run ID -> *journalWriteTarget
 type journalUndoScopeKey struct{}
 
 type journalUndoScope struct {
-	dir      string
 	reserved bool
 }
 
@@ -244,13 +244,6 @@ func journalCreatedChild(kind string, reason any) string {
 	return ""
 }
 
-func (t *journalWriteTarget) journalDir() (string, error) {
-	if t != nil && t.undo != nil {
-		return t.undo.dir, nil
-	}
-	return journalDir()
-}
-
 // journalDir is the per-install directory holding the append-only run journal,
 // alongside the synced store.
 func journalDir() (string, error) {
@@ -272,6 +265,30 @@ func journalDirFor(gid string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(filepath.Dir(dbPath), name), nil
+}
+
+// groupJournalDirs lists the existing journals of a group, one per spelling of
+// its ID (222, 0222).
+func groupJournalDirs(group string) ([]string, error) {
+	id := canonicalGroupID(group)
+	if id == "" || demoActive() {
+		return nil, nil
+	}
+	own, err := journalDirFor(group)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(filepath.Dir(own))
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, entry := range entries {
+		if spelled, ok := strings.CutPrefix(entry.Name(), "journal-group-"); ok && isAllDigits(spelled) && canonicalGroupID(spelled) == id {
+			dirs = append(dirs, filepath.Join(filepath.Dir(own), entry.Name()))
+		}
+	}
+	return dirs, nil
 }
 
 func currentJournalLibrary() string {
@@ -345,6 +362,157 @@ func preferredJournalLookupErr(first, second error) error {
 	return first
 }
 
+// journalPersonalInspection says how to read a run of the personal journal
+// while the base URL names a group.
+const journalPersonalInspection = "to inspect it, set ZOTERO_BASE_URL to http://localhost:23119/api/users/0, select no group, and run 'zotio journal show %s' (it reads only the local journal); then check its items in Zotero and reverse the changes there by hand"
+
+// journalUnknownLibraryErr refuses a run of the personal journal that records
+// no library: matching keys in the group would not prove that it wrote there.
+func journalUnknownLibraryErr(runID, group string) error {
+	return usageErr(fmt.Errorf("journal library mismatch for run %s: it is in the personal (user) journal and records no library, so zotio cannot tell whether it wrote to group %s; "+journalPersonalInspection, runID, group, runID))
+}
+
+// journalEntryForGroup returns what a group may see of a run of the personal
+// journal: the run, or only the operations of a mixed run that provably wrote
+// to the group. Undo reads the whole run instead.
+func journalEntryForGroup(entry mutation.JournalEntry, group string) (mutation.JournalEntry, bool) {
+	if !journalEntryInGroup(entry, group) {
+		return mutation.JournalEntry{}, false
+	}
+	if !entry.LibraryIdentityMixed {
+		return entry, true
+	}
+	ops := make([]mutation.JournalOp, 0, len(entry.Ops))
+	var summary mutation.ResultSummary
+	for _, op := range entry.Ops {
+		if journalIdentityGroup(op.LibraryIdentity) != canonicalGroupID(group) {
+			continue
+		}
+		ops = append(ops, op)
+		summary.Attempted++
+		switch op.Status {
+		case "applied":
+			summary.Applied++
+		case "conflict":
+			summary.Conflicts++
+		case "failed":
+			summary.Failed++
+		}
+	}
+	entry.Ops, entry.Summary = ops, summary
+	return entry, true
+}
+
+// readJournalEntryForShow finds a run of the active library. A group also
+// finds its runs in the personal journal (see journalEntryForGroup), and in the
+// journals of other spellings of its ID, where undo looks for earlier undos.
+func readJournalEntryForShow(runID string) (mutation.JournalEntry, error) {
+	entry, dir, err := readJournalEntryForUndo(runID)
+	if err != nil {
+		aliases, dirsErr := groupJournalDirs(activeGroupIDLocked())
+		if dirsErr != nil {
+			return entry, err
+		}
+		for _, alias := range aliases {
+			found, aliasErr := mutation.ReadEntry(alias, runID)
+			if aliasErr == nil {
+				return normalizeJournalEntry(found), nil
+			}
+			err = preferredJournalLookupErr(err, aliasErr)
+		}
+		return entry, err
+	}
+	own, err := journalDir()
+	if err != nil {
+		return entry, err
+	}
+	if dir == own {
+		return entry, nil
+	}
+	group := activeGroupIDLocked()
+	if visible, ok := journalEntryForGroup(entry, group); ok {
+		return visible, nil
+	}
+	if journalEntryLibraryUnknown(entry) {
+		return mutation.JournalEntry{}, journalUnknownLibraryErr(runID, group)
+	}
+	return mutation.JournalEntry{}, &mutation.JournalEntryNotFoundError{RunID: runID}
+}
+
+// listJournalEntries lists the runs of the active library, newest first. For a
+// group it adds the group's runs from the personal journal. unknown holds the
+// runs there that may be the group's but do not say so. incomplete reports a
+// journal that could not be read whole.
+func listJournalEntries(flags *rootFlags) (entries, unknown []mutation.JournalEntry, incomplete, err error) {
+	dir, err := journalDir()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	entries, err = mutation.ListEntries(dir)
+	var torn *mutation.IncompleteJournalError
+	if err != nil && !errors.As(err, &torn) {
+		return nil, nil, nil, fmt.Errorf("reading journal: %w", err)
+	}
+	incomplete = err
+	group := activeGroupIDLocked()
+	personalDir, err := journalDirFor("")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if group == "" || personalDir == dir {
+		return entries, nil, incomplete, nil
+	}
+	personal, err := mutation.ListEntries(personalDir)
+	if err != nil {
+		incomplete = errors.Join(incomplete, fmt.Errorf("the personal journal, which can hold earlier runs of this group: %w", err))
+	}
+	named := flags.baseURLNamesGroup(group)
+	undone := make(map[string]bool)
+	for _, entry := range personal {
+		if entry.Undoes != "" {
+			undone[entry.Undoes] = true
+		}
+	}
+	merged := make([]mutation.JournalEntry, 0, len(entries))
+	for _, entry := range personal {
+		if visible, ok := journalEntryForGroup(entry, group); ok {
+			for len(entries) > 0 && !entries[0].Timestamp.Before(entry.Timestamp) {
+				merged, entries = append(merged, entries[0]), entries[1:]
+			}
+			merged = append(merged, visible)
+		} else if named && entry.Undoes == "" && !undone[entry.RunID] && journalEntryLibraryUnknown(entry) {
+			unknown = append(unknown, entry)
+		}
+	}
+	return append(merged, entries...), unknown, incomplete, nil
+}
+
+// journalUnknownRunsNotice names earlier runs that a group's list leaves out
+// because they record no library, or returns "" when there are none.
+func journalUnknownRunsNotice(entries []mutation.JournalEntry, group string) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	const shown = 5
+	ids := make([]string, 0, shown)
+	for _, entry := range entries[:min(len(entries), shown)] {
+		ids = append(ids, entry.RunID)
+	}
+	more := ""
+	if len(entries) > shown {
+		more = fmt.Sprintf(" and %d older", len(entries)-shown)
+	}
+	return fmt.Sprintf("the personal journal holds %d earlier run(s) that record no library and can belong to group %s: %s%s. Show and undo refuse them for the group; "+journalPersonalInspection,
+		len(entries), group, strings.Join(ids, ", "), more, "<run-id>")
+}
+
+func filterJournalWorkflow(entries []mutation.JournalEntry, workflowRunID string) []mutation.JournalEntry {
+	if workflowRunID == "" {
+		return entries
+	}
+	return slices.DeleteFunc(entries, func(entry mutation.JournalEntry) bool { return entry.WorkflowRunID != workflowRunID })
+}
+
 func readJournalEntryForUndo(runID string) (mutation.JournalEntry, string, error) {
 	dir, err := journalDir()
 	if err != nil {
@@ -368,11 +536,73 @@ func readJournalEntryForUndo(runID string) (mutation.JournalEntry, string, error
 	return mutation.JournalEntry{}, "", preferredJournalLookupErr(groupErr, legacyErr)
 }
 
+// journalEntryInGroup reports whether a run provably wrote to group. Earlier
+// versions recorded a run that reached a group through the base URL as "user",
+// in the personal journal; its write identities still name the group. A mixed
+// run counts when any of its operations does: undo checks each one it reverses.
+func journalEntryInGroup(entry mutation.JournalEntry, group string) bool {
+	group = canonicalGroupID(group)
+	if group == "" {
+		return false
+	}
+	if id, ok := strings.CutPrefix(entry.Library, "group:"); ok {
+		return canonicalGroupID(id) == group
+	}
+	if entry.LibraryIdentity != "" {
+		return journalIdentityGroup(entry.LibraryIdentity) == group
+	}
+	if !entry.LibraryIdentityMixed {
+		return false
+	}
+	for _, op := range entry.Ops {
+		if journalIdentityGroup(op.LibraryIdentity) == group {
+			return true
+		}
+	}
+	return false
+}
+
+// journalIdentityGroup is the canonical group a write identity names:
+// groups/<id>, or local:<server>/groups/<id> for a write through the desktop.
+func journalIdentityGroup(identity string) string {
+	parts := strings.Split(identity, "/")
+	if len(parts) < 2 || parts[len(parts)-2] != "groups" {
+		return ""
+	}
+	return canonicalGroupID(parts[len(parts)-1])
+}
+
+// journalEntryLibraryUnknown reports whether nothing in a run of the personal
+// journal says which library it reached. A connector save has no identity
+// either, but it only reaches the personal library.
+func journalEntryLibraryUnknown(entry mutation.JournalEntry) bool {
+	if normalizedJournalLibrary(entry.Library) != "user" || entry.LibraryIdentity != "" || entry.LibraryIdentityMixed {
+		return false
+	}
+	for _, op := range entry.Ops {
+		if op.LibraryIdentity != "" || op.Connector {
+			return false
+		}
+	}
+	return true
+}
+
+// ensureJournalLibraryMatches refuses an undo of a run of another library. A
+// group accepts a run of the personal journal only when its recorded identity
+// names the group. The current base URL proves nothing about an earlier run.
 func ensureJournalLibraryMatches(entry mutation.JournalEntry) error {
 	entryLibrary := normalizedJournalLibrary(entry.Library)
 	currentLibrary := currentJournalLibrary()
 	if entryLibrary == currentLibrary {
 		return nil
+	}
+	if group := activeGroupIDLocked(); group != "" {
+		if journalEntryInGroup(entry, group) {
+			return nil
+		}
+		if journalEntryLibraryUnknown(entry) {
+			return journalUnknownLibraryErr(entry.RunID, group)
+		}
 	}
 	return fmt.Errorf("journal library mismatch for run %s: entry belongs to %s, current scope is %s", entry.RunID, humanJournalLibrary(entryLibrary), humanJournalLibrary(currentLibrary))
 }
@@ -406,7 +636,10 @@ func journalUndoWriteClient(flags *rootFlags, entry mutation.JournalEntry) (*cli
 	return c, nil
 }
 
-func journalUndoMixedClient(flags *rootFlags, entry mutation.JournalEntry, inverse []mutation.Op) (*client.Client, error) {
+// journalUndoMixedClient requires every reversed operation to have written to
+// the current target. hideOthers counts the operations that did not instead of
+// naming them.
+func journalUndoMixedClient(flags *rootFlags, entry mutation.JournalEntry, inverse []mutation.Op, hideOthers bool) (*client.Client, error) {
 	identities := make(map[string]string, len(entry.Ops))
 	for _, op := range entry.Ops {
 		identities[op.ID] = op.LibraryIdentity
@@ -417,6 +650,9 @@ func journalUndoMixedClient(flags *rootFlags, entry mutation.JournalEntry, inver
 		if identities[id] == "" {
 			missing = append(missing, id)
 		}
+	}
+	if len(missing) > 0 && hideOthers {
+		return nil, preconditionErr(fmt.Errorf("run %s has mixed library evidence: %d operation(s) record no library, so none is undone", entry.RunID, len(missing)))
 	}
 	if len(missing) > 0 {
 		return nil, preconditionErr(fmt.Errorf("run %s has mixed library evidence; operations without a verified library: %s", entry.RunID, strings.Join(missing, ", ")))
@@ -438,6 +674,9 @@ func journalUndoMixedClient(flags *rootFlags, entry mutation.JournalEntry, inver
 		if target := identities[id]; target != current {
 			different = append(different, fmt.Sprintf("%s (%s)", id, target))
 		}
+	}
+	if len(different) > 0 && hideOthers {
+		return nil, preconditionErr(fmt.Errorf("run %s has mixed library evidence: %d operation(s) wrote to a library other than %s, so none is undone", entry.RunID, len(different), current))
 	}
 	if len(different) > 0 {
 		return nil, preconditionErr(fmt.Errorf("run %s has mixed library evidence; these operations do not match %s: %s", entry.RunID, current, strings.Join(different, ", ")))
@@ -490,7 +729,7 @@ func recordMutationJournal(env *mutation.Envelope) error {
 	entry.WorkflowRunID = activeWorkflowRunID
 	entry.Library = currentJournalLibrary()
 	target.stamp(&entry)
-	dir, err := target.journalDir()
+	dir, err := journalDir()
 	if err != nil {
 		return err
 	}
@@ -518,7 +757,7 @@ func recordMutationOutcome(runID, operation, mode string, op mutation.Op, item m
 	entry.Library = currentJournalLibrary()
 	target := recordedJournalTarget(entry.RunID)
 	target.stamp(&entry)
-	dir, err := target.journalDir()
+	dir, err := journalDir()
 	if err != nil {
 		return err
 	}
@@ -548,28 +787,16 @@ func newJournalListCmd(flags *rootFlags) *cobra.Command {
 			if err := validateLimitFlag("--limit", limit); err != nil {
 				return err
 			}
-			dir, err := journalDir()
+			entries, unknown, incomplete, err := listJournalEntries(flags)
 			if err != nil {
 				return err
-			}
-			entries, err := mutation.ListEntries(dir)
-			var incomplete *mutation.IncompleteJournalError
-			if err != nil && !errors.As(err, &incomplete) {
-				return fmt.Errorf("reading journal: %w", err)
 			}
 			normalizeJournalEntries(entries)
 			if entries == nil {
 				entries = make([]mutation.JournalEntry, 0)
 			}
-			if workflowRunID != "" {
-				filtered := entries[:0]
-				for _, entry := range entries {
-					if entry.WorkflowRunID == workflowRunID {
-						filtered = append(filtered, entry)
-					}
-				}
-				entries = filtered
-			}
+			entries = filterJournalWorkflow(entries, workflowRunID)
+			notice := journalUnknownRunsNotice(filterJournalWorkflow(unknown, workflowRunID), activeGroupIDLocked())
 			if limit > 0 && len(entries) > limit {
 				entries = entries[:limit]
 			}
@@ -587,6 +814,9 @@ func newJournalListCmd(flags *rootFlags) *cobra.Command {
 					return err
 				}
 				prov := DataProvenance{Source: "local", ResourceType: "journal"}
+				if notice != "" {
+					prov.MetaExtra = map[string]any{"warnings": []string{notice}}
+				}
 				wrapped, err := wrapWithProvenance(filtered, prov)
 				if err != nil {
 					return err
@@ -622,6 +852,9 @@ func newJournalListCmd(flags *rootFlags) *cobra.Command {
 					}
 					fmt.Fprintln(out)
 				}
+			}
+			if notice != "" && !flags.quiet {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", notice)
 			}
 			if incomplete != nil {
 				return degradedErr(fmt.Errorf("journal list is incomplete; some runs may be omitted: %w", incomplete))
@@ -660,15 +893,10 @@ func newJournalShowCmd(flags *rootFlags) *cobra.Command {
 		Args:        cobra.ExactArgs(1),
 		Annotations: map[string]string{"mcp:read-only": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dir, err := journalDir()
-			if err != nil {
-				return err
-			}
-			entry, err := mutation.ReadEntry(dir, args[0])
+			entry, err := readJournalEntryForShow(args[0])
 			if err != nil {
 				return journalEntryLookupErr(err)
 			}
-			entry = normalizeJournalEntry(entry)
 			if flags.asJSON {
 				data, err := json.Marshal(entry)
 				if err != nil {
@@ -794,6 +1022,29 @@ entry it lists.`,
 			if err := refuseRecordedUndo(dir, entry.RunID, !apply); err != nil {
 				return err
 			}
+			// The undo belongs to the active library's journal, also when the run
+			// is a group's in the personal one. Earlier versions recorded such an
+			// undo beside the run, and --group 0222 has its own journal beside
+			// --group 222, so any of them can hold one.
+			undoDir, err := journalDir()
+			if err != nil {
+				return err
+			}
+			groupDirs, err := groupJournalDirs(activeGroupIDLocked())
+			if err != nil {
+				return err
+			}
+			for _, other := range groupDirs {
+				if other == dir {
+					continue
+				}
+				if err := refuseRecordedUndo(other, entry.RunID, !apply); err != nil {
+					return err
+				}
+			}
+			// A group's undo of a run in the personal journal checks all of the
+			// run, but reports only the operations that are the group's.
+			hideOthers := dir != undoDir
 			var writeClient *client.Client
 			if entry.LibraryIdentity != "" {
 				writeClient, err = journalUndoWriteClient(flags, entry)
@@ -805,8 +1056,12 @@ entry it lists.`,
 				return err
 			}
 			inverse, refused := mutation.InverseOps(entry)
+			if hideOthers {
+				visible, _ := journalEntryForGroup(entry, activeGroupIDLocked())
+				_, refused = mutation.InverseOps(visible)
+			}
 			if entry.LibraryIdentityMixed {
-				writeClient, err = journalUndoMixedClient(flags, entry, inverse)
+				writeClient, err = journalUndoMixedClient(flags, entry, inverse, hideOthers)
 				if err != nil {
 					return err
 				}
@@ -854,11 +1109,11 @@ entry it lists.`,
 			}
 
 			undoRunID := mutation.NewRunID(time.Now())
-			scope := &journalUndoScope{dir: dir}
+			scope := &journalUndoScope{}
 			var reservationErr error
 			reserve := func() error {
 				if !scope.reserved && reservationErr == nil && mutationJournalRecorder != nil {
-					reservationErr = reserveJournalUndo(dir, undoRunID, entry.RunID, journalWriteClientIdentity(writeClient))
+					reservationErr = reserveJournalUndo(undoDir, undoRunID, entry.RunID, journalWriteClientIdentity(writeClient))
 					scope.reserved = reservationErr == nil
 				}
 				return reservationErr

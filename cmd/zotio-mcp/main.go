@@ -86,6 +86,9 @@ func main() {
 	} else {
 		fmt.Fprintln(os.Stderr, "Zotero MCP: personal library")
 	}
+	if notice := library.LegacyMirrorNotice(); notice != "" {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", notice)
+	}
 	if p := os.Getenv("ZOTERO_PROFILE"); p != "" {
 		fmt.Fprintf(os.Stderr, "Zotero MCP: profile %s\n", p)
 	}

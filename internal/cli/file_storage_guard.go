@@ -172,7 +172,8 @@ func baseURLLibraryPrefix(baseURL string) (kind, id string, ok bool) {
 	if err != nil {
 		return "", "", false
 	}
-	segments := strings.Split(u.Path, "/")
+	// Split before decoding: an escaped slash is part of its segment.
+	segments := strings.Split(u.EscapedPath(), "/")
 	// Trailing slashes are common in configured bases and are not significant.
 	for len(segments) > 0 && segments[len(segments)-1] == "" {
 		segments = segments[:len(segments)-1]
@@ -180,8 +181,11 @@ func baseURLLibraryPrefix(baseURL string) (kind, id string, ok bool) {
 	if len(segments) < 2 {
 		return "", "", false
 	}
-	kind = segments[len(segments)-2]
-	id = segments[len(segments)-1]
+	kind, kindErr := url.PathUnescape(segments[len(segments)-2])
+	id, idErr := url.PathUnescape(segments[len(segments)-1])
+	if kindErr != nil || idErr != nil {
+		return "", "", false
+	}
 	if kind != "users" && kind != "groups" {
 		return "", "", false
 	}
