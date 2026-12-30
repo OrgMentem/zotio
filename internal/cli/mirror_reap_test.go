@@ -282,18 +282,24 @@ func TestSyncRetiresTheDeletionMarkerOnceTheDeleteLands(t *testing.T) {
 	}
 	reapMirroredItem(db, "PURGED")
 
-	// Zotero has synced the delete down: a complete pass no longer lists it.
+	// Zotero has synced the delete down: both listings and a keyed check
+	// agree that the key is missing.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Total-Results", "1")
-		_, _ = w.Write([]byte(`[{"key":"SURVIVOR","version":1,"data":{"key":"SURVIVOR","itemType":"book","title":"Untouched"}}]`))
+		w.Header().Set("Total-Results", "0")
+		_, _ = w.Write([]byte(`[]`))
 	}))
 	defer server.Close()
-
+	obs := &syncFullObservation{}
+	ctx := context.WithValue(t.Context(), syncFullObservationContextKey{}, obs)
+	c := syncTestClient(server.URL)
 	for _, resource := range []string{"items", "items-trash"} {
-		if res := syncResource(context.Background(), syncTestClient(server.URL), db, resource, 0, true, 1, false); res.Err != nil {
+		if res := syncResource(ctx, c, db, resource, 0, true, 1, false); res.Err != nil {
 			t.Fatalf("full sync %s: %v", resource, res.Err)
 		}
+	}
+	if _, settled, err := dropUnlistedPendingWrites(ctx, c, db, obs); err != nil || !settled {
+		t.Fatalf("settle deletion: settled = %t, err = %v", settled, err)
 	}
 
 	pending, err := db.PendingWriteCount()
