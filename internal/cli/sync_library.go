@@ -175,10 +175,11 @@ func replaceLibraryCommand(dbFlag string) string {
 // prepareLibraryReplacement reports the replacement and forgets the
 // checkpoints, which belong to the previous library: until the new one has
 // been read whole, the mirror counts as never synced, and a later pass must
-// not ask for changes since a version of the other library.
+// not ask for changes since a version of the other library. Pending edits of
+// the previous library go too: no listing of the new one can confirm them.
 func prepareLibraryReplacement(ctx context.Context, db *store.Store, previous, served string) error {
 	warnSyncLibrary(ctx, "library_replaced", fmt.Sprintf("replacing library %s in the local mirror with library %s", previous, served))
-	if err := db.ForgetLibraryCheckpointsContext(ctx); err != nil {
+	if err := db.ForgetLibraryCheckpointsContext(ctx, served); err != nil {
 		return fmt.Errorf("forgetting the checkpoints of the previous library: %w", err)
 	}
 	return nil

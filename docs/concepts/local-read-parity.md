@@ -22,6 +22,8 @@ zotio watch                                  # keep the mirror fresh
 
 An incremental `sync` against the Web API also reads Zotero's deletion feed. Items, collections, and saved searches that another client deleted permanently leave the mirror, with their full text, after zotio confirms each key, so an object restored under its old key stays. If the feed cannot be read, sync exits 13 and the next sync reads the same window. Objects deleted before you upgraded to this behaviour leave the mirror on one `zotio sync --full`.
 
+After you restore an older copy of the Zotero database, run `zotio sync` before you edit the library. The sync sees the lower library version and reads the items and the trash whole. If you edited the restored library so much that its version passed the old one, run `zotio sync --full`.
+
 `sync --since-version` needs a completed plain sync of each resource first. On a resource that never finished one, it exits 9 before any request, so a mirror holding only recent objects is never marked complete.
 
 A live read also caches the rows it returns, but a few cached rows are not a library. Until `sync` has run, local lists of items, children, collections, and tags exit 9 and name the sync command to run. While the first sync is unfinished, they answer with what the mirror holds and print a warning on stderr.

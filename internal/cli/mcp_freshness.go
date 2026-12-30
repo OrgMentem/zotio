@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+
 	"time"
+	"zotio/internal/store"
 )
 
 // FreshnessJSON returns per-resource local sync freshness for MCP consumers.
@@ -47,7 +49,7 @@ func (l MCPLibrary) FreshnessJSON(ctx context.Context) ([]byte, error) {
 	entries := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		rt := sqlStringValue(row["resource_type"])
-		if strings.HasPrefix(rt, "tail:") {
+		if strings.HasPrefix(rt, "tail:") || store.IsInternalResourceType(rt) {
 			continue // an internal cursor, not a resource
 		}
 		count := held[rt]

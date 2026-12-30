@@ -542,6 +542,28 @@ Exit codes & warnings:
 				return err
 			}
 
+			// restored makes both item passes of any run full ones.
+			restored := false
+			if sinceVersion == 0 && slices.ContainsFunc(resources, func(r string) bool { return canonicalStoreResource(r) == "items" || r == "items-trash" }) {
+				if restored, err = itemLibraryRestored(ctx, c, db); err != nil {
+					return err
+				}
+				if restored {
+					if err := forgetFulltextCheckpoint(ctx, db, c.Plane()); err != nil {
+						return err
+					}
+					for _, resource := range []string{"items", "items-trash"} {
+						if !slices.Contains(resources, resource) {
+							resources = append(resources, resource)
+						}
+						if !full {
+							reportLibraryRestored(ctx, resource)
+						}
+					}
+				}
+			}
+			fullItems := full || restored
+
 			// --full always starts from page zero. Do not update freshness until
 			// a complete pass reaches its terminal page.
 			if full {
@@ -555,7 +577,7 @@ Exit codes & warnings:
 				}
 			}
 
-			if err := prepareSyncItemVersions(cmd.Context(), db, c.Plane(), full, resources...); err != nil {
+			if err := prepareSyncItemVersions(cmd.Context(), db, c.Plane(), fullItems, resources...); err != nil {
 				return err
 			}
 
@@ -565,7 +587,10 @@ Exit codes & warnings:
 			// of the sync loop stays oblivious. Mutually-useful with
 			// --since-version: if the user set it, that threshold still wins
 			// and we don't short-circuit historical context they asked for.
-			headRefresh := false
+			headRefresh, itemPages := false, maxPages
+			if !cmd.Flags().Changed("max-pages") {
+				itemPages = 0 // for a restored library: see the restart in runSyncResourcePass
+			}
 			if latestOnly {
 				if sinceVersion == 0 {
 					headRefresh = true
@@ -608,10 +633,10 @@ Exit codes & warnings:
 			if !full && !isLocalZoteroAPI(c.Plane()) {
 				ctx = context.WithValue(ctx, syncDeletionDeferralContextKey{}, true)
 			}
-			// A --full run keeps the complete item listings its sweeps
-			// verified, to drop pending writes for keys in neither.
+			// A run that reads both item states whole keeps the listings its
+			// sweeps verified, to drop pending writes for keys in neither.
 			fullObservation := &syncFullObservation{}
-			if full {
+			if fullItems {
 				ctx = context.WithValue(ctx, syncFullObservationContextKey{}, fullObservation)
 			}
 			ctx, tracker, finishTracking, err := trackSyncRun(ctx, db, resources)
@@ -657,7 +682,12 @@ Exit codes & warnings:
 					// default cap would refuse a large listing every time.
 					pages = 0
 				}
-				return syncResourcePass(ctx, c, db, resource, sinceVersion, full, pages, concurrency == 1, headRefresh)
+				fullPass, head := full, headRefresh
+				if restored && itemLifecycleSibling(resource) != "" {
+					// Under --latest-only too: a head would hide what else changed.
+					fullPass, head, pages = true, false, itemPages
+				}
+				return syncResourcePass(ctx, c, db, resource, sinceVersion, fullPass, pages, concurrency == 1, head)
 			})
 
 			var totalSynced int
@@ -723,7 +753,8 @@ Exit codes & warnings:
 					totalSynced += res.Count
 					// --latest-only asked for one page; stopping there is the
 					// request, not a shortfall.
-					if res.Incomplete != "" && !headRefresh {
+					headOnly := headRefresh && (!restored || itemLifecycleSibling(res.Resource) == "")
+					if res.Incomplete != "" && !headOnly {
 						detail := fmt.Sprintf("%s: %s", res.Resource, res.Incomplete)
 						incompleteResources = append(incompleteResources, detail)
 						if humanFriendly {
@@ -798,11 +829,20 @@ Exit codes & warnings:
 				successCount++
 			}
 			deletedUpstream := append(purgedWrites, deletions.deletedUpstream...)
-			if full {
-				dropped, dropErr := dropUnlistedPendingWrites(ctx, db, fullObservation)
+			if fullItems {
+				dropped, settled, dropErr := dropUnlistedPendingWrites(ctx, c, db, fullObservation)
+				if err := syncLibraryGuardFrom(ctx).refused(); err != nil {
+					return err
+				}
 				if dropErr != nil {
-					reconciliationIncomplete = true
-					fmt.Fprintf(os.Stderr, "warning: could not drop pending writes for objects no longer listed: %s\n", sanitizeErrorForTerminal(dropErr.Error()))
+					// The sweeps left these markers to this step, and the next
+					// full pass finds them again.
+					dropErr = fmt.Errorf("settling pending writes against both item listings: %w; rerun `%s`", dropErr, syncCommandFor("zotio sync --full"))
+					criticalFailed = append(criticalFailed, "items: "+dropErr.Error())
+					errCount++
+					emitSyncResourceError(ctx, "items", dropErr)
+				} else if restored && !settled && itemsListed && trashListed {
+					incompleteResources = append(incompleteResources, "items: the items and the trash of a restored library were not both listed whole")
 				}
 				deletedUpstream = append(deletedUpstream, dropped...)
 				if cleanSync["items"] || cleanSync["items-trash"] {
@@ -814,6 +854,11 @@ Exit codes & warnings:
 					tracker.addDeleted("fulltext", erased)
 					if err := syncLibraryGuardFrom(ctx).refused(); err != nil {
 						return err
+					}
+					if restored && settled && itemsListed && trashListed && dropErr == nil && textErr == nil {
+						if err := db.ResetLibraryVersionContext(ctx, store.ItemsRestoredResource, c.Plane(), 0); err != nil {
+							return fmt.Errorf("clearing the restored-library record: %w", err)
+						}
 					}
 				}
 			}
@@ -2168,6 +2213,13 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 					if err := db.ClearResourceVersionsContext(ctx, storeResource); err != nil {
 						return failPass(fmt.Errorf("clearing versions of the discarded %s prefix: %w", resource, err))
 					}
+					if err := recordItemLibraryRestored(ctx, db, c.Plane(), listingVersion); err != nil {
+						return failPass(err)
+					}
+				}
+				if respVersion > 0 {
+					// The old watermark must not outlive a restored library.
+					libraryVersion = min(libraryVersion, respVersion)
 				}
 				cursor = ""
 				resumed = false
@@ -2244,15 +2296,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			versionKnown = true
 		}
 		if checkRegression && versionKnown && comparisonVersion < storedVersion {
-			if humanFriendly {
-				fmt.Fprintf(os.Stderr, "warning: %s library version went backwards from %d to %d; restarting a full pass\n", resource, storedVersion, comparisonVersion)
-			} else {
-				emitSyncEvent(ctx, struct {
-					Event    string `json:"event"`
-					Resource string `json:"resource"`
-					Reason   string `json:"reason"`
-				}{"sync_anomaly", resource, "library_version_regressed"})
-			}
+			reportLibraryRestored(ctx, resource)
 			// A restored desktop can reuse the same URL with lower versions.
 			// Full sync also clears row versions, so old rows cannot reject
 			// the restored plane's authoritative values.
@@ -2262,6 +2306,14 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 				if err := db.ClearResourceVersionsContext(ctx, storeResource); err != nil {
 					return failPass(fmt.Errorf("clearing regressed versions for %s: %w", resource, err))
 				}
+				if err := recordItemLibraryRestored(ctx, db, c.Plane(), storedVersion); err != nil {
+					return failPass(err)
+				}
+			}
+			if !headRefresh && ctx.Value(syncDefaultPageCapContextKey{}) != nil {
+				// A full pass cannot resume, so the default cap would stop
+				// every run of a large library at the same page.
+				maxPages = 0
 			}
 			return runSyncResourcePass(ctx, c, db, resource, 0, true, maxPages, inlineProgress, headRefresh)
 		}
@@ -2563,6 +2615,9 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 				// trash yet. A --full run removes erased text once both have
 				// (reapErasedFulltext).
 				sweep = db.SweepMissingKeepingTextContext
+				if syncObservesBothItemStates(ctx) {
+					sweep = db.SweepMovedItemsContext
+				}
 			}
 			reaped, rerr := sweep(ctx, storeResource, seenKeys)
 			if rerr != nil {

@@ -115,3 +115,25 @@ trashed. The query that reads the trash on purpose is unchanged.
   answers, but its rows are not cached: they would make the mirror look mixed.
   A full pass keeps a collection erased during the run, which items still name,
   for the incremental reconciliation to repair them (ADR 0007).
+- **2026-12-30 — one listing no longer drops a pending edit.** An item that
+  moves to the trash is absent from the live listing, so the live sweep dropped
+  its update marker before the trash pass ran. A run that reads both item states
+  whole now leaves create and update markers to one step at its end, which has
+  both listings. A key in neither is read once more by key, because an item can
+  move between the two listings; if it is gone, its marker is dropped and
+  reported. If a listing or the step fails, the markers stay for the next full
+  run and the run exits 13. A library replacement first drops the create and
+  update markers of the previous library.
+- **2026-12-30 — a restored desktop library restarts both item states.** Before
+  its first pass, a run compares the desktop's library version with the highest
+  item checkpoint, unfinished passes included. A lower one makes
+  both item passes full, without the default page cap, because a full pass
+  cannot resume. The `sync_state` row `items-restored` records this until one
+  run has settled both listings, since a pass that succeeds replaces its own
+  evidence. The full-text checkpoint returns to 0; documents held at the listed
+  version are not fetched again, and text that the restored index does not list
+  stays, as with `--full`. A desktop that sends no library version leaves the
+  check to each pass, which repairs its own state and writes the record, so the
+  next run reads both. Not detected: a library that has passed the old
+  checkpoint again before the next sync. That needs `sync --full`.
+  The Web API does not go backwards and is not asked.

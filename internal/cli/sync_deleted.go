@@ -225,6 +225,14 @@ func reapHeldCollections(ctx context.Context, c syncHTTPClient, db *store.Store,
 	return out.incomplete || err != nil, err
 }
 
+// syncObservesBothItemStates reports whether the run settles pending writes
+// itself, once it has both item listings (dropUnlistedPendingWrites). Until
+// then a key one listing lacks may only have moved to or from the trash.
+func syncObservesBothItemStates(ctx context.Context) bool {
+	obs, _ := ctx.Value(syncFullObservationContextKey{}).(*syncFullObservation)
+	return obs != nil
+}
+
 // recordSyncFullObservation keeps the key set of a swept item listing. Only
 // a pass whose sweep ran (complete, unfiltered, count- and order-verified)
 // calls it.
@@ -261,21 +269,42 @@ func (obs *syncFullObservation) union() (map[string]bool, bool) {
 	return all, true
 }
 
-// dropUnlistedPendingWrites drops create and update markers of item keys a
-// completed --full pass found in neither items nor items-trash: the object
-// is gone, typically deleted before any deletion-feed window this mirror can
-// read. It reports them like the feed's deleted_upstream keys.
-func dropUnlistedPendingWrites(ctx context.Context, db *store.Store, obs *syncFullObservation) ([]store.UpstreamDeletedWrite, error) {
+// dropUnlistedPendingWrites drops create and update markers of item keys that
+// neither complete listing of the run names and a read by key cannot find: the
+// object is gone, typically deleted before any deletion-feed window this mirror
+// can read. It reports them like the feed's deleted_upstream keys. settled is
+// false when a listing is missing, so nothing was decided.
+func dropUnlistedPendingWrites(ctx context.Context, c syncHTTPClient, db *store.Store, obs *syncFullObservation) (dropped []store.UpstreamDeletedWrite, settled bool, err error) {
 	seen, ok := obs.union()
 	if !ok {
-		return nil, nil
+		return nil, false, nil
 	}
-	dropped, err := db.DropPendingWritesAbsentFromContext(ctx, seen)
+	for _, resource := range []string{"items", "items-trash"} {
+		pending, err := db.PendingWritesContext(ctx, resource)
+		if err != nil {
+			return nil, false, err
+		}
+		for key, mark := range pending {
+			if mark.Deleted || seen[key] {
+				continue
+			}
+			// The two listings were read one after the other: an item that
+			// moved to or from the trash in between is in neither.
+			found, err := readOneByKey(ctx, c, "/items", key)
+			if err != nil {
+				return nil, false, err
+			}
+			if found != nil {
+				seen[key] = true
+			}
+		}
+	}
+	dropped, err = db.DropPendingWritesAbsentFromContext(ctx, seen)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	reportDeletedUpstream(ctx, dropped, "a complete listing no longer has it; dropped the local write zotio had not seen confirmed")
-	return dropped, nil
+	return dropped, true, nil
 }
 
 // reportDeletedUpstream emits one deleted_upstream warning per dropped write.

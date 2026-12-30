@@ -21,6 +21,8 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 - `desktop wait` preserves a timeout or interruption during a connector check. The MCP `sql` tool rejects unsupported arguments instead of ignoring them.
 - Lists that span several pages refuse repeated, incomplete or changed pages instead of returning a partial result. This covers `--group all`, `items recent`, annotations, `items bibliography` and collection exports.
 - `sync` no longer reports success after an incomplete pass. A failed `items-top` pass now exits 13. A change of library during a sync stops all cleanup.
+- After you restore an older Zotero database, `sync` reads the live items and the trash whole in one run. Before, an item could stay missing from the mirror, and a library of more than 10,000 items could not finish.
+- `sync --full` keeps a pending edit of an item that moved to the trash. It reports the edit in `deleted_upstream` if the item is gone, and exits 13 if it cannot remove the pending record.
 - `tail` no longer reports a restored item as deleted. It keeps its position when a page or a deletion list is incomplete.
 - `items trash empty --older-than` refuses an age that is too large, which could select the whole trash. It deletes nothing when the trash list is incomplete.
 - `collections delete` stops when the library changes while it lists the subcollections. Commands that file items refuse a collection below a trashed one.

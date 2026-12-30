@@ -2602,12 +2602,35 @@ func (s *Store) saveSyncStateContext(ctx context.Context, resourceType, cursor, 
 // synced: an unfinished pass without checkpoint, plane or completion stamp.
 // For a mirror whose library is being replaced, where each of them describes
 // the previous library. The schema is the same for every library, and a tail:
-// row belongs to tail. Rows and pending writes stay.
-func (s *Store) ForgetLibraryCheckpointsContext(ctx context.Context) error {
-	_, err := s.ExecWrite(ctx, `UPDATE sync_state
+// row belongs to tail. Rows stay, and so do deletion markers. Create and update
+// markers go with the previous library, except those of a row, live or trashed,
+// that names the served one ("users/1").
+func (s *Store) ForgetLibraryCheckpointsContext(ctx context.Context, served string) error {
+	release, err := s.acquireWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `UPDATE sync_state
 		SET library_version = NULL, cursor_source = NULL, last_synced_at = NULL, last_cursor = '0', cursor_scope = NULL
-		WHERE resource_type != 'schema' AND resource_type NOT LIKE 'schema-%' AND resource_type NOT LIKE 'tail:%'`)
-	return err
+		WHERE resource_type != 'schema' AND resource_type NOT LIKE 'schema-%' AND resource_type NOT LIKE 'tail:%'`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pending_writes
+		WHERE deleted = 0 AND NOT EXISTS (
+			SELECT 1 FROM resources r
+			WHERE r.id = pending_writes.id
+			AND (r.resource_type = pending_writes.resource_type
+				OR (r.resource_type IN ('items', 'items-trash') AND pending_writes.resource_type IN ('items', 'items-trash')))
+			AND json_extract(r.data, '$.library.type') || 's/' || CAST(json_extract(r.data, '$.library.id') AS INTEGER) = ?)`, served); err != nil {
+		return fmt.Errorf("dropping pending writes of the previous library: %w", err)
+	}
+	return tx.Commit()
 }
 
 // RestartSyncCursorContext discards an unsafe offset without marking its pass
@@ -3688,9 +3711,13 @@ func (s *Store) CountContext(ctx context.Context, resourceType string) (int, err
 	return count, err
 }
 
+// ItemsRestoredResource is the sync_state row that records a restored library
+// whose items were not read whole yet.
+const ItemsRestoredResource = "items-restored"
+
 // IsInternalResourceType identifies mirror metadata that is not a public resource.
 func IsInternalResourceType(resourceType string) bool {
-	return resourceType == "fulltext-versions"
+	return resourceType == "fulltext-versions" || resourceType == ItemsRestoredResource
 }
 
 func (s *Store) Status() (map[string]int, error) {
@@ -3720,15 +3747,23 @@ func (s *Store) Status() (map[string]int, error) {
 // caller's transaction. The caller must hold writeMu when the transaction
 // participates in a read-then-modify operation.
 func reapResourceLocked(ctx context.Context, tx *sql.Tx, resourceType, id string) error {
+	if err := reapRowLocked(ctx, tx, resourceType, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pending_writes WHERE resource_type = ? AND id = ?`, resourceType, id); err != nil {
+		return fmt.Errorf("clearing pending write for %s/%s: %w", resourceType, id, err)
+	}
+	return nil
+}
+
+// reapRowLocked is reapResourceLocked without the pending-write marker.
+func reapRowLocked(ctx context.Context, tx *sql.Tx, resourceType, id string) error {
 	// Explicit rowid for FTS5 compatibility with modernc.org/sqlite.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM resources_fts WHERE rowid = ?`, ftsRowID(resourceType, id)); err != nil {
 		return fmt.Errorf("fts cleanup for %s/%s: %w", resourceType, id, err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM resources WHERE resource_type = ? AND id = ?`, resourceType, id); err != nil {
 		return fmt.Errorf("reaping %s/%s: %w", resourceType, id, err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM pending_writes WHERE resource_type = ? AND id = ?`, resourceType, id); err != nil {
-		return fmt.Errorf("clearing pending write for %s/%s: %w", resourceType, id, err)
 	}
 	return nil
 }
@@ -4176,6 +4211,14 @@ func (s *Store) SweepMissingKeepingTextContext(ctx context.Context, resourceType
 	return s.sweepMissing(ctx, resourceType, seen, sweepOptions{keepText: true})
 }
 
+// SweepMovedItemsContext is SweepMissingKeepingTextContext for a caller that
+// will hold complete listings of both item states: it also leaves the create
+// and update markers of the rows it reaps, for
+// DropPendingWritesAbsentFromContext to settle against both.
+func (s *Store) SweepMovedItemsContext(ctx context.Context, resourceType string, seen map[string]bool) (int, error) {
+	return s.sweepMissing(ctx, resourceType, seen, sweepOptions{keepText: true, keepWrites: true})
+}
+
 // OrphanFulltextKeys lists the keys that hold full text or its resume metadata
 // but no item row. Such a key is either an attachment never mirrored or one
 // that was erased; only the plane can tell which.
@@ -4234,6 +4277,8 @@ func itemRowExistsTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
 type sweepOptions struct {
 	// keepText leaves all full text to a later orphan decision.
 	keepText bool
+	// keepWrites leaves the create and update markers of reaped rows.
+	keepWrites bool
 	// textHeld names swept keys the library still holds.
 	textHeld map[string]bool
 	// before runs ahead of the sweep, in its transaction.
@@ -4392,8 +4437,9 @@ func (s *Store) sweepMissing(ctx context.Context, resourceType string, seen map[
 				return reaped, err
 			}
 		}
-		// The row reap below also clears its marker when a legacy row remains.
-		if existing[id] {
+		// The row reap below also clears its marker when a legacy row remains,
+		// unless it keeps the markers.
+		if existing[id] && !opts.keepWrites {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx,
@@ -4410,7 +4456,11 @@ func (s *Store) sweepMissing(ctx context.Context, resourceType string, seen map[
 		if seen[id] {
 			continue
 		}
-		if err := reapResourceLocked(ctx, tx, resourceType, id); err != nil {
+		reap := reapResourceLocked
+		if opts.keepWrites {
+			reap = reapRowLocked
+		}
+		if err := reap(ctx, tx, resourceType, id); err != nil {
 			return reaped, err
 		}
 		reaped++

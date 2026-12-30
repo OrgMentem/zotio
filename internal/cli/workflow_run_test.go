@@ -1968,6 +1968,9 @@ func writeWorkflowWithRetryableDesktopStep(t *testing.T, attempt func() error) s
 // without reading the operator's configuration.
 func isolateWorkflowLibraryEnv(t *testing.T) {
 	t.Helper()
+	savedGroup := activeGroupIDLocked()
+	setActiveGroupID("")
+	t.Cleanup(func() { setActiveGroupID(savedGroup) })
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ZOTERO_CONFIG", filepath.Join(t.TempDir(), "missing.toml"))
 	t.Setenv("ZOTERO_DATA_DIR", t.TempDir())
