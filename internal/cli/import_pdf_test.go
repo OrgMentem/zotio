@@ -544,17 +544,20 @@ func TestImportPDFCollectionReportsWhenKeysUnresolved(t *testing.T) {
 	dir := t.TempDir()
 	path := writeImportPDFFixture(t, dir, "ambiguous.pdf")
 	cmd := testApplyCmd()
-	op := importPDFOpWithOptions(cmd, f.flags(t), f.conn(), path, filepath.Base(path), 1, importPDFOptions{Collection: "COLKEY01", OnDuplicate: "create"})
-	status, reason, err := op.Apply()
-	if err != nil || status != "applied" {
-		t.Fatalf("apply = %q, %v, want applied (the import itself still succeeded)", status, err)
+	flags := f.flags(t)
+	flags.yes = true
+	op := importPDFOpWithOptions(cmd, flags, f.conn(), path, filepath.Base(path), 1, importPDFOptions{Collection: "New Papers", OnDuplicate: "create"})
+	env, err := runMutation(t.Context(), flags, "import.pdf", []mutation.Op{op})
+	if ExitCode(err) != 13 || env.OK || env.Result.Summary.Conflicts != 1 {
+		t.Fatalf("err = %v, result = %+v; want an incomplete import", err, env.Result)
 	}
-	result := reason.(importPDFResult)
-	if result.ItemKey != "" {
-		t.Fatalf("item_key = %q, want empty (this test simulates unresolved keys)", result.ItemKey)
+	detail, _ := env.Result.Items[0].Reason.(map[string]any)
+	if detail["committed"] != true || detail["filing_failed"] != true || detail["item_key"] != nil || detail["collection_key"] != nil ||
+		!strings.Contains(fmt.Sprint(detail["collection_note"]), "keys_note") {
+		t.Fatalf("expected a saved PDF with no confirmed key or collection, got %v", detail)
 	}
-	if result.CollectionKey != "" || !strings.Contains(result.CollectionNote, "not filed") || !strings.Contains(result.CollectionNote, "keys_note") {
-		t.Fatalf("collection result = key:%q note:%q, want an explicit not-filed explanation", result.CollectionKey, result.CollectionNote)
+	if status, _, err := op.Apply(); err == nil || status != "failed" || f.saveStandaloneCalls != 1 {
+		t.Fatalf("retry = %s, %v after %d saves; want refusal before another save", status, err, f.saveStandaloneCalls)
 	}
 	if len(f.patchedItems) != 0 {
 		t.Fatalf("patched items = %v, want none (nothing to file)", f.patchedItems)

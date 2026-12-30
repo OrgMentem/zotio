@@ -18,6 +18,7 @@ Set defaults in `~/.config/zotio/config.toml` instead of passing `--vault` every
 root = "~/Vaults/dev"   # ~ is expanded
 notes_dir = "Zotero"    # notes land in <root>/<notes_dir>
 format = "obsidian"     # or "logseq"
+# push_renderer = "markdown"   # opt in to formatting on push; default "verbatim"
 ```
 
 `--vault` / `--format` flags still override the config.
@@ -55,10 +56,35 @@ zotio vault pull --yes        # fold edits made in the Zotero app back in
 - **Note reads and writes.** With a [Web API key](authentication.md), `push` reads managed notes from `api.zotero.org` in both preview and apply. Writing a note to Zotero needs a Web API key. With a local base and no key, `vault push` previews, `vault pull`, and `vault resolve --keep-remote` can read notes from the desktop. The target is the personal library, unless `--group` or a base URL that ends in `/groups/<id>` names a group; a push to a group prints a warning that its members can read the notes.
 - **Personal library ID.** For desktop reads of notes with `zotero_library: users/<id>`, zotio needs the matching user ID. If zotio does not know it, set `ZOTERO_USER_ID` to the desktop account’s numeric ID. Otherwise `push` and `pull` skip those notes, and `resolve` exits 9.
 - **One managed child note per item.** First push creates it. If that request ends without an answer, zotio does not send it again: it looks for the note under the item and adopts it if it landed. If it finds none, wait until the first request cannot still be running, then push again. Every push looks for an existing managed note before it creates one. Later pushes PATCH the same note. Its first line is `Obsidian notes — <citekey>` so its origin is obvious in Zotero.
-- **Verbatim renderer.** Markdown is reproduced as uninterpreted text with everything HTML-escaped — wikilinks, tables, callouts, and code are not rendered or rewritten. Blocks are split on blank lines, so runs of empty or whitespace-only lines collapse to a single paragraph break, including inside fenced code. `pull` turns formatting that you add in the Zotero editor (bold, lists, links, headings) into Markdown; if you then edit that region, `push` sends the Markdown as literal text and the Zotero note loses the formatting. `pull` refuses a note with content that Markdown cannot hold, such as tables, images, underline or alignment.
+- **Verbatim renderer (default).** Markdown is reproduced as uninterpreted text with everything HTML-escaped — wikilinks, tables, callouts, and code are not rendered or rewritten. Blocks are split on blank lines, so runs of empty or whitespace-only lines collapse to a single paragraph break, including inside fenced code. `pull` turns formatting that you add in the Zotero editor (bold, lists, links, headings) into Markdown; if you then edit that region, `push` sends the Markdown as literal text and the Zotero note loses the formatting. To keep it, opt in to the [Markdown renderer](#keep-formatting-in-zotero). `pull` refuses a note with content that Markdown cannot hold, such as tables, images, underline or alignment.
 
 !!! warning "Conflicts are never auto-merged"
     A note is pushed only when its `## Notes` region changed *and* the remote note hasn't diverged. If both sides changed, nothing is overwritten — a conflict file lands under `_vault-zotero-conflicts/` and is reported. A preview reports it as `would_conflict`; conflicts count as issues and exit 1 in preview and apply alike.
+
+### Keep formatting in Zotero
+
+Set `push_renderer` to send a part of Markdown as real formatting:
+
+```toml
+[vault]
+push_renderer = "markdown"   # default: "verbatim"
+```
+
+| In the vault | In Zotero |
+| --- | --- |
+| `**bold**`, `*emphasis*`, `_emphasis_` | Bold, italic |
+| `- item`, `1. item`, nested items | Bulleted and numbered lists |
+| `> quote` | Block quote |
+| `` `code` ``, a fence without a language, indented code | Code |
+| `[text](address)`, a bare `https://` address | Link, for `http`, `https`, `mailto`, `zotero` and `obsidian` addresses |
+
+Everything else stays the text that you typed: headings, rules, tables, strikethrough, images, wikilinks, links to vault files, math, a fence with a language (such as `dataview`), and HTML, which is never sent as HTML. Bold, emphasis, code and links still apply inside headings and table rows. A callout becomes a quote whose first line is `[!note] …`.
+
+- **Literal characters.** Write `\*`, `\-` or `` \` `` for a character that must not become formatting. `pull` adds these backslashes to text in Zotero that only looks like Markdown, so the next push does not format it.
+- **What pull normalizes.** After an edit in Zotero, `pull` writes one form of each construct: `_a_` becomes `*a*`, and a `+` or `*` bullet becomes `-`. A web address that is plain text in Zotero becomes a link at the next push. Where Markdown cannot place bold or emphasis, as in a bold `Note:` directly before a letter, `pull` moves the edge of the formatting or leaves it out; the text stays exact.
+- **What pull refuses.** `pull` skips a note when code that contains HTML sits inside a `%%` comment, or ends one, because Obsidian could then run that HTML. It also skips a note with a fence or math block that it cannot write back exactly. This includes a fence without a closing line whose text has blank lines, or spaces at the start or end of a line: add the closing line to the note in Zotero, then pull again. The message names the reason.
+- **Existing notes.** The setting alone changes no note. A note keeps its renderer until you edit its `## Notes` region and push, or run `vault resolve <citekey> --keep-vault --allow-destructive --yes`. That push then formats the whole region, including old lines that look like Markdown, and the preview names the change. Until then `pull` reads the note as before. The same holds when you turn the setting off: the next push of an edited note sends its Markdown as literal text, with any backslashes.
+- **One setting per vault.** Use the same value, and a version of zotio that knows it, on every computer that pushes from the vault.
 
 ## Audit before and after a round-trip
 
@@ -101,6 +127,12 @@ zotio vault resolve <citekey> --recreate --yes    # re-create a note deleted in 
 The target of `resolve` is a citation key, item key, note key, or note file name (with or without `.md`) that names one note. `--recreate` exits 9 while the bound Zotero note still exists; choose a side with `--keep-vault` or `--keep-remote` instead.
 
 `--keep-vault` and `--keep-remote` overwrite one side, so they need `--allow-destructive` to apply. Without it the preview prints `ok:false` with `destructive_opt_in_required` and exits non-zero. Previews also evaluate `--max-changes` like apply.
+
+`--keep-remote` exits 9 when it cannot tell whether the Zotero note holds literal text or formatting. This can happen when a push that switched the [renderer](#keep-formatting-in-zotero) stopped before zotio could confirm it, and the note was then edited in Zotero. `vault pull` reports the same case as a conflict. To keep the text from Zotero:
+
+1. Open the note in Zotero, or its conflict record under `_vault-zotero-conflicts/`.
+2. Copy the text that you want to keep into the `## Notes` region of the vault note.
+3. Run `zotio vault resolve <citekey> --keep-vault --allow-destructive --yes`. The vault copy replaces the Zotero note, and both sides agree again.
 
 The name of a conflict record includes its library, and the resolve commands it shows are for that library: a group's record includes `--group`. Resolving a conflict in one library never deletes another library's record. When the library of a record written by an older version is unclear, `vault resolve` keeps the record and prints the command that removes it.
 

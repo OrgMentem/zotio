@@ -145,6 +145,107 @@ func TestSyncRestoredLibraryReplacesBothItemStates(t *testing.T) {
 	}
 }
 
+func TestSyncRepairsLegacyCascadeAfterAChildMoved(t *testing.T) {
+	fake, path := newRestoredSync(t)
+	db := erasedTestOpen(t, path)
+	child := func(parent string) deletedFeedObject {
+		return deletedFeedItem(deletedFeedChildKey, 17, `"itemType":"attachment","parentItem":"`+parent+`"`)
+	}
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{json.RawMessage(child(restoredSyncGone).raw)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ReapMirroredItem(restoredSyncGone); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ClearPendingWrite(t.Context(), "items", deletedFeedChildKey); err != nil {
+		t.Fatal(err)
+	}
+	moved := child(restoredSyncKeep)
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{json.RawMessage(moved.raw)}); err != nil {
+		t.Fatal(err)
+	}
+	fake.set("items", deletedFeedItem(restoredSyncKeep, 19, `"itemType":"book","title":"Edited later"`), moved)
+	// A whole listing would put the child back and mask a bad repair.
+	// Zotero 10 honors since=20, so the child at version 17 is not in it.
+	var checked atomic.Bool
+	routeLocalAPIToHandler(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-Zotero-Version", "10.0.10")
+		if strings.HasSuffix(req.URL.Path, "/items/"+deletedFeedChildKey) {
+			checked.Store(true)
+		}
+		fake.ServeHTTP(w, req)
+	}))
+	if _, err := runDeletedFeedSync(t, restoredSyncBase, path, "--resources", "items"); err != nil {
+		t.Fatal(err)
+	}
+	if !checked.Load() || !erasedTestHas(t, db, "items", deletedFeedChildKey) {
+		t.Fatal("repair did not confirm and keep the child that moved to a different parent")
+	}
+	if marked, err := db.PendingDeletion("items-trash", deletedFeedChildKey); err != nil || marked {
+		t.Fatalf("old cascade marker = %v, %v; the plane confirms the move", marked, err)
+	}
+}
+
+func TestSyncRepairsLegacyDeletionOverAnEdit(t *testing.T) {
+	_, path := newRestoredSync(t)
+	db := erasedTestOpen(t, path)
+	raw, err := db.Get("items", restoredSyncKeep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ReapMirroredItem(restoredSyncKeep); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ClearPendingWrite(t.Context(), "items", restoredSyncKeep); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.UpsertBatch("items", []json.RawMessage{raw}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordPendingWrite("items", restoredSyncKeep, []byte(`[{"field":"title","add":"An edit"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runDeletedFeedSync(t, restoredSyncBase, path, "--resources", "items"); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := db.ResourceIDs("items"); err != nil || ids[restoredSyncKeep] {
+		t.Fatalf("live keys = %v, %v; deletion must supersede the legacy edit", ids, err)
+	}
+	if deleted, err := db.PendingDeletion("items", restoredSyncKeep); err != nil || !deleted {
+		t.Fatalf("missing repaired live deletion: %t, %v", deleted, err)
+	}
+}
+
+func TestSyncRepairsLegacyOneSidedDeletion(t *testing.T) {
+	fake, path := newRestoredSync(t)
+	db := erasedTestOpen(t, path)
+	if err := db.ReapMirroredItem(restoredSyncKeep); err != nil {
+		t.Fatal(err)
+	}
+	// An older trash sweep retired only this side while the live API
+	// still listed the key. The next change moves it to the trash.
+	if err := db.ClearPendingWrite(t.Context(), "items-trash", restoredSyncKeep); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.version = 21
+	fake.mu.Unlock()
+	fake.set("items", deletedFeedItem(restoredSyncGone, 20, `"itemType":"book","title":"Added later"`))
+	fake.set("items/trash", deletedFeedItem(restoredSyncKeep, 21, `"itemType":"book","title":"Purged","deleted":1`))
+	if _, err := runDeletedFeedSync(t, restoredSyncBase, path, "--resources", "items"); err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range []string{"items", "items-trash"} {
+		keys, err := db.ResourceIDs(resource)
+		if err != nil || keys[restoredSyncKeep] {
+			t.Fatalf("%s keys = %v, %v; purged key must not return", resource, keys, err)
+		}
+		if marked, err := db.PendingDeletion(resource, restoredSyncKeep); err != nil || !marked {
+			t.Fatalf("%s marker = %v, %v; want both guards until confirmed absent", resource, marked, err)
+		}
+	}
+}
+
 // The pass that succeeds replaces the checkpoint that showed the restore, and
 // the library can grow past the old version. The next run must still finish.
 func TestSyncRestoredLibraryRetriesAfterAFailedPass(t *testing.T) {

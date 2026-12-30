@@ -212,8 +212,9 @@ func TestJournalIdentityGuardsWebUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	groupRun := journalIdentityRunID(t, env)
-	if entries, err := mutation.ListEntries(dir); err != nil || len(entries) != 3 {
-		t.Fatalf("direct group run did not enter the personal journal: %+v, %v", entries, err)
+	assertJournalIdentityRecords(t, "222", groupRun, "group:222", "groups/222")
+	if entries, err := mutation.ListEntries(dir); err != nil || len(entries) != 2 {
+		t.Fatalf("a run of the base URL's group entered the personal journal: %+v, %v", entries, err)
 	}
 	if _, _, err := runJournalIdentityCommand(t, "--config", groupBase, "journal", "undo", groupRun, "--yes", "--json"); err != nil {
 		t.Fatal(err)

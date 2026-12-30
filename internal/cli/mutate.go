@@ -104,6 +104,7 @@ func runMutationWithWriteThrough(ctx context.Context, flags *rootFlags, operatio
 		}
 	}
 	env, err := mutation.RunObserved(opts, operation, ops, observe)
+	filingErr, onlyFiling := reportFailedFilings(&env, flags.configPath)
 	if len(ops) > 0 {
 		env.Undoes = ops[0].Undoes
 	}
@@ -120,13 +121,21 @@ func runMutationWithWriteThrough(ctx context.Context, flags *rootFlags, operatio
 			env.Warnings = append(env.Warnings, fmt.Sprintf("applied but not journaled: %v (journal undo unavailable for this run)", journalErr))
 		}
 	}
-	if keyErr := firstMissingWriteKey(applyErrs); keyErr != nil && (env.Result == nil || env.Result.Summary.Applied == 0) {
+	if keyErr := firstMissingWriteKey(applyErrs); keyErr != nil && filingErr == nil && (env.Result == nil || env.Result.Summary.Applied == 0) {
 		// Nothing reached the library because no write key exists: that is a
 		// setup precondition (exit 9 with credential guidance), not a per-item
 		// write failure. The envelope still lists the refused operation.
 		return env, keyErr
 	}
-	return env, classifyRefusedWrites(env, classifyMutationErr(env, err), applyErrs, flags)
+	runErr := classifyRefusedWrites(env, classifyMutationErr(env, err), applyErrs, flags)
+	switch {
+	case filingErr == nil || isJournalBarrier(runErr):
+	case onlyFiling:
+		runErr = degradedErr(filingErr)
+	default:
+		runErr = degradedErr(fmt.Errorf("%w; %w", filingErr, runErr))
+	}
+	return env, runErr
 }
 
 // journalBarrierError is the exit-9 precondition runMutation returns when the

@@ -28,6 +28,8 @@ Writes are preview-first. Every command that changes your Zotero library or your
 - **Partial success is loud.** Zotero answers a batched write with HTTP 200 even when it rejected some elements. Those rejections are reported with their source index and message, and the command exits **13** (degraded) — never 0.
 - **A create refused in full can be repeated.** When Zotero refuses every object of a create request, for example because a new collection has not synced to zotero.org yet, fix the cause and run the same command again. This covers `items create`, `items new` and the `import` commands that create items through the Web API. zotio keeps the needed record for 24 hours in `refused-create-tokens.json` in its state directory. A repeat after a partial failure or a lost response is still refused, because a second request could create duplicates. So is a repeat of manifest entries that `import apply` finds more than once.
 
+- **Collection deletion includes the trash.** `collections delete` also destroys subcollections in the trash. Zotero desktop hides them from the listing, so the desktop preview shows a minimum (`detail.subcollections_exact: false`). To include them in the count, let Zotero sync and preview with a Web API key without `--via local`. The count is also a minimum if the server omits `Total-Results` from a subcollection listing.
+
 ## Across a whole workflow
 
 The contract scales from one command to a plan. `zotio workflow run` previews every mutating step by default and applies the whole plan on a single `--yes`; each journaled mutation has its own journal `run_id` and all share one `workflow_run_id` (`journal list --workflow <id>` lists them; undo each entry by its `run_id`), and an interrupted run resumes from a checkpoint without replaying a write whose outcome is uncertain. See [Workflows & triggers](../guide/workflows.md).
@@ -36,7 +38,11 @@ The contract scales from one command to a plan. `zotio workflow run` previews ev
 
 Eligible new personal-library items prefer the keyless desktop connector. `items new` needs a Web API key for its template unless you pass `--via local`. `import file` uses the Web API unless you pass `--via connector`. `import apply` creates items through the Web API except for `recognize` entries, `--fetch-pdf` and `--attach-mode stored`, which can use the connector.
 
+When `result.items[].reason.filing_failed` is true, the item already exists. Do not repeat the create. Check its collections first if `filing_outcome` is `unknown`. After Zotero syncs, use the key to file the item or find it by title in Zotero. For a stored import with `file_attached: false`, also attach the missing file.
+
 Edits use the Web API by default. After `zotio auth local` on Zotero 10 or later, use `--via local` for supported edits. `attachments add --via connector` saves bytes through the desktop. It moves the attachment to an existing item with a Web API key or, without one, the local permission. Vault note write-back still needs a Web API key.
+
+If file syncing is off, the Web API can list an attachment without its checksum. On a retry, `attachments add --via connector` checks the same attachment key on the desktop. If the file matches but the two APIs disagree about its parent, let Zotero sync before you retry. If another run adds the same file during the move, zotio keeps both copies unless the write API confirms the match.
 
 A Web API apply that needs to write without a key fails with an exit-9 precondition. The message names `ZOTERO_API_KEY` and `zotio auth set-token --stdin`. Keyless previews can still read the local plane, and no-op applies can succeed without a key. Separate read prerequisites still apply, including the Web template for `items new` without `--via local`.
 

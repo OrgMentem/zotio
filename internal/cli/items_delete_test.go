@@ -51,6 +51,10 @@ func deleteVersionServer(t *testing.T, version string) (*httptest.Server, *[]del
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			w.Header().Set("Last-Modified-Version", version)
+			if strings.HasSuffix(r.URL.Path, "/collections") {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"key":"K","version":` + version + `,"data":{},"meta":{"numChildren":0}}`))
 			return
 		}

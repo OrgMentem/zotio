@@ -270,8 +270,8 @@ func TestAgentContextPublishesExitCodesAndGlobalFlags(t *testing.T) {
 		meanings[row.Code] = row.Meaning
 	}
 	// ADR-0008: a conflict exits 1, so exit 13 must not claim predicted conflicts.
-	if want := "Partial: part of a write applied and part failed for a non-conflict reason, or part of a read was unreadable."; meanings[13] != want {
-		t.Errorf("exit code 13 meaning = %q, want %q", meanings[13], want)
+	if !strings.Contains(meanings[13], "non-conflict") || !strings.Contains(meanings[13], "retry only the filing") {
+		t.Errorf("exit code 13 must distinguish conflicts and explain filing recovery: %q", meanings[13])
 	}
 	for code, kind := range map[int]string{0: "ok", 2: "usage", 3: "not_found", 9: "precondition_unmet", 11: "gate", 13: "degraded"} {
 		if kinds[code] != kind {

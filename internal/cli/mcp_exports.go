@@ -61,7 +61,7 @@ func CommandOverrideCapability(path string) (operation string, requires []string
 // be routed around.
 var mcpSurface atomic.Bool
 
-// MarkMCPSurfaceActive is called once by the MCP server at startup. It refuses
+// MarkMCPSurfaceActive is called by ServeMCPLibrary at server startup. It refuses
 // --group all fan-out for the rest of the process. An MCP service is scoped
 // to one library; commands must not fan out beyond that boundary.
 func MarkMCPSurfaceActive() {
@@ -78,10 +78,12 @@ func mcpSurfaceActive() bool {
 type MCPLibrary struct {
 	groupID string
 	dbPath  string
+	// fromBase says that the base URL alone names the group.
+	fromBase bool
 }
 
 // ResolveMCPLibrary uses the CLI's precedence: ZOTERO_GROUP overrides the
-// group supplied by ZOTERO_PROFILE.
+// group supplied by ZOTERO_PROFILE, which overrides the one the base URL names.
 func ResolveMCPLibrary() (MCPLibrary, error) {
 	group := strings.TrimSpace(os.Getenv("ZOTERO_GROUP"))
 	source := "ZOTERO_GROUP"
@@ -108,7 +110,34 @@ func ResolveMCPLibrary() (MCPLibrary, error) {
 	if err != nil {
 		return MCPLibrary{}, err
 	}
-	return MCPLibrary{groupID: group, dbPath: path}, nil
+	if group != "" {
+		return MCPLibrary{groupID: group, dbPath: path}, nil
+	}
+	if group, err = (&rootFlags{}).configuredBaseURLGroup(); err != nil {
+		return MCPLibrary{}, err
+	}
+	if group != "" {
+		if path, err = defaultDBPathFor(group, "zotio"); err != nil {
+			return MCPLibrary{}, err
+		}
+	}
+	return MCPLibrary{groupID: group, dbPath: path, fromBase: group != ""}, nil
+}
+
+// ServeMCPLibrary records l as the library this process serves over MCP, so a
+// mirrored command cannot answer for another one after a configuration change.
+func ServeMCPLibrary(l MCPLibrary) {
+	mcpServiceLibrary.Store(&l)
+	MarkMCPSurfaceActive()
+}
+
+// LegacyMirrorNotice is legacyGroupMirrorNotice for a group that the base URL
+// chose; "" otherwise.
+func (l MCPLibrary) LegacyMirrorNotice() string {
+	if !l.fromBase {
+		return ""
+	}
+	return legacyGroupMirrorNotice(l.groupID)
 }
 
 func (l MCPLibrary) GroupID() string { return l.groupID }

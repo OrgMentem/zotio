@@ -476,11 +476,16 @@ func (w *collectionWalk) walk(collKey, format string, visit func([]json.RawMessa
 		return nil
 	}
 
-	subcols, err := w.subcollectionKeys(collKey, false)
+	subcols, _, err := w.subcollections(collKey)
 	if err != nil {
 		return err
 	}
-	for _, key := range subcols {
+	for _, sub := range subcols {
+		fields, _ := sub["data"].(map[string]any)
+		if trashed, _ := trashFlagState(fields["deleted"]); trashed {
+			continue
+		}
+		key := subcollectionKey(sub)
 		if err := w.walk(key, format, visit); err != nil {
 			return fmt.Errorf("exporting subcollection %s: %w", key, err)
 		}
@@ -660,9 +665,11 @@ func (w *collectionWalk) collectItems(collKey string, items *[]json.RawMessage) 
 	})
 }
 
-func (w *collectionWalk) subcollectionKeys(collKey string, includeTrashed bool) ([]string, error) {
+// subcollections returns the direct children that the plane lists. Each has a
+// key; those in the trash carry data.deleted. verified reports whether
+// Total-Results confirmed that the listing is whole.
+func (w *collectionWalk) subcollections(collKey string) (rows []map[string]any, verified bool, err error) {
 	path := "/collections/" + url.PathEscape(collKey) + "/collections"
-	var keys []string
 	listed := make(map[string]bool)
 	var totals pageTotals
 	for start := 0; ; start += zoteroPageMax {
@@ -671,7 +678,7 @@ func (w *collectionWalk) subcollectionKeys(collKey string, includeTrashed bool) 
 			"start": strconv.Itoa(start),
 		})
 		if err != nil {
-			return nil, fmt.Errorf("fetching subcollections for %s: %w", collKey, err)
+			return nil, false, fmt.Errorf("fetching subcollections for %s: %w", collKey, err)
 		}
 		// Not every endpoint supplies a version. Compare those that do
 		// across all parents, including the item listing during an export.
@@ -680,39 +687,33 @@ func (w *collectionWalk) subcollectionKeys(collKey string, includeTrashed bool) 
 				w.childVersion = w.pin.LibraryVersion
 			}
 			if w.childVersion != "" && w.childVersion != version {
-				return nil, preconditionErr(fmt.Errorf("the library changed while listing subcollections of %s (version %s, then %s); rerun the command", collKey, w.childVersion, version))
+				return nil, false, preconditionErr(fmt.Errorf("the library changed while listing subcollections of %s (version %s, then %s); rerun the command", collKey, w.childVersion, version))
 			}
 			w.childVersion = version
 		}
 		page, err := decodeListPage[map[string]any](data, fmt.Sprintf("subcollections for %s at start %d", collKey, start))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, sub := range page {
 			key := subcollectionKey(sub)
 			if key == "" {
-				return nil, apiErr(fmt.Errorf("a subcollection of %s has no key", collKey))
+				return nil, false, apiErr(fmt.Errorf("a subcollection of %s has no key", collKey))
 			}
 			if listed[key] {
-				return nil, preconditionErr(fmt.Errorf("pagination for subcollections of %s repeated %s: the library changed or the server ignored start %d", collKey, key, start))
+				return nil, false, preconditionErr(fmt.Errorf("pagination for subcollections of %s repeated %s: the library changed or the server ignored start %d", collKey, key, start))
 			}
 			listed[key] = true
-			if !includeTrashed {
-				fields, _ := sub["data"].(map[string]any)
-				if trashed, _ := trashFlagState(fields["deleted"]); trashed {
-					continue
-				}
-			}
-			keys = append(keys, key)
 		}
+		rows = append(rows, page...)
 		if err := totals.observe(headers.Get("Total-Results"), start, len(page)); err != nil {
-			return nil, apiErr(fmt.Errorf("subcollections of %s: %w", collKey, err))
+			return nil, false, apiErr(fmt.Errorf("subcollections of %s: %w", collKey, err))
 		}
 		if len(page) < zoteroPageMax || (totals.known && start+len(page) == totals.total) {
 			if err := totals.finish(start + len(page)); err != nil {
-				return nil, apiErr(fmt.Errorf("subcollections of %s: %w", collKey, err))
+				return nil, false, apiErr(fmt.Errorf("subcollections of %s: %w", collKey, err))
 			}
-			return keys, nil
+			return rows, totals.verified(), nil
 		}
 	}
 }

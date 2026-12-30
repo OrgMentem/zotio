@@ -158,6 +158,7 @@ func TestSyncResourceDoesNotResumePartialFullPassAsIncremental(t *testing.T) {
 		}
 		queries = append(queries, r.URL.RawQuery)
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Last-Modified-Version", "40")
 		if len(queries) == 1 {
 			fmt.Fprint(w, syncTestItemsJSON("full", 100))
 			return
@@ -191,8 +192,11 @@ func TestSyncResourceDoesNotResumePartialFullPassAsIncremental(t *testing.T) {
 	if got := secondQuery.Get("start"); got != "0" {
 		t.Fatalf("incremental start = %q, want 0 after a partial full pass", got)
 	}
-	if got := secondQuery.Get("since"); got != "40" {
-		t.Fatalf("incremental since = %q, want the prior complete checkpoint 40", got)
+	if got := secondQuery.Get("since"); got != "" {
+		t.Fatalf("incremental since = %q, want a whole listing to restore item versions", got)
+	}
+	if v, err := db.GetLibraryVersion("reload:items", client.Plane()); err != nil || v != 0 {
+		t.Fatalf("reload after recovery = %d, %v; want the next pass to use its checkpoint", v, err)
 	}
 }
 

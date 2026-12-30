@@ -40,8 +40,8 @@ var noColor bool
 // on even when stdout is not a terminal (e.g. when piping into a renderer).
 var humanFriendly bool
 
-// activeGroupIDValue holds the numeric Zotero group ID selected via --group, or
-// "" for the personal library. It scopes both the API library prefix and the
+// activeGroupIDValue holds the numeric Zotero group ID selected via --group or
+// named by the base URL, or "" for the personal library. It scopes both the API library prefix and the
 // on-disk DB file to a group library.
 //
 // Access it ONLY through activeGroupIDLocked/setActiveGroupID. Cobra's root
@@ -1950,6 +1950,9 @@ func resolveDBPath(dbFlag, name string) (string, error) {
 // with /groups/<groupID>; when no such segment exists it appends /groups/<id>
 // to the URL.
 func rewriteLibraryPrefix(baseURL, groupID string) string {
+	if kind, id, ok := baseURLLibraryPrefix(baseURL); ok && kind == "groups" && id == groupID {
+		return baseURL // A proxy path before the library can hold such a segment too.
+	}
 	prefix := regexp.MustCompile(`/(users|groups)/[^/]+`)
 	if prefix.MatchString(baseURL) {
 		return prefix.ReplaceAllString(baseURL, "/groups/"+groupID)

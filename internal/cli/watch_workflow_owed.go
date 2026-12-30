@@ -100,7 +100,11 @@ type watchWorkflowOwedFile struct {
 // watchWorkflowOwedPath keys the marker by mirror and workflow spec, so two
 // workflows watching one library each keep their own obligation.
 func watchWorkflowOwedPath(specPath string) (string, error) {
-	dbPath, err := defaultDBPath("zotio")
+	return watchWorkflowOwedPathFor(activeGroupIDLocked(), specPath)
+}
+
+func watchWorkflowOwedPathFor(group, specPath string) (string, error) {
+	dbPath, err := defaultDBPathFor(group, "zotio")
 	if err != nil {
 		return "", err
 	}

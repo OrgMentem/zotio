@@ -191,7 +191,7 @@ Run a step only on an earlier step's outcome with `when`:
 
 ## Interrupted runs resume
 
-An applied run records a checkpoint sidecar (`<spec>.checkpoint.json`, or `<spec>.group-<id>.checkpoint.json` with `--group`, so each group keeps its own) as it goes. The checkpoint records the library it belongs to, and `--resume` refuses another library's checkpoint (exit 2) when both libraries are known. If a run is interrupted, continue where it stopped:
+An applied run records its progress in `<spec>.checkpoint.json` for a personal library or `<spec>.group-<id>.checkpoint.json` for a group. A base URL that ends in `/groups/<id>` selects the group checkpoint even without `--group`. If both libraries are known, `--resume` refuses another library's checkpoint (exit 2). To continue an interrupted run:
 
 ```bash
 zotio workflow run workflow.json --yes --resume
@@ -199,7 +199,11 @@ zotio workflow run workflow.json --yes --resume
 
 Resume is spec-hash- and variable-verified: it refuses if the spec or the resolved `--var` set changed since the checkpoint (exit 1), if `--config` differs (exit 9), or if a step's `--profile` now selects another group (exit 2). A step whose completion is uncertain is **not** silently replayed: a failed step that created objects, or may have, blocks the resume. A `when` skip is decided again if the step it names runs again. A run started by a trigger also keeps its change batch in the checkpoint, and resume uses that batch. Re-running `--yes` while a checkpoint exists is refused — resume it, or delete the sidecar to start over. A successful run removes the sidecar. A run that an older version approved with an unknown key in its file still resumes, with a warning; resume it before you correct the file, because an edited file no longer matches the checkpoint.
 
+Older versions could leave a shared checkpoint without a library name. If a group run finds one, it stops with exit 9. For a personal run, select the personal base URL, unset the group and finish the run with `--yes --resume`. Otherwise, check the writes of each completed step before you remove the checkpoint. Do not repeat a step that already wrote its changes.
+
 ## Triggers
+
+If `tail` finds the group's position in the old personal mirror, it stops instead of skipping earlier deletions. Use `--db` with the old path to continue from that position. To start from the current records, use `--db` with the group path once. The error gives both paths. If a workflow still needs an earlier batch of events, process it first with the old path and `--follow=false`.
 
 Run a workflow automatically when the library changes by attaching it to the sync loop:
 

@@ -68,6 +68,12 @@ Generate a key at <https://www.zotero.org/settings/keys>. The first Web API writ
 !!! info "Why writes route to the cloud"
     Without permission to edit through the local API, zotio routes edits to the Web API, which syncs back down to your desktop. The [capabilities reference](../reference/capabilities.md) lists write targets and requirements, and [Safe-by-default writes](../concepts/write-safety.md) covers the mutation engine.
 
+## Group libraries
+
+A `base_url` or `ZOTERO_BASE_URL` that ends in `/groups/<id>` selects that group's mirror and journal, just like `--group <id>`. This also applies to the MCP server. Restart the server after you change the library.
+
+If an earlier version put group data in the personal mirror, run `zotio sync` with the group URL to fill the group mirror. The old files stay in place. `journal list` also finds earlier runs that identify the group. The group cannot undo a personal journal entry that has no library identity. To inspect that entry, use `journal show <run-id>` with the personal library configuration.
+
 ## Check write setup
 
 ```bash

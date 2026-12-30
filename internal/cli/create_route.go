@@ -109,6 +109,25 @@ type itemCreateResult struct {
 	// true SaveItems failure. The Apply closure checks this explicitly rather
 	// than inferring committed state from non-empty strings.
 	FilingFailed bool
+	// Target is the connector save target, and Collection the key it stands for
+	// when the caller named one.
+	Target     string
+	Collection string
+	// TargetOverride means --connector-target outranked the item's own
+	// collections, so of those only Collection can have landed.
+	TargetOverride bool
+}
+
+// landedChanges is the Effective of a create op (see mutation.Op): nil when the
+// whole of changes landed.
+func (res itemCreateResult) landedChanges(changes []mutation.Change) []mutation.Change {
+	switch {
+	case res.FilingFailed:
+		return landedCreateChanges(changes, "")
+	case res.TargetOverride:
+		return landedCreateChanges(changes, res.Collection)
+	}
+	return nil
 }
 
 type routeCreateOptions struct {
@@ -190,14 +209,16 @@ func runSingleItemCreate(cmd *cobra.Command, flags *rootFlags, spec singleItemCr
 	collectionRequested := cmd.Flags().Changed("to") || connectorCollectionKeyFromItem(spec.item) != ""
 	var res itemCreateResult
 	var createErr error
+	changes := []mutation.Change{
+		{Field: "source", Add: spec.source},
+		{Field: "item", Add: spec.item},
+	}
 	ops := []mutation.Op{{
-		ID:   spec.operation,
-		Key:  spec.key,
-		Kind: "item_create",
-		Changes: []mutation.Change{
-			{Field: "source", Add: spec.source},
-			{Field: "item", Add: spec.item},
-		},
+		ID:        spec.operation,
+		Key:       spec.key,
+		Kind:      "item_create",
+		Changes:   changes,
+		Effective: func() []mutation.Change { return res.landedChanges(changes) },
 		Apply: func() (string, any, error) {
 			c, err := flags.newClient()
 			if err != nil {
@@ -295,6 +316,174 @@ func itemCreateAppliedReason(via, key string) map[string]any {
 	return map[string]any{"via": via, "key": key, "message": message}
 }
 
+// landedCreateChanges is changes for an item that the connector did not file
+// into its own collections: the filing failed, or --connector-target replaced
+// them. Neither the journal nor the mirror may then name them, except filed,
+// the one that the item is known to be in. Without it the item's collections
+// are left out rather than emptied, because zotio does not know them.
+func landedCreateChanges(changes []mutation.Change, filed string) []mutation.Change {
+	landed := make([]mutation.Change, 0, len(changes))
+	for _, change := range changes {
+		if change.Field == "collection" {
+			continue
+		}
+		if item, ok := change.Add.(map[string]any); ok && change.Field == "item" {
+			keep := filed != "" && slices.Contains(importItemCollectionKeys(item), filed)
+			item = maps.Clone(item)
+			delete(item, "collections")
+			if keep {
+				item["collections"] = []string{filed}
+			}
+			change.Add = item
+		}
+		landed = append(landed, change)
+	}
+	return landed
+}
+
+// filingFailedReason is the reason of an item that the connector saved but did
+// not file. reportFailedFilings makes the run incomplete on "filing_failed";
+// "committed" keeps the reason, with its session, in the journal.
+func filingFailedReason(key, session, target, collection string, cause error) map[string]any {
+	reason := itemCreateAppliedReason("connector", key)
+	reason["committed"] = true
+	reason["session"] = session
+	addFilingEvidence(reason, target, collection, cause)
+	return reason
+}
+
+// addFilingEvidence marks the reason of a committed item as not filed into
+// target. collection is the key that target stands for, "" when unknown.
+// "filing_outcome" is apart from "outcome", which says whether the item exists.
+func addFilingEvidence(reason map[string]any, target, collection string, cause error) {
+	reason["target"] = target
+	reason["filing_failed"] = true
+	reason["filing_error"] = cause.Error()
+	if filingUnconfirmed(cause) {
+		reason["filing_outcome"] = "unknown"
+	}
+	if collection != "" {
+		reason["collection"] = collection
+	}
+}
+
+// filingUnconfirmed reports a filing request that may have landed.
+func filingUnconfirmed(cause error) bool {
+	return errors.Is(cause, connector.ErrOutcomeUnknown) || client.IsAmbiguousWriteError(cause)
+}
+
+// filingProblem completes "target filing ..." for a failed filing.
+func filingProblem(cause error) string {
+	if filingUnconfirmed(cause) {
+		return fmt.Sprintf("could not be confirmed: %v; check its collections first", cause)
+	}
+	return fmt.Sprintf("failed: %v", cause)
+}
+
+// failedFilingKeysShown bounds the item keys that a filing warning spells out.
+const failedFilingKeysShown = 10
+
+// reportFailedFilings makes a run incomplete when the connector saved items but
+// did not file them, or could not confirm it. An item keeps its own status:
+// applied, or a committed conflict when it has no key or no file yet. It adds
+// one warning per save session and returns the first as an error. only reports
+// that nothing else failed. Call it before the envelope is recorded.
+func reportFailedFilings(env *mutation.Envelope, configPath string) (first error, only bool) {
+	if env.Result == nil {
+		return nil, false
+	}
+	type filing struct {
+		reason map[string]any
+		count  int
+		keys   []string
+	}
+	var filings []*filing
+	var bySession map[string]*filing
+	conflicts := 0
+	for _, item := range env.Result.Items {
+		reason, _ := item.Reason.(map[string]any)
+		if reason["filing_failed"] != true {
+			continue
+		}
+		if item.Status == "conflict" {
+			conflicts++
+		}
+		session, _ := reason["session"].(string)
+		f := bySession[session]
+		if f == nil {
+			f = &filing{reason: reason}
+			if bySession == nil {
+				bySession = make(map[string]*filing)
+			}
+			bySession[session] = f
+			filings = append(filings, f)
+		}
+		f.count++
+		if key := filingItemKey(reason); key != "" {
+			f.keys = append(f.keys, key)
+		}
+	}
+	for _, f := range filings {
+		where := "find them by title in Zotero and move them to that destination there"
+		collection, _ := f.reason["collection"].(string)
+		switch {
+		case len(f.keys) < f.count:
+		case collection != "" && validateKeyArg("collection", collection) == nil && sanitizeForTerminal(configPath) == configPath:
+			command := []commandPart{commandText("items move")}
+			if f.count > failedFilingKeysShown {
+				command = append(command, commandText("--keys-from FILE"))
+			} else {
+				for _, key := range f.keys {
+					command = append(command, commandValue(key))
+				}
+			}
+			// A connector save targets the personal library, even if the
+			// environment selects a group. Preview before applying membership.
+			command = append(command, commandText("--to"), commandValue(collection), commandText("--group="))
+			if configPath != "" {
+				command = append(command, commandText("--config"), commandValue(configPath))
+			}
+			where = "after Zotero syncs, preview the filing with: " + renderFollowUpCommand("", shellQuotePath, command...)
+		case f.count <= failedFilingKeysShown:
+			where = fmt.Sprintf("move them to that destination in Zotero (keys %s)", strings.Join(f.keys, ", "))
+		default:
+			where = "move them to that destination in Zotero (their keys are in result.items)"
+		}
+		if f.reason["file_attached"] == false {
+			where += "; their files are not attached, so attach them too"
+		}
+		problem := "did not file them"
+		if f.reason["filing_outcome"] == "unknown" {
+			problem = "could not confirm that it filed them"
+			where = "check their collections first; if they are missing there, " + where
+		}
+		err := fmt.Errorf("Zotero desktop created %d item(s) but %s into target %.96q; do not create them again; %s", f.count, problem, f.reason["target"], where)
+		env.Warnings = append(env.Warnings, err.Error())
+		if first == nil {
+			first = err
+		}
+	}
+	if first == nil {
+		return nil, false
+	}
+	env.OK = false
+	return first, env.Result.Summary.Failed == 0 && env.Result.Summary.Conflicts == conflicts
+}
+
+// filingItemKey is the key that files an unfiled item, or "" when the reason
+// has none that items move accepts. An unrecognized PDF is itself the item.
+func filingItemKey(reason map[string]any) string {
+	for _, field := range []string{"key", "item_key", "attachment_key"} {
+		if key, _ := reason[field].(string); key != "" {
+			if validateKeyArg("item", key) != nil {
+				return ""
+			}
+			return key
+		}
+	}
+	return ""
+}
+
 // createNeedsMirrorRefresh reports whether an applied create left an item that
 // write-through could not mirror. mirrorCreatedItem keys the mirrored row on the
 // confirmed Zotero key, so an applied create whose key never resolved has
@@ -328,9 +517,8 @@ func singleItemCreateApplyResult(res itemCreateResult, err error, fallbackKey st
 			if display == "" {
 				display = fallbackKey
 			}
-			reason := itemCreateAppliedReason(res.Via, k)
-			reason["session"] = res.Session
-			reason["message"] = fmt.Sprintf("created item %s; target filing failed: %v; retry filing only, do not re-create the item", display, err)
+			reason := filingFailedReason(k, res.Session, res.Target, res.Collection, err)
+			reason["message"] = fmt.Sprintf("created item %s; target filing %s; retry filing only, do not re-create the item", display, filingProblem(err))
 			return "applied", reason, nil
 		}
 		if res.Via == "connector" && res.Session != "" && res.ConnectorError != "" && res.WebKey == "" {
@@ -432,6 +620,14 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 			}
 			return routeCreateItemViaWithOptions(ctx, flags, "web", webClient, item, sourceURI, collectionRequested, opt)
 		}
+		// Read before the save: nothing may delay the record of a landed write.
+		override := opt.target == "" && strings.TrimSpace(flags.connectorTarget) != ""
+		collection := ""
+		if override {
+			collection = connectorTargetCollection(ctx, flags, conn, target, item)
+		} else if collectionRequested {
+			collection = connectorCollectionKeyFromItem(item)
+		}
 		sessionID, err := connector.NewID()
 		if err != nil {
 			return itemCreateResult{}, err
@@ -506,7 +702,11 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 				if opt.preserveUnresolvedConnectorWrite {
 					resolved = ""
 				}
-				return itemCreateResult{Via: "connector", Session: sessionID, ConnKey: connectorKey, WebKey: resolved, CreatedAfter: createdAfter, ConnectorError: connectorError, FilingFailed: true}, err
+				return itemCreateResult{
+					Via: "connector", Session: sessionID, ConnKey: connectorKey, WebKey: resolved,
+					CreatedAfter: createdAfter, ConnectorError: connectorError,
+					FilingFailed: true, Target: target, Collection: collection, TargetOverride: override,
+				}, err
 			}
 		}
 		// Resolve the real Zotero key on success as well, not only when the
@@ -519,7 +719,11 @@ func routeCreateItemViaWithOptions(ctx context.Context, flags *rootFlags, via st
 		if recovered == "" {
 			recovered, _, _ = mark.confirm(ctx, flags, item)
 		}
-		return itemCreateResult{Via: "connector", Session: sessionID, ConnKey: connectorKey, WebKey: recovered, CreatedAfter: createdAfter, ConnectorError: connectorError}, nil
+		return itemCreateResult{
+			Via: "connector", Session: sessionID, ConnKey: connectorKey, WebKey: recovered,
+			CreatedAfter: createdAfter, ConnectorError: connectorError,
+			Target: target, Collection: collection, TargetOverride: override,
+		}, nil
 	default:
 		return itemCreateResult{}, fmt.Errorf("unsupported create route %q", via)
 	}

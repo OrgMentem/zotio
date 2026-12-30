@@ -182,6 +182,12 @@ native streaming instead of polling.`,
 				return err
 			}
 
+			if dbFlag == "" {
+				if err := refuseLegacyGroupTail(cmd.Context(), resource, c.BaseURL, dbPath, workflowPath); err != nil {
+					return err
+				}
+			}
+
 			// Tail streams live and owns delivery per cycle; drop the spool so
 			// root.go's post-run flush never fires (it would spool the whole
 			// stream forever).
@@ -224,6 +230,8 @@ native streaming instead of polling.`,
 						AllowDestructive: flags.allowDestructive,
 						Agent:            flags.agent,
 						NoInput:          flags.noInput,
+						Group:            flags.group,
+						GroupFromBase:    flags.groupFromBase,
 						Config:           flags.configPath,
 						MaxChanges:       workflowRunMaxChanges(flags),
 						RunID:            batch.RunID,

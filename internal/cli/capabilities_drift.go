@@ -219,8 +219,9 @@ func hydrateCapabilitiesDriftFlags(cmd *cobra.Command, flags *rootFlags) {
 	if v, ok := getString("config"); ok {
 		flags.configPath = v
 	}
-	if v, ok := getString("group"); ok {
-		flags.group = v
+	if cmd.Flag("group") != nil {
+		// The root pre-run resolved it; ZOTERO_GROUP is not in the flag's value.
+		flags.group = activeGroupIDLocked()
 	}
 	if v, ok := getDuration("timeout"); ok {
 		flags.timeout = v

@@ -44,6 +44,10 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// What the delete destroys must not come from a cached page.
+			c.NoCache = true
+			// Each says why the planned subcollection count is only a minimum.
+			var countWarnings []string
 			// Add (not Remove) and a bool, not the key string: the mirror is keyed
 			// by item key, so a non-string Add guarantees applyChangeToItemData
 			// refuses to replay a collection key onto an item, and a bool never
@@ -75,28 +79,33 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 						Name string `json:"name"`
 					} `json:"data"`
 					Meta struct {
-						NumItems       int `json:"numItems"`
-						NumCollections int `json:"numCollections"`
+						NumItems       int  `json:"numItems"`
+						NumCollections *int `json:"numCollections"`
 					} `json:"meta"`
 				}
 				if decodeErr := json.Unmarshal(body, &collection); decodeErr != nil {
 					return apiErr(fmt.Errorf("decoding collection: %w", decodeErr))
 				}
-				// The delete destroys the whole subtree, while numCollections
-				// counts direct children only.
-				subcollections := collection.Meta.NumCollections
-				if subcollections > 0 {
-					c.NoCache = true
-					descendants, countErr := fetchSubcollectionKeys(c, args[0])
-					if countErr != nil {
-						return classifyAPIError(countErr, flags)
-					}
-					subcollections = len(descendants)
+				// The delete destroys the whole subtree. numCollections counts
+				// direct children only and can leave out those in the trash, so
+				// even a zero does not replace the listing.
+				descendants, verified, countErr := fetchSubcollectionKeys(c, args[0], collection.Meta.NumCollections)
+				if countErr != nil {
+					return classifyAPIError(countErr, flags)
 				}
 				op.Changes = append(op.Changes,
 					mutation.Change{Field: "name", Remove: collection.Data.Name},
 					mutation.Change{Field: "items", Remove: collection.Meta.NumItems},
-					mutation.Change{Field: "subcollections", Remove: subcollections})
+					mutation.Change{Field: "subcollections", Remove: len(descendants)})
+				if isLocalZoteroAPI(c.BaseURL) {
+					countWarnings = append(countWarnings, uncountedSubcollectionsWarning)
+				}
+				if !verified {
+					countWarnings = append(countWarnings, unverifiedSubcollectionsWarning)
+				}
+				if len(countWarnings) > 0 {
+					op.Detail = map[string]any{"subcollections_exact": false}
+				}
 			}
 			// A successful preview read need not resolve the write precondition.
 			op.ExpectedVersion = max(version, 0)
@@ -116,6 +125,7 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 				return status, detail, nil
 			}
 			env, runErr := runMutation(cmd.Context(), flags, "collections.delete", []mutation.Op{op})
+			env.Warnings = append(env.Warnings, countWarnings...)
 			return renderMutationResult(cmd, flags, env, runErr, collectionWriteLine("delete", "deleted"))
 		},
 	}
@@ -123,23 +133,52 @@ func newCollectionsDeleteCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-// fetchSubcollectionKeys returns every descendant for a permanent delete.
-// One walk keeps the same library version across the entire subtree.
-func fetchSubcollectionKeys(c collectionExportClient, key string) ([]string, error) {
+// The desktop API leaves trashed subcollections out of numCollections and of
+// every listing, and no parameter adds them. Its delete erases them all the
+// same, so a count read there is only a lower bound. The Web API lists them.
+const uncountedSubcollectionsWarning = "the subcollection count is a minimum: Zotero desktop does not list subcollections in the trash, and deleting the collection destroys them too; to count them, preview with a Zotero Web API key and without --via local"
+
+// A listing without Total-Results cannot show that it is whole, and
+// numCollections is no substitute because it can leave out the trash.
+const unverifiedSubcollectionsWarning = "the subcollection count is a minimum: the server sent no Total-Results for at least one subcollection listing, so zotio cannot verify that the listing is complete, and deleting the collection also destroys any subcollection that is missing from it"
+
+// fetchSubcollectionKeys returns every descendant that the plane lists, trashed
+// ones included, for a permanent delete. verified is false when any listing of
+// the subtree came without Total-Results. reported is the numCollections of key,
+// nil when the server sent none. One walk keeps the same library version across
+// the entire subtree. A listing shorter than the reported count, or a
+// collection that occurs twice, would make the count wrong and is refused.
+func fetchSubcollectionKeys(c collectionExportClient, key string, reported *int) (keys []string, verified bool, err error) {
 	w := collectionWalk{c: c}
+	verified = true
 	seen := map[string]bool{key: true}
 	queue := []string{key}
+	counts := map[string]int{}
+	if reported != nil {
+		counts[key] = *reported
+	}
 	for i := 0; i < len(queue); i++ {
-		children, err := w.subcollectionKeys(queue[i], true)
+		parent := queue[i]
+		children, complete, err := w.subcollections(parent)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		verified = verified && complete
+		if len(children) < counts[parent] {
+			return nil, false, preconditionErr(fmt.Errorf("collection %s reports %d subcollections but Zotero listed %d, so what the delete would destroy is unknown; the library may have changed, rerun the command", parent, counts[parent], len(children)))
 		}
 		for _, child := range children {
-			if !seen[child] {
-				seen[child] = true
-				queue = append(queue, child)
+			childKey := subcollectionKey(child)
+			if seen[childKey] {
+				return nil, false, preconditionErr(fmt.Errorf("collection %s occurs twice in the tree below %s, so what the delete would destroy is unknown; the library may have changed, rerun the command", childKey, key))
+			}
+			seen[childKey] = true
+			queue = append(queue, childKey)
+			meta, _ := child["meta"].(map[string]any)
+			if count, ok := meta["numCollections"].(float64); ok {
+				counts[childKey] = int(count)
 			}
 		}
 	}
-	return queue[1:], nil
+	return queue[1:], verified, nil
 }

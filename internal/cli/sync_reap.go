@@ -244,9 +244,8 @@ func storeUnmirroredTrash(ctx context.Context, c syncHTTPClient, db *store.Store
 }
 
 // sweepIncrementalTrash reaps mirrored trash rows absent from the complete key
-// listing. It reuses SweepMissing, so deletion markers retire exactly as on a
-// full pass (ADR-0007): a marker whose key the complete listing stopped
-// carrying is confirmed, one the listing still carries keeps suppressing.
+// listing. It keeps deletion markers: the desktop may still list a purged
+// key among the live items, and move it into the trash before the next pass.
 //
 // A purge also erases everything below the item, which no incremental pass
 // reports, and only the trash row above those children hides them. So the

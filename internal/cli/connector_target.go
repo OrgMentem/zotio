@@ -280,28 +280,61 @@ func resolveConnectorTarget(ctx context.Context, flags *rootFlags, conn *connect
 	}
 }
 
+// connectorTargetCollection returns the one of items' own collections that an
+// explicit --connector-target stands for, or "" when none does or the match
+// cannot be proven. Paths identify a collection on the two sides, so a path
+// that either side lists twice proves nothing. Call it only when the target
+// outranks the items' collections; it makes no request when they name none.
+func connectorTargetCollection(ctx context.Context, flags *rootFlags, conn *connector.Client, target string, items ...map[string]any) string {
+	if !itemsCreateHasCollections(items) {
+		return ""
+	}
+	if group, err := namesGroupLibrary(flags); err != nil || group {
+		return ""
+	}
+	selected, err := conn.SelectedCollection(ctx)
+	if err != nil {
+		return ""
+	}
+	selected.Targets = personalLibraryTargets(selected.Targets)
+	targets := connectorTargetPaths(selected)
+	at := slices.IndexFunc(targets, func(row connectorTargetInfo) bool { return row.ID == target })
+	if at < 0 || targets[at].Path == "" {
+		return ""
+	}
+	path := targets[at].Path
+	for i, row := range targets {
+		if i != at && row.Path == path {
+			return ""
+		}
+	}
+	paths, err := liveCollectionPaths(ctx, flags)
+	if err != nil {
+		return ""
+	}
+	match := ""
+	for key, candidate := range paths {
+		if candidate != path {
+			continue
+		}
+		if match != "" {
+			return ""
+		}
+		match = key
+	}
+	if slices.ContainsFunc(items, func(item map[string]any) bool {
+		return slices.Contains(importItemCollectionKeys(item), match)
+	}) {
+		return match
+	}
+	return ""
+}
+
 func apiCollectionPath(ctx context.Context, flags *rootFlags, collectionKey string) (string, error) {
-	c, err := flags.newClient()
+	paths, err := liveCollectionPaths(ctx, flags)
 	if err != nil {
 		return "", err
 	}
-	c.NoCache = true
-	var rows []apiCollectionRow
-	for start := 0; ; start += 100 {
-		data, err := c.GetContext(ctx, "/collections", map[string]string{"limit": "100", "start": fmt.Sprintf("%d", start)})
-		if err != nil {
-			return "", classifyAPIError(err, flags)
-		}
-		page, err := decodeListPage[apiCollectionRow](data, "collections for connector target resolution")
-		if err != nil {
-			return "", err
-		}
-		rows = append(rows, page...)
-		if len(page) < 100 {
-			break
-		}
-	}
-	paths := apiCollectionPaths(rows)
 	path, found := paths[collectionKey]
 	if !found {
 		return "", fmt.Errorf("collection key %s was not found in the live Zotero collection list", collectionKey)
@@ -310,6 +343,32 @@ func apiCollectionPath(ctx context.Context, flags *rootFlags, collectionKey stri
 		return "", fmt.Errorf("cannot resolve the full path of collection %s; check its name and parent collections", collectionKey)
 	}
 	return path, nil
+}
+
+// liveCollectionPaths reads the library's collections and maps each key to its
+// full path, "" where an ancestor is missing.
+func liveCollectionPaths(ctx context.Context, flags *rootFlags) (map[string]string, error) {
+	c, err := flags.newClient()
+	if err != nil {
+		return nil, err
+	}
+	c.NoCache = true
+	var rows []apiCollectionRow
+	for start := 0; ; start += 100 {
+		data, err := c.GetContext(ctx, "/collections", map[string]string{"limit": "100", "start": fmt.Sprintf("%d", start)})
+		if err != nil {
+			return nil, classifyAPIError(err, flags)
+		}
+		page, err := decodeListPage[apiCollectionRow](data, "collections for connector target resolution")
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, page...)
+		if len(page) < 100 {
+			break
+		}
+	}
+	return apiCollectionPaths(rows), nil
 }
 
 func apiCollectionPaths(rows []apiCollectionRow) map[string]string {

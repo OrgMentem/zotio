@@ -114,6 +114,10 @@ func TestPaStoredApprovalFlagsNeverApplyADestructiveCommand(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Last-Modified-Version", "7")
+				if strings.HasSuffix(r.URL.Path, "/collections") {
+					_, _ = w.Write([]byte(`[]`))
+					return
+				}
 				_, _ = w.Write([]byte(`{"key":"CDEF2345","version":7,"data":{"key":"CDEF2345","version":7,"name":"Doomed"}}`))
 			}))
 			defer srv.Close()

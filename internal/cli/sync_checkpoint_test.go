@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"zotio/internal/store"
@@ -409,6 +410,77 @@ func TestSyncPagedListingWithoutEvidenceCompletes(t *testing.T) {
 	}
 	if !slices.ContainsFunc(events, func(ev map[string]any) bool { return ev["reason"] == "listing_unverifiable" }) {
 		t.Errorf("events = %v, want a listing_unverifiable warning", events)
+	}
+}
+
+func requireSyncedVersions(t *testing.T, raw json.RawMessage, want int) {
+	t.Helper()
+	var item struct {
+		Version int `json:"version"`
+		Data    struct {
+			Version int `json:"version"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &item); err != nil {
+		t.Fatal(err)
+	}
+	if item.Version != want || item.Data.Version != want {
+		t.Fatalf("want version and data.version %d, got %s", want, raw)
+	}
+}
+
+func TestSyncVersionReloadResumesOnlyWithTheOriginalOrder(t *testing.T) {
+	for _, alias := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reset_with_alias=%t", alias), func(t *testing.T) {
+			plane := &checkpointPlane{path: "/users/0/items", version: 10}
+			for i := range 101 {
+				plane.add(i, 10)
+			}
+			// The fallback order puts key 0 on the second page. The server
+			// accepts dateAdded again on resume, where it would miss key 0.
+			fallback := &checkpointPlane{path: plane.path, version: plane.version, objects: slices.Clone(plane.objects)}
+			slices.Reverse(fallback.objects)
+			var rejectSort atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path == plane.path && req.URL.Query().Get("sort") == "dateAdded" {
+					if rejectSort.Load() {
+						http.Error(w, "sort not supported", http.StatusBadRequest)
+						return
+					}
+					plane.ServeHTTP(w, req)
+					return
+				}
+				fallback.ServeHTTP(w, req)
+			}))
+			defer srv.Close()
+			base := srv.URL + "/users/0"
+			path := filepath.Join(t.TempDir(), "data.db")
+			run := func(code int, args ...string) {
+				t.Helper()
+				_, err := runDeletedFeedSync(t, base, path, args...)
+				if (err == nil) != (code == 0) || err != nil && ExitCode(err) != code {
+					t.Fatalf("%v: %v, want exit %d", args, err, code)
+				}
+			}
+			run(0, "--resources", "items")
+			run(13, "--resources", "items", "--full", "--max-pages", "1")
+			rejectSort.Store(true)
+			run(13, "--resources", "items", "--max-pages", "1")
+			rejectSort.Store(false)
+			if alias {
+				run(0, "--resources", "items-top", "--full")
+				run(13, "--resources", "items", "--max-pages", "1")
+			}
+			run(0, "--resources", "items", "--max-pages", "1")
+			db := erasedTestOpen(t, path)
+			for i := range 101 {
+				raw, err := db.Get("items", checkpointKey(i))
+				if err != nil {
+					t.Fatal(err)
+				}
+				requireSyncedVersions(t, raw, 10)
+			}
+		})
 	}
 }
 

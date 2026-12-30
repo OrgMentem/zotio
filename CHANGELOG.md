@@ -4,6 +4,22 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Added
+
+- Set `push_renderer = "markdown"` under `[vault]` to keep bold, emphasis, lists, quotes, code and links when you push a note back to Zotero. The default still sends literal text.
+
+### Changed — breaking
+
+- A base URL that ends in `/groups/<id>` selects the group's mirror and journal even without `--group`. Run `zotio sync` to fill that mirror. `journal list` still finds earlier runs that identify the group.
+- When the connector creates an item but cannot confirm its filing, the run reports `ok: false` and exits 13. This includes `import pdf` and the `recognize` and stored entries of `import apply`. Check the item in Zotero. Do not create it again.
+- `collections delete` checks the whole subtree even when Zotero reports no children. It stops on inconsistent listings. The preview warns when the count is a minimum, including when Zotero desktop hides subcollections in the trash.
+
+### Fixed
+
+- With file syncing off, `attachments add --via connector` now checks the desktop checksum before it adds another copy. It stops if the two APIs disagree about a matching attachment.
+- A permanently deleted item stays out of the mirror if Zotero desktop moves it to or from the trash before it receives the deletion.
+- After an interruption during `sync --full`, the next ordinary sync reads unchanged items again if they lost their versions.
+
 ## [0.37.0] — 2026-12-30
 
 ### Added

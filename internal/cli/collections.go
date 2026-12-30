@@ -171,7 +171,11 @@ func collectionWriteLine(wouldVerb, doneVerb string) func(mutation.Envelope) str
 					case "items":
 						key += fmt.Sprintf(" (%v items)", change.Remove)
 					case "subcollections":
-						key += fmt.Sprintf(" (%v subcollections)", change.Remove)
+						qualifier := ""
+						if env.Plan.Operations[0].Detail["subcollections_exact"] == false {
+							qualifier = "at least "
+						}
+						key += fmt.Sprintf(" (%s%v subcollections)", qualifier, change.Remove)
 					}
 				}
 			}

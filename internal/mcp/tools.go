@@ -27,7 +27,7 @@ type nativeLibrary struct{ cli.MCPLibrary }
 // RegisterTools registers the MCP framework tools plus the selected Cobra command surface.
 func RegisterTools(s *server.MCPServer, library cli.MCPLibrary) {
 	native := nativeLibrary{library}
-	cli.MarkMCPSurfaceActive()
+	cli.ServeMCPLibrary(library)
 	s.AddTool(
 		mcplib.NewTool("search",
 			mcplib.WithDescription("Full-text search across synced data. Set fulltext to resolve synced PDF-text hits to parent items. Requires sync first. Large responses are bounded to the MCP tool-result budget."),

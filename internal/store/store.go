@@ -3619,6 +3619,30 @@ func (s *Store) PrepareItemSyncVersionsContext(ctx context.Context, source strin
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := repairItemDeletionPairs(ctx, tx); err != nil {
+		return err
+	}
+	// A full pass keeps the last completed checkpoint until it succeeds.
+	// If it stops after stripping versions, that checkpoint alone would
+	// hide unchanged rows from the next incremental pass. Record the debt
+	// in the same transaction, independently for each reset feed.
+	if resetLive || resetTrash {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sync_state (resource_type, cursor_source, library_version)
+			SELECT 'reload:' || resource_type, cursor_source, 1 FROM sync_state
+			WHERE cursor_source = ? AND library_version > 0 AND
+				((resource_type = 'items' AND ?) OR (resource_type = 'items-trash' AND ?))
+			ON CONFLICT(resource_type) DO UPDATE SET cursor_source = excluded.cursor_source, library_version = 1`,
+			source, resetLive, resetTrash); err != nil {
+			return fmt.Errorf("recording item version reload: %w", err)
+		}
+		// A subset such as items-top also resets the canonical rows.
+		// No saved prefix can still vouch for the versions it contained.
+		if _, err := tx.ExecContext(ctx, `UPDATE sync_state SET last_cursor = '0', cursor_scope = NULL
+			WHERE (resource_type = 'items' AND ?) OR (resource_type = 'items-trash' AND ?)`,
+			resetLive, resetTrash); err != nil {
+			return fmt.Errorf("resetting item version cursors: %w", err)
+		}
+	}
 	if _, err := tx.ExecContext(ctx, clearStoredVersionsSQL+` AND resource_type IN (
 		SELECT item_types.resource_type
 		FROM (SELECT 'items' AS resource_type UNION ALL SELECT 'items-trash') AS item_types
@@ -3636,6 +3660,67 @@ func (s *Store) PrepareItemSyncVersionsContext(ctx context.Context, source strin
 		return err
 	}
 	return tx.Commit()
+}
+
+// ConflictingCascadesContext finds children that an older sync already
+// listed under a different parent, despite a remaining cascade marker.
+// Check these by key before repairing the missing side of the deletion.
+func (s *Store) ConflictingCascadesContext(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT p.id, json_extract(p.changes, '$.cascadedFrom')
+		FROM pending_writes p JOIN resources r ON r.id = p.id
+		WHERE p.resource_type IN ('items', 'items-trash') AND p.deleted = 1
+		  AND r.resource_type IN ('items', 'items-trash')
+		  AND json_extract(p.changes, '$.cascadedFrom') != COALESCE(r.parent_key, '')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var parents map[string]string
+	for rows.Next() {
+		var id, parent string
+		if err := rows.Scan(&id, &parent); err != nil {
+			return nil, err
+		}
+		if parents == nil {
+			parents = make(map[string]string)
+		}
+		parents[id] = parent
+	}
+	return parents, rows.Err()
+}
+
+// Earlier syncs could retire one half of a deletion while the desktop
+// still listed the key in the other state. Restore the missing guard before
+// either worker can publish a move, preserving cascade and age evidence.
+func repairItemDeletionPairs(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO pending_writes (resource_type, id, changes, written_at, deleted)
+		SELECT CASE resource_type WHEN 'items' THEN 'items-trash' ELSE 'items' END, id, changes, written_at, 1
+		FROM pending_writes p WHERE deleted = 1 AND resource_type IN ('items', 'items-trash')
+		AND NOT EXISTS (SELECT 1 FROM pending_writes q WHERE q.id = p.id AND q.deleted = 1 AND q.resource_type =
+			CASE p.resource_type WHEN 'items' THEN 'items-trash' ELSE 'items' END)
+		ON CONFLICT(resource_type, id) DO UPDATE SET changes = excluded.changes,
+			written_at = excluded.written_at, deleted = 1`)
+	if err != nil {
+		return fmt.Errorf("restoring paired item deletions: %w", err)
+	}
+	// An older sync may already have restored the live row through the
+	// unguarded side. Do not remove a trash row here: it can hide children
+	// until the trash sweep has checked their whereabouts.
+	ids, err := pendingWriteIDsLockedContext(ctx, tx, `SELECT p.id FROM pending_writes p
+		WHERE p.resource_type = 'items' AND p.deleted = 1 AND EXISTS
+		(SELECT 1 FROM resources r WHERE r.resource_type = 'items' AND r.id = p.id)`)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := reapRowLocked(ctx, tx, "items", id); err != nil {
+			return err
+		}
+		if err := reapFulltextLocked(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // (ExecWrite lives next to DB above so the whole guarded write surface reads
@@ -3717,7 +3802,8 @@ const ItemsRestoredResource = "items-restored"
 
 // IsInternalResourceType identifies mirror metadata that is not a public resource.
 func IsInternalResourceType(resourceType string) bool {
-	return resourceType == "fulltext-versions" || resourceType == ItemsRestoredResource
+	return resourceType == "fulltext-versions" || resourceType == ItemsRestoredResource ||
+		resourceType == "reload:items" || resourceType == "reload:items-trash"
 }
 
 func (s *Store) Status() (map[string]int, error) {
@@ -3754,6 +3840,15 @@ func reapResourceLocked(ctx context.Context, tx *sql.Tx, resourceType, id string
 		return fmt.Errorf("clearing pending write for %s/%s: %w", resourceType, id, err)
 	}
 	return nil
+}
+
+// A trash sweep can settle edits but cannot confirm a permanent deletion.
+func reapKeepingDeletesLocked(ctx context.Context, tx *sql.Tx, resourceType, id string) error {
+	if err := reapRowLocked(ctx, tx, resourceType, id); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM pending_writes WHERE resource_type = ? AND id = ? AND deleted = 0`, resourceType, id)
+	return err
 }
 
 // reapRowLocked is reapResourceLocked without the pending-write marker.
@@ -4208,7 +4303,7 @@ func (s *Store) SweepMissingContext(ctx context.Context, resourceType string, se
 // have moved to or from the trash, so no full text is removed. The caller
 // owes a ReapOrphanFulltextContext decision once both states are stored.
 func (s *Store) SweepMissingKeepingTextContext(ctx context.Context, resourceType string, seen map[string]bool) (int, error) {
-	return s.sweepMissing(ctx, resourceType, seen, sweepOptions{keepText: true})
+	return s.sweepMissing(ctx, resourceType, seen, sweepOptions{keepText: true, keepDeletes: true})
 }
 
 // SweepMovedItemsContext is SweepMissingKeepingTextContext for a caller that
@@ -4216,7 +4311,7 @@ func (s *Store) SweepMissingKeepingTextContext(ctx context.Context, resourceType
 // and update markers of the rows it reaps, for
 // DropPendingWritesAbsentFromContext to settle against both.
 func (s *Store) SweepMovedItemsContext(ctx context.Context, resourceType string, seen map[string]bool) (int, error) {
-	return s.sweepMissing(ctx, resourceType, seen, sweepOptions{keepText: true, keepWrites: true})
+	return s.sweepMissing(ctx, resourceType, seen, sweepOptions{keepText: true, keepWrites: true, keepDeletes: true})
 }
 
 // OrphanFulltextKeys lists the keys that hold full text or its resume metadata
@@ -4279,6 +4374,8 @@ type sweepOptions struct {
 	keepText bool
 	// keepWrites leaves the create and update markers of reaped rows.
 	keepWrites bool
+	// keepDeletes leaves item deletion markers for the paired listing.
+	keepDeletes bool
 	// textHeld names swept keys the library still holds.
 	textHeld map[string]bool
 	// before runs ahead of the sweep, in its transaction.
@@ -4340,7 +4437,7 @@ func (s *Store) SweepEmptiedTrashContext(ctx context.Context, seen map[string]bo
 		}
 		return nil
 	}
-	swept, err = s.sweepMissing(ctx, "items-trash", seen, sweepOptions{textHeld: textHeld, before: before, then: func(tx *sql.Tx) error {
+	swept, err = s.sweepMissing(ctx, "items-trash", seen, sweepOptions{keepDeletes: true, textHeld: textHeld, before: before, then: func(tx *sql.Tx) error {
 		for _, id := range erased {
 			held, err := itemRowExistsTx(ctx, tx, id)
 			if err != nil {
@@ -4350,7 +4447,7 @@ func (s *Store) SweepEmptiedTrashContext(ctx context.Context, seen map[string]bo
 				reaped++
 			}
 			for _, resourceType := range []string{"items", "items-trash"} {
-				if err := reapResourceLocked(ctx, tx, resourceType, id); err != nil {
+				if err := reapKeepingDeletesLocked(ctx, tx, resourceType, id); err != nil {
 					return err
 				}
 			}
@@ -4362,7 +4459,7 @@ func (s *Store) SweepEmptiedTrashContext(ctx context.Context, seen map[string]bo
 			// Trash wins an equal version, so a row that left the trash loses
 			// its trash state before it is stored.
 			if row.ResourceType == "items" {
-				if err := reapResourceLocked(ctx, tx, "items-trash", row.ID); err != nil {
+				if err := reapKeepingDeletesLocked(ctx, tx, "items-trash", row.ID); err != nil {
 					return err
 				}
 			}
@@ -4418,10 +4515,13 @@ func (s *Store) sweepMissing(ctx context.Context, resourceType string, seen map[
 		return 0, err
 	}
 	reaped := 0
-	marked, err := pendingWriteIDsLockedContext(ctx, tx,
-		`SELECT id FROM pending_writes WHERE resource_type = ? AND deleted = 1`, resourceType)
-	if err != nil {
-		return reaped, err
+	var marked []string
+	if !opts.keepDeletes {
+		marked, err = pendingWriteIDsLockedContext(ctx, tx,
+			`SELECT id FROM pending_writes WHERE resource_type = ? AND deleted = 1`, resourceType)
+		if err != nil {
+			return reaped, err
+		}
 	}
 	for _, id := range marked {
 		if err := ctx.Err(); err != nil {
@@ -4459,6 +4559,8 @@ func (s *Store) sweepMissing(ctx context.Context, resourceType string, seen map[
 		reap := reapResourceLocked
 		if opts.keepWrites {
 			reap = reapRowLocked
+		} else if opts.keepDeletes {
+			reap = reapKeepingDeletesLocked
 		}
 		if err := reap(ctx, tx, resourceType, id); err != nil {
 			return reaped, err
@@ -4740,12 +4842,14 @@ func (s *Store) ReplacePendingWriteChanges(ctx context.Context, resourceType, id
 	return err
 }
 
-// DropPendingWritesAbsentFromContext drops every create or update marker of
-// items and items-trash whose key is not in seen, and returns them. seen must
-// be the union of complete, verified listings of both resources (the evidence
-// a full sweep uses): a key in neither is not in the library, so a write for
-// it has nothing left to confirm. Deletion markers keep the ADR-0007 rule.
-func (s *Store) DropPendingWritesAbsentFromContext(ctx context.Context, seen map[string]bool) ([]UpstreamDeletedWrite, error) {
+// DropPendingWritesAbsentFromContext settles markers only for keys absent
+// from both complete listings and a subsequent lookup. Each value records
+// the checked marker's Deleted bit. Never treat a marker that arrived after
+// the check as proof of absence, or report a deletion as a lost edit.
+func (s *Store) DropPendingWritesAbsentFromContext(ctx context.Context, absent map[string]bool) ([]UpstreamDeletedWrite, error) {
+	if len(absent) == 0 {
+		return nil, nil
+	}
 	release, err := s.acquireWrite(ctx)
 	if err != nil {
 		return nil, err
@@ -4757,24 +4861,42 @@ func (s *Store) DropPendingWritesAbsentFromContext(ctx context.Context, seen map
 	}
 	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.QueryContext(ctx,
-		`SELECT resource_type, id FROM pending_writes
-		 WHERE resource_type IN ('items', 'items-trash') AND deleted = 0 ORDER BY resource_type, id`)
+		`SELECT resource_type, id, deleted FROM pending_writes
+		 WHERE resource_type IN ('items', 'items-trash') ORDER BY resource_type, id`)
 	if err != nil {
 		return nil, err
 	}
 	var dropped []UpstreamDeletedWrite
+	var confirmed []string
 	for rows.Next() {
 		var w UpstreamDeletedWrite
-		if err := rows.Scan(&w.Resource, &w.Key); err != nil {
+		var deleted bool
+		if err := rows.Scan(&w.Resource, &w.Key, &deleted); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
-		if !seen[w.Key] {
-			dropped = append(dropped, w)
+		if wasDelete, checked := absent[w.Key]; checked && wasDelete == deleted {
+			if !deleted {
+				dropped = append(dropped, w)
+			} else if w.Resource == "items" {
+				confirmed = append(confirmed, w.Key)
+			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
+	}
+	for _, key := range confirmed {
+		if err := reapFulltextLocked(ctx, tx, key); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM pending_writes WHERE id = ? AND deleted = 1
+			AND resource_type IN ('items', 'items-trash')`, key); err != nil {
+			return nil, fmt.Errorf("retiring item deletion for %s: %w", key, err)
+		}
 	}
 	for _, w := range dropped {
 		if _, err := tx.ExecContext(ctx,

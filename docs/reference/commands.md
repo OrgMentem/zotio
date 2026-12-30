@@ -51,7 +51,7 @@ These flags are available on every command.
 | `--data-source` | `string` | `auto` | Data source for read commands: auto (live with local fallback), live (API only), local (synced data only) |
 | `--deliver` | `string` |  | Also write output to a sink (output still goes to stdout): file:&lt;path&gt; or webhook:&lt;url&gt;; stdout is the default |
 | `--dry-run` | `bool` | `false` | Preview writes without sending them; read requests still run |
-| `--group` | `string` |  | Operate on a Zotero group library by numeric group ID, or 'all' to fan one read/diagnostic out across the personal library and every accessible group (default: personal library) |
+| `--group` | `string` |  | Operate on a Zotero group library by numeric group ID, or 'all' to fan one read/diagnostic out across the personal library and every accessible group (default: the library in the base URL) |
 | `--human-friendly` | `bool` | `false` | Force colored output (auto-enabled on terminals; NO_COLOR and --no-color still win) |
 | `--ignore-missing` | `bool` | `false` | Treat missing delete targets as a successful no-op |
 | `--json` | `bool` | `false` | Output as JSON |

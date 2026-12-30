@@ -640,6 +640,45 @@ func TestConnectorMalformedResolverReplyIsNotAbsence(t *testing.T) {
 	}
 }
 
+// The updateSession reply holds nothing a caller needs, so its success status
+// settles the outcome. Only an answer that proves nothing leaves it unknown.
+func TestUpdateSessionOutcomes(t *testing.T) {
+	short := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, "short")
+		}
+	}
+	answer := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }
+	}
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+		filed   bool
+		unknown bool
+	}{
+		{name: "empty success", handler: answer(http.StatusOK), filed: true},
+		{name: "success with a truncated body", handler: short(http.StatusOK), filed: true},
+		{name: "other 2xx", handler: answer(http.StatusAccepted), unknown: true},
+		{name: "server error", handler: answer(http.StatusInternalServerError), unknown: true},
+		{name: "server error with a truncated body", handler: short(http.StatusInternalServerError), unknown: true},
+		{name: "dropped connection", handler: func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, unknown: true},
+		{name: "refused", handler: answer(http.StatusBadRequest)},
+		{name: "refused with a truncated body", handler: short(http.StatusBadRequest)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			defer srv.Close()
+			err := New(srv.URL+"/connector", 5*time.Second).UpdateSession(t.Context(), "s", "C1", nil, "")
+			if (err == nil) != tc.filed || errors.Is(err, ErrOutcomeUnknown) != tc.unknown || errors.Is(err, ErrCommitted) {
+				t.Fatalf("err = %v, want filed %v, unknown %v", err, tc.filed, tc.unknown)
+			}
+		})
+	}
+}
+
 func TestConnectorSelectedCollectionAndUpdateSession(t *testing.T) {
 	t.Parallel()
 

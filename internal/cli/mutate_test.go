@@ -36,6 +36,8 @@ func TestWriteCommandsPreviewWithoutApproval(t *testing.T) {
 			_, _ = io.WriteString(w, `{"key":"TRASHED2","data":{"title":"Item","deleted":1}}`)
 		case "/users/0/collections/CLCTAB23":
 			_, _ = io.WriteString(w, `{"key":"CLCTAB23","data":{"name":"Collection"}}`)
+		case "/users/0/collections/CLCTAB23/collections":
+			_, _ = io.WriteString(w, `[]`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -103,6 +105,10 @@ func TestVersionedMutationsDryRunPlansWithoutVersion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var reads atomic.Int32
 			zotero := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.kind == "collection_delete" && r.Method == http.MethodGet && r.URL.Path == "/users/0"+tc.path+"/collections" {
+					_, _ = io.WriteString(w, `[]`)
+					return
+				}
 				if r.Method != http.MethodGet || r.URL.Path != "/users/0"+tc.path {
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 					http.NotFound(w, r)
