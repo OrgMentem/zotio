@@ -342,7 +342,7 @@ Join arms with ` AND ` (capital letters, a space on each side) to select only th
 | 10 | Config error |
 | 11 | Quality gate failed (`library health --fail-on`/`--fail-on-new`, `items bibcheck --fail-on`/`--fail-on-unknown`, `doctor --fail-on`, `export snapshot verify --fail-on-drift`, `schema drift --fail-on-drift`), or a manuscript has unresolved citekeys or includes (`items bibliography --manuscript`, `--follow-includes`) |
 | 12 | Stale data (`--require-fresh`, `doctor --fail-on stale`, or a `saved-search:KEY` scope returns items the mirror lacks); run `zotio sync` and retry |
-| 13 | Incomplete — part of a write applied and part failed for a non-conflict reason, or part of a read was unreadable; reconcile before retrying |
+| 13 | Incomplete — a read was incomplete or a write partly failed for a non-conflict reason. A saved item with `filing_failed` also exits 13. If `filing_outcome` is `unknown`, check the collections first. Do not create the item again. |
 | 14 | Timed out — `desktop wait --timeout` ended before Zotero's connector answered; wait again |
 | 15 | Zotero is open but its connector is hung or off (`desktop wait`); tell the user rather than wait |
 | 130 | Interrupted: Ctrl-C, SIGTERM or SIGHUP stopped the run (a write that landed in part exits 13; `watch` and `tail` in follow mode stop with 0) |
@@ -532,7 +532,7 @@ An explicit `--config` path must exist, or the command exits 10. Exceptions are 
 |---|---|---|
 | `ZOTERO_API_KEY` | unset | Required for writes that go to the Zotero Web API and for Web API reads (see `ZOTERO_BASE_URL`). Local desktop reads need no key. Configure once by piping the token into `zotio auth set-token --stdin`. |
 | `ZOTERO_USER_ID` | from config | Overrides the Web API user ID, so writes route without a `keys/current` lookup. |
-| `ZOTERO_BASE_URL` | config value | Overrides the API base URL. Set `https://api.zotero.org/users/<id>` to read from the Web API while the desktop app is closed. An address that is neither `https://api.zotero.org/users/<id>` or `/groups/<id>` nor an `http://` address of this machine exits 10. |
+| `ZOTERO_BASE_URL` | config value | Overrides the API base URL. Set `https://api.zotero.org/users/<id>` to read from the Web API while the desktop app is closed. A `/groups/<id>` base selects the group's mirror and journal. Run `zotio sync` to fill the group mirror after an upgrade. An address outside these Web API paths or this machine's `http://` addresses exits 10. |
 | `ZOTERO_CONFIG` | `config.toml` in the config directory | Path of the config file to load. |
 | `ZOTERO_PROFILE` | unset | Profile name; the `--profile` flag takes precedence. `zotio-mcp` also reports it at startup. |
 | `ZOTERO_PROFILE_DIR` | auto-discovered | Pins the Zotero desktop profile directory instead of discovering it. |
