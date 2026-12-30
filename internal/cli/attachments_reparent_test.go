@@ -1007,6 +1007,104 @@ func TestConnectorReparentNoOpsWhenAlreadyAttached(t *testing.T) {
 	}
 }
 
+// File sync is off: the Web API knows the attachment and its parent, but only
+// the desktop knows the hash. A repeat must not even create a temporary item.
+func TestConnectorReparentRetryWithDesktopHash(t *testing.T) {
+	req := reparentRequest(t, "TARGET01")
+	web := &cleanupFake{
+		items: map[string]map[string]any{
+			req.ParentKey: {"itemType": "book", "title": "Paper"},
+			"FILE2345":    {"itemType": "attachment", "linkMode": "imported_url", "parentItem": req.ParentKey},
+		},
+		children: map[string][]map[string]any{req.ParentKey: {attachmentRow("FILE2345", req.ParentKey, "", 0)}},
+	}
+	c := web.client(t, web.start(t))
+	desktop := &cleanupFake{items: map[string]map[string]any{
+		"FILE2345": {"itemType": "attachment", "parentItem": req.ParentKey, "md5": strings.ToUpper(req.MD5)},
+	}}
+	flags := reparentFlags(t, desktop.start(t))
+	status, detail, err := applyConnectorReparentUpload(t.Context(), reparentCmd(t), flags, c, req)
+	fields, _ := detail.(map[string]any)
+	if err != nil || status != "no_op" || fields["attachment_key"] != "FILE2345" || len(web.patched) != 0 || len(desktop.patched) != 0 {
+		t.Fatalf("retry = %s, %v, %v; writes = %v, %v", status, detail, err, web.patched, desktop.patched)
+	}
+}
+
+func TestConnectorReparentRequiresSameLiveFile(t *testing.T) {
+	for _, tc := range []struct {
+		name, webHash, localHash, parent string
+		deleted, disagreement            bool
+	}{
+		{"trashed on desktop", "", "abcd", "TARGET01", true, true},
+		{"moved on desktop", "", "abcd", "OTHER234", false, true},
+		{"different file", "", "1234", "TARGET01", false, false},
+		{"newer Web file", "1234", "abcd", "TARGET01", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			web := &cleanupFake{children: map[string][]map[string]any{"TARGET01": {{
+				"key": "FILE2345", "data": map[string]any{"itemType": "attachment", "parentItem": "TARGET01", "md5": tc.webHash},
+			}}}}
+			desktop := &cleanupFake{items: map[string]map[string]any{
+				"FILE2345": {"itemType": "attachment", "parentItem": tc.parent, "md5": tc.localHash, "deleted": tc.deleted},
+			}}
+			planes := reparentClients{write: web.client(t, web.start(t)), desktop: desktop.client(t, desktop.start(t))}
+			key, err := planes.findAttachmentByMD5("TARGET01", "abcd")
+			if key != "" || (err != nil) != tc.disagreement {
+				t.Fatalf("key = %q, error = %v; want no match, disagreement = %v", key, err, tc.disagreement)
+			}
+		})
+	}
+}
+
+func TestConnectorReparentRechecksWebAfterDesktopMatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, parent, hash string
+		deleted            bool
+	}{
+		{"moved", "OTHER234", "", false},
+		{"trashed", "TARGET01", "", true},
+		{"replaced", "TARGET01", "1234", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			web := &cleanupFake{
+				children: map[string][]map[string]any{"TARGET01": {attachmentRow("FILE2345", "TARGET01", "", 0)}},
+				items: map[string]map[string]any{
+					"FILE2345": {"itemType": "attachment", "parentItem": tc.parent, "deleted": tc.deleted, "md5": tc.hash},
+				},
+			}
+			desktop := &cleanupFake{items: map[string]map[string]any{
+				"FILE2345": {"itemType": "attachment", "parentItem": "TARGET01", "md5": "abcd"},
+			}}
+			planes := reparentClients{write: web.client(t, web.start(t)), desktop: desktop.client(t, desktop.start(t))}
+			if key, err := planes.findAttachmentByMD5("TARGET01", "abcd"); key != "" || err == nil {
+				t.Fatalf("key = %q, error = %v; want refusal after a concurrent change", key, err)
+			}
+		})
+	}
+}
+
+func TestConnectorReparentDesktopHashDoesNotAuthorizeTrash(t *testing.T) {
+	req := storedUploadRequest{ParentKey: "TARGET01", MD5: "deadbeef"}
+	web := &cleanupFake{
+		items: map[string]map[string]any{
+			"FILE2345": {"itemType": "attachment", "parentItem": req.ParentKey},
+			"OURS2345": {"itemType": "attachment", "parentItem": "TEMP2345", "md5": req.MD5},
+		},
+		children: map[string][]map[string]any{"TARGET01": {{
+			"key": "FILE2345", "data": map[string]any{"itemType": "attachment", "parentItem": req.ParentKey},
+		}}},
+	}
+	desktop := &cleanupFake{items: map[string]map[string]any{
+		"FILE2345": {"itemType": "attachment", "parentItem": req.ParentKey, "md5": req.MD5},
+	}}
+	planes := reparentClients{write: web.client(t, web.start(t)), desktop: desktop.client(t, desktop.start(t))}
+	own := connectorReparentResult{AttachmentKey: "OURS2345", TempParentKey: "TEMP2345"}
+	out, err := finishConnectorReparent(t.Context(), reparentCmd(t), planes, req, own, cleanupNonce)
+	if err == nil || !strings.Contains(err.Error(), "nothing was trashed") || out.AttachmentKey != own.AttachmentKey || len(web.patched) != 0 {
+		t.Fatalf("result = %+v, error = %v, writes = %v; want both copies kept", out, err, web.patched)
+	}
+}
+
 // TestConnectorReparentAttachesDifferentContentAlongside pins that a DIFFERENT
 // file is not mistaken for a retry. This route never overwrites and the stored
 // filename is derived from the target's title, so two different PDFs on one item
@@ -1122,7 +1220,7 @@ func TestReparentAttachmentRefusesWithoutAVersion(t *testing.T) {
 	flags := reparentFlags(t, srv)
 	c, _ := flags.newWriteClient()
 
-	if err := reparentAttachment(c, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 0); err == nil {
+	if err := reparentAttachment(reparentClients{write: c}, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 0); err == nil {
 		t.Fatal("reparentAttachment accepted version 0, want a refusal")
 	}
 	if calls := fake.sequence(); len(calls) != 0 {
