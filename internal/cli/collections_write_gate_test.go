@@ -32,6 +32,10 @@ func newCollectionsWriteRecorder(t *testing.T) *collectionsWriteRecorder {
 		rec.requests = append(rec.requests, request)
 		if r.Method == http.MethodGet {
 			w.Header().Set("Last-Modified-Version", "7")
+			if strings.HasSuffix(r.URL.Path, "/collections") {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"key":"CLCTAB23","version":7,"data":{"key":"CLCTAB23","name":"before"}}`))
 			return
 		}

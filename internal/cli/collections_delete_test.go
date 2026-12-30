@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"zotio/internal/mutation"
@@ -23,6 +24,10 @@ func TestCollectionsDeleteIgnoreMissingUsesResponseStatus(t *testing.T) {
 					return
 				}
 				w.Header().Set("Last-Modified-Version", "7")
+				if strings.HasSuffix(r.URL.Path, "/collections") {
+					_, _ = w.Write([]byte(`[]`))
+					return
+				}
 				_, _ = w.Write([]byte(`{"key":"CLCTAB23","version":7,"data":{"name":"Reading"}}`))
 			}))
 			defer srv.Close()

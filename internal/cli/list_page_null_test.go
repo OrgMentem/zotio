@@ -155,7 +155,7 @@ func TestCollectionExportRefusesNullPages(t *testing.T) {
 		reader := nullCollectionReader{handler: pageOrNull(zoteroPageMax, zoteroPageMax, func(i int) string {
 			return fmt.Sprintf(`{"key":"SC%06d"}`, i)
 		})}
-		keys, err := fetchSubcollectionKeys(reader, "COLL0001")
+		keys, _, err := fetchSubcollectionKeys(reader, "COLL0001", nil)
 		requireNullRefusal(t, err)
 		if keys != nil {
 			t.Fatalf("keys = %d, want no partial subtree list", len(keys))

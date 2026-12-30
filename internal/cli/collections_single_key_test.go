@@ -34,6 +34,10 @@ func newCollectionsSingleKeyCounter(t *testing.T) *collectionsSingleKeyCounter {
 			ctr.writes++
 		}
 		w.Header().Set("Last-Modified-Version", "7")
+		if strings.HasSuffix(r.URL.Path, "/collections") {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"key":"ABCD2345","version":7,"data":{"key":"ABCD2345","name":"before"}}`))
 	}))
 	t.Cleanup(ctr.server.Close)
