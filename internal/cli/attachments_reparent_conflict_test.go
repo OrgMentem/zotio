@@ -107,7 +107,7 @@ func TestReparentRetriesTheDesktopsOwnVersionBump(t *testing.T) {
 		t.Fatalf("newWriteClient: %v", err)
 	}
 
-	if err := reparentAttachment(c, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 15136); err != nil {
+	if err := reparentAttachment(reparentClients{write: c}, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 15136); err != nil {
 		t.Fatalf("reparentAttachment: %v, want success after one retry", err)
 	}
 	if got, want := fake.patchVersions, []string{"15136", "15137"}; !equalStrings(got, want) {
@@ -126,7 +126,7 @@ func TestReparentTreatsAlreadyMovedAsSuccess(t *testing.T) {
 	flags := reparentFlags(t, srv)
 	c, _ := flags.newWriteClient()
 
-	if err := reparentAttachment(c, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 900); err != nil {
+	if err := reparentAttachment(reparentClients{write: c}, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 900); err != nil {
 		t.Fatalf("reparentAttachment: %v, want success when the item is already on the target", err)
 	}
 	if len(fake.patchVersions) != 1 {
@@ -149,7 +149,7 @@ func TestReparentAbandonsWhenSomethingElseOwnsTheAttachment(t *testing.T) {
 	flags := reparentFlags(t, srv)
 	c, _ := flags.newWriteClient()
 
-	err := reparentAttachment(c, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 900)
+	err := reparentAttachment(reparentClients{write: c}, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 900)
 	if err == nil {
 		t.Fatal("reparentAttachment succeeded, want the original conflict returned")
 	}
@@ -167,7 +167,7 @@ func TestReparentDoesNotSpinOnAStaticVersion(t *testing.T) {
 	flags := reparentFlags(t, srv)
 	c, _ := flags.newWriteClient()
 
-	if err := reparentAttachment(c, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 900); err == nil {
+	if err := reparentAttachment(reparentClients{write: c}, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 900); err == nil {
 		t.Fatal("reparentAttachment succeeded, want the conflict returned")
 	}
 	if len(fake.patchVersions) != 1 {
@@ -185,7 +185,7 @@ func TestReparentRetryIsBounded(t *testing.T) {
 	flags := reparentFlags(t, srv)
 	c, _ := flags.newWriteClient()
 
-	if err := reparentAttachment(c, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 900); err == nil {
+	if err := reparentAttachment(reparentClients{write: c}, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 900); err == nil {
 		t.Fatal("reparentAttachment succeeded, want the conflict returned")
 	}
 	if got, want := len(fake.patchVersions), connectorReparentConflictRetries+1; got != want {
@@ -214,7 +214,7 @@ func TestReparentAbandonsWhenTheTargetGainsTheContentMidRetry(t *testing.T) {
 	flags := reparentFlags(t, srv)
 	c, _ := flags.newWriteClient()
 
-	err := reparentAttachment(c, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 15136)
+	err := reparentAttachment(reparentClients{write: c}, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 15136)
 	var raceLost *reparentRaceLostError
 	if !errors.As(err, &raceLost) {
 		t.Fatalf("err = %v, want a reparentRaceLostError so the caller cleans up instead of duplicating", err)
@@ -241,7 +241,7 @@ func TestReparentDoesNotResurrectATrashedAttachment(t *testing.T) {
 	flags := reparentFlags(t, srv)
 	c, _ := flags.newWriteClient()
 
-	if err := reparentAttachment(c, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 900); err == nil {
+	if err := reparentAttachment(reparentClients{write: c}, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 900); err == nil {
 		t.Fatal("reparentAttachment succeeded, want the conflict returned for a trashed attachment")
 	}
 	if len(fake.patchVersions) != 1 {
@@ -276,7 +276,7 @@ func TestReparentFailsClosedWhenTheTargetCannotBeRechecked(t *testing.T) {
 	flags := reparentFlags(t, srv)
 	c, _ := flags.newWriteClient()
 
-	if err := reparentAttachment(c, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 900); err == nil {
+	if err := reparentAttachment(reparentClients{write: c}, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 900); err == nil {
 		t.Fatal("reparentAttachment succeeded despite being unable to re-check the target")
 	}
 	if patches != 1 {
@@ -302,7 +302,7 @@ func TestReparentDoesNotRetryANonConflict(t *testing.T) {
 	flags := reparentFlags(t, srv)
 	c, _ := flags.newWriteClient()
 
-	if err := reparentAttachment(c, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 900); err == nil {
+	if err := reparentAttachment(reparentClients{write: c}, "ATTACH01", "TARGET01", "TEMP0001", "deadbeef", 900); err == nil {
 		t.Fatal("reparentAttachment succeeded on a 403, want the error")
 	}
 	if patches != 1 {

@@ -212,13 +212,18 @@ func applyConnectorReparentUpload(ctx context.Context, cmd *cobra.Command, flags
 	// "imported_url". Matching on either made every retry create another
 	// attachment — measured against a real library before this was fixed.
 	//
-	// The content hash is the only identity that survives both. It depends on
-	// Zotero having registered the hash on the write plane. A retry inside that
-	// window cannot see a file already moved to the target, but an interrupted
-	// upload still sitting under its temporary parent is bridged by
-	// findResumableTemporaryParent, which waits for the hash rather than
-	// creating a second parent.
-	existing, err := findAttachmentByMD5(webClient, req.ParentKey, req.MD5)
+	// With file syncing off, only the desktop knows the content hash.
+	planes := reparentClients{write: webClient}
+	if webClient.LocalWrite == nil {
+		local, err := localClientForRoute(routeCtx, flags)
+		if err != nil {
+			return "failed", nil, err
+		}
+		if local.Plane() != webClient.Plane() {
+			planes.desktop = local
+		}
+	}
+	existing, err := planes.findAttachmentByMD5(req.ParentKey, req.MD5)
 	if err != nil {
 		return "failed", nil, err
 	}
@@ -254,7 +259,7 @@ func applyConnectorReparentUpload(ctx context.Context, cmd *cobra.Command, flags
 		return "no_op", detail, nil
 	}
 
-	out, err := runConnectorReparent(routeCtx, cmd, flags, webClient, req)
+	out, err := runConnectorReparent(routeCtx, cmd, flags, planes, req)
 	detail := map[string]any{"via": "connector"}
 	if reaped := reap(); len(reaped) > 0 {
 		detail["temp_parents_trashed"] = reaped
@@ -308,7 +313,13 @@ func applyConnectorReparentUpload(ctx context.Context, cmd *cobra.Command, flags
 	return "applied", detail, nil
 }
 
-func runConnectorReparent(ctx context.Context, cmd *cobra.Command, flags *rootFlags, webClient *client.Client, req storedUploadRequest) (connectorReparentResult, error) {
+type reparentClients struct {
+	write   *client.Client
+	desktop *client.Client // nil when reads and writes already use the same API
+}
+
+func runConnectorReparent(ctx context.Context, cmd *cobra.Command, flags *rootFlags, planes reparentClients, req storedUploadRequest) (connectorReparentResult, error) {
+	webClient := planes.write
 	var out connectorReparentResult
 
 	// Confirm the destination before creating anything. Zotero rejects an
@@ -349,7 +360,7 @@ func runConnectorReparent(ctx context.Context, cmd *cobra.Command, flags *rootFl
 		out.TempParentKey = adoptKey
 		out.AttachmentKey = adoptAttach
 		out.Resumed = true
-		return finishConnectorReparent(ctx, cmd, webClient, req, out, "")
+		return finishConnectorReparent(ctx, cmd, planes, req, out, "")
 	}
 	// The temporary parent must be in the personal library, where every lookup
 	// below reads it. Without a target it follows the desktop's selection, which
@@ -448,7 +459,7 @@ func runConnectorReparent(ctx context.Context, cmd *cobra.Command, flags *rootFl
 	}
 	out.AttachmentKey = attachKey
 
-	return finishConnectorReparent(ctx, cmd, webClient, req, out, nonce)
+	return finishConnectorReparent(ctx, cmd, planes, req, out, nonce)
 }
 
 // finishConnectorReparent runs the tail both entry paths share: confirm the
@@ -458,7 +469,8 @@ func runConnectorReparent(ctx context.Context, cmd *cobra.Command, flags *rootFl
 // trashNonce pins the trash to one run's marker. It is empty when resuming a
 // previous run's orphan, whose nonce differs but whose marker and target key
 // have already been verified.
-func finishConnectorReparent(ctx context.Context, cmd *cobra.Command, webClient *client.Client, req storedUploadRequest, out connectorReparentResult, trashNonce string) (connectorReparentResult, error) {
+func finishConnectorReparent(ctx context.Context, cmd *cobra.Command, planes reparentClients, req storedUploadRequest, out connectorReparentResult, trashNonce string) (connectorReparentResult, error) {
+	webClient := planes.write
 	// The PATCH needs the write plane's own version for the attachment, so wait
 	// for the write plane to actually see it rather than assuming it does. The
 	// same read confirms the attachment is still where we left it, so the
@@ -477,7 +489,7 @@ func finishConnectorReparent(ctx context.Context, cmd *cobra.Command, webClient 
 	// Re-checking here shrinks the window from the whole route to the moment
 	// between this read and the PATCH. If another run won, abandon rather than
 	// duplicate, and clean up both objects this run created.
-	winner, checkErr := findAttachmentByMD5(webClient, req.ParentKey, req.MD5)
+	winner, checkErr := planes.findAttachmentByMD5(req.ParentKey, req.MD5)
 	if checkErr != nil {
 		return out, fmt.Errorf("checking target %s for a competing attachment before moving %s: %w",
 			req.ParentKey, out.AttachmentKey, checkErr)
@@ -486,7 +498,7 @@ func finishConnectorReparent(ctx context.Context, cmd *cobra.Command, webClient 
 		return abandonToWinner(ctx, cmd, webClient, req, out, trashNonce, winner)
 	}
 
-	if err := reparentAttachment(webClient, out.AttachmentKey, req.ParentKey, out.TempParentKey, req.MD5, version); err != nil {
+	if err := reparentAttachment(planes, out.AttachmentKey, req.ParentKey, out.TempParentKey, req.MD5, version); err != nil {
 		var raceLost *reparentRaceLostError
 		if errors.As(err, &raceLost) {
 			// A competing run finished inside the retry window, and its key came
@@ -673,8 +685,8 @@ func attachmentIsLiveWithHash(c *client.Client, key, wantParent, md5hex string) 
 	if wantParent != "" && !strings.EqualFold(row.Data.ParentItem, wantParent) {
 		return false, nil
 	}
-	// The winner already had this hash at discovery. If it has disappeared,
-	// we no longer have proof that it can replace our copy.
+	// A desktop-only hash can prevent a duplicate move but cannot authorize
+	// trashing another copy. Require fresh proof on the write plane for that.
 	return md5hex != "" && strings.EqualFold(row.Data.MD5, md5hex), nil
 }
 
@@ -1068,8 +1080,9 @@ func attachmentChildKeys(c *client.Client, parentKey string) ([]string, error) {
 }
 
 type childRow struct {
-	Key  string `json:"key"`
-	Data struct {
+	Key     string            `json:"key"`
+	Library servedLibraryJSON `json:"library"`
+	Data    struct {
 		ParentItem  string    `json:"parentItem"`
 		ItemType    string    `json:"itemType"`
 		LinkMode    string    `json:"linkMode"`
@@ -1270,7 +1283,8 @@ const connectorReparentConflictRetries = 2
 //
 // It returns *reparentRaceLostError when the target gained the content, so the
 // caller runs its race-loss cleanup rather than reporting a conflict.
-func reparentAttachment(c *client.Client, attachKey, newParentKey, tempParentKey, md5hex string, version int) error {
+func reparentAttachment(planes reparentClients, attachKey, newParentKey, tempParentKey, md5hex string, version int) error {
+	c := planes.write
 	if version <= 0 {
 		return fmt.Errorf("refusing to move attachment %s without a version to guard the write", attachKey)
 	}
@@ -1309,7 +1323,7 @@ func reparentAttachment(c *client.Client, attachKey, newParentKey, tempParentKey
 		// A re-check that FAILS is not permission to replay. Without a completed
 		// read there is no proof the target is still winner-free, so this returns
 		// the original conflict rather than risking a duplicate.
-		winner, checkErr := findAttachmentByMD5(c, newParentKey, md5hex)
+		winner, checkErr := planes.findAttachmentByMD5(newParentKey, md5hex)
 		if checkErr != nil {
 			return err
 		}
@@ -1548,11 +1562,11 @@ func trashRedundantAttachment(ctx context.Context, c *client.Client, attachKey, 
 // Deliberately hash-only: it ignores filename and linkMode, because this route
 // controls neither. Zotero derives the stored filename from the parent item's
 // title, and the connector produces "imported_url" rather than "imported_file".
-func findAttachmentByMD5(c *client.Client, parentKey, md5hex string) (string, error) {
+func (planes reparentClients) findAttachmentByMD5(parentKey, md5hex string) (string, error) {
 	if strings.TrimSpace(md5hex) == "" {
 		return "", nil
 	}
-	rows, err := attachmentChildRows(c, parentKey)
+	rows, err := attachmentChildRows(planes.write, parentKey)
 	if err != nil {
 		// A 404 means the target is not visible on this plane YET, which is the
 		// normal state of an item created through the connector seconds ago. It
@@ -1573,11 +1587,66 @@ func findAttachmentByMD5(c *client.Client, parentKey, md5hex string) (string, er
 		if row.Data.ItemType != "attachment" || row.Data.Deleted != 0 {
 			continue
 		}
+		if row.Data.ParentItem != "" && row.Data.ParentItem != parentKey {
+			continue
+		}
 		if strings.EqualFold(row.Data.MD5, md5hex) {
 			return row.Key, nil
 		}
 	}
+	if planes.desktop == nil {
+		return "", nil
+	}
+	// Only fill missing hashes for live children on the write plane. The
+	// desktop can lag a move or deletion and its /children endpoint can even
+	// return the whole library for an unknown parent. Read the exact key.
+	for _, row := range rows {
+		if row.Data.ItemType != "attachment" || row.Data.Deleted != 0 || row.Data.MD5 != "" ||
+			row.Data.ParentItem != parentKey || !zoteroItemKeyRE.MatchString(row.Key) ||
+			row.Data.LinkMode == "linked_url" || row.Data.LinkMode == "linked_file" {
+			continue
+		}
+		body, _, err := planes.desktop.GetWithVersion("/items/"+row.Key, nil)
+		if isNotFoundOrLag(err) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("checking desktop attachment %s: %w", row.Key, err)
+		}
+		var local childRow
+		if err := json.Unmarshal(body, &local); err != nil {
+			return "", fmt.Errorf("decoding desktop attachment %s: %w", row.Key, err)
+		}
+		if !strings.EqualFold(local.Data.MD5, md5hex) {
+			continue
+		}
+		if !sameLiveAttachment(&row, &local) {
+			return "", fmt.Errorf("Zotero desktop and the Web API disagree about attachment %s; let Zotero sync before retrying", row.Key)
+		}
+		// A move, trash or replacement can land on the Web API during the
+		// desktop lookup. Do not report a no-op against the earlier listing.
+		body, _, err = planes.write.GetWithVersion("/items/"+row.Key, nil)
+		if err != nil {
+			return "", fmt.Errorf("rechecking Web attachment %s: %w", row.Key, err)
+		}
+		var current childRow
+		if err := json.Unmarshal(body, &current); err != nil {
+			return "", fmt.Errorf("decoding Web attachment %s: %w", row.Key, err)
+		}
+		if !sameLiveAttachment(&row, &current) || (current.Data.MD5 != "" && !strings.EqualFold(current.Data.MD5, md5hex)) {
+			return "", fmt.Errorf("attachment %s changed during the desktop check; let Zotero sync before retrying", row.Key)
+		}
+		return row.Key, nil
+	}
 	return "", nil
+}
+
+func sameLiveAttachment(listed, current *childRow) bool {
+	id := listed.Library.segment()
+	return current.Key == listed.Key && current.Data.ItemType == "attachment" &&
+		current.Data.Deleted == 0 && current.Data.ParentItem == listed.Data.ParentItem &&
+		current.Data.LinkMode != "linked_url" && current.Data.LinkMode != "linked_file" &&
+		(id == "" || current.Library.segment() == id)
 }
 
 // findResumableTemporaryParent looks for a temporary parent left behind by an
