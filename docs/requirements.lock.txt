@@ -175,9 +175,9 @@ pygments==2.21.0 \
     --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9 \
     --hash=sha256:610ca751c9bc2492b38eb9a38a7fbc93edbbb2d7182edaf34e66ae493dee5c8c
     # via zensical
-pymdown-extensions==14.0 \
-    --hash=sha256:575da9cdb2b196a919896c14a549fc337bb5ec04331f7e9e02cc635cfcbec8b1 \
-    --hash=sha256:d2bc372f0e6ebd9b47ceaca2ff135caa52332852fa75179a6bdc69d8bd9ab326
+pymdown-extensions==14.1 \
+    --hash=sha256:631014f666999ef18724be596a808ed0e88a3b3d44c7fb160048ba031ce8dcbe \
+    --hash=sha256:b2807d66b11fe7d0f870c0e1a599146c7aeec48799506b871968fcba508ce665
     # via zensical
 pyyaml==6.0.5 \
     --hash=sha256:00c1e74dbc5ce2b78be70ec547d311b31b7598f8eb5b0375a5925431f7e6e71b \
