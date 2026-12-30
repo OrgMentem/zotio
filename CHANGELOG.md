@@ -4,9 +4,23 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+## [0.37.0] — 2026-12-30
+
 ### Added
 
 - `attachments restore <attachment-key> <backup-file>` checks a local copy against Zotero's checksum. Add `--yes` to restore the missing file without a download.
+- `import reconcile <manifest>` checks the items and files of an interrupted `import apply --attach-mode stored` against Zotero desktop. It never creates a copy. The MCP server offers it too.
+- `items audit --verify-files` also reports a local file that is not a readable PDF.
+
+### Changed — breaking
+
+These cases used to exit 0 with a partial or empty answer. Scripts that ignored the exit code can now stop.
+
+- Commands that read several pages fail on a repeated, incomplete or changed page.
+- `sync` exits 13 if the `items-top` pass fails, or if it cannot settle a pending edit against both item listings.
+- `search`, the MCP `search` tool and `tags prune` exit 9 when the mirror has no completed items sync. `annotations search` does the same for a tag, collection or query scope.
+- Duplicate resolution, attachment moves and `items trash empty --via local` (exit 9) stop on a trash flag that they cannot read. `items trash empty --older-than` refuses an age that is too large with exit 2.
+- `import apply` reports the keys of an identical earlier stored import and stops. Add `--reimport` to create another copy.
 
 ### Fixed
 
@@ -6709,7 +6723,8 @@ First tagged release: the trust-and-automation layer for Zotero.
 - **Onboarding** — `zotio init` guided setup (Zotero detection, local API, key, first sync, health check).
 - Release engineering: goreleaser builds for 6 platforms, cosign-signed checksums, SBOMs, Homebrew tap.
 
-[Unreleased]: https://github.com/OrgMentem/zotio/compare/v0.36.0...HEAD
+[Unreleased]: https://github.com/OrgMentem/zotio/compare/v0.37.0...HEAD
+[0.37.0]: https://github.com/OrgMentem/zotio/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/OrgMentem/zotio/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/OrgMentem/zotio/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/OrgMentem/zotio/compare/v0.33.0...v0.34.0
