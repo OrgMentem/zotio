@@ -196,6 +196,28 @@ func TestSyncTotalShiftDiscardsSavedOffset(t *testing.T) {
 	}
 }
 
+func TestSyncResumeDiscardsCursorWithoutSort(t *testing.T) {
+	syncTestWithHumanFriendly(t, false)
+	world := &synccoreResumeWorld{version: 100, removed: true}
+	server := httptest.NewServer(http.HandlerFunc(world.serve))
+	defer server.Close()
+	c := syncTestClient(server.URL)
+	db := syncTestOpenStore(t)
+	defer db.Close()
+	scope := fmt.Sprintf(`{"plane":%q,"mode":"incremental","since":0,"watermark":100,"total_results":100,"listing_version":100}`, c.Plane())
+	if err := db.SaveSyncResumeStateContext(t.Context(), "items", "100", scope, 100); err != nil {
+		t.Fatal(err)
+	}
+	if result := syncResource(t.Context(), c, db, "items", 0, false, 1, false); result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	world.mu.Lock()
+	defer world.mu.Unlock()
+	if len(world.starts) == 0 || world.starts[0] != 0 {
+		t.Fatalf("offsets after upgrade = %v, want start=0", world.starts)
+	}
+}
+
 func TestSyncResumeDiscardsCursorWithoutTotal(t *testing.T) {
 	syncTestWithHumanFriendly(t, false)
 	world := &synccoreResumeWorld{version: 100, removed: true}
@@ -401,8 +423,8 @@ func TestFullSyncRequiresOneSnapshotBeforeReapingItems(t *testing.T) {
 			if wantKept && err != nil || !wantKept && !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("absent mirror item lookup returned %v; want kept = %t", err, wantKept)
 			}
-			if marked, err := db.PendingDeletion(scenario.resource, synccoreKey(confirmedIndex)); err != nil || marked != wantKept {
-				t.Errorf("absent deletion marker: present = %t, error = %v; want present = %t", marked, err, wantKept)
+			if marked, err := db.PendingDeletion(scenario.resource, synccoreKey(confirmedIndex)); err != nil || !marked {
+				t.Errorf("a single listing retired the deletion marker: present = %t, error = %v", marked, err)
 			}
 		})
 	}
@@ -527,7 +549,7 @@ func TestSyncItemPlaneSwitchInvalidatesForeignCheckpoints(t *testing.T) {
 			}
 			run(clientA, "items", false)
 			run(clientA, "items-trash", true)
-			scope := syncCursorScope(clientA.Plane(), false, 100, 100, 100, pageTotals{total: 101, known: true})
+			scope := syncCursorScope(clientA.Plane(), false, 100, 100, 100, pageTotals{total: 101, known: true}, false)
 			if err := db.SaveSyncResumeStateContext(ctx, "items", "100", scope, 100); err != nil {
 				t.Fatal(err)
 			}
@@ -537,7 +559,7 @@ func TestSyncItemPlaneSwitchInvalidatesForeignCheckpoints(t *testing.T) {
 			}
 
 			// Mirror the command: prepare every scheduled feed before any worker runs.
-			if err := prepareSyncItemVersions(ctx, db, clientB.Plane(), true, tc.scheduled...); err != nil {
+			if err := prepareSyncItemVersions(ctx, db, clientB, true, tc.scheduled...); err != nil {
 				t.Fatal(err)
 			}
 			for _, resource := range tc.scheduled {

@@ -433,8 +433,8 @@ func TestFullSyncWithoutASinceFilterStillSweeps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PendingWrites: %v", err)
 	}
-	if _, ok := pending["PURGED"]; ok {
-		t.Error("an unfiltered complete pass did not retire the confirmed deletion marker; it would leak")
+	if !pending["PURGED"].Deleted {
+		t.Error("a live listing alone cannot confirm that a purged item is absent from the trash")
 	}
 }
 
