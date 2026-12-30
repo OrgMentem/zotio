@@ -472,7 +472,9 @@ func (c *Client) SelectedCollection(ctx context.Context) (SelectedCollection, er
 }
 
 // UpdateSession changes the target/tags/note for all items created in a connector
-// session. Empty target, tags, and note fields are omitted.
+// session. Empty target, tags, and note fields are omitted. The reply carries
+// nothing the caller needs, so a success status is success even when its body
+// cannot be read. ErrOutcomeUnknown means the change may have landed.
 func (c *Client) UpdateSession(ctx context.Context, sessionID, target string, tags []string, note string) error {
 	payload := map[string]any{"sessionID": sessionID}
 	if target != "" {
@@ -494,7 +496,9 @@ func (c *Client) UpdateSession(ctx context.Context, sessionID, target string, ta
 	}
 	c.setVersion(req)
 	req.Header.Set("Content-Type", "application/json")
-	_, err = c.expectStatus(req, "updateSession", http.StatusOK, true)
+	if _, err = c.expectStatus(req, "updateSession", http.StatusOK, true); errors.Is(err, ErrCommitted) {
+		return nil
+	}
 	return err
 }
 

@@ -5,6 +5,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -467,7 +468,7 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 			var filingErr error
 			if sessionTarget != "" {
 				if filingErr = activeConn.UpdateSession(cmd.Context(), sessionID, sessionTarget, nil, ""); filingErr != nil {
-					result.CollectionNote = "not filed: " + filingErr.Error()
+					result.CollectionNote = "filing " + filingProblem(filingErr)
 				} else {
 					if strings.TrimSpace(flags.connectorTarget) == "" {
 						result.CollectionKey = opts.SessionCollection
@@ -480,7 +481,11 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 				// The item exists but sits wherever the desktop pointed, so
 				// this is a committed conflict, never a clean failure that
 				// invites a second import.
-				return "conflict", importPDFCommittedDetail(result, filingErr), filingErr
+				collection := ""
+				if strings.TrimSpace(flags.connectorTarget) == "" {
+					collection = opts.SessionCollection
+				}
+				return "conflict", importPDFUnfiledDetail(result, sessionTarget, collection, filingErr), filingErr
 			}
 
 			if opts.Collection == "" {
@@ -488,13 +493,11 @@ func importPDFOpWithOptions(cmd *cobra.Command, flags *rootFlags, conn *connecto
 			}
 			if result.ItemKey == "" {
 				result.CollectionNote = "not filed: item key could not be resolved (see keys_note)"
-				return "applied", result, nil
+				return "conflict", importPDFUnfiledDetail(result, opts.Collection, "", errors.New(result.CollectionNote)), nil
 			}
-			collectionKey, status, note := fileImportPDFIntoCollection(cmd.Context(), flags, result.ItemKey, opts)
-			result.CollectionKey = collectionKey
-			result.CollectionNote = note
-			if status != "applied" && status != "no_op" {
-				return "conflict", importPDFCommittedDetail(result, errors.New(note)), nil
+			result.CollectionKey, result.CollectionNote, err = fileImportPDFIntoCollection(cmd.Context(), flags, result.ItemKey, opts)
+			if err != nil {
+				return "conflict", importPDFUnfiledDetail(result, opts.Collection, result.CollectionKey, err), nil
 			}
 			return "applied", result, nil
 		},
@@ -541,6 +544,15 @@ func importPDFCommittedDetail(result importPDFResult, cause error) map[string]an
 	detail["via"] = "connector"
 	detail["committed"] = true
 	detail["message"] = fmt.Sprintf("Zotero saved or may have saved %s (session %s), but the outcome could not be confirmed: %v. Do not import it again; check the library for the saved item.", filepath.Base(result.File), result.Session, cause)
+	return detail
+}
+
+// importPDFUnfiledDetail is importPDFCommittedDetail for a PDF that Zotero did
+// save, and only its filing failed or was not confirmed.
+func importPDFUnfiledDetail(result importPDFResult, target, collection string, cause error) map[string]any {
+	detail := importPDFCommittedDetail(result, cause)
+	addFilingEvidence(detail, target, collection, cause)
+	detail["message"] = fmt.Sprintf("Zotero saved %s (session %s), but its filing into %q %s. Do not import it again; file the saved item.", filepath.Base(result.File), result.Session, target, filingProblem(cause))
 	return detail
 }
 
@@ -666,10 +678,10 @@ func importPDFNamedCollection(flags *rootFlags, name string) (string, error) {
 // collection when it is absent, like 'items add-to-collection')
 // and adds itemKey to it, reusing the same membership writer as 'items move'
 // (applyItemCollectionMove) instead of a second PATCH path.
-func fileImportPDFIntoCollection(ctx context.Context, flags *rootFlags, itemKey string, opts importPDFOptions) (collectionKey, status, note string) {
+func fileImportPDFIntoCollection(ctx context.Context, flags *rootFlags, itemKey string, opts importPDFOptions) (collectionKey, note string, err error) {
 	c, err := flags.newWriteClient()
 	if err != nil {
-		return "", "failed", err.Error()
+		return "", err.Error(), err
 	}
 	// Looked up again: an earlier PDF of this run may have created it.
 	collectionKey, err = topLevelCollectionKey(c, opts.Collection)
@@ -677,7 +689,7 @@ func fileImportPDFIntoCollection(ctx context.Context, flags *rootFlags, itemKey 
 		collectionKey, err = createCollectionByName(c, opts.Collection)
 	}
 	if err != nil {
-		return "", "failed", err.Error()
+		return "", err.Error(), err
 	}
 	itemPath := replacePathParam("/items/{itemKey}", "itemKey", itemKey)
 	status, reason, err := applyItemCollectionMove(c, itemPath, "", collectionKey)
@@ -707,8 +719,11 @@ func fileImportPDFIntoCollection(ctx context.Context, flags *rootFlags, itemKey 
 		}
 	case status == "applied":
 		note = "filed into collection " + collectionKey
+	default:
+		err = fmt.Errorf("filing into collection %s: %s", collectionKey, cmp.Or(reasonString(reason), status))
+		note = err.Error()
 	}
-	return collectionKey, status, note
+	return collectionKey, note, err
 }
 
 // resolveImportPDFKeys fills in the keys Zotero just created. The connector

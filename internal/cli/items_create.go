@@ -629,6 +629,8 @@ func itemsCreatePosition(index int, key string) string {
 func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags, ops []mutation.Op, items []map[string]any) {
 	var (
 		target    string
+		targetKey string // the collection that target stands for, if an item names it
+		filed     string // targetKey, once the session is filed into it
 		executed  bool
 		sent      bool // SaveItems was called: from here the items may exist whatever it answers
 		saveErr   error
@@ -637,6 +639,7 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 		sessionID string
 		keys      []string
 	)
+	explicitTarget := strings.TrimSpace(flags.connectorTarget) != ""
 	save := func() {
 		if executed {
 			return
@@ -656,6 +659,9 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 		if target, err = resolveConnectorTargetForItem(ctx, flags, conn, nil, false); err != nil {
 			fail(err)
 			return
+		}
+		if explicitTarget {
+			targetKey = connectorTargetCollection(ctx, flags, conn, target, items...)
 		}
 		if sessionID, err = connector.NewID(); err != nil {
 			fail(err)
@@ -706,6 +712,8 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 			if target != "" {
 				if filingErr = conn.UpdateSession(ctx, sessionID, target, nil, ""); filingErr != nil {
 					b.err = connectorFilingError(len(items), sessionID, target, keys, filingErr)
+				} else {
+					filed = targetKey
 				}
 			}
 			return
@@ -716,7 +724,9 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 		// duplicating retry, so the items stay applied and the filing error is
 		// reported separately.
 		if target != "" {
-			filingErr = conn.UpdateSession(ctx, sessionID, target, nil, "")
+			if filingErr = conn.UpdateSession(ctx, sessionID, target, nil, ""); filingErr == nil {
+				filed = targetKey
+			}
 		}
 		// Resolve the real Zotero key per item. The connector's own id means
 		// nothing to the API, so without this the journal records nothing
@@ -734,6 +744,11 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 		// cancellation stops the engine; a failure before the call sent
 		// nothing and stays not_attempted.
 		ops[i].Dispatched = func() bool { return sent }
+		changes := ops[i].Changes
+		ops[i].Effective = func() []mutation.Change {
+			// Without a target no item of the batch names a collection.
+			return itemCreateResult{FilingFailed: filingErr != nil, Collection: filed, TargetOverride: explicitTarget}.landedChanges(changes)
+		}
 		ops[i].Apply = func() (string, any, error) {
 			save()
 			if saveErr != nil {
@@ -753,15 +768,13 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 				if key != "" {
 					reason := itemCreateAppliedReason("connector", key)
 					reason["session"] = sessionID
-					reason["recovered_after_save_error"] = true
-					reason["save_error"] = saveCause.Error()
 					reason["message"] = fmt.Sprintf("created via connector (session %s) although SaveItems reported an error: %v; the item was found in the library under key %s, do not re-create it", sessionID, saveCause, key)
 					if filingErr != nil {
-						reason["target"] = target
-						reason["filing_failed"] = true
-						reason["filing_error"] = filingErr.Error()
-						reason["message"] = fmt.Sprintf("created via connector (session %s) although SaveItems reported an error: %v; the item was found in the library under key %s, but target %q filing failed: %v; retry filing only, do not re-create the item", sessionID, saveCause, key, target, filingErr)
+						reason = filingFailedReason(key, sessionID, target, targetKey, filingErr)
+						reason["message"] = fmt.Sprintf("created via connector (session %s) although SaveItems reported an error: %v; the item was found in the library under key %s, but target %q filing %s; retry filing only, do not re-create the item", sessionID, saveCause, key, target, filingProblem(filingErr))
 					}
+					reason["recovered_after_save_error"] = true
+					reason["save_error"] = saveCause.Error()
 					return "applied", reason, nil
 				}
 				detail := map[string]any{
@@ -774,12 +787,8 @@ func (b *itemsCreateBatch) attachConnector(ctx context.Context, flags *rootFlags
 				return "conflict", detail, nil
 			}
 			if filingErr != nil {
-				reason := itemCreateAppliedReason("connector", key)
-				reason["session"] = sessionID
-				reason["target"] = target
-				reason["filing_failed"] = true
-				reason["filing_error"] = filingErr.Error()
-				reason["message"] = fmt.Sprintf("created via connector (session %s) but target %q filing failed: %v; retry filing only, do not re-create the item", sessionID, target, filingErr)
+				reason := filingFailedReason(key, sessionID, target, targetKey, filingErr)
+				reason["message"] = fmt.Sprintf("created via connector (session %s) but target %q filing %s; retry filing only, do not re-create the item", sessionID, target, filingProblem(filingErr))
 				return "applied", reason, nil
 			}
 			return "applied", itemCreateAppliedReason("connector", key), nil
@@ -825,10 +834,14 @@ func connectorFilingError(count int, sessionID, target string, keys []string, ca
 			recovered = append(recovered, key)
 		}
 	}
-	if len(recovered) > 0 {
-		return fmt.Errorf("created %d item(s) via connector (session %s, keys %v) but target %q filing failed: %w; retry filing only, do not re-create the item", count, sessionID, recovered, target, cause)
+	outcome := "failed"
+	if filingUnconfirmed(cause) {
+		outcome = "could not be confirmed (check the items' collections first)"
 	}
-	return fmt.Errorf("created %d item(s) via connector (session %s) but target %q filing failed: %w (items remain; retry filing, not creation)", count, sessionID, target, cause)
+	if len(recovered) > 0 {
+		return fmt.Errorf("created %d item(s) via connector (session %s, keys %v) but target %q filing %s: %w; retry filing only, do not re-create the item", count, sessionID, recovered, target, outcome, cause)
+	}
+	return fmt.Errorf("created %d item(s) via connector (session %s) but target %q filing %s: %w (items remain; retry filing, not creation)", count, sessionID, target, outcome, cause)
 }
 
 // itemsCreateKeysByIndex maps each accepted element's request index to the key

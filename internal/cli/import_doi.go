@@ -150,14 +150,16 @@ wins over --yes.`,
 
 			var res itemCreateResult
 			var createErr error
+			changes := []mutation.Change{
+				{Field: "doi", Add: doi},
+				{Field: "item", Add: item},
+			}
 			ops := []mutation.Op{{
-				ID:   "import.doi",
-				Key:  doi,
-				Kind: "item_create",
-				Changes: []mutation.Change{
-					{Field: "doi", Add: doi},
-					{Field: "item", Add: item},
-				},
+				ID:        "import.doi",
+				Key:       doi,
+				Kind:      "item_create",
+				Changes:   changes,
+				Effective: func() []mutation.Change { return res.landedChanges(changes) },
 				Apply: func() (string, any, error) {
 					c, err := flags.newClient()
 					if err != nil {
@@ -194,7 +196,7 @@ wins over --yes.`,
 			if errors.Is(createErr, errTrashedTarget) {
 				runErr = preferApplyErr(runErr, createErr)
 			}
-			if runErr == nil && res.Via == "connector" {
+			if res.Via == "connector" && (runErr == nil || createNeedsMirrorRefresh(env)) {
 				refreshItemsFromLocalAPI(cmd.Context(), flags)
 			}
 			return renderMutationResult(cmd, flags, env, runErr, nil)

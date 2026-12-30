@@ -140,7 +140,7 @@ func agentContextExitCodes() []agentContextExitCode {
 		{10, "", "Configuration error."},
 		{11, "", "Quality gate tripped (--fail-on, --fail-on-new, --fail-on-unknown, --fail-on-drift), or a manuscript has unresolved citekeys or includes."},
 		{12, "", "Freshness gate tripped (--require-fresh, or doctor --fail-on stale), or a saved search returned items the mirror does not have. Run sync and retry."},
-		{13, "", "Partial: part of a write applied and part failed for a non-conflict reason, or part of a read was unreadable."},
+		{13, "", "Partial: a read was incomplete or a write partly failed for a non-conflict reason. A saved item with filing_failed also exits 13. Check its collections first if filing_outcome is unknown, then retry only the filing."},
 		{14, "", "Timed out: a bounded wait ended before the condition held. Wait again."},
 		{15, "stuck", "Zotero is open but stuck: its connector cannot take requests."},
 		{exitInterrupted, "", "Interrupted: Ctrl-C, SIGTERM or SIGHUP stopped the run. A write that landed in part exits 13 instead."},

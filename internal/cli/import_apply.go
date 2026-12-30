@@ -1135,6 +1135,9 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 							// collection filing did not). Dropping res here
 							// would discard the only evidence of that parent
 							// and report a clean failure over an orphan.
+							if res.FilingFailed {
+								return "conflict", unfiledStoredParentDetail(res, entryTitle, err), err
+							}
 							if res.Session != "" || res.WebKey != "" {
 								return "conflict", orphanedParentDetail(res, entryTitle, err), err
 							}
@@ -1206,6 +1209,8 @@ func importApplyOps(cmd *cobra.Command, flags *rootFlags, writeClient *client.Cl
 						resolverCreate = created
 						if created.Via == "web" && created.WebKey != "" {
 							landed = []mutation.Change{{Field: "item", Add: item}}
+						} else if created.FilingFailed {
+							landed = landedCreateChanges(changes, "")
 						}
 						return singleItemCreateApplyResult(resolverCreate, createErr, entryTitle)
 					}
@@ -1764,8 +1769,11 @@ func (s *importApplyConnectorSession) run() {
 	if target != "" {
 		if err := conn.UpdateSession(ctx, sessionID, target, nil, ""); err != nil {
 			for i, entry := range batch {
-				results[i].FilingFailed = true
-				entry.record("conflict", orphanedParentDetail(results[i], entry.title, err), err)
+				results[i].FilingFailed, results[i].Target = true, target
+				if strings.TrimSpace(flags.connectorTarget) == "" {
+					results[i].Collection = s.collectionKey
+				}
+				entry.record("conflict", unfiledStoredParentDetail(results[i], entry.title, err), err)
 			}
 			return
 		}
@@ -1865,6 +1873,18 @@ func orphanedConnectorParentDetail(res itemCreateResult, entryTitle string, caus
 		"title":         entryTitle,
 		"message":       message,
 	}
+}
+
+// unfiledStoredParentDetail reports a parent that the connector saved but did
+// not file, or could not confirm it. The run stops there, so its file is not
+// attached either. No key is given: the parent's is not proven.
+func unfiledStoredParentDetail(res itemCreateResult, entryTitle string, cause error) map[string]any {
+	detail := orphanedConnectorParentDetail(res, entryTitle, cause)
+	addFilingEvidence(detail, res.Target, res.Collection, cause)
+	detail["file_attached"] = false
+	detail["message"] = fmt.Sprintf("item %q was created, but its filing into target %q %s; its file was not attached. Find the item in Zotero, file it and attach the file there; do not delete the item and rerun the manifest. Connector evidence: session %s, connector key %s. Do not retry until the library is reconciled.",
+		entryTitle, res.Target, filingProblem(cause), res.Session, res.ConnKey)
+	return detail
 }
 
 // orphanedWebParentDetail reports the same for the Web API route, which does

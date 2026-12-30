@@ -1094,6 +1094,9 @@ func TestItemsCreateConnectorRecoveredSaveFilesTarget(t *testing.T) {
 			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 				t.Fatalf("error = %v, want %q; stdout=%s", err, tc.wantError, stdout)
 			}
+			if tc.filingStatus != 0 && ExitCode(err) != 13 {
+				t.Fatalf("exit = %d, want 13 for saved items that were not filed", ExitCode(err))
+			}
 			if fixture.saveItems != 1 || fixture.updateSessions != tc.wantFiling {
 				t.Fatalf("saveItems = %d, updateSession = %d; want 1, %d", fixture.saveItems, fixture.updateSessions, tc.wantFiling)
 			}
@@ -1199,8 +1202,8 @@ func TestItemsCreateConnectorBatchFilingFailureIsAppliedAndJournaled(t *testing.
 				`[{"itemType":"journalArticle","title":%q},{"itemType":"journalArticle","title":%q}]`,
 				created[0].title, created[1].title))
 
-			if err == nil {
-				t.Fatalf("items create succeeded; want a filing failure. stdout=%s", stdout)
+			if ExitCode(err) != 13 {
+				t.Fatalf("err = %v (exit %d), want exit 13 for a filing failure. stdout=%s", err, ExitCode(err), stdout)
 			}
 			for _, want := range []string{"created 2 item(s) via connector", tc.wantErr} {
 				if !strings.Contains(err.Error(), want) {
@@ -1218,6 +1221,9 @@ func TestItemsCreateConnectorBatchFilingFailureIsAppliedAndJournaled(t *testing.
 			decodeSingleJSONObject(t, stdout)
 			if env.Result == nil || env.Result.Summary.Applied != 2 || env.Result.Summary.Failed != 0 {
 				t.Fatalf("result = %+v, want 2 applied and 0 failed -- SaveItems committed", env.Result)
+			}
+			if env.OK || len(env.Warnings) != 1 {
+				t.Fatalf("ok = %v, warnings = %q; want ok:false and one warning for the session", env.OK, env.Warnings)
 			}
 			for i, item := range env.Result.Items {
 				if item.Status != "applied" {
@@ -1257,8 +1263,8 @@ func TestItemsCreateConnectorBatchFilingFailureIsAppliedAndJournaled(t *testing.
 			if len(entries) != 1 {
 				t.Fatalf("journal entries = %d, want 1 recorded run for a committed connector batch", len(entries))
 			}
-			if entries[0].Summary.Applied != 2 {
-				t.Fatalf("journaled summary = %+v, want 2 applied", entries[0].Summary)
+			if entries[0].Summary.Applied != 2 || entries[0].OK {
+				t.Fatalf("journaled ok = %v, summary = %+v; want ok:false with 2 applied", entries[0].OK, entries[0].Summary)
 			}
 			for i, op := range entries[0].Ops {
 				if op.Key != tc.wantKeys[i] {

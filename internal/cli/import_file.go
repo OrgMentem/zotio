@@ -439,24 +439,26 @@ func (s *importFileConnectorSession) apply(cmd *cobra.Command, index int) (strin
 			if index < len(s.keys) {
 				webKey = s.keys[index]
 			}
+			collection := ""
+			if strings.TrimSpace(s.flags.connectorTarget) == "" {
+				collection = strings.TrimSpace(s.collectionKey)
+			}
 			if webKey == "" {
 				// The translator returned this record without a Zotero key. The
 				// item is already committed in Zotero, so this is a committed
 				// conflict, never success and never a clean failure: success
 				// would journal a wrong or empty identity, and a clean failure
 				// would invite a retry that duplicates the item.
-				return "conflict", connectorUnidentifiedDetail(s, index), nil
+				detail := connectorUnidentifiedDetail(s, index)
+				addFilingEvidence(detail, s.target, collection, s.err)
+				detail["message"] = fmt.Sprintf("%v; target filing %s", detail["message"], filingProblem(s.err))
+				return "conflict", detail, nil
 			}
-			reason := map[string]any{
-				"via":     "connector",
-				"session": s.sessionID,
-				"target":  s.target,
-				"key":     webKey,
-			}
+			reason := filingFailedReason(webKey, s.sessionID, s.target, collection, s.err)
 			if s.imported != 0 {
 				reason["imported"] = s.imported
 			}
-			reason["message"] = fmt.Sprintf("created item %s; target filing failed: %v; retry filing only, do not re-create the item", webKey, s.err)
+			reason["message"] = fmt.Sprintf("created item %s; target filing %s; retry filing only, do not re-create the item", webKey, filingProblem(s.err))
 			return "applied", reason, nil
 		}
 		return "failed", nil, s.err
