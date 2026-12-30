@@ -4,6 +4,14 @@ Notable changes to zotio. Format follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+## [0.37.1] — 2026-12-30
+
+### Fixed
+
+- A permanently deleted item stays out of the mirror if Zotero desktop moves it to or from the trash before it receives the deletion.
+- After an interruption during `sync --full`, the next ordinary sync reads unchanged items again if they lost their versions.
+- With file syncing off, `attachments add --via connector` now checks the desktop checksum before it adds another copy. It stops if the two APIs disagree about a matching attachment.
+
 ## [0.37.0] — 2026-12-30
 
 ### Added
@@ -6723,7 +6731,8 @@ First tagged release: the trust-and-automation layer for Zotero.
 - **Onboarding** — `zotio init` guided setup (Zotero detection, local API, key, first sync, health check).
 - Release engineering: goreleaser builds for 6 platforms, cosign-signed checksums, SBOMs, Homebrew tap.
 
-[Unreleased]: https://github.com/OrgMentem/zotio/compare/v0.37.0...HEAD
+[Unreleased]: https://github.com/OrgMentem/zotio/compare/v0.37.1...HEAD
+[0.37.1]: https://github.com/OrgMentem/zotio/compare/v0.37.0...v0.37.1
 [0.37.0]: https://github.com/OrgMentem/zotio/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/OrgMentem/zotio/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/OrgMentem/zotio/compare/v0.34.0...v0.35.0

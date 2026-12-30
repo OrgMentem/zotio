@@ -279,27 +279,51 @@ func dropUnlistedPendingWrites(ctx context.Context, c syncHTTPClient, db *store.
 	if !ok {
 		return nil, false, nil
 	}
+	var deletions []string
+	absent := make(map[string]bool)
+	desktop := isLocalZoteroAPI(c.Plane())
 	for _, resource := range []string{"items", "items-trash"} {
 		pending, err := db.PendingWritesContext(ctx, resource)
 		if err != nil {
 			return nil, false, err
 		}
 		for key, mark := range pending {
-			if mark.Deleted || seen[key] {
+			if seen[key] {
 				continue
 			}
-			// The two listings were read one after the other: an item that
-			// moved to or from the trash in between is in neither.
+			if mark.Deleted && resource == "items-trash" {
+				continue // check the pair once
+			}
+			if mark.Deleted && !desktop {
+				deletions = append(deletions, key)
+				continue
+			}
+			// Moves between the listings can hide a key. On the desktop
+			// even two key listings at the same version can miss a move:
+			// local changes need not advance the library version.
 			found, err := readOneByKey(ctx, c, "/items", key)
 			if err != nil {
 				return nil, false, err
 			}
-			if found != nil {
-				seen[key] = true
+			if found == nil {
+				absent[key] = mark.Deleted
 			}
 		}
 	}
-	dropped, err = db.DropPendingWritesAbsentFromContext(ctx, seen)
+	// The Web API includes trashed items in a single keyed listing.
+	if len(deletions) > 0 {
+		sort.Strings(deletions)
+		present, err := readByKey(ctx, c, "/items", "itemKey", map[string]string{"includeTrashed": "1"}, deletions, 0)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, key := range deletions {
+			if _, found := present[key]; !found {
+				absent[key] = true
+			}
+		}
+	}
+	dropped, err = db.DropPendingWritesAbsentFromContext(ctx, absent)
 	if err != nil {
 		return nil, false, err
 	}

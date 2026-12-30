@@ -4,6 +4,23 @@
 - **Scope:** `Store.ReapMirroredItem`, `Store.SweepMissing`, `Store.PendingDeletion` and the `pending_writes` table in `internal/store/store.go`; `reconcilePendingWrites` in `internal/cli/pending_writes.go`; the `item_delete` write-through path and `classifyWritePlaneAbsence` in `internal/cli/write_through.go`; the write-plane 404 classification in `internal/cli/items_delete.go`.
 - **Deciders:** enieuwy.
 
+## Amendment 2026-12-30 — confirm the item, not its listing
+
+This replaces the independent retirement rules in decisions 5 and 9 and the
+incremental trash amendment. An item can move to the trash and back on the
+desktop before the desktop sees a permanent delete. Absence from either
+listing alone proves nothing about the other one. A later move can bring
+the item back through the listing whose marker the sweep retired.
+
+Sync keeps both deletion markers. Before it reads items, it restores a missing
+half left by an older sweep. A full pass that verifies both listings checks
+the absent keys again, including the trash, because an item can move between
+the two reads. Only then does it retire both markers in one transaction.
+An ordinary trash sweep no longer confirms a permanent deletion. A quiet
+mirror can therefore carry the pair until the next full pass. A confirmed
+create or a child that moved away from the deleted parent still supersedes
+the deletion as before.
+
 ## Context
 
 zotio's two planes are asymmetric by design. Reads go to Zotero's **local

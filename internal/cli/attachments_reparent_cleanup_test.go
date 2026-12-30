@@ -464,7 +464,7 @@ func TestConnectorReparentRefusesChangedChild(t *testing.T) {
 			c := f.client(t, f.start(t))
 			req := storedUploadRequest{ParentKey: "TARGET01", MD5: "deadbeef"}
 			own := connectorReparentResult{AttachmentKey: "ATTACH01", TempParentKey: "TEMP0001"}
-			_, err := finishConnectorReparent(context.Background(), reparentCmd(t), c, req, own, cleanupNonce)
+			_, err := finishConnectorReparent(context.Background(), reparentCmd(t), reparentClients{write: c}, req, own, cleanupNonce)
 			if err == nil || len(f.patched) != 0 {
 				t.Fatalf("error = %v, writes = %v; want refusal without move", err, f.patched)
 			}
@@ -490,7 +490,7 @@ func TestFinishConnectorReparentStopsWhenFinalReconciliationFails(t *testing.T) 
 	_, err := finishConnectorReparent(
 		context.Background(),
 		reparentCmd(t),
-		c,
+		reparentClients{write: c},
 		storedUploadRequest{Path: "paper.pdf", ParentKey: "TARGET01", MD5: "deadbeef"},
 		connectorReparentResult{AttachmentKey: "ATTACH01", TempParentKey: "TEMP0001"},
 		cleanupNonce,
@@ -568,7 +568,7 @@ func TestFinishConnectorReparentReportsObservedNotesByTrashOutcome(t *testing.T)
 			out, err := finishConnectorReparent(
 				context.Background(),
 				cmd,
-				c,
+				reparentClients{write: c},
 				storedUploadRequest{Path: "paper.pdf", ParentKey: "TARGET01", MD5: "deadbeef"},
 				connectorReparentResult{AttachmentKey: "ATTACH01", TempParentKey: "TEMP0001"},
 				cleanupNonce,

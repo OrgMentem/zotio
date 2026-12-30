@@ -577,7 +577,7 @@ Exit codes & warnings:
 				}
 			}
 
-			if err := prepareSyncItemVersions(cmd.Context(), db, c.Plane(), fullItems, resources...); err != nil {
+			if err := prepareSyncItemVersions(ctx, db, c, fullItems, resources...); err != nil {
 				return err
 			}
 
@@ -1673,16 +1673,19 @@ type syncCursorProvenance struct {
 	// Object versions cannot establish an unchanged listing, and a restart
 	// can observe a newer listing while retaining the original watermark.
 	ListingVersion int `json:"listing_version,omitempty"`
+	// A server can reject the dateAdded sort. Its default order need not
+	// put the same keys on each side of a saved offset.
+	DateAdded *bool `json:"date_added"`
 }
 
 // syncCursorScope records the request, checkpoint watermark, and listing
 // identity that produced a resume offset.
-func syncCursorScope(plane string, full bool, since, watermark, listingVersion int, totals pageTotals) string {
+func syncCursorScope(plane string, full bool, since, watermark, listingVersion int, totals pageTotals, dateAdded bool) string {
 	mode := "incremental"
 	if full {
 		mode = "full"
 	}
-	scope := syncCursorProvenance{Plane: plane, Mode: mode, Since: since, Watermark: &watermark, ListingVersion: listingVersion}
+	scope := syncCursorProvenance{Plane: plane, Mode: mode, Since: since, Watermark: &watermark, ListingVersion: listingVersion, DateAdded: &dateAdded}
 	if totals.verified() {
 		scope.Total = &totals.total
 	}
@@ -1694,7 +1697,7 @@ func syncCursorScope(plane string, full bool, since, watermark, listingVersion i
 // watermark and listing total. Older cursors restart from the checkpoint.
 func resumableSyncProvenance(saved, plane string, full bool, since int) (syncCursorProvenance, bool) {
 	var got syncCursorProvenance
-	if json.Unmarshal([]byte(saved), &got) != nil || got.Watermark == nil || got.Total == nil || *got.Total < 0 {
+	if json.Unmarshal([]byte(saved), &got) != nil || got.Watermark == nil || got.Total == nil || *got.Total < 0 || got.DateAdded == nil {
 		return syncCursorProvenance{}, false
 	}
 	mode := "incremental"
@@ -1738,7 +1741,7 @@ func syncRequestObservesEveryObject(params map[string]string, limitParam, cursor
 // prepareSyncItemVersions invalidates both sides of item lifecycle arbitration
 // before either side can publish. An unscheduled side can still supply the
 // opposite row, so its versions must also belong to the current plane.
-func prepareSyncItemVersions(ctx context.Context, db *store.Store, plane string, full bool, resources ...string) error {
+func prepareSyncItemVersions(ctx context.Context, db *store.Store, c syncHTTPClient, full bool, resources ...string) error {
 	var live, trash bool
 	for _, resource := range resources {
 		switch canonicalStoreResource(resource) {
@@ -1749,7 +1752,22 @@ func prepareSyncItemVersions(ctx context.Context, db *store.Store, plane string,
 		}
 	}
 	if live || trash {
-		if err := db.PrepareItemSyncVersionsContext(ctx, plane, full && live, full && trash); err != nil {
+		conflicts, err := db.ConflictingCascadesContext(ctx)
+		if err != nil {
+			return fmt.Errorf("checking for moved children: %w", err)
+		}
+		for key, parent := range conflicts {
+			raw, err := readOneByKey(ctx, c, "/items", key)
+			if err != nil {
+				return fmt.Errorf("checking the parent of %s: %w", key, err)
+			}
+			if movedFrom(raw, parent) {
+				if err := db.ReviveMovedItem(ctx, key); err != nil {
+					return err
+				}
+			}
+		}
+		if err := db.PrepareItemSyncVersionsContext(ctx, c.Plane(), full && live, full && trash); err != nil {
 			return fmt.Errorf("preparing item sync versions: %w", err)
 		}
 	}
@@ -1785,7 +1803,7 @@ func syncResource(ctx context.Context, c syncHTTPClient, db *store.Store, resour
 	if err != nil {
 		return syncResult{Resource: resource, Err: err}
 	}
-	if err := prepareSyncItemVersions(ctx, db, c.Plane(), full, resource); err != nil {
+	if err := prepareSyncItemVersions(ctx, db, c, full, resource); err != nil {
 		return syncResult{Resource: resource, Err: err}
 	}
 	ctx, _, finishTracking, err := trackSyncRun(ctx, db, []string{resource})
@@ -1881,10 +1899,20 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			effectiveSince = v
 		}
 	}
-	// readAll drops the stored filter where it would hide local changes. An
-	// explicit --since-version and a --latest-only head keep theirs.
-	readAll := !full && sinceVersion == 0 && !headRefresh && storedVersion > 0 &&
-		desktopSinceMissesLocalChanges(ctx, requestClient, resource)
+	// An interrupted full pass may have stripped versions even from rows
+	// that the stored checkpoint would skip. Keep the checkpoint for the
+	// deletion feed, but read the affected listing from the beginning.
+	var reload bool
+	if itemLifecycleSibling(resource) != "" && !full && sinceVersion == 0 && !headRefresh {
+		owed, err := db.GetLibraryVersion("reload:"+resource, c.Plane())
+		if err != nil {
+			return syncResult{Resource: resource, Err: fmt.Errorf("checking item version reload: %w", err), Duration: time.Since(started)}
+		}
+		reload = owed != 0
+	}
+	// An explicit --since-version and a --latest-only head keep their filters.
+	readAll := reload || (!full && sinceVersion == 0 && !headRefresh && storedVersion > 0 &&
+		desktopSinceMissesLocalChanges(ctx, requestClient, resource))
 	if readAll {
 		effectiveSince = 0
 		if ctx.Value(syncDefaultPageCapContextKey{}) != nil {
@@ -1972,6 +2000,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 	libraryVersion := 0
 	versionFixed := false
 	var resumeTotal *int
+	stableOrder := (full || readAll) && itemResource
 	listingVersion := 0
 	listingVersionFixed := false
 	listingVersionStable := true
@@ -1989,6 +2018,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			libraryVersion = *provenance.Watermark
 			if savedCursor != "0" {
 				resumeTotal = provenance.Total
+				stableOrder = *provenance.DateAdded
 				listingVersion = provenance.ListingVersion
 				listingVersionFixed = true
 			}
@@ -2092,13 +2122,12 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 	// Item edits change dateModified/version but not dateAdded. Both Zotero
 	// planes support this ordering; other resources need a one-page snapshot
 	// before their walk can justify a sweep.
-	stableOrder := (full || readAll) && itemResource
 	stableOrderSupported := true
 	failPass := func(err error) syncResult {
 		// Any rejected listing leaves an unfinished pass. Discard the offset
 		// without clearing that fact: the first pass may have stored only a
 		// prefix, which import, health, and PRISMA must not treat as complete.
-		scope := syncCursorScope(c.Plane(), full, effectiveSince, libraryVersion, listingVersion, totals)
+		scope := syncCursorScope(c.Plane(), full, effectiveSince, libraryVersion, listingVersion, totals, stableOrder)
 		if restartErr := db.RestartSyncCursorContext(ctx, resource, scope); restartErr != nil {
 			err = errors.Join(err, fmt.Errorf("restarting rejected sync pass: %w", restartErr))
 		}
@@ -2167,6 +2196,9 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 		if err != nil {
 			var apiErr *client.APIError
 			if stableOrder && pagesFetched == 0 && errors.As(err, &apiErr) && apiErr.StatusCode == 400 {
+				if resumed {
+					return failPass(fmt.Errorf("cannot resume %s without the original dateAdded order: %w", resource, err))
+				}
 				// An older plane may reject the stable sort. Re-fetch without
 				// it, but never use that walk as deletion evidence.
 				stableOrder = false
@@ -2203,7 +2235,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			expected := *resumeTotal
 			resumeTotal = nil
 			if totalErr != nil || !present || total != expected || listingVersion <= 0 || respVersion <= 0 || respVersion != listingVersion {
-				scope := syncCursorScope(c.Plane(), full, effectiveSince, libraryVersion, listingVersion, pageTotals{total: expected, known: true})
+				scope := syncCursorScope(c.Plane(), full, effectiveSince, libraryVersion, listingVersion, pageTotals{total: expected, known: true}, stableOrder)
 				if restartErr := db.RestartSyncCursorContext(ctx, resource, scope); restartErr != nil {
 					return failPass(fmt.Errorf("discarding unverified resume cursor for %s: %w", resource, restartErr))
 				}
@@ -2429,7 +2461,7 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			if resumeCursor == "" {
 				resumeCursor = "0"
 			}
-			if err := db.SaveSyncResumeStateContext(ctx, resource, resumeCursor, syncCursorScope(c.Plane(), full, effectiveSince, libraryVersion, listingVersion, totals), stateCount()); err != nil {
+			if err := db.SaveSyncResumeStateContext(ctx, resource, resumeCursor, syncCursorScope(c.Plane(), full, effectiveSince, libraryVersion, listingVersion, totals, stableOrder), stateCount()); err != nil {
 				return failPass(degradedErr(fmt.Errorf("saving the resume cursor for %s: %w", resource, err)))
 			}
 		}
@@ -2531,8 +2563,8 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 				return syncResult{Resource: resource, Count: totalCount, Err: err, Duration: time.Since(started)}
 			}
 		}
-		// Reap rows for objects that no longer exist upstream, and retire the
-		// deletion markers this pass confirmed (store.SweepMissing does both).
+		// Reap rows absent from this listing. Only the union of both
+		// listings can confirm a permanent item deletion.
 		// The whole rule, in one predicate, because it is one rule: absence is
 		// evidence of deletion only when presence was possible. The pass must
 		// be complete, unfiltered, count-verified, and read from one snapshot.
@@ -2779,6 +2811,11 @@ func runSyncResourcePass(ctx context.Context, c syncHTTPClient, db *store.Store,
 			}
 			if serr := saveVersion(ctx, resource, c.Plane(), libraryVersion); serr != nil {
 				return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("persisting library-version checkpoint: %w", serr), Duration: time.Since(started)}
+			}
+		}
+		if (reload || full) && itemLifecycleSibling(resource) != "" && sinceVersion == 0 && unrecovered == nil {
+			if _, err := db.ExecWrite(ctx, `DELETE FROM sync_state WHERE resource_type = ? AND cursor_source = ?`, "reload:"+resource, c.Plane()); err != nil {
+				return syncResult{Resource: resource, Count: totalCount, Err: fmt.Errorf("clearing item version reload: %w", err), Duration: time.Since(started)}
 			}
 		}
 		if resource == "schema" && zoteroSchemaVersion != "" && observedEverything {
