@@ -4,9 +4,9 @@
 // but ONLY when the local region is unchanged since the last sync (a clean
 // fast-forward). If both sides changed it reports a conflict and merges nothing.
 // It only pulls notes in the managed shape this CLI writes (marker-gated), and
-// converts the note HTML back to Markdown — the verbatim push renderer
-// round-trips losslessly, formatting added in the Zotero editor becomes Markdown,
-// and a note with content Markdown cannot carry is not pulled.
+// converts the note HTML back to Markdown with the inverse of the renderer that
+// push last used for that note. Formatting added in the Zotero editor becomes
+// Markdown, and a note with content Markdown cannot carry is not pulled.
 
 package cli
 
@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -71,7 +70,7 @@ artifact) counts as one change against --max-changes.`,
 }
 
 func executeVaultPull(cmd *cobra.Command, flags *rootFlags, outDir string, preview bool) error {
-	set, err := loadVaultNoteSet(outDir)
+	set, err := loadVaultNoteSetFor(flags, outDir)
 	if err != nil {
 		return err
 	}
@@ -211,14 +210,16 @@ func pullOne(c *client.Client, outDir, targetLib string, n *pushNote, flags *roo
 			rs.html = liveHTML
 		}
 	}
-	if liveVer != n.state.NoteVersion || n.state.PendingRemoteHash != "" {
-		if srcHash, ok := recoveredPushSource(n, liveHTML); ok {
+	landed := n.isPendingWrite(liveHTML)
+	recorded := !landed && liveVer != n.state.NoteVersion && sha256hex(liveHTML) == n.state.RemoteHash
+	if !recorded && (liveVer != n.state.NoteVersion || n.state.PendingRemoteHash != "") {
+		if srcHash, renderer, ok := recoveredPushSource(n, liveHTML, false); ok {
 			if preview {
 				res.Status = "would_pull"
 				res.Note = "recover the baseline of an earlier push; keep local notes"
 				return res
 			}
-			return convergeNote(n, res, liveVer, liveHTML, srcHash)
+			return convergeNote(n, res, liveVer, liveHTML, srcHash, renderer)
 		}
 	}
 	if liveVer == n.state.NoteVersion {
@@ -226,13 +227,13 @@ func pullOne(c *client.Client, outDir, targetLib string, n *pushNote, flags *roo
 		return res
 	}
 	// The body is the recorded one: only metadata moved, such as a tag.
-	if sha256hex(liveHTML) == n.state.RemoteHash {
+	if recorded {
 		if preview {
 			res.Status = "would_pull"
 			res.Note = "record the new note version; keep local notes"
 			return res
 		}
-		return convergeNote(n, res, liveVer, liveHTML, n.state.SourceHash)
+		return convergeNote(n, res, liveVer, liveHTML, n.state.SourceHash, n.state.Renderer)
 	}
 
 	// Remote moved. A clean fast-forward is only safe when the local region has
@@ -245,6 +246,10 @@ func pullOne(c *client.Client, outDir, targetLib string, n *pushNote, flags *roo
 		why = "local and remote both changed"
 	case n.olderRenderLostSpaces():
 		why = "remote changed, and the earlier push could not carry the indentation or repeated spaces of the local notes"
+	case isManagedNoteHTML(liveHTML):
+		if _, _, err := n.readRemote(liveHTML); errors.Is(err, errUnknownNoteRenderer) {
+			why = err.Error()
+		}
 	}
 	if why != "" {
 		res.Status = "would_conflict"
@@ -268,7 +273,7 @@ func pullOne(c *client.Client, outDir, targetLib string, n *pushNote, flags *roo
 		return res
 	}
 
-	newRegion, err := htmlNoteToMarkdown(liveHTML)
+	newRegion, renderer, err := n.readRemote(liveHTML)
 	if err != nil {
 		res.Status = "skipped"
 		res.Note = err.Error() + "; not pulling"
@@ -284,7 +289,7 @@ func pullOne(c *client.Client, outDir, targetLib string, n *pushNote, flags *roo
 		NoteVersion: liveVer,
 		SourceHash:  sha256hex(strings.TrimSpace(newRegion)),
 		RemoteHash:  sha256hex(liveHTML),
-		Renderer:    vaultRenderer,
+		Renderer:    renderer,
 	}
 	if aerr := applyPulledRegion(n.path, newRegion, sha256hex(strings.TrimSpace(n.region)), st); aerr != nil {
 		res.Status = "failed"
@@ -302,7 +307,7 @@ func pullOne(c *client.Client, outDir, targetLib string, n *pushNote, flags *roo
 // olderRenderLostSpaces reports whether the baseline was rendered before
 // whitespace was carried and the region has whitespace that render lost.
 func (n *pushNote) olderRenderLostSpaces() bool {
-	if n.state.Renderer == vaultRenderer {
+	if n.state.Renderer == vaultRenderer || n.state.Renderer == vaultMarkdownRenderer {
 		return false
 	}
 	for _, line := range strings.Split(strings.TrimRight(n.region, " \t\n"), "\n") {
@@ -456,11 +461,54 @@ func htmlNoteToMarkdown(noteHTML string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	md, err := markdownBlocks(withoutManagedHeader(root.kids))
+	md, err := noteReader{}.blocks(withoutManagedHeader(root.kids))
 	if err != nil {
 		return "", err
 	}
 	return escapeMarkdownHTML(decodeNoteSpaces(md)), nil
+}
+
+// formattedNoteToMarkdown is htmlNoteToMarkdown for a note that the Markdown
+// renderer wrote: rendering its result again gives the same note, except that
+// headings, rules and strikethrough stay as their Markdown text.
+func formattedNoteToMarkdown(noteHTML string) (string, error) {
+	root, err := parseNoteHTML(noteBody(noteHTML))
+	if err != nil {
+		return "", err
+	}
+	md, err := noteReader{formatted: true}.blocks(withoutManagedHeader(root.kids))
+	if err != nil {
+		return "", err
+	}
+	if writeFormattedNote(md).comment {
+		return "", fmt.Errorf("%w (code with HTML inside or next to a %%%% comment, which Obsidian could run)", errNoteNotMarkdown)
+	}
+	return md, nil
+}
+
+// errUnknownNoteRenderer refuses a body whose literal and formatted text cannot
+// be told apart.
+var errUnknownNoteRenderer = errors.New("an unfinished push may have changed how the note is formatted, and the note was edited in Zotero since, so its text could be literal or Markdown")
+
+// readRemote converts the live note body with the inverse of the renderer that
+// wrote it, whatever push is configured to use now. It returns that renderer.
+func (n *pushNote) readRemote(liveHTML string) (region, renderer string, err error) {
+	renderer, known := n.bodyRenderer(liveHTML)
+	if !known {
+		// Most notes have no text that the two inverses read differently. Their
+		// text is safe to take, but it does not say which renderer wrote it.
+		region, err = formattedNoteToMarkdown(liveHTML)
+		if verbatim, verr := htmlNoteToMarkdown(liveHTML); err == nil && (verr != nil || verbatim != region) {
+			return "", "", errUnknownNoteRenderer
+		}
+		return region, vaultUnknownRenderer, err
+	}
+	if renderer == vaultMarkdownRenderer {
+		region, err = formattedNoteToMarkdown(liveHTML)
+	} else {
+		region, err = htmlNoteToMarkdown(liveHTML)
+	}
+	return region, renderer, err
 }
 
 func isBlankText(n *noteNode) bool {
@@ -525,8 +573,12 @@ type markdownBlock struct {
 	list bool
 }
 
-func markdownBlocks(nodes []*noteNode) (string, error) {
-	blocks, err := collectMarkdownBlocks(nil, nodes)
+// noteReader converts note blocks to Markdown. A formatted reader is the inverse
+// of the Markdown renderer: it escapes text that push would read as Markdown.
+type noteReader struct{ formatted bool }
+
+func (nr noteReader) blocks(nodes []*noteNode) (string, error) {
+	blocks, err := nr.collect(nil, nodes)
 	if err != nil {
 		return "", err
 	}
@@ -556,13 +608,30 @@ func joinMarkdownBlocks(blocks []markdownBlock, tightLists bool) string {
 	return b.String()
 }
 
-func collectMarkdownBlocks(blocks []markdownBlock, nodes []*noteNode) ([]markdownBlock, error) {
+// inline converts the content of one paragraph. prefix is text before it that
+// the paragraph does not have in Zotero, such as the marker of a heading.
+func (nr noteReader) inline(prefix string, nodes []*noteNode) (string, error) {
+	if !nr.formatted {
+		text, err := markdownInline(nodes)
+		return prefix + text, err
+	}
+	cells, err := collectNoteCells(nil, nodes, noteMarks{})
+	if err != nil {
+		return "", err
+	}
+	return formattedParagraph(append(noteCells(prefix, noteMarks{}), cleanNoteCells(cells)...))
+}
+
+func (nr noteReader) collect(blocks []markdownBlock, nodes []*noteNode) ([]markdownBlock, error) {
 	var run []*noteNode // inline content outside any block element
+	var list *noteNode  // the block before this one, when it was a list
+	marker := 0
 	flush := func() error {
-		text, err := markdownInline(run)
+		text, err := nr.inline("", run)
 		run = nil
 		if text = strings.Trim(text, "\n"); strings.TrimSpace(text) != "" {
 			blocks = append(blocks, markdownBlock{text: text})
+			list = nil
 		}
 		return err
 	}
@@ -584,40 +653,92 @@ func collectMarkdownBlocks(blocks []markdownBlock, nodes []*noteNode) ([]markdow
 			if len(n.attrs) > 0 {
 				return nil, notMarkdown(n)
 			}
-			if blocks, err = collectMarkdownBlocks(blocks, n.kids); err != nil {
+			list = nil
+			if blocks, err = nr.collect(blocks, n.kids); err != nil {
 				return nil, err
 			}
 			continue
 		case "p":
-			text, err = markdownInline(n.kids)
+			text, err = nr.inline("", n.kids)
 			if text = strings.Trim(text, "\n"); strings.TrimSpace(text) == "" {
 				text = ""
 			}
 		case "ul", "ol":
-			text, err = markdownList(n)
+			// CommonMark joins two lists in a row unless their markers differ.
+			if nr.formatted && list != nil && list.tag == n.tag {
+				marker = 1 - marker
+			} else {
+				marker = 0
+			}
+			text, err = nr.list(n, marker)
 		case "blockquote":
-			if text, err = markdownBlocks(n.kids); err == nil {
-				text = strings.ReplaceAll("> "+strings.ReplaceAll(text, "\n", "\n> "), "> \n", ">\n")
+			if text, err = nr.blocks(n.kids); err == nil {
+				lines := strings.Split(text, "\n")
+				for i, line := range lines {
+					if line == "" {
+						lines[i] = ">"
+					} else {
+						lines[i] = "> " + line
+					}
+				}
+				text = strings.Join(lines, "\n")
 			}
 		case "pre":
-			text, err = markdownPre(n)
+			text, err = nr.pre(n)
 		case "hr":
 			text = "---"
 		default: // h1-h6
-			text, err = markdownInline(n.kids)
-			text = strings.Repeat("#", int(n.tag[1]-'0')) + " " + strings.ReplaceAll(strings.Trim(text, "\n"), "\n", " ")
+			text, err = nr.heading(n)
 		}
 		if err != nil {
 			return nil, err
 		}
-		blocks = append(blocks, markdownBlock{text: text, list: n.tag == "ul" || n.tag == "ol"})
+		isList := n.tag == "ul" || n.tag == "ol"
+		if isList {
+			list = n
+		} else if text != "" {
+			list = nil
+		}
+		// A list that cannot interrupt a paragraph needs the blank line, and so
+		// does one that could close math in the text before it.
+		tight := isList && (!nr.formatted || interruptingList.MatchString(text) &&
+			(len(blocks) == 0 || !strings.Contains(blocks[len(blocks)-1].text, "$$")))
+		blocks = append(blocks, markdownBlock{text: text, list: tight})
 	}
 	return blocks, flush()
 }
 
-func markdownList(list *noteNode) (string, error) {
+func (nr noteReader) heading(n *noteNode) (string, error) {
+	marker := strings.Repeat("#", int(n.tag[1]-'0')) + " "
+	if !nr.formatted {
+		text, err := markdownInline(n.kids)
+		return marker + strings.ReplaceAll(strings.Trim(text, "\n"), "\n", " "), err
+	}
+	cells, err := collectNoteCells(nil, n.kids, noteMarks{})
+	if err != nil {
+		return "", err
+	}
+	cells = cleanNoteCells(cells)
+	for i := range cells {
+		if cells[i].r == '\n' {
+			cells[i].r = ' '
+		}
+	}
+	return formattedParagraph(append(noteCells(marker, noteMarks{}), cells...))
+}
+
+// interruptingList matches a list that CommonMark also starts without a blank
+// line after a paragraph.
+var interruptingList = regexp.MustCompile(`^(?:[-*]|1[.)]) \S`)
+
+// list writes a list with one of the two markers that Markdown has for it.
+func (nr noteReader) list(list *noteNode, marker int) (string, error) {
+	bullet, delimiter := "- ", ". "
+	if marker > 0 {
+		bullet, delimiter = "* ", ") "
+	}
 	number := 1
-	if start, err := strconv.Atoi(list.attr("start")); err == nil {
+	if start, err := strconv.Atoi(list.attr("start")); err == nil && (!nr.formatted || start >= 0 && start < 1e9) {
 		number = start
 	}
 	var items []string
@@ -631,47 +752,93 @@ func markdownList(list *noteNode) (string, error) {
 		if hasNoteLayout(li) {
 			return "", layoutNotMarkdown(li)
 		}
-		blocks, err := collectMarkdownBlocks(nil, li.kids)
+		blocks, err := nr.collect(nil, li.kids)
 		if err != nil {
 			return "", err
 		}
-		marker := "- "
+		marker := bullet
 		if list.tag == "ol" {
-			marker = strconv.Itoa(number) + ". "
-			number++
+			marker = strconv.Itoa(number) + delimiter
+			if number < 999_999_999 || !nr.formatted { // Markdown reads nine digits
+				number++
+			}
 		}
-		lines := strings.Split(joinMarkdownBlocks(blocks, true), "\n")
+		content := joinMarkdownBlocks(blocks, true)
+		if first, _, _ := strings.Cut(content, "\n"); nr.formatted && noteBreakLine.MatchString(marker+first) {
+			// "- ---" is a rule and not an item, and so is "- - -".
+			if strings.Contains(first, " ") || len(first) == 1 {
+				content = "\n" + content
+			} else {
+				content = `\` + content
+			}
+		}
+		lines := strings.Split(content, "\n")
 		for i := 1; i < len(lines); i++ {
 			if lines[i] != "" {
 				lines[i] = strings.Repeat(" ", len(marker)) + lines[i]
 			}
+		}
+		if lines[0] == "" {
+			marker = strings.TrimRight(marker, " ")
 		}
 		items = append(items, strings.TrimRight(marker+strings.Join(lines, "\n"), " "))
 	}
 	return strings.Join(items, "\n"), nil
 }
 
-func markdownPre(pre *noteNode) (string, error) {
+func (nr noteReader) pre(pre *noteNode) (string, error) {
 	for _, k := range pre.kids {
 		if k.tag != "" && k.tag != "br" {
 			return "", notMarkdown(k)
 		}
 	}
-	code := strings.TrimSuffix(pre.textContent(), "\n")
+	code := pre.textContent()
+	if !nr.formatted || pre.attr("class") == "math" {
+		code = strings.TrimSuffix(code, "\n")
+	}
 	if pre.attr("class") == "math" {
+		if nr.formatted {
+			return formattedParagraph(cleanNoteCells(noteCells(code, noteMarks{})))
+		}
 		return code, nil // already delimited by $$
 	}
 	return strings.TrimSuffix(markdownFence("", code+"\n"), "\n"), nil
 }
 
+// noteInlineKind names what an inline node means to Markdown, or returns "" for
+// one that Markdown cannot carry. "span" has no formatting of its own.
+func noteInlineKind(n *noteNode) string {
+	switch n.tag {
+	case "":
+		return "text"
+	case "br", "code", "a":
+		return n.tag
+	case "strong", "b":
+		return "strong"
+	case "em", "i":
+		return "em"
+	case "s", "del", "strike":
+		return "strike"
+	case "span":
+		if strings.TrimSuffix(strings.ReplaceAll(n.attr("style"), " ", ""), ";") == "text-decoration:line-through" {
+			return "strike"
+		}
+		if len(n.attrs) == 0 || (len(n.attrs) == 1 && n.attr("class") == "math") {
+			return "span"
+		}
+	}
+	return ""
+}
+
 func markdownInline(nodes []*noteNode) (string, error) {
 	var b strings.Builder
 	for _, n := range nodes {
-		if n.tag == "" {
+		kind := noteInlineKind(n)
+		if kind == "text" {
 			b.WriteString(n.text)
 			continue
 		}
-		if n.tag == "br" {
+		if kind == "br" {
 			b.WriteString("\n")
 			continue
 		}
@@ -679,22 +846,20 @@ func markdownInline(nodes []*noteNode) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		style := strings.TrimSuffix(strings.ReplaceAll(n.attr("style"), " ", ""), ";")
-		switch {
-		case n.tag == "strong" || n.tag == "b":
+		switch kind {
+		case "strong":
 			inner = wrapMarkdown("**", inner)
-		case n.tag == "em" || n.tag == "i":
+		case "em":
 			inner = wrapMarkdown("*", inner)
-		case n.tag == "s" || n.tag == "del" || n.tag == "strike" ||
-			(n.tag == "span" && style == "text-decoration:line-through"):
+		case "strike":
 			inner = wrapMarkdown("~~", inner)
-		case n.tag == "code":
+		case "code":
 			inner = markdownCodeSpan(n.textContent())
-		case n.tag == "a":
+		case "a":
 			if inner, err = markdownLink(n, inner); err != nil {
 				return "", err
 			}
-		case n.tag == "span" && (len(n.attrs) == 0 || (len(n.attrs) == 1 && n.attr("class") == "math")):
+		case "span":
 		default:
 			return "", notMarkdown(n)
 		}
@@ -732,13 +897,7 @@ var (
 
 func markdownLink(a *noteNode, label string) (string, error) {
 	href := a.attr("href")
-	u, err := url.Parse(href)
-	if err != nil {
-		return "", notMarkdown(a)
-	}
-	switch u.Scheme {
-	case "http", "https", "mailto", "zotero", "obsidian":
-	default:
+	if !safeNoteLink(href) {
 		return "", notMarkdown(a)
 	}
 	title := a.attr("title")
@@ -761,14 +920,7 @@ var markdownHTMLStart = regexp.MustCompile(`<[A-Za-z/!?]|&(?:#[0-9]+|#[xX][0-9A-
 // else stays as typed, so quotes, callouts and "R&D" keep working, and so does
 // code, which Markdown shows literally.
 func escapeMarkdownHTML(s string) string {
-	return mapOutsideMarkdownCode(s, func(prose string) string {
-		return markdownHTMLStart.ReplaceAllStringFunc(prose, func(m string) string {
-			if m[0] == '<' {
-				return "&lt;" + m[1:]
-			}
-			return "&amp;" + m[1:]
-		})
-	})
+	return mapOutsideMarkdownCode(s, escapeNoteEntities)
 }
 
 var markdownHTMLEntityUnescaper = strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">")

@@ -4,9 +4,9 @@
 // newWriteClient (hybrid routing). Conflicts are detected, never overwritten:
 // the local region is compared by hash to a stored baseline, and the remote note
 // body is checked before any write. `vault conflicts`/`vault resolve` close the
-// loop. The renderer is paragraph-verbatim: the Markdown is reproduced as
+// loop. The default renderer is paragraph-verbatim: the Markdown is reproduced as
 // readable <p> blocks with nothing interpreted, so wikilinks/tables/callouts are
-// never mangled.
+// never mangled. [vault].push_renderer opts in to the one in vault_markdown.go.
 
 package cli
 
@@ -40,7 +40,14 @@ const (
 	vaultConflictsDir = "_vault-zotero-conflicts"
 	vaultStatePrefix  = "<!-- zotio:state "
 	vaultRenderer     = "verbatim-v2" // v1 let Zotero collapse indentation and repeated spaces
-	noteStateSchema   = 1
+	// vaultMarkdownRenderer names the opt-in renderer. The state comment records
+	// the renderer of each note, so that a config change alone never changes
+	// how a note is read back.
+	vaultMarkdownRenderer = "markdown-v1"
+	// vaultUnknownRenderer records that a write which changed the renderer may
+	// or may not be in Zotero, so that nothing says how to read the live body.
+	vaultUnknownRenderer = "unknown"
+	noteStateSchema      = 1
 	// vaultNoteOwnerLine is the second line of every note push writes.
 	vaultNoteOwnerLine = "Managed from the vault by zotio. Edit in Obsidian."
 )
@@ -57,6 +64,8 @@ type pushState struct {
 	// Persist intent before PATCH so a lost baseline can recognize our own write.
 	PendingSourceHash string `json:"pending_source_hash,omitempty"`
 	PendingRemoteHash string `json:"pending_remote_hash,omitempty"`
+	// PendingRenderer is the renderer of the intent when it is not Renderer.
+	PendingRenderer string `json:"pending_renderer,omitempty"`
 }
 
 type pushNote struct {
@@ -83,6 +92,9 @@ type pushNote struct {
 	// sharedItemKey reports that another note of the vault holds the same item
 	// key, such as a copied file, so only the file name selects this one.
 	sharedItemKey bool
+	// renderer is what push writes this note with; "" is vaultRenderer. The
+	// renderer of the live body is state.Renderer.
+	renderer string
 }
 
 type pushRecoveryEvidence struct {
@@ -109,6 +121,10 @@ type vaultPushPlan struct {
 	remoteVersion   int
 	remoteHTML      string
 	recoveredSource string
+	// recoveredRenderer wrote the live body that recoveredSource belongs to.
+	recoveredRenderer string
+	// switched tells the user that an update also changes the renderer.
+	switched string
 }
 
 func (p vaultPushPlan) changesNote() bool {
@@ -159,7 +175,7 @@ counts against --max-changes.`,
 }
 
 func executeVaultPush(cmd *cobra.Command, flags *rootFlags, outDir string, preview bool) error {
-	set, err := loadVaultNoteSet(outDir)
+	set, err := loadVaultNoteSetFor(flags, outDir)
 	if err != nil {
 		return err
 	}
@@ -365,8 +381,8 @@ func planVaultPush(c *client.Client, targetLib string, n *pushNote, versions map
 		liveVer = ver
 		p.remoteVersion, p.remoteHTML = ver, liveHTML
 		p.desiredHTML = n.render()
-		if source, ok := recoveredPushSource(n, liveHTML); ok {
-			p.recoveredSource = source
+		if source, renderer, ok := recoveredPushSource(n, liveHTML, localChanged); ok {
+			p.recoveredSource, p.recoveredRenderer = source, renderer
 			res.Status = "would_update"
 			return p
 		}
@@ -387,6 +403,10 @@ func planVaultPush(c *client.Client, targetLib string, n *pushNote, versions map
 		res.Note = "local and remote both changed"
 	} else {
 		res.Status = "would_update"
+		if was, now := knownVaultRenderer(n.state.Renderer), n.writeRenderer(); was != now && n.state.Renderer != vaultUnknownRenderer {
+			p.switched = fmt.Sprintf("this push renders the whole Notes region with %s; the last one used %s", now, was)
+			res.Note = p.switched
+		}
 	}
 	return p
 }
@@ -414,12 +434,16 @@ func (p vaultPushPlan) apply(c *client.Client, outDir string, flags *rootFlags) 
 		return vaultPushConflict(outDir, n, res, p.remoteVersion, p.remoteHTML)
 	}
 	if p.recoveredSource != "" {
-		res = convergeNote(n, res, p.remoteVersion, p.remoteHTML, p.recoveredSource)
+		res = convergeNote(n, res, p.remoteVersion, p.remoteHTML, p.recoveredSource, p.recoveredRenderer)
 		if res.Status == "failed" || p.sourceHash == p.recoveredSource {
 			return res
 		}
 	}
-	return patchWithConflict(c, outDir, n, p.sourceHash, p.desiredHTML, p.remoteVersion, flags)
+	res = patchWithConflict(c, outDir, n, p.sourceHash, p.desiredHTML, p.remoteVersion, flags)
+	if res.Status == "updated" {
+		res.Note = p.switched
+	}
+	return res
 }
 
 func applyVaultPushCreate(c *client.Client, outDir string, n *pushNote, res pushResult, srcHash, desiredHTML string, flags *rootFlags) pushResult {
@@ -457,7 +481,7 @@ func applyVaultPushCreate(c *client.Client, outDir string, n *pushNote, res push
 		}
 		return res
 	}
-	if err := finalizeState(n, created.Key, srcHash, c); err != nil {
+	if err := finalizeState(n, created.Key, srcHash, created.Reconciled, c); err != nil {
 		res.Status = "failed"
 		res.Note = err.Error()
 		return res
@@ -477,7 +501,7 @@ func patchWithConflict(c *client.Client, outDir string, n *pushNote, srcHash, de
 
 	reconciled, err := patchPendingNote(c, n, srcHash, desiredHTML, version)
 	if err == nil {
-		if ferr := finalizeState(n, n.state.NoteKey, srcHash, c); ferr != nil {
+		if ferr := finalizeState(n, n.state.NoteKey, srcHash, false, c); ferr != nil {
 			res.Status = "failed"
 			res.Note = ferr.Error()
 			return res
@@ -507,7 +531,7 @@ func patchWithConflict(c *client.Client, outDir string, n *pushNote, srcHash, de
 		// Remote body unchanged; only item version moved (metadata). Retry once.
 		reconciled, rerr := patchPendingNote(c, n, srcHash, desiredHTML, liveVer)
 		if rerr == nil {
-			if ferr := finalizeState(n, n.state.NoteKey, srcHash, c); ferr != nil {
+			if ferr := finalizeState(n, n.state.NoteKey, srcHash, false, c); ferr != nil {
 				res.Status = "failed"
 				res.Note = ferr.Error()
 				return res
@@ -527,16 +551,17 @@ func patchWithConflict(c *client.Client, outDir string, n *pushNote, srcHash, de
 		// was recorded as "converged" with RemoteHash pinned to the OLD remote
 		// body and SourceHash to the NEW local one. That baseline claims the
 		// remote holds content it does not hold, and no later push retries it.
-		if noteDigest(liveHTML) == noteDigest(desiredHTML) {
-			return convergeNote(n, res, liveVer, liveHTML, srcHash)
+		if source, renderer, ok := recoveredPushSource(n, liveHTML, true); ok && source == srcHash {
+			return convergeNote(n, res, liveVer, liveHTML, source, renderer)
 		}
 		res.Status = "failed"
 		res.Note = pushErr(rerr, flags)
 		return res
-	case noteDigest(liveHTML) == noteDigest(desiredHTML):
-		// Another device already wrote our exact content; fast-forward baseline.
-		return convergeNote(n, res, liveVer, liveHTML, srcHash)
 	default:
+		if source, renderer, ok := recoveredPushSource(n, liveHTML, true); ok && source == srcHash {
+			// Another device already wrote our exact content; fast-forward baseline.
+			return convergeNote(n, res, liveVer, liveHTML, source, renderer)
+		}
 		return vaultPushConflict(outDir, n, res, liveVer, liveHTML)
 	}
 }
@@ -555,18 +580,17 @@ func vaultPushConflict(outDir string, n *pushNote, res pushResult, liveVer int, 
 
 // convergeNote records a proven source/remote pair without replacing local text.
 // Callers must establish that liveHTML matches either today's desired body or
-// the persisted pending body, and pass that body's source hash. Later local
-// edits then remain dirty rather than being mistaken for already-pushed text.
-func convergeNote(n *pushNote, res pushResult, liveVer int, liveHTML, srcHash string) pushResult {
+// the persisted pending body, and pass that body's source hash and renderer.
+// Later local edits then remain dirty rather than being mistaken for
+// already-pushed text.
+func convergeNote(n *pushNote, res pushResult, liveVer int, liveHTML, srcHash, renderer string) pushResult {
 	n.state.NoteVersion = liveVer
 	n.state.RemoteHash = sha256hex(liveHTML)
 	n.state.SourceHash = srcHash
 	n.state.PendingSourceHash = ""
 	n.state.PendingRemoteHash = ""
-	if noteDigest(liveHTML) == noteDigest(n.render()) {
-		// Today's renderer wrote this body, whatever wrote the baseline.
-		n.state.Renderer = vaultRenderer
-	}
+	n.state.PendingRenderer = ""
+	n.state.Renderer = renderer
 	if werr := writeNoteState(n.path, n.state); werr != nil {
 		res.Status = "failed"
 		res.Note = werr.Error()
@@ -578,8 +602,41 @@ func convergeNote(n *pushNote, res pushResult, liveVer int, liveHTML, srcHash st
 
 // render is the note body push writes for the current Notes region. Unlike the
 // source hash it keeps the first line's indentation.
-func (n *pushNote) render() string {
-	return markdownToNoteHTML(n.citekey, strings.TrimRight(n.region, " \t\n"))
+func (n *pushNote) render() string { return n.renderWith(n.writeRenderer()) }
+
+func (n *pushNote) renderWith(renderer string) string {
+	region := strings.TrimRight(n.region, " \t\n")
+	if renderer == vaultMarkdownRenderer {
+		return managedNoteHeader(n.citekey) + formattedNoteBody(region)
+	}
+	return markdownToNoteHTML(n.citekey, region)
+}
+
+// writeRenderer is the renderer of the next push of n.
+func (n *pushNote) writeRenderer() string { return cmp.Or(n.renderer, vaultRenderer) }
+
+// knownVaultRenderer maps a recorded renderer to the current one of its kind.
+func knownVaultRenderer(recorded string) string {
+	if recorded == vaultMarkdownRenderer {
+		return recorded
+	}
+	return vaultRenderer
+}
+
+// configuredVaultRenderer reads [vault].push_renderer.
+func configuredVaultRenderer(flags *rootFlags) (string, error) {
+	vc := vaultConfig(flags)
+	if vc == nil {
+		return vaultRenderer, nil
+	}
+	switch name := strings.ToLower(strings.TrimSpace(vc.PushRenderer)); name {
+	case "", "verbatim":
+		return vaultRenderer, nil
+	case "markdown":
+		return vaultMarkdownRenderer, nil
+	default:
+		return "", configErr(fmt.Errorf("invalid [vault].push_renderer %q: must be verbatim or markdown", vc.PushRenderer))
+	}
 }
 
 // unchangedSince reports whether the Notes region still is the text of
@@ -644,26 +701,74 @@ func writeCleanedNote(b *strings.Builder, n *noteNode, pre bool) {
 }
 
 // recoveredPushSource recognizes a landed write even if its baseline did not
-// reach disk. Matching today's desired content also recovers older state files
-// that predate the pending intent fields.
-func recoveredPushSource(n *pushNote, liveHTML string) (string, bool) {
+// reach disk, and returns the source and renderer of its body. The saved intent
+// proves it. Without that, equal characters prove it only if bodyRenderer knows
+// how to read the body, because the same characters can be literal or Markdown:
+// the body must be what the recorded renderer makes of this text or, for a push
+// that is about to send it (sending), what the configured one makes.
+// This also recovers state files that predate the pending intent fields.
+func recoveredPushSource(n *pushNote, liveHTML string, sending bool) (source, renderer string, ok bool) {
+	live := noteDigest(liveHTML)
 	if n.state.PendingSourceHash != "" && n.isPendingWrite(liveHTML) {
-		return n.state.PendingSourceHash, true
+		return n.state.PendingSourceHash, n.pendingRenderer(live), true
 	}
-	if noteDigest(liveHTML) == noteDigest(n.render()) {
-		return sha256hex(strings.TrimSpace(n.region)), true
+	recorded, known := n.bodyRenderer(liveHTML)
+	if !known || live != noteDigest(n.render()) {
+		return "", "", false
 	}
-	return "", false
+	source = sha256hex(strings.TrimSpace(n.region))
+	if live == noteDigest(n.renderWith(recorded)) {
+		return source, recorded, true
+	}
+	return source, n.writeRenderer(), sending
+}
+
+// pendingRenderer is the renderer of the saved write intent, whose body has the
+// digest live. An older version saved its intent under the renderer name of the
+// baseline, although it wrote with vaultRenderer.
+func (n *pushNote) pendingRenderer(live string) string {
+	renderer := cmp.Or(n.state.PendingRenderer, n.state.Renderer)
+	if renderer != vaultMarkdownRenderer && live == noteDigest(n.renderWith(vaultRenderer)) {
+		return vaultRenderer
+	}
+	return renderer
+}
+
+// bodyRenderer is the one rule for which renderer wrote the live body: the saved
+// intent if the body is its body, else the recorded renderer. It is not known
+// when an unfinished write could have changed the renderer and the body is
+// neither that write nor the recorded one, because it was edited since.
+func (n *pushNote) bodyRenderer(liveHTML string) (renderer string, known bool) {
+	if n.isPendingWrite(liveHTML) {
+		return n.pendingRenderer(noteDigest(liveHTML)), true
+	}
+	if n.state.Renderer == vaultUnknownRenderer {
+		return "", false
+	}
+	recorded := knownVaultRenderer(n.state.Renderer)
+	if n.state.PendingRemoteHash != "" && sha256hex(liveHTML) != n.state.RemoteHash &&
+		knownVaultRenderer(cmp.Or(n.state.PendingRenderer, recorded)) != recorded {
+		return "", false
+	}
+	return recorded, true
 }
 
 func recordPendingPush(n *pushNote, srcHash, desiredHTML string) error {
 	st := n.state
 	if st.NoteKey == "" {
 		// A bound note keeps the renderer of its live body until a write lands.
-		st.Schema, st.Renderer = noteStateSchema, vaultRenderer
+		st.Schema, st.Renderer = noteStateSchema, n.writeRenderer()
+	}
+	if st.NoteKey != "" && st.PendingRenderer != "" {
+		// The new intent replaces one that changed the renderer and never ended.
+		st.Renderer = vaultUnknownRenderer
 	}
 	st.PendingSourceHash = srcHash
 	st.PendingRemoteHash = noteDigest(desiredHTML)
+	st.PendingRenderer = ""
+	if r := n.writeRenderer(); r != st.Renderer {
+		st.PendingRenderer = r
+	}
 	if err := writeNoteState(n.path, st); err != nil {
 		return fmt.Errorf("saving pending note write: %w", err)
 	}
@@ -672,32 +777,43 @@ func recordPendingPush(n *pushNote, srcHash, desiredHTML string) error {
 }
 
 // patchPendingNote keeps intent only while a write might have landed. A definite
-// rejection clears it before classification or retry; every retry records its
-// own intent immediately before dispatch.
+// rejection restores the state before it, ahead of classification or retry; every
+// retry records its own intent immediately before dispatch.
 func patchPendingNote(c *client.Client, n *pushNote, srcHash, desiredHTML string, version int) (bool, error) {
+	before := n.state
 	if err := recordPendingPush(n, srcHash, desiredHTML); err != nil {
 		return false, err
 	}
 	reconciled, err := patchNote(c, n.state.NoteKey, desiredHTML, version)
-	status := apiStatus(err)
-	if err != nil && status >= 400 && status < 500 && status != 408 && !client.IsAmbiguousWriteError(err) {
-		st := n.state
-		st.PendingSourceHash = ""
-		st.PendingRemoteHash = ""
-		if clearErr := writeNoteState(n.path, st); clearErr != nil {
+	if isRejectedWrite(err) {
+		if clearErr := writeNoteState(n.path, before); clearErr != nil {
 			return false, fmt.Errorf("PATCH rejected (%w), but clearing its pending intent failed: %w", err, clearErr)
 		}
-		n.state = st
+		n.state = before
 	}
 	return reconciled, err
 }
 
+// isRejectedWrite reports whether err proves that Zotero did not do the write.
+func isRejectedWrite(err error) bool {
+	status := apiStatus(err)
+	return status >= 400 && status < 500 && status != 408 && !client.IsAmbiguousWriteError(err)
+}
+
 // finalizeState fetches the just-written note to capture the sanitized remote
 // HTML and authoritative version, then persists the baseline into the note file.
-func finalizeState(n *pushNote, noteKey, srcHash string, c *client.Client) error {
+// adopted marks a child that was found and not written by this run.
+func finalizeState(n *pushNote, noteKey, srcHash string, adopted bool, c *client.Client) error {
 	ver, remoteHTML, err := getNote(c, noteKey, n.itemKey, n.library)
 	if err != nil {
 		return fmt.Errorf("note written but reading it back failed: %w", err)
+	}
+	renderer := n.writeRenderer()
+	if live := noteDigest(remoteHTML); n.isPendingWrite(remoteHTML) {
+		// An adopted child can be from an earlier create, before a config change.
+		renderer = n.pendingRenderer(live)
+	} else if adopted && renderer != vaultRenderer && live == noteDigest(n.renderWith(vaultRenderer)) {
+		renderer = vaultUnknownRenderer // the text is the same in both, so it proves neither
 	}
 	n.state = pushState{
 		Schema:      noteStateSchema,
@@ -705,7 +821,7 @@ func finalizeState(n *pushNote, noteKey, srcHash string, c *client.Client) error
 		NoteVersion: ver,
 		SourceHash:  srcHash,
 		RemoteHash:  sha256hex(remoteHTML),
-		Renderer:    vaultRenderer,
+		Renderer:    renderer,
 	}
 	return writeNoteState(n.path, n.state)
 }
@@ -826,7 +942,7 @@ against --max-changes.`,
 			// consent to write.
 			preview := !resolveMutationMode(flags).Apply
 			run := func() error {
-				set, err := loadVaultNoteSet(outDir)
+				set, err := loadVaultNoteSetFor(flags, outDir)
 				if err != nil {
 					return err
 				}
@@ -939,6 +1055,10 @@ against --max-changes.`,
 						}
 						return vaultNoteReadErr(gerr, flags)
 					}
+					// The preview refuses this too: apply cannot do it.
+					if _, _, rerr := n.readRemote(liveHTML); errors.Is(rerr, errUnknownNoteRenderer) {
+						return keepRemoteUnclearErr(n)
+					}
 					if gateErr := gate(true); gateErr != nil {
 						return gateErr
 					}
@@ -997,7 +1117,7 @@ against --max-changes.`,
 						kept = removeConflictArtifacts(outDir, n, replaced)
 						return emit("reconciled", fmt.Sprintf("Bound existing child note %s for %s; local notes remain unchanged; run vault push --yes to send local edits", created.Key, n.citekey))
 					}
-					if ferr := finalizeState(n, created.Key, srcHash, c); ferr != nil {
+					if ferr := finalizeState(n, created.Key, srcHash, created.Reconciled, c); ferr != nil {
 						return ferr
 					}
 					kept = removeConflictArtifacts(outDir, n, replaced)
@@ -1022,7 +1142,7 @@ against --max-changes.`,
 				if _, perr := patchPendingNote(c, n, srcHash, desiredHTML, liveVer); perr != nil {
 					return classifyAPIError(perr, flags)
 				}
-				if ferr := finalizeState(n, n.state.NoteKey, srcHash, c); ferr != nil {
+				if ferr := finalizeState(n, n.state.NoteKey, srcHash, false, c); ferr != nil {
 					return ferr
 				}
 				kept = removeConflictArtifacts(outDir, n)
@@ -1080,7 +1200,10 @@ func keepRemoteResolve(outDir string, n *pushNote, liveVer int, liveHTML string)
 	if !isManagedNoteHTML(liveHTML) {
 		return nil, fmt.Errorf("remote note %s is not in the managed shape; refusing to import foreign HTML — resolve by hand", n.state.NoteKey)
 	}
-	newRegion, err := htmlNoteToMarkdown(liveHTML)
+	newRegion, renderer, err := n.readRemote(liveHTML)
+	if errors.Is(err, errUnknownNoteRenderer) {
+		return nil, keepRemoteUnclearErr(n)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("remote note %s: %w; refusing to import it — resolve by hand", n.state.NoteKey, err)
 	}
@@ -1090,12 +1213,19 @@ func keepRemoteResolve(outDir string, n *pushNote, liveVer int, liveHTML string)
 		NoteVersion: liveVer,
 		SourceHash:  sha256hex(strings.TrimSpace(newRegion)),
 		RemoteHash:  sha256hex(liveHTML),
-		Renderer:    vaultRenderer,
+		Renderer:    renderer,
 	}
 	if err := applyPulledRegion(n.path, newRegion, sha256hex(strings.TrimSpace(n.region)), st); err != nil {
 		return nil, err
 	}
 	return removeConflictArtifacts(outDir, n), nil
+}
+
+// keepRemoteUnclearErr refuses --keep-remote for a body that two renderers would
+// read differently, and says how to keep its text.
+func keepRemoteUnclearErr(n *pushNote) error {
+	return preconditionErr(fmt.Errorf("remote note %s: %w; refusing to import it. Copy the text you want to keep from the note in Zotero into the Notes region of %s, then run: %s",
+		n.state.NoteKey, errUnknownNoteRenderer, filepath.Base(n.path), vaultResolveCommand(n, "--keep-vault --allow-destructive --yes")))
 }
 
 // --- enumeration + parsing ---
@@ -1130,6 +1260,20 @@ func (s vaultNoteSet) scope(active string) vaultNoteScope {
 		n.otherNoteKeys = others
 	}
 	return scope
+}
+
+// loadVaultNoteSetFor loads the notes for a command that writes, and sets the
+// configured renderer on them.
+func loadVaultNoteSetFor(flags *rootFlags, outDir string) (vaultNoteSet, error) {
+	renderer, err := configuredVaultRenderer(flags)
+	if err != nil {
+		return vaultNoteSet{}, err
+	}
+	set, err := loadVaultNoteSet(outDir)
+	for _, n := range set.notes {
+		n.renderer = renderer
+	}
+	return set, err
 }
 
 func loadVaultNoteSet(outDir string) (vaultNoteSet, error) {
@@ -1529,6 +1673,7 @@ func legacyConflictRecordOwner(path string, n *pushNote) (owned bool, unclear st
 
 type childNoteCreateResult struct {
 	Key        string
+	Rejected   bool // with an error: Zotero did not create a note
 	Reconciled bool
 	Diverged   bool // the adopted child's body is not the one that was to be written
 }
@@ -1591,7 +1736,7 @@ func createChildNote(c *client.Client, parentKey, noteHTML, replaces string, bef
 		if apiStatus(err) == 412 || client.IsAmbiguousWriteError(err) {
 			return reconcileChildNoteCreate(c, parentKey, noteHTML, err)
 		}
-		return childNoteCreateResult{}, err
+		return childNoteCreateResult{Rejected: isRejectedWrite(err)}, err
 	}
 	var resp struct {
 		Success map[string]string          `json:"success"`
@@ -1601,7 +1746,7 @@ func createChildNote(c *client.Client, parentKey, noteHTML, replaces string, bef
 		return reconcileChildNoteCreate(c, parentKey, noteHTML, fmt.Errorf("parsing create response: %w", uerr))
 	}
 	if len(resp.Failed) > 0 {
-		return childNoteCreateResult{}, fmt.Errorf("Zotero rejected the note: %s", string(data))
+		return childNoteCreateResult{Rejected: true}, fmt.Errorf("Zotero rejected the note: %s", string(data))
 	}
 	key := resp.Success["0"]
 	if key == "" {
@@ -1612,11 +1757,20 @@ func createChildNote(c *client.Client, parentKey, noteHTML, replaces string, bef
 
 // createManagedNote creates n's child note, or finds the managed child already
 // there. It saves the create intent first, so a lost binding can later be proven
-// to be this file's own write.
+// to be this file's own write. A rejected create takes its intent back, so that
+// a child found later is not taken for it.
 func createManagedNote(c *client.Client, n *pushNote, srcHash, desiredHTML string) (childNoteCreateResult, error) {
-	return createChildNote(c, n.itemKey, desiredHTML, n.state.NoteKey, func() error {
+	before := n.state
+	created, err := createChildNote(c, n.itemKey, desiredHTML, n.state.NoteKey, func() error {
 		return recordPendingPush(n, srcHash, desiredHTML)
 	})
+	if created.Rejected {
+		if clearErr := writeNoteState(n.path, before); clearErr != nil {
+			return created, fmt.Errorf("note create rejected (%w), but clearing its pending intent failed: %w", err, clearErr)
+		}
+		n.state = before
+	}
+	return created, err
 }
 
 // bindAdoptedNote binds n to a managed child whose body is not what n would
@@ -1629,7 +1783,12 @@ func bindAdoptedNote(c *client.Client, n *pushNote, noteKey string) (own bool, l
 		return false, 0, "", fmt.Errorf("reading the existing child note %s: %w", noteKey, err)
 	}
 	st := pushState{Schema: noteStateSchema, NoteKey: noteKey, Renderer: vaultRenderer}
+	if n.state.PendingRemoteHash != "" && knownVaultRenderer(cmp.Or(n.state.PendingRenderer, n.state.Renderer)) != vaultRenderer {
+		// This child is an older one, or the one of the create, edited since.
+		st.Renderer = vaultUnknownRenderer
+	}
 	if own = n.isPendingWrite(liveHTML); own {
+		st.Renderer = n.pendingRenderer(noteDigest(liveHTML))
 		st.NoteVersion, st.SourceHash, st.RemoteHash = liveVer, n.state.PendingSourceHash, sha256hex(liveHTML)
 	}
 	if err := writeNoteState(n.path, st); err != nil {
@@ -1865,12 +2024,7 @@ func fetchNoteVersions(c *client.Client, keys []string) (map[string]int, error) 
 // tables, callouts, or code.
 func markdownToNoteHTML(citekey, md string) string {
 	var b strings.Builder
-	title := citekey
-	if title == "" {
-		title = "vault"
-	}
-	b.WriteString("<h1>Obsidian notes — " + html.EscapeString(title) + "</h1>")
-	b.WriteString("<p><em>" + vaultNoteOwnerLine + "</em></p>")
+	b.WriteString(managedNoteHeader(citekey))
 	// Pull preserves characters that can form Markdown HTML/entities as
 	// entities, outside code. Decode that transport form before the single
 	// canonical HTML escape so repeated pull/push cycles cannot compound
@@ -1886,6 +2040,12 @@ func markdownToNoteHTML(citekey, md string) string {
 		b.WriteString("</p>")
 	}
 	return b.String()
+}
+
+// managedNoteHeader is the title and ownership line of every note push writes.
+func managedNoteHeader(citekey string) string {
+	return "<h1>Obsidian notes — " + html.EscapeString(cmp.Or(citekey, "vault")) + "</h1>" +
+		"<p><em>" + vaultNoteOwnerLine + "</em></p>"
 }
 
 // The cleaner and the editor keep these forms; htmlNoteToMarkdown decodes them

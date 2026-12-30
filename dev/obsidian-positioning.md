@@ -165,10 +165,10 @@ auto-merged — they surface as a conflict.
   deterministic `Zotero-Write-Token` so an interrupted retry can't duplicate it);
   later pushes **PATCH** the same note (`If-Unmodified-Since-Version`). The note's
   first line is `Obsidian notes — <citekey>` so its origin is obvious in Zotero.
-- **Verbatim renderer.** The Markdown is reproduced as readable `<p>` blocks with
-  everything HTML-escaped and **nothing interpreted** — wikilinks, tables,
-  callouts, and code are preserved exactly rather than half-rendered. (A richer
-  opt-in renderer may come later; verbatim is the safe default.)
+- **Verbatim by default.** Push escapes the text in readable `<p>` blocks.
+  With `[vault] push_renderer = "markdown"`, push formats emphasis, lists,
+  quotations, code and links. Wikilinks, tables and raw HTML stay literal.
+  Changing the setting alone does not rewrite a note.
 - **Conflict-safe.** A note is pushed only when its `## Notes` region changed
   since the last push *and* the remote note body has not diverged. If both sides
   changed, nothing is overwritten: a conflict file is written under
@@ -186,8 +186,8 @@ auto-merged — they surface as a conflict.
   The `dry_run` field is true only for an explicit `--dry-run`.
 - **`vault pull` (fast-forward).** The reverse direction: when the remote child
   note changed but the local region is unchanged since the last sync, `pull`
-  converts the note HTML back to text (reversing the verbatim renderer; only
-  notes in the managed shape are touched — never arbitrary HTML) and rewrites the
+  converts the note HTML back to text with that note's recorded renderer.
+  It accepts only the managed note format, never arbitrary HTML. It rewrites the
   `## Notes` region. If both sides changed it reports a conflict and merges
   nothing. `--dry-run` previews.
 

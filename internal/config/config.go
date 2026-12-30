@@ -72,6 +72,9 @@ type VaultConfig struct {
 	Root     string `toml:"root"`
 	NotesDir string `toml:"notes_dir"`
 	Format   string `toml:"format"`
+	// PushRenderer selects how vault push writes notes: "verbatim" (also the
+	// meaning of an empty value) or "markdown".
+	PushRenderer string `toml:"push_renderer,omitempty"`
 }
 
 // UpdatesConfig holds the optional public-release update-check preference.
